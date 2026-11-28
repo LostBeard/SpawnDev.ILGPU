@@ -1,7 +1,7 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.57 (forks 2.4.41) - unreleased - Shuffles within aligned lane groups on any subgroup width
+## 5.4.57 (forks 2.4.42) - unreleased - Shuffles within aligned lane groups on any subgroup width
 
 - **NEW: `AcceleratorRequirementsExtensions.SupportsWarpShuffleLanes(acc, lanes)` and
   `AcceleratorRequirements.RequiresWarpShuffleLanes`.** True when shuffles exist and every subgroup the device runs is a
