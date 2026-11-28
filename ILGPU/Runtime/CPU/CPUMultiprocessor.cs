@@ -770,8 +770,11 @@ namespace ILGPU.Runtime.CPU
                 int threadIndex = currentContext.LaneIndex;
 
                 // We have hit an inter-group thread barrier that requires all other
-                // threads to run until this point
-                ScheduleNextThread(threadOffset, threadIndex, WarpSize);
+                // threads to run until this point. The warp's OWN size: a group smaller than WarpSize (or its last,
+                // partial warp) has fewer lanes, and scheduling over WarpSize handed the baton to a lane that does not
+                // exist (activitySet keeps the bits of an earlier, larger launch set), so every thread waited forever: a
+                // shuffle in a 4-thread group on the 8-wide CPU warp hung (WarpShuffleLanes_AlignedLaneGroups_SumAsClaimed).
+                ScheduleNextThread(threadOffset, threadIndex, warpContexts[currentContext.WarpIndex].CurrentWarpSize);
 
                 // Wait for this thread to become active
                 return WaitForThreadToBecomeActive(threadOffset, threadIndex);

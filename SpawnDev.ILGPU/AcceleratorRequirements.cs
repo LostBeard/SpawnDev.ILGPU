@@ -211,6 +211,16 @@ public sealed class AcceleratorRequirements
     public int RequiredWarpSize { get; init; }
 
     /// <summary>
+    /// The kernel shuffles within aligned groups of this many lanes (0 = no such need): its lane is its thread index
+    /// modulo this (e.g. <c>tid &amp; 31</c>, or 32-thread groups), its <c>ShuffleXor</c> offsets stay below it, and it never
+    /// reads <c>Warp.WarpSize</c> / <c>Warp.LaneIdx</c>. That holds on any device whose every subgroup is a whole multiple of
+    /// this many lanes (a power of two): a 32-lane xor reduction runs on a 32-wide NVIDIA warp and on a 64-wide AMD wave
+    /// alike, which <see cref="RequiredWarpSize"/> (the warp is EXACTLY that wide) rejects. Implies
+    /// <see cref="RequiresWarpShuffle"/>'s shuffle support, without its fixed-width condition on WebGPU.
+    /// </summary>
+    public int RequiresWarpShuffleLanes { get; init; }
+
+    /// <summary>
     /// Kernel writes more than one element of the same output buffer per thread, or writes to a
     /// computed/scattered output index (<c>out[someComputedIndex] = ...</c>, e.g. a per-thread
     /// loop filling several output elements, an in-place butterfly writing two slots, or any
@@ -309,6 +319,7 @@ public static class AcceleratorRequirementsExtensions
         if (requirements.RequiresSubGroups && !HasSubGroups(device)) return false;
         if (requirements.RequiresWarpShuffle && !HasWarpShuffle(device)) return false;
         if (requirements.RequiredWarpSize > 0 && device.WarpSize != requirements.RequiredWarpSize) return false;
+        if (requirements.RequiresWarpShuffleLanes > 0 && !HasWarpShuffleLanes(device, requirements.RequiresWarpShuffleLanes)) return false;
         if (requirements.RequiresScatterStores && !HasScatterStores(backend)) return false;
         return true;
     }
@@ -332,6 +343,26 @@ public static class AcceleratorRequirementsExtensions
         // (Warp.WarpSize = workgroup_size.x in the kernel), so there is no fixed width to promise.
         if (accelerator is WebGPU.WebGPUAccelerator webGpu && !webGpu.Backend.HasSubgroups) return false;
         return accelerator.Device.Satisfies(new AcceleratorRequirements { RequiresWarpShuffle = true });
+    }
+
+    /// <summary>
+    /// True when kernels on <paramref name="device"/> can shuffle within aligned groups of <paramref name="lanes"/> lanes
+    /// (<see cref="AcceleratorRequirements.RequiresWarpShuffleLanes"/>): every subgroup the device runs is a whole multiple
+    /// of <paramref name="lanes"/> wide (a power of two). A 32-lane xor reduction in 32-thread groups, or over
+    /// <c>tid &amp; 31</c>, never reading <c>Warp.WarpSize</c>, needs this and not an exactly-32-wide warp: it runs on a
+    /// 64-wide AMD wave too. (SpawnDev.ILGPU.ML gated such kernels on SupportsWarpShuffle(acc, 32); when 5.4.56 made a
+    /// 64-wide RX 590 report WarpSize 64, its 512-wide VAE attention fell to a far slower kernel and the device hung.)
+    /// </summary>
+    public static bool SupportsWarpShuffleLanes(this Device device, int lanes) =>
+        device.Satisfies(new AcceleratorRequirements { RequiresWarpShuffleLanes = lanes });
+
+    /// <inheritdoc cref="SupportsWarpShuffleLanes(Device, int)"/>
+    public static bool SupportsWarpShuffleLanes(this Accelerator accelerator, int lanes)
+    {
+        ArgumentNullException.ThrowIfNull(accelerator);
+        // a WebGPU accelerator without the subgroups feature emulates a warp as the whole workgroup: no lanes to promise
+        if (accelerator is WebGPU.WebGPUAccelerator webGpu && !webGpu.Backend.HasSubgroups) return false;
+        return accelerator.Device.SupportsWarpShuffleLanes(lanes);
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -473,6 +504,23 @@ public static class AcceleratorRequirementsExtensions
         _ => true,
     };
 
+    /// <summary>
+    /// Shuffles within aligned <paramref name="lanes"/>-lane groups: a power of two, shuffle support, and the NARROWEST
+    /// subgroup the device can run is a multiple of it (WebGPU: <c>subgroupMinSize</c>, which may be below WarpSize on an
+    /// adapter with a range; elsewhere the fixed warp size: CUDA 32, Wasm's emulated 8, OpenCL's reported size).
+    /// </summary>
+    private static bool HasWarpShuffleLanes(Device device, int lanes)
+    {
+        if (lanes <= 0 || (lanes & (lanes - 1)) != 0) return false;
+        if (device.AcceleratorType == AcceleratorType.WebGPU)
+        {
+            if (device is not WebGPU.WebGPUILGPUDevice webGpu) return false;
+            int min = webGpu.SubgroupMinSize;
+            return webGpu.AdapterSupportsSubgroups && min >= lanes && min % lanes == 0;
+        }
+        return HasWarpShuffle(device) && device.WarpSize >= lanes && device.WarpSize % lanes == 0;
+    }
+
     private static bool HasSubGroups(Device device) => device.AcceleratorType switch
     {
         AcceleratorType.WebGL => false,
@@ -506,6 +554,7 @@ public static class AcceleratorRequirementsExtensions
         if (r.RequiresSubGroups) flags.Add("SubGroups");
         if (r.RequiresWarpShuffle) flags.Add("WarpShuffle");
         if (r.RequiredWarpSize > 0) flags.Add($"WarpSize={r.RequiredWarpSize}");
+        if (r.RequiresWarpShuffleLanes > 0) flags.Add($"WarpShuffleLanes={r.RequiresWarpShuffleLanes}");
         if (r.RequiresScatterStores) flags.Add("ScatterStores");
         return flags.Count == 0 ? "(none)" : string.Join(", ", flags);
     }

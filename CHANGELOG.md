@@ -1,6 +1,29 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.57 (forks 2.4.41) - unreleased - Shuffles within aligned lane groups on any subgroup width
+
+- **NEW: `AcceleratorRequirementsExtensions.SupportsWarpShuffleLanes(acc, lanes)` and
+  `AcceleratorRequirements.RequiresWarpShuffleLanes`.** True when shuffles exist and every subgroup the device runs is a
+  whole multiple of `lanes` wide (a power of two; on WebGPU the adapter's `subgroupMinSize`, elsewhere the fixed warp
+  size). It is the condition of a kernel that shuffles within aligned `lanes`-lane groups (its lane is `tid & (lanes - 1)`
+  or it runs `lanes`-thread groups, its `ShuffleXor` offsets stay below `lanes`, and it never reads `Warp.WarpSize` /
+  `Warp.LaneIdx`): such a 32-lane reduction runs on a 32-wide NVIDIA warp and on a 64-wide AMD wave alike.
+  `SupportsWarpShuffle(acc, 32)` keeps its meaning (the warp is EXACTLY 32 wide). **Why now:** 5.4.56 made WebGPU's
+  `WarpSize` the adapter's real subgroup width, so a 64-wide RX 590 reports 64 and SpawnDev.ILGPU.ML's
+  `SupportsWarpShuffle(acc, 32)` gates (register attention, Q4_K / Q6_K GEMV, GQA) turned false there: FLUX 3 Klein's VAE
+  attention (one 512-wide head) fell to a far slower kernel and hung the device (DXGI_ERROR_DEVICE_HUNG; Lore, SpawnGen,
+  ML 5.8.40). Proven by Lore's A/B on the RX 590 (adapter: amd gcn-4, subgroups 64 / 64), same SpawnGen commit and ML 5.8.39:
+  ILGPU 5.4.55 passed (237 s), 5.4.56 hung at the VAE, 5.4.56 with WarpSize forced to 32 (a diagnostic build) passed (233 s).
+  ML moves those gates to the lanes form (Tuvok checked each kernel is lanes-safe). Test
+  `WarpShuffleLanes_AlignedLaneGroups_SumAsClaimed`: for every lane count a device claims, an xor butterfly over
+  `tid & (lanes - 1)` in `lanes`-thread and 64-thread groups gives each thread its aligned group's sum.
+- **FIX (forks; CPU accelerator, and Velocity kernels it runs on the host): a warp shuffle in a group smaller than the warp
+  no longer hangs.** The sequential CPU multiprocessor's warp barrier scheduled over the full `WarpSize` lanes, so in a
+  4-thread group on the 8-wide CPU warp (or a partial last warp) it handed the baton to a lane that does not exist (the
+  activity set keeps the bits of an earlier, larger launch) and every thread waited forever; it now schedules over the
+  warp's own size. Found by the new lanes test: `CPUTests` and `VelocityVector256Tests` hung in 4-thread groups (thread
+  stacks: every worker in `SequentialProcessor.WarpBarrier`).
 ## 5.4.56 (forks 2.4.41) - 2026-11-28 - Emulated doubles survive a reassociating shader compiler
 
 Release gate (full default, code a176e0f): 9,683 cases, 8,885 passed, 0 failed, 798 skipped, 64 min (RTX 4070, Chrome). Downstream:
