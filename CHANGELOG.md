@@ -15,6 +15,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   attention (one 512-wide head) fell to a far slower kernel and hung the device (DXGI_ERROR_DEVICE_HUNG; Lore, SpawnGen,
   ML 5.8.40). Proven by Lore's A/B on the RX 590 (adapter: amd gcn-4, subgroups 64 / 64), same SpawnGen commit and ML 5.8.39:
   ILGPU 5.4.55 passed (237 s), 5.4.56 hung at the VAE, 5.4.56 with WarpSize forced to 32 (a diagnostic build) passed (233 s).
+  5.4.57-local.2 with ML 5.8.41-local.2 (the gates switched to `SupportsWarpShuffleLanes(acc, 32)`): passed in 137 s with no
+  device loss, faster than live 5.4.55 there (151 s) and the forced-32 diagnostic, so the real WarpSize 64 plus the lanes
+  gate is a net win on the 64-wide AMD wave.
   ML moves those gates to the lanes form (Tuvok checked each kernel is lanes-safe). Test
   `WarpShuffleLanes_AlignedLaneGroups_SumAsClaimed`: for every lane count a device claims, an xor butterfly over
   `tid & (lanes - 1)` in `lanes`-thread and 64-thread groups gives each thread its aligned group's sum.
