@@ -29,6 +29,14 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   5.4.56 (`HalfRoundTrip_FloatToHalfToFloat_RoundsAsDotNet`, `LowPrecisionArithmetic_HalfAndBFloat16_RoundEachResult`,
   `LowPrecisionFromDouble_RoundsOnce`) pass. `F64ErrorTermGuard_AutoProbe_CreationCost_Report` now compares the default,
   the f64 probe alone (5.4.57) and no probe.
+- Verified on the device it is for: the Intel HD Graphics 620 laptop on Windows 10 (driver 31.0.101.2145), GitHub Pages
+  demo of e168286, Chrome 158 and Firefox 161 at default settings, `WebGPUTests` and `WebGPUNoSubgroupsTests`: 28 of 28
+  pass (the new test, the four Half / low-precision tests, the f64 guard tests). The probe there:
+  `f32(f16(23.191122))` = 23.191122, `(1 + 2^-10)^2` = 1.0019541, `1/3` = 0.33333334 (all f32 precision), so Auto chose
+  emulated f16; forced native got 3,071 of 3,072 wrong. Accelerator creation in Chrome, median of 5: default 49.6 ms,
+  f64 probe only 42.8 ms, no probe 43.2 ms (`WebGPUNoSubgroupsTests`: 35.3 / 36.3 / 31.5 ms). The same device also showed
+  `F64ErrorTermGuard.Auto` choosing per browser: Chrome keeps the unguarded error-free transforms (guard off), Firefox
+  (wgpu/naga) loses 6 of 6 (guard on), and the f64 tests pass in both.
 
 ## 5.4.57 (forks 2.4.42) - 2026-11-28 - Shuffles within aligned lane groups on any subgroup width
 
