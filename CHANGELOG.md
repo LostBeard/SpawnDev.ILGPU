@@ -1,7 +1,13 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.58 (forks 2.4.42) - unreleased - Half is rounded on devices whose native f16 is not
+## 5.4.58 (forks 2.4.42) - 2026-11-29 - Half is rounded on devices whose native f16 is not
+
+Release gate (full default, code c276340): 9,703 cases, 8,897 passed, 0 failed, 806 skipped, 67 min (RTX 4070, Chrome);
++10 cases vs 5.4.57 = the new NativeF16 test on each lane. The longer run is desktop CPU-lane overlap (e.g.
+`VelocityScalar2Tests.GlobalInclusiveScanAtScaleTest` 64 -> 492 s with no CPU or Velocity code changed between the two
+gates). Downstream: SpawnDev.ILGPU.ML full sweep on 5.4.58-local.1 8,096 passed, 0 failed, 659 skipped (identical to
+5.4.57).
 
 - **FIX (WebGPU, silent wrong results): `Half` results are rounded to f16 on devices whose native f16 returns f32
   precision.** WGSL requires an f16 result to be an f16 value; measured 2026-11-28, some devices return the unrounded f32:
