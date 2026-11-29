@@ -1378,6 +1378,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 case global::ILGPU.IR.Values.AsAligned v:
                     GenerateCode(v);
                     break;
+                case global::ILGPU.IR.Values.ViewCast v:
+                    GenerateCode(v);
+                    break;
                 case global::ILGPU.IR.Values.LanguageEmitValue v:
                     GenerateCode(v);
                     break;
@@ -2761,20 +2764,49 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// Emits a pointer to a structure field: <c>&amp;v.field_N</c> for local alloca vars, otherwise
-        /// <c>&amp;(*p).field_N</c> (x/y/z on index types).
+        /// Field addresses spanning several flattened fields (a nested struct inside a struct element, e.g. <c>buf[i].Inner</c>):
+        /// WGSL structs are flattened (every leaf a field_N), so there is no pointer to the nested struct. Such an address is
+        /// kept as (struct expression, first flattened field, field count); loads assemble the nested value from its fields,
+        /// stores scatter it, and a field address inside it offsets into it. Before 5.4.15-local.3 it became
+        /// <c>&amp;(*p).field_K</c> (one leaf) and the load <c>let v : struct_N = *v_K;</c>: invalid WGSL (found by
+        /// BackendTestBase.VectorAccess's 20-byte struct). Vec4Base: the struct expression is a WGSL vec4 (a 16-byte 4-lane
+        /// struct forced to vec4 by <see cref="WGSLTypeGenerator.ForceVec4Element"/>), so its flattened field k is the lane
+        /// .x/.y/.z/.w, not .field_k.
         /// </summary>
-        /// <param name="value">The IR value.</param>
-        // A field address spanning several flattened fields (a nested struct inside a struct element, e.g. `buf[i].Inner`): WGSL
-        // structs are flattened (every leaf a field_N), so there is no pointer to the nested struct. Such an address is kept as
-        // (struct expression, first flattened field, field count); loads assemble the nested value from its fields, stores
-        // scatter it, and a field address inside it offsets into it. Before 5.4.15-local.3 it became `&(*p).field_K` (one
-        // leaf) and the load `let v : struct_N = *v_K;`: invalid WGSL (found by BackendTestBase.VectorAccess's 20-byte struct).
-        protected readonly Dictionary<string, (string Base, int Start, int Span)> _spanFieldAddrs = new();
+        protected readonly Dictionary<string, (string Base, int Start, int Span, bool Vec4Base)> _spanFieldAddrs = new();
 
         /// <summary>
-        /// Handles <paramref name="value"/> when it spans several flattened fields or is a field inside such an address
-        /// (see <see cref="_spanFieldAddrs"/>). Returns false for an ordinary single-field address.
+        /// Field addresses INTO a vec4-forced struct element (<c>s[i].X = v</c> on a 16-byte struct that an AsAligned16 view in
+        /// the kernel made a vec4&lt;f32&gt;): the address name maps to the lane reference <c>(*p).x</c>. WGSL forbids the address
+        /// of a vector component (<c>let q = &amp;(*p).x;</c> is "cannot take the address of a vector component"), so no pointer
+        /// is emitted: loads and stores through the address use the lane reference itself. Before this the address was
+        /// <c>&amp;(*p).field_0</c> on the vec4, invalid WGSL (Tuvok's 16-byte shared-memory GEMM, 2026-11-29). Scalar elements
+        /// of a vec4-packed shared array (<c>s[i &gt;&gt; 2u][i &amp; 3]</c>) are kept here too.
+        /// </summary>
+        protected readonly Dictionary<string, string> _vecLaneAddrs = new();
+
+        /// <summary>
+        /// 4-lane elements of a vec4-packed shared array (<see cref="WGSLTypeGenerator.MarkVec4SharedAlloca"/>) whose scalar
+        /// index is not known to be a multiple of 4 (a sub view at a run-time offset): no vec4 is known to hold one, so the
+        /// address is (shared variable, scalar index of lane 0) and loads, stores and field addresses go lane by lane.
+        /// </summary>
+        protected readonly Dictionary<string, (string Var, string ScalarIndex)> _vec4CompositeAddrs = new();
+
+        /// <summary>Lane <paramref name="k"/> of a composite address (see <see cref="_vec4CompositeAddrs"/>).</summary>
+        protected static string CompositeLane((string Var, string ScalarIndex) address, int k)
+        {
+            string index = k == 0 ? address.ScalarIndex : $"(({address.ScalarIndex}) + {k})";
+            return $"{address.Var}[({index}) >> 2u][({index}) & 3]";
+        }
+
+        /// <summary>The WGSL accessor of flattened field <paramref name="k"/>: a lane swizzle on a vec4-forced struct.</summary>
+        protected static string FieldAccessor(bool vec4Base, int k) =>
+            vec4Base ? "xyzw"[k].ToString() : "field_" + k;
+
+        /// <summary>
+        /// Handles <paramref name="value"/> when it spans several flattened fields, is a field inside such an address
+        /// (see <see cref="_spanFieldAddrs"/>), or addresses a lane of a vec4-forced struct (see <see cref="_vecLaneAddrs"/>).
+        /// Returns false for an ordinary single-field address.
         /// </summary>
         protected bool TrySpanFieldAddress(LoadFieldAddress value)
         {
@@ -2782,31 +2814,68 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var source = Load(value.Source);
             string baseExpr;
             int start;
+            bool vec4Base;
+            if (_vec4CompositeAddrs.TryGetValue(source.Name, out var composite))
+            {
+                if (value.FieldSpan.Span > 1)
+                    throw new NotSupportedException(
+                        $"WebGPU backend: a nested multi-lane field of a 16-byte element of shared memory at an offset that is " +
+                        $"not a multiple of 16 bytes (in method '{Method?.Name}'); align the view (a multiple of 4 elements).");
+                _vecLaneAddrs[target.Name] = CompositeLane(composite, value.FieldSpan.Index);
+                return true;
+            }
             if (_spanFieldAddrs.TryGetValue(source.Name, out var parent))
             {
                 baseExpr = parent.Base;
                 start = parent.Start + value.FieldSpan.Index;
+                vec4Base = parent.Vec4Base;
             }
-            else if (value.FieldSpan.Span > 1 && !IsIndexType(value.Source.Type))
+            else if (!IsIndexType(value.Source.Type)
+                && (value.FieldSpan.Span > 1 || IsVec4ElementPointer(value.Source)))
             {
                 baseExpr = _localAllocaVarNames.Contains(source.Name) ? source.Name : $"(*{source})";
                 start = value.FieldSpan.Index;
+                vec4Base = IsVec4ElementPointer(value.Source);
             }
             else
                 return false;
             if (value.FieldSpan.Span > 1)
             {
-                _spanFieldAddrs[target.Name] = (baseExpr, start, value.FieldSpan.Span);
+                _spanFieldAddrs[target.Name] = (baseExpr, start, value.FieldSpan.Span, vec4Base);
+                return true;
+            }
+            if (vec4Base)
+            {
+                _vecLaneAddrs[target.Name] = $"{baseExpr}.{FieldAccessor(true, start)}";
                 return true;
             }
             AppendLine($"let {target.Name} = &{baseExpr}.field_{start};");
             return true;
         }
 
+        /// <summary>True if <paramref name="pointer"/> points to a struct that is emitted as a WGSL vec4.</summary>
+        private bool IsVec4ElementPointer(Value pointer) =>
+            pointer.Type is global::ILGPU.IR.Types.PointerType ptr && TypeGenerator.IsVec4Element(ptr.ElementType);
+
         /// <summary>A load through a spanning field address: the nested value built from its flattened fields.</summary>
         protected bool TrySpanLoad(global::ILGPU.IR.Values.Load loadVal)
         {
             var source = Load(loadVal.Source);
+            if (_vecLaneAddrs.TryGetValue(source.Name, out var lane))
+            {
+                var laneTarget = Load(loadVal);
+                Declare(laneTarget);
+                AppendLine($"{laneTarget} = {lane};");
+                return true;
+            }
+            if (_vec4CompositeAddrs.TryGetValue(source.Name, out var composite))
+            {
+                var compositeTarget = Load(loadVal);
+                Declare(compositeTarget);
+                AppendLine($"{compositeTarget} = {TypeGenerator[loadVal.Type]}({CompositeLane(composite, 0)}, {CompositeLane(composite, 1)}, " +
+                    $"{CompositeLane(composite, 2)}, {CompositeLane(composite, 3)});");
+                return true;
+            }
             if (!_spanFieldAddrs.TryGetValue(source.Name, out var span))
                 return false;
             var target = Load(loadVal);
@@ -2815,7 +2884,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             for (int k = 0; k < span.Span; k++)
             {
                 if (k > 0) fields.Append(", ");
-                fields.Append($"{span.Base}.field_{span.Start + k}");
+                fields.Append($"{span.Base}.{FieldAccessor(span.Vec4Base, span.Start + k)}");
             }
             AppendLine($"{target} = {TypeGenerator[loadVal.Type]}({fields});");
             return true;
@@ -2825,15 +2894,33 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         protected bool TrySpanStore(global::ILGPU.IR.Values.Store storeVal)
         {
             var address = Load(storeVal.Target);
+            if (_vecLaneAddrs.TryGetValue(address.Name, out var lane))
+            {
+                AppendLine($"{lane} = {Load(storeVal.Value)};");
+                return true;
+            }
+            if (_vec4CompositeAddrs.TryGetValue(address.Name, out var composite))
+            {
+                var element = Load(storeVal.Value);
+                for (int k = 0; k < 4; k++)
+                    AppendLine($"{CompositeLane(composite, k)} = {element}.{FieldAccessor(true, k)};");
+                return true;
+            }
             if (!_spanFieldAddrs.TryGetValue(address.Name, out var span))
                 return false;
             var val = Load(storeVal.Value);
             bool vec4 = TypeGenerator.IsVec4Element(storeVal.Value.Type);
             for (int k = 0; k < span.Span; k++)
-                AppendLine($"{span.Base}.field_{span.Start + k} = {val}.{(vec4 ? "xyzw"[k].ToString() : "field_" + k)};");
+                AppendLine($"{span.Base}.{FieldAccessor(span.Vec4Base, span.Start + k)} = {val}.{FieldAccessor(vec4, k)};");
             return true;
         }
 
+        /// <summary>
+        /// Emits a pointer to a structure field: <c>&amp;v.field_N</c> for local alloca vars, otherwise
+        /// <c>&amp;(*p).field_N</c> (x/y/z on index types); spanning and vec4-lane addresses go through
+        /// <see cref="TrySpanFieldAddress"/>.
+        /// </summary>
+        /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(LoadFieldAddress value)
         {
             if (TrySpanFieldAddress(value))
@@ -4643,6 +4730,18 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var source = Load(value.Source);
             Bind(value, source);
         }
+
+        /// <summary>
+        /// A view of one element type as another. Supported where the kernel generator lowers it (a shared array viewed
+        /// between 32-bit scalars and 16-byte 4-lane structs, WGSLKernelFunctionGenerator); any other is rejected by name
+        /// rather than aliased, since indexing the source binding in the target's element units would read wrong data.
+        /// </summary>
+        /// <param name="value">The IR value.</param>
+        public virtual void GenerateCode(global::ILGPU.IR.Values.ViewCast value) =>
+            throw new NotSupportedException(
+                $"WebGPU backend: ArrayView.Cast from {value.SourceElementType} to {value.TargetElementType} " +
+                $"({((global::ILGPU.IR.Types.AddressSpaceType)value.Type).AddressSpace} memory) in method '{Method?.Name ?? "unknown"}' " +
+                "is not supported. Supported: a shared-memory array viewed between float/int/uint and a 16-byte struct of four of them.");
 
         /// <summary>Inline-language emit values are not supported; emits nothing.</summary>
         /// <param name="value">The IR value.</param>

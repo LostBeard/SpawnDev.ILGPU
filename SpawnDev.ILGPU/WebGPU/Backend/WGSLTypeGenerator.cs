@@ -214,6 +214,27 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         public bool IsVec4Element(TypeNode type) => vec4Structs.Contains(type);
 
+        /// <summary>
+        /// Shared (workgroup) allocations that a kernel views both as 32-bit scalars and as a 16-byte 4-lane struct
+        /// (<c>SharedMemory.Allocate&lt;float&gt;(n).Cast&lt;F4&gt;()</c>, or the reverse), with their lane scalar
+        /// (f32 / i32 / u32). Such an array is declared <c>array&lt;vec4&lt;S&gt;, ceil(n/4)&gt;</c> (see
+        /// <see cref="SharedMemoryResolver"/>): a 4-lane element is one vec4 (a single 16-byte workgroup load or
+        /// store), a scalar element <c>i</c> is the lane reference <c>s[i &gt;&gt; 2][i &amp; 3]</c>. Populated with
+        /// <see cref="ForceVec4Element"/> by <see cref="WebGPUBackend"/> before any code generator runs.
+        /// </summary>
+        private readonly Dictionary<global::ILGPU.IR.Values.Alloca, string> vec4SharedAllocas = new();
+
+        /// <summary>Marks <paramref name="alloca"/> as a vec4-packed shared array of lane type <paramref name="scalar"/>.</summary>
+        public void MarkVec4SharedAlloca(global::ILGPU.IR.Values.Alloca alloca, string scalar)
+        {
+            readerWriterLock.EnterWriteLock();
+            try { vec4SharedAllocas[alloca] = scalar; }
+            finally { readerWriterLock.ExitWriteLock(); }
+        }
+
+        /// <summary>The vec4-packed shared allocations and their lane scalar (see <see cref="MarkVec4SharedAlloca"/>).</summary>
+        public IReadOnlyDictionary<global::ILGPU.IR.Values.Alloca, string> Vec4SharedAllocas => vec4SharedAllocas;
+
         private string GetOrCreateType(TypeNode typeNode)
         {
             if (mapping.TryGetValue(typeNode, out string? name))

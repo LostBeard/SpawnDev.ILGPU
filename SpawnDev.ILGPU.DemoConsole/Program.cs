@@ -79,6 +79,9 @@ try
     if (args.Length > 0 && args[0] == "clearcache-wgsl")
         return ClearCacheWgslProbe.Run(args);
 
+    // OpenCL C + PTX of the 16-byte shared-memory kernels (BackendTestBase.VecSharedMemory): `vec-shared-dump [outDir]`.
+    if (args.Length > 0 && args[0] == "vec-shared-dump")
+        return await VecSharedCodeDump.Run(args);
     // Offline WGSL/GLSL/Wasm dump of any BackendTestBase kernel method (KernelDump.cs).
     if (args.Length > 0 && args[0] == "kernel-dump")
         return await KernelDump.Run(args);

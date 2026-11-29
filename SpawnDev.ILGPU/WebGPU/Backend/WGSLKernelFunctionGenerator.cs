@@ -6353,6 +6353,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 && value.Offset.Resolve().BasicValueType == BasicValueType.Int64;
             string offsetExpr = offsetIsEmulatedI64 ? $"i64_to_i32({offset})" : $"{offset}";
 
+            // A shared array viewed as 16-byte 4-lane elements (declared array<vec4<S>>): WGSLKernelFunctionGenerator.Vec4Shared.cs.
+            if (TryEmitVec4SharedElementAddress(value, target, offsetExpr))
+                return;
+
             // SubView chain walk: if value.Source resolves through one or more
             // SubViewValue nodes (`view.SubView(offset, length)`), the SubView IR
             // node aliases its source view's pointer (see WGSLCodeGenerator
@@ -8885,6 +8889,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public override void GenerateCode(global::ILGPU.IR.Values.GetViewLength value)
         {
             var target = Load(value);
+
+            // A view of a vec4-packed shared array (a view cast's length is its source's scaled by the element sizes).
+            if (TryResolveVec4SharedView(value.View, out _, out _, out _) && Vec4SharedViewLengthExpr(value.View) is string vec4SharedLength)
+            {
+                string vec4Prefix = _hoistedPrimitives.Contains(value) ? "" : "let ";
+                AppendLine($"{vec4Prefix}{target} = {ConvertLengthExpr(vec4SharedLength, "i32", TypeGenerator[value.Type])};");
+                return;
+            }
 
             // A view chosen at run time (or a view parameter of a helper emitted per binding tuple) carries its length
             // in a variable of its own.

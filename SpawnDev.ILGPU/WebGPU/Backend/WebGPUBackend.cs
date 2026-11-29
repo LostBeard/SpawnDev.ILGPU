@@ -1373,6 +1373,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 foreach (var entry in block)
                 {
+                    if (entry.Value is global::ILGPU.IR.Values.ViewCast viewCast)
+                    {
+                        ScanVec4SharedViewCast(viewCast, typeGenerator);
+                        continue;
+                    }
                     if (entry.Value is not global::ILGPU.IR.Values.AsAligned aligned)
                         continue;
                     // View operation only (pointer alignment is not a vectorized array binding),
@@ -1388,6 +1393,102 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         continue;
                     if (TryGetFourLaneScalar(elemStruct, typeGenerator, out string scalar))
                         typeGenerator.ForceVec4Element(elemStruct, scalar);
+                }
+            }
+        }
+
+        /// <summary>
+        /// A view cast of a SHARED (workgroup) array between a 32-bit scalar and a 16-byte 4-lane struct of that
+        /// scalar (<c>SharedMemory.Allocate&lt;float&gt;(n).Cast&lt;F4&gt;()</c>: a tiled GEMM reading its shared
+        /// tiles 16 bytes at a time, Tuvok 2026-11-29; or the reverse, a shared F4 array read as floats). The array is
+        /// then declared <c>array&lt;vec4&lt;S&gt;, ceil(n/4)&gt;</c> and the struct forced to <c>vec4&lt;S&gt;</c>, so
+        /// an F4 element is ONE 16-byte workgroup access (CUDA's ld.shared.v4) and a scalar element is the lane
+        /// <c>s[i &gt;&gt; 2][i &amp; 3]</c>, legal WGSL on a workgroup vec4 that the shader compiler addresses as byte
+        /// <c>4i</c>. The alternative, a scalar array whose F4 reads assemble four scalar loads, leaves the 16-byte
+        /// load to the driver's vectorizer, which needs to prove the 16-byte alignment the declaration states here.
+        /// Any other view cast is left to the generator, which rejects it by name (no silent reinterpretation).
+        /// </summary>
+        private static void ScanVec4SharedViewCast(
+            global::ILGPU.IR.Values.ViewCast viewCast,
+            WGSLTypeGenerator typeGenerator)
+        {
+            if (!TryGetVec4SharedRoot(viewCast, typeGenerator, out var alloca, out string scalar))
+                return;
+            foreach (var elementType in new[] { viewCast.SourceElementType, viewCast.TargetElementType, alloca.AllocaType })
+                if (elementType is global::ILGPU.IR.Types.StructureType structType)
+                    typeGenerator.ForceVec4Element(structType, scalar);
+            typeGenerator.MarkVec4SharedAlloca(alloca, scalar);
+        }
+
+        /// <summary>
+        /// True when <paramref name="view"/> is a view of a shared allocation through view casts, sub views,
+        /// alignment hints and address space casts only, and every element type on the way (the allocation's
+        /// included) is one 32-bit scalar <paramref name="scalar"/> or a 16-byte 4-lane struct of it.
+        /// </summary>
+        internal static bool TryGetVec4SharedRoot(
+            global::ILGPU.IR.Value view,
+            WGSLTypeGenerator typeGenerator,
+            out global::ILGPU.IR.Values.Alloca alloca,
+            out string scalar)
+        {
+            alloca = null!;
+            scalar = "";
+            string? lane = null;
+            bool sawStruct = false;
+            bool Accept(global::ILGPU.IR.Types.TypeNode elementType)
+            {
+                string elementLane;
+                if (elementType is global::ILGPU.IR.Types.StructureType structType)
+                {
+                    if (!TryGetFourLaneScalar(structType, typeGenerator, out elementLane))
+                        return false;
+                    sawStruct = true;
+                }
+                else if (elementType is global::ILGPU.IR.Types.PrimitiveType)
+                {
+                    elementLane = typeGenerator[elementType];
+                    if (elementLane is not ("f32" or "i32" or "u32"))
+                        return false;
+                }
+                else
+                    return false;
+                lane ??= elementLane;
+                return lane == elementLane;
+            }
+            var current = view.Resolve();
+            while (true)
+            {
+                if (current.Type is global::ILGPU.IR.Types.AddressSpaceType addressType && !Accept(addressType.ElementType))
+                    return false;
+                switch (current)
+                {
+                    case global::ILGPU.IR.Values.ViewCast cast:
+                        current = cast.Value.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.AsAligned aligned when aligned.IsViewOperation:
+                        current = aligned.Source.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.SubViewValue subView:
+                        current = subView.Source.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.AddressSpaceCast addressCast:
+                        current = addressCast.Value.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.NewView newView
+                        when newView.Pointer.Resolve() is global::ILGPU.IR.Values.Alloca
+                        {
+                            AddressSpace: global::ILGPU.IR.MemoryAddressSpace.Shared
+                        } root:
+                        if (!Accept(root.AllocaType))
+                            return false;
+                        // a cast between two scalar types (float <-> int) is no 16-byte access
+                        if (!sawStruct)
+                            return false;
+                        alloca = root;
+                        scalar = lane!;
+                        return true;
+                    default:
+                        return false;
                 }
             }
         }

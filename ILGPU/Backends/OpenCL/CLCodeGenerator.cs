@@ -244,6 +244,7 @@ namespace ILGPU.Backends.OpenCL
         {
             Backend = args.Backend;
             PointerAlignments = args.PointerAlignments;
+            HasDynamicSharedMemory = args.DynamicSharedAllocations.Length > 0;
             Method = method;
             EntryPoint = args.EntryPoint;
             ImplementationProvider = Backend.IntrinsicProvider;
@@ -295,6 +296,12 @@ namespace ILGPU.Backends.OpenCL
         /// Returns the pointer alignment information (see <see cref="GeneratorArgs.PointerAlignments"/>).
         /// </summary>
         public PointerAlignments.AlignmentInfo PointerAlignments { get; }
+
+        /// <summary>
+        /// True when the kernel has dynamic shared memory: a <c>local</c> kernel argument whose alignment this generator
+        /// does not declare, so no shared access of it is made a vector access (see TryGetVectorAccess).
+        /// </summary>
+        public bool HasDynamicSharedMemory { get; }
 
         /// <summary>
         /// Returns the associated string builder.
@@ -555,6 +562,20 @@ namespace ILGPU.Backends.OpenCL
                 Builder.Append('[');
                 Builder.Append(allocaInfo.ArraySize);
                 Builder.Append(']');
+            }
+
+            // A shared array declared with the alignment the pointer alignment analysis assigns it (an AsAligned16 view of
+            // it raises it to 16), as the PTX backend's `.shared .align N`: its 16-byte (8-byte) element accesses can then
+            // be one float4 / int4 (float2 / int2) access (TryGetVectorAccess).
+            if (addressSpace == MemoryAddressSpace.Shared && !PointerAlignments.IsEmpty)
+            {
+                int alignment = PointerAlignments.GetAllocaAlignment(allocaInfo.Alloca);
+                if (alignment > allocaInfo.ElementAlignment)
+                {
+                    Builder.Append(" __attribute__((aligned(");
+                    Builder.Append(alignment);
+                    Builder.Append(")))");
+                }
             }
 
             Builder.AppendLine(";");

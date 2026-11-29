@@ -23,6 +23,7 @@
 using System.Text;
 using global::ILGPU.IR;
 using global::ILGPU.IR.Analyses;
+using global::ILGPU.IR.Types;
 using global::ILGPU.IR.Values;
 
 namespace SpawnDev.ILGPU.WebGPU.Backend
@@ -129,6 +130,35 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public HashSet<string> BoolRemappedVars { get; } = new();
 
         /// <summary>
+        /// WGSL variable names of shared arrays declared <c>array&lt;vec4&lt;S&gt;, M&gt;</c> because the kernel views
+        /// them both as 32-bit scalars S and as 16-byte 4-lane structs (see
+        /// <see cref="WGSLTypeGenerator.MarkVec4SharedAlloca"/>), with S.
+        /// </summary>
+        public Dictionary<string, string> Vec4PackedVars { get; } = new();
+
+        /// <summary>
+        /// The lane scalar of a vec4-packed shared allocation. The scan marks the Alloca of the method it walked; the
+        /// allocation list may hold another instance of the same allocation (see the class remarks), matched like
+        /// <see cref="TryResolve"/> does, by element type and size.
+        /// </summary>
+        private static bool TryGetVec4Lane(Alloca alloca, WGSLTypeGenerator typeGenerator, out string lane)
+        {
+            if (typeGenerator.Vec4SharedAllocas.TryGetValue(alloca, out lane!))
+                return true;
+            string type = alloca.AllocaType.ToString();
+            long size = alloca.ArrayLength.Resolve() is PrimitiveValue pv ? pv.Int64Value : -1;
+            foreach (var (marked, markedLane) in typeGenerator.Vec4SharedAllocas)
+                if (marked.AllocaType.ToString() == type
+                    && marked.ArrayLength.Resolve() is PrimitiveValue mpv && mpv.Int64Value == size)
+                {
+                    lane = markedLane;
+                    return true;
+                }
+            lane = "";
+            return false;
+        }
+
+        /// <summary>
         /// Declares shared array <paramref name="name"/> as <c>array&lt;atomic&lt;T&gt;, N&gt;</c>: an Atomic.* op targets
         /// one of its elements. WGSL atomics need an atomic element type; the plain declaration failed shader creation
         /// ("atomic operation is done on a pointer to a non-atomic", SpawnDev.Codecs WeightPackGpu.CompressCountKernel's
@@ -173,6 +203,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     BoolRemappedVars.Add(name);
                 }
                 int entryCount = (int)alloca.ArraySize;
+                // Viewed both as scalars and as 16-byte 4-lane elements (WGSLTypeGenerator.MarkVec4SharedAlloca): one
+                // vec4 per 4 scalars, so the 4-lane element is a single 16-byte access.
+                if (TryGetVec4Lane(alloca.Alloca, typeGenerator, out string lane))
+                {
+                    Vec4PackedVars[name] = lane;
+                    if (alloca.ElementType is PrimitiveType)
+                        entryCount = (entryCount + 3) / 4;
+                    wgslType = $"vec4<{lane}>";
+                }
                 var declaration = $"var<workgroup> {name} : array<{wgslType}, {entryCount}>;";
                 _entries[alloca.Alloca] = (name, declaration);
                 sharedIdx++;

@@ -752,15 +752,15 @@ namespace ILGPU.Backends.OpenCL
                 return;
             }
 
-            // A global structure of four (two) 32-bit fields at an address aligned to its size: one float4 / int4
+            // A global or shared structure of four (two) 32-bit fields at an address aligned to its size: one float4 / int4
             // (float2 / int2) load, unpacked into the fields (the PTX backend's ld.v4 / ld.v2 from the same analysis).
-            if (TryGetVectorAccess(load.Source, load.Type, out string? loadVector, out int loadCount))
+            if (TryGetVectorAccess(load.Source, load.Type, out string? loadSpace, out string? loadVector, out int loadCount))
             {
                 Declare(target);
                 for (int i = 0; i < loadCount; ++i)
                 {
                     using var statement = BeginStatement(target, new FieldAccess(i));
-                    statement.AppendCommand("(*(global " + loadVector + "*)");
+                    statement.AppendCommand("(*(" + loadSpace + " " + loadVector + "*)");
                     statement.Append(address);
                     statement.AppendCommand(")." + VectorComponents[i]);
                 }
@@ -777,17 +777,23 @@ namespace ILGPU.Backends.OpenCL
 
         /// <summary>
         /// True when an access of <paramref name="valueType"/> through <paramref name="pointer"/> can be one vector access: a
-        /// global pointer, a structure of two or four fields of one 32-bit type (float or int, no padding), and an address the
-        /// pointer alignment analysis proves aligned to the structure's size. Never decided by the type alone: an unaligned
-        /// vector access is undefined in OpenCL C (and faults on some devices).
+        /// global or shared pointer, a structure of two or four fields of one 32-bit type (float or int, no padding), and an
+        /// address the pointer alignment analysis proves aligned to the structure's size. Never decided by the type alone: an
+        /// unaligned vector access is undefined in OpenCL C (and faults on some devices). Shared arrays are declared with the
+        /// alignment the analysis assigns them (DeclareAllocation); dynamic shared memory is a kernel argument whose
+        /// alignment is not declared here, so a kernel with it keeps scalar shared accesses. <paramref name="addressSpace"/>
+        /// is the pointer's address space qualifier (<c>global</c>, <c>local</c>), <paramref name="vectorType"/> the vector
+        /// type (<c>float4</c>, <c>int2</c>, ...).
         /// </summary>
-        private bool TryGetVectorAccess(Value pointer, TypeNode valueType, out string? vectorType, out int count)
+        private bool TryGetVectorAccess(Value pointer, TypeNode valueType, out string? addressSpace, out string? vectorType, out int count)
         {
+            addressSpace = null;
             vectorType = null;
             count = 0;
             if (PointerAlignments.IsEmpty ||
                 pointer.Type is not AddressSpaceType pointerType ||
-                pointerType.AddressSpace != MemoryAddressSpace.Global ||
+                !(pointerType.AddressSpace == MemoryAddressSpace.Global ||
+                  pointerType.AddressSpace == MemoryAddressSpace.Shared && !HasDynamicSharedMemory) ||
                 valueType is not StructureType structureType)
                 return false;
             int n = structureType.NumFields;
@@ -804,6 +810,7 @@ namespace ILGPU.Backends.OpenCL
             int alignment = PointerAlignments.GetAlignment(pointer, pointerType.ElementType.Alignment);
             if (alignment < n * 4)
                 return false;
+            addressSpace = CLInstructions.GetAddressSpacePrefix(pointerType.AddressSpace);
             vectorType = (basic == BasicValueType.Float32 ? "float" : "int") + n;
             count = n;
             return true;
@@ -924,10 +931,10 @@ namespace ILGPU.Backends.OpenCL
             }
 
             // the store counterpart of the vector load: one float4 / int4 (float2 / int2) store built from the fields
-            if (TryGetVectorAccess(store.Target, store.Value.Type, out string? storeVector, out int storeCount))
+            if (TryGetVectorAccess(store.Target, store.Value.Type, out string? storeSpace, out string? storeVector, out int storeCount))
             {
                 using var statement = BeginStatement(CLInstructions.DereferenceOperation);
-                statement.AppendCommand("(global " + storeVector + "*)");
+                statement.AppendCommand("(" + storeSpace + " " + storeVector + "*)");
                 statement.Append(address);
                 statement.AppendCommand(CLInstructions.AssignmentOperation);
                 statement.AppendCommand("(" + storeVector + ")(");
