@@ -35,6 +35,14 @@ no lane counts are claimed and both shuffle tests pass.
   activity set keeps the bits of an earlier, larger launch) and every thread waited forever; it now schedules over the
   warp's own size. Found by the new lanes test: `CPUTests` and `VelocityVector256Tests` hung in 4-thread groups (thread
   stacks: every worker in `SequentialProcessor.WarpBarrier`).
+- **KNOWN, now reported upstream: WebGPU native f16 on Vulkan + Mesa drops the f16 rounding** (see 5.4.56). Chromium issue
+  [591244206](https://issues.chromium.org/issues/591244206), with the standalone repro
+  [webgpu-f16-roundtrip-test](https://github.com/LostBeard/webgpu-f16-roundtrip-test). Measured on real hardware: Intel HD
+  Graphics 620 with Mesa 25.0.7 ANV, in Chromium 158 and in Dawn directly, and in Firefox 146 (wgpu/naga, a different WGSL
+  compiler) on the same GPU. `f32(f16(x))` comes back unrounded while `quantizeToF16(x)` and a stored f16 are correct.
+  In this library on that GPU: native-f16 `Half` arithmetic is off in 2 / 3 / 74 / 4096 of 4096 sums / differences /
+  products / quotients; BFloat16 and the emulated-f16 path are correct. D3D12 (Chrome and Firefox) is correct.
+
 ## 5.4.56 (forks 2.4.41) - 2026-11-28 - Emulated doubles survive a reassociating shader compiler
 
 Release gate (full default, code a176e0f): 9,683 cases, 8,885 passed, 0 failed, 798 skipped, 64 min (RTX 4070, Chrome). Downstream:
