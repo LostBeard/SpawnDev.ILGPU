@@ -2462,6 +2462,33 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         public override void GenerateCode(SubViewValue value) =>
             EmitElementAddress(value, value.Source, value.Offset);
 
+        /// <summary>
+        /// A view cast keeps its source's base address (see the base handler). The one exception is a packed 4-bit source
+        /// holding a NIBBLE address (an in-kernel sub view of a QInt4 / Float4E2M1 view, 2*byte + index): cast to a
+        /// non-packed element type it becomes the byte address (nibble address &gt;&gt; 1; ArrayView.Cast keeps whole
+        /// elements of the target, so the nibble index is even); cast to a packed type it stays a nibble address.
+        /// </summary>
+        /// <param name="value">The view cast.</param>
+        public override void GenerateCode(ViewCast value)
+        {
+            var source = value.Value.Resolve();
+            if (!IsPackedNibbleAddress(source))
+            {
+                base.GenerateCode(value);
+                return;
+            }
+            var target = AllocateLocal(value);
+            EmitGetLocal(source);
+            if (value.TargetElementType is PrimitiveType { BasicValueType: BasicValueType.QInt4 or BasicValueType.Float4E2M1 })
+                _packedNibbleAddresses.Add(value);
+            else
+            {
+                WasmModuleBuilder.EmitI32Const(Code, 1);
+                Code.Add(WasmOpCodes.I32ShrU);
+            }
+            WasmModuleBuilder.EmitLocalSet(Code, target);
+        }
+
         /// <summary>Values whose local holds a packed 4-bit NIBBLE address (2*byte + index), not a byte address.</summary>
         private readonly HashSet<Value> _packedNibbleAddresses = new();
 
@@ -2515,10 +2542,9 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         EmitGetLocal(index.Resolve());
                         if (GetWasmTypeFromIR(index.Type) == WasmOpCodes.I64)
                             Code.Add(WasmOpCodes.I32WrapI64);
-                        int elemSizeLea = 4;
-                        if (value.Type is AddressSpaceType addrBs
-                            && addrBs.ElementType is PrimitiveType ptBs)
-                            elemSizeLea = GetElementSize(ptBs.BasicValueType);
+                        // the element size of the ADDRESS's own type: a struct element (e.g. through a Cast<F4>() of the
+                        // field's view) is its struct size, not the 4-byte default
+                        int elemSizeLea = value.Type is AddressSpaceType addrBs ? ElementByteSize(addrBs.ElementType) : 4;
                         WasmModuleBuilder.EmitI32Const(Code, elemSizeLea);
                         Code.Add(WasmOpCodes.I32Mul);
                         Code.Add(WasmOpCodes.I32Add);
@@ -2533,6 +2559,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         global::ILGPU.IR.Values.Load load => load.Source.Resolve(),
                         ConvertValue cv => cv.Value.Resolve(),
                         AddressSpaceCast asc => asc.Value.Resolve(),
+                        ViewCast vc => vc.Value.Resolve(),
                         _ => null,
                     };
                 }
@@ -2564,10 +2591,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         EmitGetLocal(index.Resolve());
                         if (GetWasmTypeFromIR(index.Type) == WasmOpCodes.I64)
                             Code.Add(WasmOpCodes.I32WrapI64);
-                        int elemSizeBs = 4;
-                        if (value.Type is AddressSpaceType addrBs2
-                            && addrBs2.ElementType is PrimitiveType ptBs2)
-                            elemSizeBs = GetElementSize(ptBs2.BasicValueType);
+                        int elemSizeBs = value.Type is AddressSpaceType addrBs2 ? ElementByteSize(addrBs2.ElementType) : 4;
                         WasmModuleBuilder.EmitI32Const(Code, elemSizeBs);
                         Code.Add(WasmOpCodes.I32Mul);
                         Code.Add(WasmOpCodes.I32Add);
@@ -4619,6 +4643,21 @@ EmitSaveAllLocals();
                 else
                     break;
             }
+            // A view cast's length is its source's, scaled by the element sizes (ILGPU's ArrayView.Cast).
+            if (current is ViewCast viewCast)
+            {
+                if (!EmitViewLengthArm(viewCast.Value, depth))
+                    return false;
+                int sourceSize = ElementByteSize(viewCast.SourceElementType), targetSize = ElementByteSize(viewCast.TargetElementType);
+                if (sourceSize != targetSize)
+                {
+                    WasmModuleBuilder.EmitI64Const(Code, sourceSize);
+                    Code.Add(WasmOpCodes.I64Mul);
+                    WasmModuleBuilder.EmitI64Const(Code, targetSize);
+                    Code.Add(WasmOpCodes.I64DivS);
+                }
+                return true;
+            }
             if (current is SubViewValue subView)
             {
                 var subLength = subView.Length.Resolve();
@@ -4630,7 +4669,7 @@ EmitSaveAllLocals();
             // A view of a LOCAL array (LocalMemory.Allocate) carries its length: it traces to no parameter, so its length
             // was the 0 fallback - in the kernel, and passed to a helper taking the view (`k % ctx.IntLength` trapped
             // "remainder by zero"; LocalViewHelpers_LocalMemoryThroughHelpers_MatchHost, 2026-11-09).
-            if (current is NewView localView && IsLocalArrayView(localView))
+            if (current is NewView localView && IsAllocaView(localView))
             {
                 var localLength = localView.Length.Resolve();
                 EmitGetLocal(localLength);
@@ -4665,6 +4704,19 @@ EmitSaveAllLocals();
             while (pointer is AddressSpaceCast cast)
                 pointer = cast.Value.Resolve();
             return pointer is Alloca { AddressSpace: global::ILGPU.IR.MemoryAddressSpace.Local };
+        }
+
+        /// <summary>
+        /// True for a view of a LOCAL or SHARED allocation, through address-space casts: its length is the view's own
+        /// length operand. (The IR folds the length of such a view itself; the length of a view CAST of it - a shared
+        /// float array as 16-byte structs - reaches the generator and needs the allocation's.)
+        /// </summary>
+        private static bool IsAllocaView(NewView view)
+        {
+            var pointer = view.Pointer.Resolve();
+            while (pointer is AddressSpaceCast cast)
+                pointer = cast.Value.Resolve();
+            return pointer is Alloca { AddressSpace: global::ILGPU.IR.MemoryAddressSpace.Local or global::ILGPU.IR.MemoryAddressSpace.Shared };
         }
 
         /// <summary>One arm of a select of views: its length, or a parameter's length local.</summary>
@@ -4714,7 +4766,8 @@ EmitSaveAllLocals();
             }
             if (current == null) return false;
             if (current is SubViewValue) return true;
-            if (current is NewView localView && IsLocalArrayView(localView)) return true;
+            if (current is ViewCast viewCast) return depth < 16 && CanEmitViewLength(viewCast.Value, depth + 1);
+            if (current is NewView localView && IsAllocaView(localView)) return true;
             if (current is Predicate pred && pred.Type is ViewType)
                 return depth < 16 && CanEmitViewLength(pred.TrueValue, depth + 1) && CanEmitViewLength(pred.FalseValue, depth + 1);
             if (current is PhiValue) return false;
@@ -4908,6 +4961,8 @@ EmitSaveAllLocals();
                     current = lfa.Source.Resolve();
                 else if (current is SubViewValue sv)
                     current = sv.Source.Resolve();
+                else if (current is ViewCast vc)
+                    current = vc.Value.Resolve();
                 // NOTE: Load (loading a pointer-typed value from memory) intentionally
                 // NOT walked. A Store's target is always an address, never a Loaded
                 // value — and over-walking through Load chains makes the trace resolve

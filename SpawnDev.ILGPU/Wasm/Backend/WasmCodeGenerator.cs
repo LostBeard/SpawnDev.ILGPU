@@ -2636,6 +2636,29 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             WasmModuleBuilder.EmitLocalSet(Code, target);
         }
 
+        /// <summary>
+        /// A view of one element type as another (<c>ArrayView.Cast</c>): the same base address, since a view is its base
+        /// address in the flat Wasm memory model and an element address takes its element size from its own (the cast)
+        /// type. This node was missing from the dispatcher, which skips an unknown node (logging it only under verbose
+        /// logging): the cast's local stayed 0 and every access through it read or wrote linear-memory address 0. A
+        /// shared float array read through <c>Cast&lt;F4&gt;()</c> read the bytes at address 0 (VecShared tests, 5.4.59 gate).
+        /// </summary>
+        /// <param name="value">The view cast.</param>
+        public virtual void GenerateCode(ViewCast value)
+        {
+            var target = AllocateLocal(value);
+            EmitGetLocal(value.Value.Resolve());
+            WasmModuleBuilder.EmitLocalSet(Code, target);
+        }
+
+        /// <summary>The byte size of one element of type <paramref name="elementType"/> (4 when it has no known size).</summary>
+        protected static int ElementByteSize(TypeNode elementType) => elementType switch
+        {
+            PrimitiveType pt => GetElementSize(pt.BasicValueType),
+            StructureType st => st.Size,
+            _ => 4,
+        };
+
         /// <summary>Reinterprets float bits as an integer (<c>i32.reinterpret_f32</c> / <c>i64.reinterpret_f64</c>).</summary>
         /// <param name="value">The float-as-int cast.</param>
         public virtual void GenerateCode(FloatAsIntCast value)
@@ -3855,6 +3878,9 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     GenerateCode(v);
                     break;
                 case global::ILGPU.IR.Values.AddressSpaceCast v:
+                    GenerateCode(v);
+                    break;
+                case global::ILGPU.IR.Values.ViewCast v:
                     GenerateCode(v);
                     break;
                 case global::ILGPU.IR.Values.FloatAsIntCast v:
