@@ -1,7 +1,15 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.57 (forks 2.4.42) - unreleased - Shuffles within aligned lane groups on any subgroup width
+## 5.4.57 (forks 2.4.42) - 2026-11-28 - Shuffles within aligned lane groups on any subgroup width
+
+Release gate (full default, code 2ee20b8): 9,693 cases, 8,895 passed, 0 failed, 798 skipped, 59 min (RTX 4070, Chrome);
++10 passed vs 5.4.56 = the new lanes test on each lane. Downstream: SpawnDev.ILGPU.ML 5.8.41 full sweep on 5.4.57-local.2
+(the four register-kernel gates switched to `SupportsWarpShuffleLanes(acc, 32)`) 8,096 passed, 0 failed, 659 skipped; on
+the RX 590 (64-wide AMD wave) FLUX 3 Klein passes in 137 s and all 17 browser examples pass. Real Mesa hardware (Intel HD
+Graphics 620, Mesa 25.0.7 ANV, Chromium 158, the GitHub Pages demo of 38be953): the F64ErrorTermGuard.Auto probe finds the
+unguarded error terms lost (6 of 6) and turns the guard on; every f64 low-half test passes; no subgroups feature there, so
+no lane counts are claimed and both shuffle tests pass.
 
 - **NEW: `AcceleratorRequirementsExtensions.SupportsWarpShuffleLanes(acc, lanes)` and
   `AcceleratorRequirements.RequiresWarpShuffleLanes`.** True when shuffles exist and every subgroup the device runs is a
