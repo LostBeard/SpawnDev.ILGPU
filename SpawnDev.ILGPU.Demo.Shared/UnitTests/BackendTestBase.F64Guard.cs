@@ -101,23 +101,36 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (devices.Count == 0) throw new UnsupportedTestException("no WebGPU device in this context");
                 device = devices[0];
             }
-            var auto = new System.Collections.Generic.List<double>();
-            var off = new System.Collections.Generic.List<double>();
-            for (int round = 0; round < 3; round++)
+            // three configurations: the default (both probes, 5.4.58), the f64 probe alone (NativeF16 On, as 5.4.57 created an
+            // accelerator) and no probe (F64ErrorTermGuard Off, NativeF16 On); the probe cache is cleared before each probed one
+            var configs = new (string Name, WebGPUBackendOptions Options, bool Probes)[]
             {
-                foreach (var guard in new[] { F64ErrorTermGuard.Auto, F64ErrorTermGuard.Off })
+                ("default (F64ErrorTermGuard.Auto + NativeF16.Auto)", new WebGPUBackendOptions(), true),
+                ("f64 probe only (NativeF16.On)", new WebGPUBackendOptions { NativeF16 = NativeF16Mode.On }, true),
+                ("no probe (Off + NativeF16.On)", new WebGPUBackendOptions { F64ErrorTermGuard = F64ErrorTermGuard.Off, NativeF16 = NativeF16Mode.On }, false),
+            };
+            const int rounds = 5;
+            var times = new System.Collections.Generic.List<double>[configs.Length];
+            var probeMs = new System.Collections.Generic.List<double>[configs.Length];
+            for (int c = 0; c < configs.Length; c++) { times[c] = new(); probeMs[c] = new(); }
+            for (int round = 0; round < rounds; round++)
+            {
+                for (int c = 0; c < configs.Length; c++)
                 {
-                    if (guard == F64ErrorTermGuard.Auto) WebGPUF64ReassociationProbe.ClearCache();
+                    if (configs[c].Probes) WebGPUF64ReassociationProbe.ClearCache();
                     var sw = System.Diagnostics.Stopwatch.StartNew();
-                    var acc = await device.CreateAcceleratorAsync(accelerator.Context, new WebGPUBackendOptions { F64ErrorTermGuard = guard });
+                    var acc = await device.CreateAcceleratorAsync(accelerator.Context, configs[c].Options);
                     sw.Stop();
                     acc.Dispose();
-                    (guard == F64ErrorTermGuard.Auto ? auto : off).Add(sw.Elapsed.TotalMilliseconds);
+                    times[c].Add(sw.Elapsed.TotalMilliseconds);
+                    if (configs[c].Probes) probeMs[c].Add(WebGPUF64ReassociationProbe.LastProbeMilliseconds);
                 }
             }
-            auto.Sort(); off.Sort();
-            Console.WriteLine($"[report] WebGPU accelerator creation, median of 3: F64ErrorTermGuard.Auto {auto[1]:F1} ms, Off {off[1]:F1} ms " +
-                $"(the probe alone: {WebGPUF64ReassociationProbe.LastProbeMilliseconds:F1} ms, overlapped with the rest of the creation)");
+            static double Median(System.Collections.Generic.List<double> v) { v.Sort(); return v.Count == 0 ? 0 : v[v.Count / 2]; }
+            var parts = new System.Collections.Generic.List<string>();
+            for (int c = 0; c < configs.Length; c++)
+                parts.Add($"{configs[c].Name} {Median(times[c]):F1} ms" + (configs[c].Probes ? $" (probe alone {Median(probeMs[c]):F1} ms)" : ""));
+            Console.WriteLine($"[report] WebGPU accelerator creation, median of {rounds}: {string.Join("; ", parts)}; the probe overlaps the rest of the creation");
         });
     }
 }

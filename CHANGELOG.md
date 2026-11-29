@@ -1,6 +1,35 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.58 (forks 2.4.42) - unreleased - Half is rounded on devices whose native f16 is not
+
+- **FIX (WebGPU, silent wrong results): `Half` results are rounded to f16 on devices whose native f16 returns f32
+  precision.** WGSL requires an f16 result to be an f16 value; measured 2026-11-28, some devices return the unrounded f32:
+  Mesa's Vulkan drivers drop the rounding of an f32 -> f16 -> f32 conversion (Intel HD Graphics 620 on Mesa 25.0.7 ANV,
+  llvmpipe), and the same Intel GPU on Intel's Windows driver 31.0.101.2145 (D3D12 and Vulkan) also leaves f16 division
+  unrounded, in Chrome, Edge and Firefox alike, at default settings. ILGPU's native `Half` path rounds by converting to
+  f16, so on those devices `(float)(Half)x`, `Half` products and quotients came back unrounded (on the Intel HD 620 in
+  Chromium: 2 / 3 / 74 / 4096 of 4096 sums / differences / products / quotients). Reported upstream as Chromium
+  [591244206](https://issues.chromium.org/issues/591244206) and [gfx-rs/wgpu#11161](https://github.com/gfx-rs/wgpu/issues/11161),
+  repro [webgpu-f16-roundtrip-test](https://github.com/LostBeard/webgpu-f16-roundtrip-test).
+- **NEW: `WebGPUBackendOptions.NativeF16` (`NativeF16Mode.Auto` default, `On`, `Off`) and
+  `WebGPUBackend.NativeF16Unrounded`.** With Auto, the probe that accelerator creation already runs for
+  `F64ErrorTermGuard.Auto` also converts, multiplies and divides a few f16 values on a device with `shader-f16` (inputs from
+  a buffer, so no compiler folds them); a device whose results are not f16 values gets the emulated `Half` path
+  (`HasShaderF16` false, `Capabilities.Float16Native` false), which rounds explicitly and is correct on those devices. A
+  device that rounds keeps native f16 with the same code and cache keys as 5.4.57 (`NativeF16Unrounded` joins the
+  compiled-kernel cache key only when true). The f16 check adds statements to the same probe shader, no new pipeline or
+  dispatch; on a device without `shader-f16` it is not compiled. `On` = native without asking (5.4.57 behaviour), `Off` =
+  always emulated. `CreateFromExternalDevice` starts emulated and switches after the probe answers, like the f64 guard.
+  `AcceleratorRequirements.RequiresFloat16Native` is false for an adapter a probe in this process found unrounded.
+- New test `NativeF16_Auto_NativeOnlyWhereItRounds`: `Half` conversion, product and quotient on the accelerator as
+  created must equal .NET's `System.Half`; an accelerator forced to native (`NativeF16 = On`) on the same device reports
+  whether native rounds, and Auto may choose native only where native is right. RTX 4070 (D3D12): Auto native, native
+  rounds. Mesa llvmpipe: Auto emulated; forced native 2,047 of 3,072 wrong. The three llvmpipe failures listed under
+  5.4.56 (`HalfRoundTrip_FloatToHalfToFloat_RoundsAsDotNet`, `LowPrecisionArithmetic_HalfAndBFloat16_RoundEachResult`,
+  `LowPrecisionFromDouble_RoundsOnce`) pass. `F64ErrorTermGuard_AutoProbe_CreationCost_Report` now compares the default,
+  the f64 probe alone (5.4.57) and no probe.
+
 ## 5.4.57 (forks 2.4.42) - 2026-11-28 - Shuffles within aligned lane groups on any subgroup width
 
 Release gate (full default, code 2ee20b8): 9,693 cases, 8,895 passed, 0 failed, 798 skipped, 59 min (RTX 4070, Chrome);

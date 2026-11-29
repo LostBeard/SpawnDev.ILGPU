@@ -16,6 +16,10 @@ namespace SpawnDev.ILGPU.WebGPU
     /// IEEE load and store, took ~330 ms of shader compile at every accelerator creation on an RTX 4070); the Dekker and
     /// Ozaki shaders compile concurrently, and the answer is kept per adapter for the process.
     /// </para>
+    /// <para>
+    /// 5.4.58: on a device with <c>shader-f16</c> the same shader also checks native f16 rounding for
+    /// <see cref="NativeF16Mode.Auto"/> (<see cref="Answer.F16Unrounded"/>), so one probe answers both.
+    /// </para>
     /// </summary>
     internal static class WebGPUF64ReassociationProbe
     {
@@ -44,7 +48,25 @@ namespace SpawnDev.ILGPU.WebGPU
 }
 ";
 
-        static readonly Dictionary<string, bool> Results = new(StringComparer.Ordinal);
+        // NativeF16Mode.Auto (5.4.58): on a device with shader-f16 the same shader also checks that f16 results are f16 values.
+        // WGSL requires it (15.7.6: a conversion gives one of the two neighbouring f16 values), but Mesa's Vulkan drivers drop
+        // the rounding of an f32 -> f16 -> f32 conversion (Intel ANV, llvmpipe), and an Intel HD 620 on Intel's Windows driver
+        // (D3D12 and Vulkan) leaves f16 division unrounded too (2026-11-28; Chromium 591244206, gfx-rs/wgpu#11161). Inputs come
+        // from the buffer so no compiler can fold them: 23.19112205505371 (f16: 23.1875), 1 + 2^-10 squared (exact
+        // 1 + 2^-9 + 2^-20; f16: 1 + 2^-9) and 1 / 3, each through the patterns ILGPU's native Half path emits.
+        static readonly float[] F16Inputs = { 23.19112205505371f, 1f + MathF.ScaleB(1f, -10), 1f, 3f };
+
+        const string F16Body = @"
+  probe_out[6] = f32(f16(probe_in[4]));
+  probe_out[7] = f32(f16(probe_in[5]) * f16(probe_in[5]));
+  probe_out[8] = f32(f16(probe_in[6]) / f16(probe_in[7]));
+";
+
+        /// <summary>What one probe found: whether unguarded f64 error-free transforms break, and (on a device with
+        /// <c>shader-f16</c>, when asked) whether native f16 results come back unrounded.</summary>
+        internal readonly record struct Answer(bool F64Breaks, bool F16Unrounded);
+
+        static readonly Dictionary<string, Answer> Results = new(StringComparer.Ordinal);
 
         /// <summary>Milliseconds the last probe that ran took (compile, dispatch, readback); a cached answer costs none.</summary>
         internal static double LastProbeMilliseconds { get; private set; }
@@ -56,39 +78,60 @@ namespace SpawnDev.ILGPU.WebGPU
         internal static void ClearCache() { lock (Results) Results.Clear(); }
 
         /// <summary>
-        /// True when <paramref name="native"/>'s compiler breaks the unguarded transforms (Dekker or Ozaki), so the backend
-        /// must guard them. <paramref name="adapterKey"/> identifies the adapter for the per-process cache.
+        /// True once a probe in this process found that the adapter <paramref name="adapterKey"/> returns unrounded native f16
+        /// results (so its accelerators use emulated f16). False when not probed yet or when it rounds.
         /// </summary>
-        public static async Task<bool> BreaksUnguardedAsync(WebGPUNativeAccelerator native, string adapterKey)
+        internal static bool IsKnownF16Unrounded(string adapterKey)
         {
-            lock (Results) if (Results.TryGetValue(adapterKey, out var known)) return known;
-            bool breaks;
+            lock (Results) return Results.TryGetValue(adapterKey + "|f16", out var a) && a.F16Unrounded;
+        }
+
+        /// <summary>
+        /// Runs the probe on <paramref name="native"/> (once per adapter and process; <paramref name="adapterKey"/> identifies
+        /// the adapter): whether its compiler breaks the unguarded Dekker / Ozaki transforms, and, when
+        /// <paramref name="checkF16"/> (the device has <c>shader-f16</c>), whether its native f16 results are unrounded.
+        /// </summary>
+        public static async Task<Answer> ProbeAsync(WebGPUNativeAccelerator native, string adapterKey, bool checkF16)
+        {
+            string key = checkF16 ? adapterKey + "|f16" : adapterKey;
+            lock (Results) if (Results.TryGetValue(key, out var known)) return known;
+            Answer answer;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                breaks = await RunAsync(native);
+                answer = await RunAsync(native, checkF16);
                 LastProbeMilliseconds = sw.Elapsed.TotalMilliseconds;
             }
             catch (Exception ex)
             {
-                // A probe that cannot answer is no evidence that unguarded doubles are right: guard (correct everywhere).
-                WebGPUBackend.Log($"[WebGPU] f64 reassociation probe failed ({ex.GetType().Name}: {ex.Message.Replace('\n', ' ').Replace('\r', ' ')}); guarding f64 error terms");
-                return true;
+                // A probe that cannot answer is no evidence that unguarded doubles or native f16 are right: guard, and emulate
+                // f16 (both correct everywhere).
+                WebGPUBackend.Log($"[WebGPU] numerics probe failed ({ex.GetType().Name}: {ex.Message.Replace('\n', ' ').Replace('\r', ' ')}); guarding f64 error terms{(checkF16 ? ", emulating f16" : "")}");
+                return new Answer(true, checkF16);
             }
-            lock (Results) Results[adapterKey] = breaks;
+            lock (Results) Results[key] = answer;
             if (WebGPUBackend.VerboseLogging)
-                WebGPUBackend.Log($"[WebGPU] f64 reassociation probe on '{adapterKey}' ({LastProbeMilliseconds:F1} ms): {(breaks ? "the compiler breaks unguarded error-free transforms; guard on" : "unguarded transforms kept; guard off")}");
-            return breaks;
+                WebGPUBackend.Log($"[WebGPU] numerics probe on '{adapterKey}' ({LastProbeMilliseconds:F1} ms): " +
+                    (answer.F64Breaks ? "the compiler breaks unguarded error-free transforms; guard on" : "unguarded transforms kept; guard off") +
+                    (checkF16 ? (answer.F16Unrounded ? "; native f16 results are NOT rounded to f16; emulated f16" : "; native f16 rounds; native f16") : ""));
+            return answer;
         }
 
-        static async Task<bool> RunAsync(WebGPUNativeAccelerator native)
+        // true when v is not an f16 value (an unrounded f32), or is far from where it should be
+        static bool NotF16(float v, double near) => (float)(System.Half)v != v || !(Math.Abs(v - near) <= Math.Abs(near) * 0.01);
+
+        static async Task<Answer> RunAsync(WebGPUNativeAccelerator native, bool checkF16)
         {
-            string wgsl = WGSLEmulationLibrary.GetUnguardedF64ProbeLibrary(Body) + Body;
+            // the f16 statements go inside main, before its closing brace (the last one in Body)
+            int close = Body.LastIndexOf('}');
+            string body = checkF16 ? Body[..close] + F16Body + Body[close..] : Body;
+            string wgsl = (checkF16 ? "enable f16;\n" : "") + WGSLEmulationLibrary.GetUnguardedF64ProbeLibrary(body) + body;
+            var inputs = checkF16 ? Inputs.Concat(F16Inputs).ToArray() : Inputs;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             // the buffers and the upload first: they do not need the pipeline, so they happen while it compiles
-            using var input = new WebGPUBuffer<float>(native, Inputs.Length);
-            using var output = new WebGPUBuffer<float>(native, 6);
-            input.CopyFromHost(Inputs);
+            using var input = new WebGPUBuffer<float>(native, inputs.Length);
+            using var output = new WebGPUBuffer<float>(native, checkF16 ? 9 : 6);
+            input.CopyFromHost(inputs);
             var pipeline = WebGPUComputeShader.CreateAsync(native, wgsl, "main", label: "ilgpu_f64_reassociation_probe");
             using var shader = await pipeline;
             double tPipeline = sw.Elapsed.TotalMilliseconds;
@@ -101,7 +144,11 @@ namespace SpawnDev.ILGPU.WebGPU
             bool breaks = twoSum != ExactSum || product != ExactProduct || quick != ExactSum;
             if (breaks && WebGPUBackend.VerboseLogging)
                 WebGPUBackend.Log($"[WebGPU] f64 reassociation probe: two-sum {got[0]:R} + {got[1]:R} (exact {ExactSum:R}), two-product {got[2]:R} + {got[3]:R} (exact {ExactProduct:R}), quick two-sum {got[4]:R} + {got[5]:R}");
-            return breaks;
+            bool f16Unrounded = checkF16 && (NotF16(got[6], F16Inputs[0]) || NotF16(got[7], (double)F16Inputs[1] * F16Inputs[1]) || NotF16(got[8], 1.0 / 3.0));
+            if (checkF16 && (f16Unrounded || WebGPUBackend.VerboseLogging))
+                WebGPUBackend.Log($"[WebGPU] f16 probe: f32(f16({F16Inputs[0]:R})) = {got[6]:R}, (1 + 2^-10)^2 in f16 = {got[7]:R}, 1/3 in f16 = {got[8]:R}" +
+                    (f16Unrounded ? " -> not f16 values: this device's native f16 does not round; using emulated f16" : " (f16 values)"));
+            return new Answer(breaks, f16Unrounded);
         }
     }
 }

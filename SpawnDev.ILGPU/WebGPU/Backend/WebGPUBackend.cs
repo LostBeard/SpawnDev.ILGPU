@@ -674,7 +674,16 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         /// <summary>The f64 mode (and whether its error terms are guarded) is part of the compiled-kernel cache key: the same
         /// method compiled in two modes is two kernels.</summary>
-        public override int KernelCacheVariant => (int)F64Mode | (GuardF64ErrorTerms ? 0x100 : 0);
+        public override int KernelCacheVariant => (int)F64Mode | (GuardF64ErrorTerms ? 0x100 : 0) | (NativeF16Unrounded ? 0x200 : 0);
+
+        /// <summary>
+        /// True: this device's native f16 results are not rounded to f16 (<see cref="WebGPUBackendOptions.NativeF16"/>; with
+        /// the default Auto the accelerator sets this from the device when it is created; <see cref="NativeF16Mode.Off"/>
+        /// sets it from the start), so <see cref="HasShaderF16"/> is false and <c>Half</c> uses the emulated path, which
+        /// rounds explicitly. Kernels compiled after a change use the new value; it is part of the compiled-kernel cache key
+        /// (only when true, so a device that rounds keeps the keys it had before).
+        /// </summary>
+        public bool NativeF16Unrounded { get; set; }
 
         /// <summary>True if f64 emulation is enabled (Dekker or Ozaki).</summary>
         internal bool EnableF64Emulation => F64Mode != F64EmulationMode.Disabled;
@@ -704,11 +713,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public static bool ForceEmulatedF16 { get; set; } = false;
 
         /// <summary>
-        /// Returns true if shader-f16 is enabled AND the test override
-        /// <see cref="ForceEmulatedF16"/> is not set. False forces the emulation
+        /// Returns true if shader-f16 is enabled, the device rounds its f16 results (<see cref="NativeF16Unrounded"/> false)
+        /// AND the test override <see cref="ForceEmulatedF16"/> is not set. False forces the emulation
         /// codegen path (WGSL <c>_f16_to_f32</c> / <c>_f32_to_f16</c> helpers).
         /// </summary>
-        public bool HasShaderF16 => !ForceEmulatedF16 && EnabledFeatures.Contains("shader-f16");
+        public bool HasShaderF16 => !ForceEmulatedF16 && !NativeF16Unrounded && EnabledFeatures.Contains("shader-f16");
 
         /// <summary>
         /// The <see cref="EnabledFeatures"/> entry for the <c>packed_4x8_integer_dot_product</c> WGSL language
@@ -798,6 +807,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Auto starts unguarded (offline generation and precompiled manifests are unguarded); WebGPUAccelerator.CreateAsync
             // turns it on for a device whose compiler breaks the unguarded transforms (WebGPUF64ReassociationProbe).
             GuardF64ErrorTerms = Options.F64ErrorTermGuard == F64ErrorTermGuard.On;
+            // Auto starts native (where the adapter offers shader-f16); WebGPUAccelerator.CreateAsync switches a device whose
+            // f16 results are not rounded to the emulated path (the same probe). Off: emulated from the start.
+            NativeF16Unrounded = Options.NativeF16 == NativeF16Mode.Off;
             EnabledFeatures = enabledFeatures ?? new HashSet<string>();
 
             // BEFORE InitIntrinsicProvider: the provider SNAPSHOTS the registered implementations, so anything

@@ -934,9 +934,13 @@ namespace SpawnDev.ILGPU.WebGPU
             // device exists and awaited at the end, so its shader compile overlaps the rest of the creation (the backend's
             // .NET setup, the helper script, the byte kernels); decided before any kernel of the
             // caller is compiled (the choice is part of every f64 kernel's code and cache key).
-            Task<bool>? f64GuardProbe = (options ?? WebGPUBackendOptions.Default).F64ErrorTermGuard == F64ErrorTermGuard.Auto
-                ? WebGPUF64ReassociationProbe.BreaksUnguardedAsync(accelerator.NativeAccelerator,
-                    $"{device.NativeDevice.Vendor}|{device.NativeDevice.Architecture}|{device.NativeDevice.Name}")
+            // NativeF16Mode.Auto (5.4.58): the same probe checks that native f16 results are f16 values, on a device that has
+            // shader-f16; a device that returns them unrounded gets the emulated f16 path (also part of every Half kernel).
+            var opts = options ?? WebGPUBackendOptions.Default;
+            bool probeF64 = opts.F64ErrorTermGuard == F64ErrorTermGuard.Auto;
+            bool probeF16 = ProbesNativeF16(opts, accelerator.NativeAccelerator.EnabledFeatures);
+            Task<WebGPUF64ReassociationProbe.Answer>? numericsProbe = probeF64 || probeF16
+                ? WebGPUF64ReassociationProbe.ProbeAsync(accelerator.NativeAccelerator, AdapterKey(device), probeF16)
                 : null;
             accelerator.NativeAccelerator.DeviceLost += (reason, msg) => accelerator.DeviceLost?.Invoke(reason, msg);
             // Purge our references to a shader BEFORE the native accelerator disposes it (LRU eviction or an
@@ -971,16 +975,38 @@ namespace SpawnDev.ILGPU.WebGPU
             // keeps the load at first use.)
             await WebGPUMemoryBuffer.PreloadByteKernelsAsync(accelerator);
 
-            // F64ErrorTermGuard.Auto: the probe started above ran while the helper script and the byte kernels loaded.
-            if (f64GuardProbe != null) accelerator.Backend.GuardF64ErrorTerms = await f64GuardProbe;
+            // F64ErrorTermGuard.Auto / NativeF16Mode.Auto: the probe started above ran while the helper script and the byte
+            // kernels loaded.
+            if (numericsProbe != null)
+            {
+                var answer = await numericsProbe;
+                if (probeF64) accelerator.Backend.GuardF64ErrorTerms = answer.F64Breaks;
+                if (probeF16) accelerator.Backend.NativeF16Unrounded = answer.F16Unrounded;
+            }
+            if (device.Capabilities is WebGPUCapabilityContext probedCaps)
+                probedCaps.Float16Native = accelerator.Backend.HasShaderF16;
 
             return accelerator;
         }
 
-        static async Task ResolveExternalGuardAsync(WebGPUAccelerator accelerator, string adapterKey)
+        /// <summary>The per-process probe cache key of a device's adapter.</summary>
+        internal static string AdapterKey(WebGPUILGPUDevice device) =>
+            $"{device.NativeDevice.Vendor}|{device.NativeDevice.Architecture}|{device.NativeDevice.Name}";
+
+        /// <summary>True when <see cref="NativeF16Mode.Auto"/> has a native f16 to check (the device has shader-f16).</summary>
+        static bool ProbesNativeF16(WebGPUBackendOptions options, HashSet<string> enabledFeatures) =>
+            options.NativeF16 == NativeF16Mode.Auto && !WebGPUBackend.ForceEmulatedF16 && enabledFeatures.Contains("shader-f16");
+
+        static async Task ResolveExternalProbeAsync(WebGPUAccelerator accelerator, string adapterKey, bool probeF64, bool probeF16)
         {
-            try { accelerator.Backend.GuardF64ErrorTerms = await WebGPUF64ReassociationProbe.BreaksUnguardedAsync(accelerator.NativeAccelerator, adapterKey); }
-            catch { /* the probe already falls back to guarded; an accelerator disposed meanwhile keeps the guard */ }
+            try
+            {
+                var answer = await WebGPUF64ReassociationProbe.ProbeAsync(accelerator.NativeAccelerator, adapterKey, probeF16);
+                if (probeF64) accelerator.Backend.GuardF64ErrorTerms = answer.F64Breaks;
+                if (probeF16) accelerator.Backend.NativeF16Unrounded = answer.F16Unrounded;
+                if (accelerator.Device.Capabilities is WebGPUCapabilityContext caps) caps.Float16Native = accelerator.Backend.HasShaderF16;
+            }
+            catch { /* the probe already falls back to guarded and emulated; an accelerator disposed meanwhile keeps both */ }
         }
 
         /// <summary>
@@ -1011,18 +1037,26 @@ namespace SpawnDev.ILGPU.WebGPU
             // F64ErrorTermGuard.Auto on this synchronous path: guarded (correct everywhere) until the probe answers, then
             // the device's answer for kernels compiled after it (an app that creates the accelerator and loads its f64
             // kernels right away keeps them guarded; F64ErrorTermGuard.On / Off are exact).
-            if ((options ?? WebGPUBackendOptions.Default).F64ErrorTermGuard == F64ErrorTermGuard.Auto)
+            // NativeF16Mode.Auto likewise: emulated f16 (correct everywhere) until the probe answers.
+            var extOpts = options ?? WebGPUBackendOptions.Default;
+            bool extProbeF64 = extOpts.F64ErrorTermGuard == F64ErrorTermGuard.Auto;
+            bool extProbeF16 = ProbesNativeF16(extOpts, accelerator.NativeAccelerator.EnabledFeatures);
+            if (extProbeF64) accelerator.Backend.GuardF64ErrorTerms = true;
+            if (extProbeF16) accelerator.Backend.NativeF16Unrounded = true;
+            if (extProbeF64 || extProbeF16)
             {
-                accelerator.Backend.GuardF64ErrorTerms = true;
                 string key;
                 try { using var info = externalDevice.AdapterInfo; key = $"{info?.Vendor}|{info?.Architecture}|{info?.Device}|{info?.Description}"; }
                 catch { key = "external"; }
-                _ = ResolveExternalGuardAsync(accelerator, key);
+                _ = ResolveExternalProbeAsync(accelerator, key, extProbeF64, extProbeF16);
             }
 
             // Update device capabilities from actual enabled features (Float16, Float64, Int64)
             if (ilgpuDevice.Capabilities is WebGPUCapabilityContext webCaps)
+            {
                 webCaps.UpdateFromEnabledFeatures(accelerator.NativeAccelerator.EnabledFeatures);
+                webCaps.Float16Native = accelerator.Backend.HasShaderF16; // emulated until the NativeF16 probe answers
+            }
 
             var features = accelerator.NativeAccelerator.EnabledFeatures;
             if (features.Count > 0)

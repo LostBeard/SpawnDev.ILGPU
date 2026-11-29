@@ -24,6 +24,20 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
     }
 
     /// <summary>
+    /// <see cref="WebGPUBackendOptions.NativeF16"/>: whether <c>Half</c> uses the device's native WGSL <c>f16</c> (when the
+    /// adapter offers <c>shader-f16</c>) or the emulated path (f32 arithmetic with explicit IEEE rounding to f16).
+    /// </summary>
+    public enum NativeF16Mode
+    {
+        /// <summary>Ask the device when the accelerator is created: native only where its f16 results are rounded to f16.</summary>
+        Auto,
+        /// <summary>Native whenever the adapter offers <c>shader-f16</c>, without asking (wrong on a device that does not round).</summary>
+        On,
+        /// <summary>Always the emulated path (correct everywhere; slower where native f16 rounds correctly).</summary>
+        Off,
+    }
+
+    /// <summary>
     /// Configuration options for the WebGPU backend.
     /// </summary>
     public record WebGPUBackendOptions
@@ -46,6 +60,19 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <see cref="WebGPUBackend.GuardF64ErrorTerms"/>, which can also be set later.
         /// </summary>
         public F64ErrorTermGuard F64ErrorTermGuard { get; init; } = F64ErrorTermGuard.Auto;
+
+        /// <summary>
+        /// Whether <c>Half</c> uses native WGSL <c>f16</c> where the adapter offers <c>shader-f16</c>. WGSL requires an f16
+        /// result to be an f16 value, but some devices return f32-precision results: Mesa's Vulkan drivers drop the rounding
+        /// of an f32 -> f16 -> f32 conversion, and an Intel HD Graphics 620 on Intel's Windows driver (D3D12 and Vulkan)
+        /// also leaves f16 division unrounded (measured 2026-11-28; Chromium issue 591244206, gfx-rs/wgpu#11161). The
+        /// default <see cref="NativeF16Mode.Auto"/> asks the device: the probe that accelerator creation already runs for
+        /// <see cref="F64ErrorTermGuard"/> also converts, multiplies and divides a few f16 values, and a device whose results
+        /// are not f16 values gets the emulated path (<see cref="WebGPUBackend.HasShaderF16"/> false), which rounds
+        /// explicitly. A device that rounds keeps native f16 with the same code and cache keys as before. The result is
+        /// <see cref="WebGPUBackend.NativeF16Unrounded"/>.
+        /// </summary>
+        public NativeF16Mode NativeF16 { get; init; } = NativeF16Mode.Auto;
 
         /// <summary>
         /// When true, disables native subgroup operations (subgroupShuffle, subgroupBroadcastFirst, etc.)

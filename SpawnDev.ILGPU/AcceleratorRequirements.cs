@@ -439,8 +439,10 @@ public static class AcceleratorRequirementsExtensions
             return cl.Float16Native;
         if (device.Capabilities is global::ILGPU.Runtime.Cuda.CudaCapabilityContext cuda)
             return cuda.Float16Native;
+        // 5.4.58: an adapter whose native f16 a probe in this process found unrounded (NativeF16Mode.Auto) runs Half emulated.
         if (device is WebGPU.WebGPUILGPUDevice webGpu)
-            return webGpu.AdapterSupportsShaderF16 && !WebGPU.Backend.WebGPUBackend.ForceEmulatedF16;
+            return webGpu.AdapterSupportsShaderF16 && !WebGPU.Backend.WebGPUBackend.ForceEmulatedF16
+                && !WebGPU.WebGPUF64ReassociationProbe.IsKnownF16Unrounded(WebGPU.WebGPUAccelerator.AdapterKey(webGpu));
         return device.AcceleratorType == AcceleratorType.CPU
             || device.AcceleratorType == AcceleratorType.Cuda;
     }
