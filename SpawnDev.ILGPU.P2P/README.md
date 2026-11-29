@@ -1,5 +1,14 @@
 # SpawnDev.ILGPU.P2P
 
+> **Security notice (2026-11-29): do not rely on this package's join policy or roles for isolation.** A review of the
+> published versions (4.9.4, 4.9.5-rc.7) found that a peer's identity is self-claimed: a peer can claim an enrolled key
+> without proving it holds it, so `InviteOnly` / `KnownOnly` and the role checks can be bypassed. Signed messages can
+> also be replayed, a peer with no key registry accepts an unsigned one, and several handlers (role assignment, unblock,
+> coordinator transfer) do not check authority. Treat every peer in a swarm as untrusted. The swarm layer (identity,
+> roles, election, transfer) is being rewritten as [SpawnDev.Swarm](https://github.com/LostBeard/SpawnDev.Swarm) with a
+> connection-bound challenge-response, replay-safe signatures and an always-verified registry; this package will move
+> onto it. Plan: [SpawnDev.Hive PLAN-Hive.md](https://github.com/LostBeard/SpawnDev.Hive).
+
 **Distributed GPU compute across any device. Scan a QR code, contribute TFLOPS.**
 
 The 7th ILGPU backend — `AcceleratorType.P2P` distributes GPU kernels across connected devices via WebRTC. Same C# kernel code, same API. A phone, a laptop, a desktop with a 3090 — they all become part of one compute cluster.
