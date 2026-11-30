@@ -1,6 +1,34 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.61 (forks 2.4.45) - 2026-11-30 - Unsigned integer conversions keep their sign
+
+Release gate (full default, code dcc6efc): 9,933 cases, 9,122 passed, 1 failed, 810 skipped (RTX 4070, Chrome); +140 cases vs 5.4.60 = the
+14 new tests on each lane. The failure, `CudaTests.Tests_MemoryPressure_ReclaimsIdleMemoryBeforeAllocating`, is the known VRAM contention
+with the browser lanes (free device memory fell below its headroom); it passes alone (1.73 s, 1.80 s). Downstream: SpawnDev.ILGPU.ML full sweep
+(ML 0d9f0ac4) on 5.4.61-local.1: 8,909 cases, 8,197 passed, 1 failed, 711 skipped; the failure,
+`OpenCLTests.TensorView_ConstructsFromShape`, was CL_OUT_OF_RESOURCES while creating the OpenCL context (before any kernel) and passes alone
+twice.
+
+Reported by Tuvok (SpawnDev.ILGPU.ML) with a standalone repro: ML's streaming loader could not claim ONNX UINT8 weights.
+
+- **FIX (silent wrong results): `PrecisionConvert.ConvertToSingle<T>` / `ConvertFromSingle<T>` and `NumericConvert.ToFloat32` / `ToFloat64`
+  converted unsigned integer types as SIGNED on the GPU backends.** Bytes {0, 1, 127, 128, 200, 255} became [0, 1, 127, -128, -56, -1] on
+  CUDA, OpenCL and WebGPU (the CPU accelerator was right, and a plain `(float)b` was right only because the load zero-extends). These methods
+  are `[ConvertIntrinisc]` with no flags, and the frontend built the convert with the attribute's flags alone. Now, when an intrinsic declares
+  no flags, the sign follows the instantiated method: a byte / ushort / uint / ulong parameter adds SourceUnsigned, such a return adds
+  TargetUnsigned. Intrinsics with explicit flags, and every flag-free non-generic one (Half, BFloat16, Float8, Float4, QInt4, QUInt4), are
+  unchanged (all audited: none takes or returns an unsigned integer).
+- **FIX (silent wrong results): a float converted to `byte` / `ushort` and stored saturated as signed on CUDA and OpenCL.**
+  `byteView[i] = (byte)200f` stored 127 on CUDA; `(ushort)50000f` stored 32767 on CUDA and OpenCL. A store carries no sign and the IR rebuilt
+  the unsigned narrowing as a signed one; it now does that only when the source is an integer.
+- **FIX (silent wrong results, WebGPU / WebGL): `(byte)longValue` kept all low 32 bits, and float-to-`uint` stopped at 2^31** (`(uint)3e9f`
+  gave 2147483520).
+- **FIX (Debug builds): a kernel compile error crashed the process** through an assert in `Method.Builder.Dispose`, hiding the real error.
+- New tests on every backend (`BackendTestBase.PrecisionConvertIntegers.cs`, 14): all eight integer types through buffer loads, computed
+  values, constants and a sub-view helper, a generic uint8 / int8 dequant kernel over 262,144 elements, float-to-unsigned stores, and
+  NumericConvert. Red-checked: with the rule off, 19 desktop and 20 browser tests fail (CUDA, OpenCL, WebGPU, WebGL, Wasm, Velocity's dequant).
+
 ## 5.4.60 (forks 2.4.44) - 2026-11-30 - Accelerator.CurrentType everywhere; inline PTX never silently skipped
 
 Release gate (full default, code 2acb11a): 9,793 cases, 8,983 passed, 0 failed, 810 skipped (RTX 4070, Chrome); +50 cases vs
