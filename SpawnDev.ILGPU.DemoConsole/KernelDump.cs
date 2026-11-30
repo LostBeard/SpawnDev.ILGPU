@@ -127,10 +127,12 @@ public static class KernelDump
         SpawnDev.ILGPU.Wasm.Backend.WasmBackend.VerboseLogging = Environment.GetEnvironmentVariable("KD_VERBOSE") == "1";
         bool wgsl = Environment.GetEnvironmentVariable("KD_WGSL") == "1";
         if (wgsl) SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.VerboseLogging = true;
+        // KD_SIMD=1: force the SIMD128 kernel_simd variant (the browser default; desktop reports no SIMD)
+        SpawnDev.ILGPU.Wasm.Backend.WasmBackend.ForceSimd = Environment.GetEnvironmentVariable("KD_SIMD") == "1";
         var asm = typeof(SpawnDev.ILGPU.Demo.Shared.UnitTests.BackendTestBase).Assembly;
         var spec = new KernelSpecialization(64, null);
         var rows = new System.Text.StringBuilder();
-        int kernels = 0, structuredKernels = 0, scfErrors = 0;
+        int kernels = 0, structuredKernels = 0, scfErrors = 0, unhandled = 0;
         var seen = new HashSet<string>();
         foreach (var type in asm.GetTypes())
         {
@@ -149,7 +151,14 @@ public static class KernelDump
 
                 byte[]? sm = null;
                 SpawnDev.ILGPU.Wasm.Backend.WasmBackend.StructuredControlFlow = false;
-                try { sm = Compile(m, spec); } catch { }
+                try { sm = Compile(m, spec); }
+                catch (Exception ex) when (ex.ToString().Contains("unhandled IR value type"))
+                {
+                    // the generator met an IR value it has no code for: a kernel that does not compile, listed (not a skip)
+                    Console.WriteLine($"[KD-WASM-UNHANDLED] {name}: {ex.GetBaseException().Message}");
+                    unhandled++;
+                }
+                catch { }
                 if (sm == null) continue;   // not a kernel this path compiles
                 kernels++;
                 SpawnDev.ILGPU.Wasm.Backend.WasmBackend.StructuredControlFlow = true;
@@ -176,8 +185,9 @@ public static class KernelDump
             }
         }
         File.WriteAllText(Path.Combine(dir, "index.tsv"), rows.ToString());
-        Console.WriteLine($"kernels {kernels}, with structured functions {structuredKernels}, structured compile errors {scfErrors} -> {dir}");
-        return scfErrors == 0 ? 0 : 2;
+        Console.WriteLine($"kernels {kernels}, with structured functions {structuredKernels}, structured compile errors {scfErrors}, " +
+            $"unhandled IR values {unhandled} -> {dir}");
+        return scfErrors == 0 && unhandled == 0 ? 0 : 2;
     }
 
     static byte[] Compile(MethodInfo m, KernelSpecialization spec)

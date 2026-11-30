@@ -3731,19 +3731,14 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         {
             if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-IR] Visit: {value.GetType().Name} Type={value.Type} IsVoid={value.Type.IsVoidType}");
 
-            // Skip void values (except terminators, stores, barriers, and
-            // void-returning method calls). Void MethodCall must reach the
-            // dispatcher: a `void Helper(int a, ref int b)` call has
-            // Type.IsVoidType but its side effects (writing through the ref
-            // param) are observable. Without this exception the kernel
-            // codegen silently drops the call site.
-            if (value.Type.IsVoidType &&
-                !(value is TerminatorValue) &&
-                !(value is Store) &&
-                !(value is MemoryBarrier) &&
-                !(value is global::ILGPU.IR.Values.Barrier) &&
-                !(value is PredicateBarrier) &&
-                !(value is MethodCall))
+            // Void values that need no code, named one by one (any other void value goes to the dispatcher below, which
+            // generates it or throws: a skipped node with an effect is a silent miscompile). Debug assertions and kernel
+            // output writes (printf-style) have no effect on any value; Wasm implements neither. An inline-language block
+            // (CudaAsm.Emit: PTX text) cannot run on Wasm; it is skipped as it always was (the suite's CudaAsm kernels are
+            // CUDA-only and skip before they compile here). A void MethodCall must reach the dispatcher:
+            // `void Helper(int a, ref int b)` writes through its ref parameter (without that the kernel codegen silently
+            // dropped the call site).
+            if (value.Type.IsVoidType && value is DebugAssertOperation or WriteToOutput or LanguageEmitValue)
             {
                 if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-IR] Skipping void value: {value.GetType().Name}");
                 return;
@@ -3942,12 +3937,13 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     break;
 
                 default:
-                    // LOUD warning: unhandled IR value types cause locals to stay at 0,
-                    // which silently corrupts address computations (see RADIX RULE in Wasm/CLAUDE.md)
-                    if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-IR] *** UNHANDLED IR VALUE: {value.GetType().Name} id={value.Id} type={value.Type} ***");
-                    // Also record to dispatch log so it's visible in test output
-                    if (WasmBackend.VerboseLogging) WasmAccelerator._dispatchLog += $"|UNHANDLED:{value.GetType().Name}";
-                    break;
+                    // An IR value with no code here must never compile: skipping it left its local at 0, a valid module
+                    // with silently wrong results (an ArrayView.Cast read and wrote address 0 until 6f5fa0a; SubViewValue
+                    // before it). Wasm/CLAUDE.md "Unhandled IR values THROW".
+                    throw new NotSupportedException(
+                        $"Wasm backend: unhandled IR value type '{value.GetType().Name}' (IR type {value.Type}, value {value}) " +
+                        $"in method '{Method?.Name ?? "unknown"}'. " +
+                        $"This IR node type must be implemented or added as an explicit case.");
             }
         }
 
