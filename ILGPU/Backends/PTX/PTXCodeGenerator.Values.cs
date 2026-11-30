@@ -531,6 +531,39 @@ namespace ILGPU.Backends.PTX
                 || sourceType == ArithmeticBasicValueType.QUInt4;
             bool dstQ4 = targetType == ArithmeticBasicValueType.QInt4
                 || targetType == ArithmeticBasicValueType.QUInt4;
+            if (srcQ4 && !dstQ4)
+            {
+                // Re-extend the nibble by THIS convert's sign first: QInt4 and QUInt4 share the IR type, and the load
+                // takes the sign from the kernel parameter's .NET type, which it finds only for a direct view
+                // parameter. A QUInt4 view inside a struct parameter loaded sign-extended, so code 15 converted to
+                // -1 / 4294967295 (5.4.61); QUInt4's int / uint / float operators are SourceUnsigned converts.
+                var nibble = EnsureHardwareRegister(LoadPrimitive(value.Value));
+                var q4SourceType = sourceType == ArithmeticBasicValueType.QUInt4
+                    ? ArithmeticBasicValueType.UInt32 : ArithmeticBasicValueType.Int32;
+                bool q4SameType = targetType == q4SourceType;
+                var extended = q4SameType
+                    ? AllocateHardware(value)
+                    : AllocateRegister(BasicValueType.Int32, PTXRegisterKind.Int32);
+                if (q4SourceType == ArithmeticBasicValueType.UInt32)
+                {
+                    using var and = BeginCommand("and.b32");
+                    and.AppendArgument(extended); and.AppendArgument(nibble); and.AppendConstant(0xF);
+                }
+                else
+                {
+                    using (var shl = BeginCommand("shl.b32"))
+                    { shl.AppendArgument(extended); shl.AppendArgument(nibble); shl.AppendConstant(28); }
+                    using var shr = BeginCommand("shr.s32");
+                    shr.AppendArgument(extended); shr.AppendArgument(extended); shr.AppendConstant(28);
+                }
+                if (q4SameType)
+                    return;
+                var q4Target = AllocateHardware(value);
+                using var q4Convert = BeginCommand(PTXInstructions.GetConvertOperation(q4SourceType, targetType));
+                q4Convert.AppendArgument(q4Target);
+                q4Convert.AppendArgument(extended);
+                return;
+            }
             if (srcQ4 || dstQ4)
             {
                 if (srcQ4)

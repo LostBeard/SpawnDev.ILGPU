@@ -2227,7 +2227,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return core;
         }
 
-        private string BuildConvertExpressionCore(ConvertValue value, Variable source)
+        private string BuildConvertExpressionCore(ConvertValue value, Variable sourceVariable)
         {
             var targetType = TypeGenerator[value.Type];
 
@@ -2241,6 +2241,28 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Detect unsigned source conversion (e.g. uint → float)
             bool isSourceUnsigned = (value.Flags & ConvertFlags.SourceUnsigned) == ConvertFlags.SourceUnsigned;
             bool isTargetUnsigned = (value.Flags & ConvertFlags.TargetUnsigned) == ConvertFlags.TargetUnsigned;
+
+            // A SUB-WORD source (Int8 / Int16, held in an i32) is re-extended by THIS convert's sign before any
+            // widening, to every target (i32, f32/f16, emu_i64, emu_f64), as the Wasm backend does. The IR's integer
+            // types carry no sign (byte and sbyte are both Int8, ushort and short both Int16), so the i32 may hold the
+            // value extended either way, and the convert's SourceUnsigned is the one authoritative sign:
+            // - a sign reinterpret the IR elides: PrecisionConvert.ConvertToSingle((sbyte)byteView[i]) was f32 of the
+            //   zero-extended byte (255, not -1), (long)(sbyte)b likewise; `(short)Interop.FloatAsInt(half) >> 15`
+            //   (AscendingHalf's ones-complement mask) needs the sign-extended i32;
+            // - a load whose sign the generator could not find: through 5.4.61 a byte / ushort view inside a body struct
+            //   (an ArrayView1D<byte, Dense> parameter is one) loaded SIGN-extended, so ConvertToSingle<byte>(255) was
+            //   f32(bitcast<u32>(-1)) = 4294967295 (Tuvok's UINT8 repro; the load is fixed too, see
+            //   IsUnsignedBodyStructSubWordView). Idempotent for an already-extended value.
+            string source = sourceVariable.ToString();
+            var subWordSource = value.Value.BasicValueType;
+            if ((subWordSource == BasicValueType.Int8 || subWordSource == BasicValueType.Int16)
+                && sourceType == "i32" && value.BasicValueType != subWordSource)
+            {
+                uint bits = subWordSource == BasicValueType.Int8 ? 8u : 16u;
+                source = isSourceUnsigned
+                    ? $"({source} & {(bits == 8u ? "0xFFi" : "0xFFFFi")})"
+                    : $"extractBits({source}, 0u, {bits}u)";
+            }
 
             // Emulated type detection
             bool isEmulatedF64Target = Backend.EnableF64Emulation && targetType == "emu_f64";
@@ -2452,26 +2474,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     castExpr = isTargetUnsigned ? $"({castExpr} & 0xFFFFi)" : $"extractBits({castExpr}, 0u, 16u)";
                 else if (dstBasicType == BasicValueType.Int8)
                     castExpr = isTargetUnsigned ? $"({castExpr} & 0xFFi)" : $"extractBits({castExpr}, 0u, 8u)";
-                else
-                {
-                    // Widening from a SUB-WORD source (Int16/Int8) to a wider int (i32). The source
-                    // lives in an i32 but may be zero-extended - it came from an unsigned sub-word
-                    // load, or from a `(short)`/`(sbyte)` signedness reinterpret that the core IR
-                    // ELIDES (short and ushort share BasicValueType.Int16). C# sign-extends
-                    // short->int and zero-extends ushort->int; SourceUnsigned carries which. Re-
-                    // extend the low bits so the high bits are correct. Concretely PopArithmeticArgs
-                    // promotes the `(short)` operand of `(short)Interop.FloatAsInt(half) >> 15`
-                    // (AscendingHalf's ones-complement mask) to i32 via THIS convert; without the
-                    // re-extension `>> 15` saw a zero-extended value and returned 0 instead of
-                    // 0xFFFF for negative Halves. extractBits on a signed i32 sign-extends.
-                    // Idempotent for already-extended values; desktop backends never reach here.
-                    bool isWidenSrcUnsigned = (value.Flags & ConvertFlags.SourceUnsigned) == ConvertFlags.SourceUnsigned;
-                    var srcBasicType = value.Value.BasicValueType;
-                    if (srcBasicType == BasicValueType.Int16)
-                        castExpr = isWidenSrcUnsigned ? $"({castExpr} & 0xFFFFi)" : $"extractBits({castExpr}, 0u, 16u)";
-                    else if (srcBasicType == BasicValueType.Int8)
-                        castExpr = isWidenSrcUnsigned ? $"({castExpr} & 0xFFi)" : $"extractBits({castExpr}, 0u, 8u)";
-                }
+                // A widening from a sub-word source was re-extended at the top (source).
             }
             return castExpr;
         }

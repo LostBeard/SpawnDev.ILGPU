@@ -348,6 +348,21 @@ namespace ILGPU.Backends.OpenCL
                 return;
             }
 
+            // A QInt4 / QUInt4 source (held in an int) is re-extended by THIS convert's sign first: the two share the IR
+            // type, and the packed load takes the sign from the kernel parameter's .NET type, which it finds only for a
+            // direct view parameter. A QUInt4 view inside a struct parameter loaded sign-extended, so code 15 converted
+            // to -1 / 4294967295 (5.4.61); QUInt4's int / uint / float operators are SourceUnsigned converts. (QUInt4
+            // converts only to int, uint and float; a Half / bf16 / FP8 target goes through float.)
+            if (value.Value.BasicValueType == BasicValueType.QInt4 && value.BasicValueType != BasicValueType.QInt4)
+            {
+                statement.AppendCast(value.TargetType);
+                statement.AppendCast(value.SourceType);
+                statement.AppendCommand(value.IsSourceUnsigned ? "(((int)" : "((((int)");
+                statement.Append(sourceValue);
+                statement.AppendCommand(value.IsSourceUnsigned ? ") & 0xF)" : ") << 28) >> 28)");
+                return;
+            }
+
             statement.AppendCast(value.TargetType);
             statement.AppendCast(value.SourceType);
             statement.AppendArgument(sourceValue);

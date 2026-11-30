@@ -1184,6 +1184,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             public bool IsFloat8E4M3 { get; set; }
             /// <summary>True when sub-word and FP4-emulated (E2M1FN, 1-byte storage, 4-bit low nibble).</summary>
             public bool IsFloat4 { get; set; }
+            /// <summary>True when a packed 4-bit int (QInt4 / QUInt4, 8 nibbles per texel); the sign is <see cref="IsUnsignedSubWord"/>.</summary>
+            public bool IsQInt4 { get; set; }
             /// <summary>The raw element type (PrimitiveType or StructureType) of the view.</summary>
             public TypeNode? ViewElementType { get; set; }
             /// <summary>The C# field type from the user's struct (used by host-side reflection).</summary>
@@ -1452,6 +1454,18 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                                     info.SubWordElemSize = 1;       // 1-byte FP4 (4-bit low nibble), 4 per R32I texel
                                     info.GlslElementType = "int";
                                     info.IsFloat4 = true;
+                                    break;
+                                case BasicValueType.QInt4:
+                                    // Packed 4-bit int (8 nibbles per R32I texel), as a direct QInt4 view parameter. Without this
+                                    // case a QInt4 / QUInt4 view in a user struct read texel[i] whole for element i (no nibble
+                                    // extract; 5.4.61). QInt4 and QUInt4 share the IR type: the sign comes
+                                    // from the .NET field type.
+                                    info.SubWordElemSize = 1;
+                                    info.GlslElementType = "int";
+                                    info.IsQInt4 = true;
+                                    if (info.ClrFieldType?.IsGenericType == true &&
+                                        info.ClrFieldType.GetGenericArguments()[0] == typeof(QUInt4))
+                                        info.IsUnsignedSubWord = true;
                                     break;
                                 case BasicValueType.Float32:
                                     info.GlslElementType = "float";
@@ -1796,6 +1810,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         if (f.IsBFloat16) _subWordBFloat16Params.Add(synth);
                         if (f.IsFloat8) _subWordFloat8Params[synth] = f.IsFloat8E4M3;
                         if (f.IsFloat4) _subWordFloat4Params.Add(synth);
+                        if (f.IsQInt4) _subWordQInt4Params.Add(synth);
                     }
 
                     if (isInputBuffer)

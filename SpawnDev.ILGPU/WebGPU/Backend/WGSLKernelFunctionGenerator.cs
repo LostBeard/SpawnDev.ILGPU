@@ -2045,6 +2045,63 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return false;
         }
 
+        /// <summary>
+        /// Whether the sub-word view in field <paramref name="fieldIndex"/> of body-struct parameter
+        /// <paramref name="param"/> holds an UNSIGNED element (byte, ushort, QUInt4), read from the kernel's .NET
+        /// parameter type. The IR cannot tell: byte and sbyte are both Int8, ushort and short both Int16, QUInt4 and QInt4
+        /// both QInt4, so the packed-word load takes the sign from the .NET type. A direct view parameter gets it in
+        /// PreScanEmulatedParameters; a view inside a body struct (an ArrayView1D / 2D / 3D parameter, bound as
+        /// paramN_f0, or a view field of a user struct) had no sign and was loaded SIGN-extended: a byte 255 was -1 in
+        /// the register, so PrecisionConvert.ConvertToSingle&lt;byte&gt; gave f32(bitcast&lt;u32&gt;(-1)) = 4294967295
+        /// (5.4.61, Tuvok's UINT8 repro) and a QUInt4 code 15 read back as -1. The view is matched by ordinal: the n-th
+        /// view field of the IR struct is the n-th view leaf of the .NET struct (KernelParameterKinds.FlattenUserStruct,
+        /// the order the dispatchers bind them in); when the counts differ the sign stays unknown (signed).
+        /// </summary>
+        private bool IsUnsignedBodyStructSubWordView(global::ILGPU.IR.Values.Parameter param, int fieldIndex, BasicValueType elementType)
+        {
+            if (elementType != BasicValueType.Int8 && elementType != BasicValueType.Int16 && elementType != BasicValueType.QInt4)
+                return false;
+            if (param.ParameterType is not global::ILGPU.IR.Types.StructureType st || fieldIndex >= st.NumFields)
+                return false;
+            int userIdx = param.Index - KernelParamOffset;
+            if (userIdx < 0 || userIdx >= EntryPoint.Parameters.Count)
+                return false;
+            var clrType = EntryPoint.Parameters[userIdx];
+            if (clrType.IsByRef) clrType = clrType.GetElementType()!;
+
+            int viewOrdinal = 0, irViews = 0;
+            for (int j = 0; j < st.NumFields; j++)
+            {
+                if (!IsViewFieldType(st.Fields[j])) continue;
+                if (j < fieldIndex) viewOrdinal++;
+                irViews++;
+            }
+
+            Type? viewClrType = null;
+            if (typeof(IArrayView).IsAssignableFrom(clrType))
+            {
+                // ArrayView1D / 2D / 3D<T, TStride>: one view
+                if (irViews == 1) viewClrType = clrType;
+            }
+            else if (SpawnDev.ILGPU.CodeGen.KernelParameterKinds.IsUserStruct(EntryPoint, param.Index))
+            {
+                var viewLeaves = new List<Type>();
+                foreach (var leaf in SpawnDev.ILGPU.CodeGen.KernelParameterKinds.FlattenUserStruct(clrType))
+                    if (leaf.IsView) viewLeaves.Add(leaf.Field.FieldType);
+                if (viewLeaves.Count == irViews && viewOrdinal < viewLeaves.Count)
+                    viewClrType = viewLeaves[viewOrdinal];
+            }
+            if (viewClrType == null || !viewClrType.IsGenericType)
+                return false;
+            var element = viewClrType.GetGenericArguments()[0];
+            return elementType switch
+            {
+                BasicValueType.Int8 => element == typeof(byte),
+                BasicValueType.Int16 => element == typeof(ushort),
+                _ => element == typeof(QUInt4),
+            };
+        }
+
         #endregion
 
         #region Properties
@@ -2579,6 +2636,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                     // don't have their own param.Index
                                     int synthIdx = (param.Index + 1) * 1000 + fi;
                                     _subWordParams[synthIdx] = bsElemSize;
+                                    // byte / ushort / QUInt4: the packed load zero-extends (see IsUnsignedBodyStructSubWordView)
+                                    if (IsUnsignedBodyStructSubWordView(param, fi, bsPt.BasicValueType))
+                                        _subWordUnsignedParams.Add(synthIdx);
                                     if (bsPt.BasicValueType == BasicValueType.Float16 && !Backend.HasShaderF16)
                                         _subWordFloat16Params.Add(synthIdx);
                                     else if (bsPt.BasicValueType == BasicValueType.BFloat16)
@@ -6551,6 +6611,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             // didn't reach here (defensive: register just-in-time).
                             if (!_subWordParams.ContainsKey(synthIdx))
                                 _subWordParams[synthIdx] = bsLeaElemSize;
+                            if (IsUnsignedBodyStructSubWordView(bsParam, fieldIdx, bsLeaPt.BasicValueType))
+                                _subWordUnsignedParams.Add(synthIdx);
                             if (bsLeaIsFloat16)
                                 _subWordFloat16Params.Add(synthIdx);
                             if (bsLeaIsBFloat16)

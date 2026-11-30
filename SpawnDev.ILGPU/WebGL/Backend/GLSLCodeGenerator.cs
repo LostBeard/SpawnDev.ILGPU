@@ -2990,10 +2990,28 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             return core;
         }
 
-        private string BuildConvertExpressionCore(ConvertValue value, Variable source)
+        private string BuildConvertExpressionCore(ConvertValue value, Variable sourceVariable)
         {
             var targetType = TypeGenerator[value.Type];
             var sourceType = TypeGenerator[value.Value.Type];
+
+            // A SUB-WORD source (Int8 / Int16, held in an int) is re-extended by THIS convert's sign before any
+            // widening, to every target (int, float, emulated i64 / f64), as the Wasm backend does: the IR's integer
+            // types carry no sign, so the int may hold the value extended either way, and the convert's SourceUnsigned
+            // is the one authoritative sign. The case that broke: a sign reinterpret the IR elides (byte and sbyte are
+            // both Int8): PrecisionConvert.ConvertToSingle((sbyte)byteView[i]) was float() of the zero-extended byte
+            // (255, not -1), (long)(sbyte)b likewise (through 5.4.61); `(short)Interop.FloatAsInt(half) >> 15`
+            // (AscendingHalf's ones-complement mask) needs the sign-extended int. Idempotent.
+            string source = sourceVariable.ToString();
+            var subWordSource = value.Value.BasicValueType;
+            if ((subWordSource == BasicValueType.Int8 || subWordSource == BasicValueType.Int16)
+                && sourceType == "int" && value.BasicValueType != subWordSource)
+            {
+                bool unsignedSubWord = (value.Flags & ConvertFlags.SourceUnsigned) == ConvertFlags.SourceUnsigned;
+                source = subWordSource == BasicValueType.Int8
+                    ? (unsignedSubWord ? $"({source} & 0xFF)" : SignExtend8(source))
+                    : (unsignedSubWord ? $"({source} & 0xFFFF)" : SignExtend16(source));
+            }
 
             bool isEmulatedF64Target = Backend.IsF64Type(targetType);
             bool isEmulatedI64Target = Backend.EnableI64Emulation && targetType == "uvec2";
@@ -3095,28 +3113,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     castExpr = isTargetUnsigned ? $"({castExpr} & 0xFFFF)" : SignExtend16(castExpr);
                 else if (dstBasicType == BasicValueType.Int8)
                     castExpr = isTargetUnsigned ? $"({castExpr} & 0xFF)" : SignExtend8(castExpr);
-                else
-                {
-                    // Widening from a SUB-WORD source (Int16/Int8) to a wider int (Int32). The
-                    // source lives in a 32-bit register but may be zero-extended - it came from an
-                    // unsigned sub-word load, or from a `(short)`/`(sbyte)` signedness reinterpret
-                    // that the core IR ELIDES (short and ushort share BasicValueType.Int16, so
-                    // node.Type == targetType and the convert is dropped). C# sign-extends
-                    // short->int and zero-extends ushort->int; the convert's SourceUnsigned flag
-                    // carries which. Re-extend the low bits so the high bits are correct.
-                    //
-                    // Concretely: `(short)Interop.FloatAsInt(half) >> 15` (AscendingHalf's
-                    // ones-complement mask) - PopArithmeticArgs promotes the `(short)` operand to
-                    // Int32 via THIS convert before the shift; without the re-extension the value
-                    // stayed zero-extended and `>> 15` returned 0 instead of 0xFFFF for negative
-                    // Halves on all browser backends. Idempotent for already-correctly-extended
-                    // values; desktop backends use native sub-word registers and never reach here.
-                    var srcBasicType = value.Value.BasicValueType;
-                    if (srcBasicType == BasicValueType.Int16)
-                        castExpr = isSourceUnsigned ? $"({castExpr} & 0xFFFF)" : SignExtend16(castExpr);
-                    else if (srcBasicType == BasicValueType.Int8)
-                        castExpr = isSourceUnsigned ? $"({castExpr} & 0xFF)" : SignExtend8(castExpr);
-                }
+                // A widening from a sub-word source was re-extended at the top (source).
             }
             return castExpr;
         }
