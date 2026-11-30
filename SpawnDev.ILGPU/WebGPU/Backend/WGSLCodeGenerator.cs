@@ -2387,6 +2387,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 if (targetType == "i32")
                 {
+                    // An Int8 / Int16 target narrows further: an 8/16-bit value lives in an i32
+                    // extended by its sign, and a later convert of it reads that i32 (u8 -> f32 is
+                    // f32(bitcast<u32>(x))). (byte)longValue kept the whole low word: a long
+                    // 0x5A5A3CC8 became 1.5e9 instead of 200 through PrecisionConvert (5.4.60).
+                    var dst = value.Type.BasicValueType;
+                    if (dst == BasicValueType.Int16)
+                        return isTargetUnsigned ? $"(i64_to_i32({source}) & 0xFFFFi)" : $"extractBits(i64_to_i32({source}), 0u, 16u)";
+                    if (dst == BasicValueType.Int8)
+                        return isTargetUnsigned ? $"(i64_to_i32({source}) & 0xFFi)" : $"extractBits(i64_to_i32({source}), 0u, 8u)";
                     return $"i64_to_i32({source})";
                 }
                 else if (targetType == "u32")
@@ -2427,6 +2436,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // residual). Combine into one expression because `let v_X = ...`
             // is immutable. Mirrors the base WGSL handler.
             string castExpr = $"{targetType}({source})";
+            // Float -> uint: a uint lives in an i32, and i32(f) saturates at 2^31 - 1, so (uint)3e9f and
+            // PrecisionConvert.ConvertFromSingle<uint>(3e9f) came out 2147483520 (5.4.60). Truncate to u32
+            // (WGSL clamps to the u32 range, as .NET 9+ saturates) and keep the bits.
+            if (targetType == "i32" && isTargetUnsigned && value.Type.BasicValueType == BasicValueType.Int32
+                && (sourceType == "f32" || sourceType == "f16"))
+                return $"bitcast<i32>(u32({source}))";
             if (targetType == "i32")
             {
                 var dstBasicType = value.Type.BasicValueType;

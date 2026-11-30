@@ -635,7 +635,10 @@ namespace ILGPU.IR
             /// <summary cref="DisposeBase.Dispose(bool)"/>
             protected override void Dispose(bool disposing)
             {
-                Debug.Assert(builderCompleted);
+                // No Debug.Assert(builderCompleted): a builder is disposed without Complete() when code
+                // generation throws (a `using` unwinding, ILFrontend.GenerateCodeInternal), and the assert
+                // FailFast-ed a Debug build of the library there, hiding the real error: a kernel calling
+                // float.CreateTruncating (System.Type not supported) terminated the process (2026-11-30).
 
                 // Update parameter bindings
                 if (builderCompleted)

@@ -3047,7 +3047,18 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             }
             if (isEmulatedI64Source)
             {
-                if (targetType == "int") return $"i64_to_i32({source})";
+                if (targetType == "int")
+                {
+                    // An Int8 / Int16 target narrows further: an 8/16-bit value lives in an int extended by its
+                    // sign, and a later convert of it reads that int (u8 -> float is float(uint(x))).
+                    // (byte)longValue kept the whole low word: a long 0x5A5A3CC8 became 1.5e9 instead of 200
+                    // through PrecisionConvert (5.4.60).
+                    string r = $"i64_to_i32({source})";
+                    var dst = value.Type.BasicValueType;
+                    if (dst == BasicValueType.Int16) return isTargetUnsigned ? $"({r} & 0xFFFF)" : SignExtend16(r);
+                    if (dst == BasicValueType.Int8) return isTargetUnsigned ? $"({r} & 0xFF)" : SignExtend8(r);
+                    return r;
+                }
                 if (targetType == "uint") return $"u64_to_u32({source})";
                 if (targetType == "float") return isSourceUnsigned ? $"u64_to_f32({source})" : $"i64_to_f32({source})";
                 return $"{targetType}(i64_to_i32({source}))";
@@ -3065,6 +3076,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 : sourceType == "float" && (targetType == "int" || targetType == "uint")
                     ? $"{targetType}({OpaqueFloat(source.ToString())})"
                     : $"{targetType}({source})";
+            // Float -> uint: a uint lives in an int, and int(f) of a float >= 2^31 is out of int's range, so
+            // (uint)3e9f and PrecisionConvert.ConvertFromSingle<uint>(3e9f) came out 2147483520 (5.4.60).
+            // Truncate to uint and keep the bits.
+            if (targetType == "int" && sourceType == "float" && isTargetUnsigned
+                && value.Type.BasicValueType == BasicValueType.Int32)
+                return $"int(uint({OpaqueFloat(source.ToString())}))";
 
             // Sub-word narrowing for Int16 / Int8 targets - same pattern as
             // WGSL + Wasm fixes. GLSL has no native int16/int8 so `int(int_val)`

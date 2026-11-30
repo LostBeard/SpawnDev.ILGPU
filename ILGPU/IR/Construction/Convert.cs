@@ -106,10 +106,18 @@ namespace ILGPU.IR.Construction
                 // An 8 / 16-bit conversion result keeps its bits under a sign change,
                 // but its sign decides how it is widened later ((ushort)(short)x is
                 // zero-extended): re-derive the narrowing with the requested result sign.
+                // Only from an INTEGER source: narrowing an integer keeps its low bits
+                // whatever the sign, but a float narrowed to u8 and to s8 are different
+                // values (PTX's float-to-s8 cvt saturates 200f to 127). A store (stind /
+                // stobj) carries no sign and asks for the stored type without flags, so
+                // `byteView[i] = (byte)200f` stored 127 on CUDA and `(ushort)50000f`
+                // stored 32767 on CUDA and OpenCL (5.4.60). A float-sourced narrowing
+                // stays as it is: every widening of it states its own source sign.
                 if (node is ConvertValue sameType &&
                     IsNarrowInt(node.BasicValueType) &&
                     sameType.IsResultUnsigned != isTargetUnsigned &&
-                    sameType.Value.Type != targetType)
+                    sameType.Value.Type != targetType &&
+                    sameType.Value.BasicValueType.IsInt())
                 {
                     return Append(new ConvertValue(
                         GetInitializer(location),
