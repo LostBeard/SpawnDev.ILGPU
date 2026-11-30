@@ -1,6 +1,39 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.60 (forks 2.4.44) - 2026-11-30 - Accelerator.CurrentType everywhere; inline PTX never silently skipped
+
+Release gate (full default, code 2acb11a): 9,793 cases, 8,983 passed, 0 failed, 810 skipped (RTX 4070, Chrome); +50 cases vs
+5.4.59 = the 5 new tests on each lane. Downstream: SpawnDev.ILGPU.ML full sweep (ML 39019551) on 5.4.60-local.1: 8,867 cases,
+8,156 passed, 0 failed, 711 skipped (identical to 5.4.59).
+
+- **FIX (trimmed apps, CUDA): `CudaAsm.IsSupported` was always false in a trimmed app, even on CUDA.** The placeholder getter of
+  `Accelerator.CurrentType` returned the literal `AcceleratorType.CPU`, which the trimmer treats as a constant: it replaced every
+  call in a trimmed assembly with `CPU` (the linked `CudaAsm.get_IsSupported` became `ldc.i4.0 ldc.i4.2 ceq ret`). A guarded
+  inline-PTX path therefore never ran on CUDA in a trimmed app (every Blazor app, and trimmed desktop apps); it took the C#
+  fallback. The getter now reads a field the trimmer cannot fold. New test `AcceleratorCurrentType_IsNotFoldedByTheTrimmer`
+  reads the IL that actually runs (the trimmed `ILGPU.dll` in the browser lanes).
+- **FIX: `Accelerator.CurrentType`, and so the documented `if (CudaAsm.IsSupported) { CudaAsm.Emit(...) } else { fallback }`
+  guard, compiles on WebGPU, WebGL and Wasm.** The browser backends never specialized the accelerator type: WebGPU and Wasm threw
+  "unhandled IR value type 'AcceleratorTypeValue'" and WebGL wrote an undeclared identifier. A `BrowserAcceleratorSpecializer`
+  now folds it to the backend's own type. On every backend the comparison built on it is folded too (the desktop specializer
+  replaced the operand but left `compare(const, const)`, so the guarded PTX branch reached every code generator), and Wasm now
+  removes branches on constant conditions before code generation, as WebGPU and WebGL already did.
+- **FIX (silent wrong results): an UNGUARDED `CudaAsm.Emit` (inline PTX) compiled to nothing on WebGPU, WebGL, Wasm, OpenCL and
+  Velocity.** It now fails to load there: `UnsupportedKernelFeatureException` ("CudaAsm.Emit (inline PTX)", with the guard as the
+  remedy) on the browser backends, `NotSupportedException` with the same text on OpenCL and Velocity. The CPU accelerator runs the
+  kernel's own IL, so it loads and `CudaAsm.Emit` throws at launch (unchanged). Wasm's list of void values that need no code no
+  longer contains it.
+- New tests on every backend: `CudaAsm_IsSupportedGuard_RunsPtxOnCudaAndTheFallbackElsewhere`,
+  `AcceleratorCurrentType_InKernel_IsTheBackendsType`, `CudaAsm_Unguarded_RunsOnCudaAndFailsToLoadElsewhere`,
+  `CudaAsm_DeadArmBehindAConstant_IsDroppedOnEveryBackend`, `AcceleratorCurrentType_IsNotFoldedByTheTrimmer`. Red-checked per fix.
+  Offline before / after: every suite kernel's WGSL, GLSL and Wasm is byte-identical except the new tests, four CUDA-only suite
+  kernels that no longer compile for the browser (their tests skip off CUDA before loading), and two Wasm kernels
+  (`InfProbesKernel`, `RefStructHelpersKernel`) that lost dead constant branches (their tests pass on every lane).
+- `DemoConsole kernel-dump --wasm-runtime <Method>` compiles through a real `WasmAccelerator`; `--all-browser` writes each kernel's
+  WGSL and GLSL to disk for diffing builds.
+- KNOWN: WebGL's fallback for an IR value it has no code for still writes a comment instead of throwing (WebGPU and Wasm throw).
+
 ## 5.4.59 (forks 2.4.43) - 2026-11-29 - 16-byte shared-memory reads on WebGPU, OpenCL and Wasm; Wasm never silently skips IR
 
 Release gate (full default, code acdd621): 9,743 cases, 8,932 passed, 1 failed, 810 skipped (RTX 4070, Chrome). The failure,
