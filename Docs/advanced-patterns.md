@@ -139,8 +139,25 @@ static void AtomicCountKernel(Index1D index, ArrayView<int> data, ArrayView<int>
 ### Inline PTX on CUDA (`CudaAsm`)
 
 `ILGPU.Runtime.Cuda.CudaAsm.Emit` writes a PTX instruction into the kernel. Operands are `%0`, `%1`, ... in argument
-order: `out` arguments are outputs, the rest are inputs. It is CUDA only, so check the accelerator before loading a
-kernel that uses it.
+order: `out` arguments are outputs, the rest are inputs. It is CUDA only. To write ONE kernel for every backend, guard
+the block with `CudaAsm.IsSupported` and give the other backends a C# fallback:
+
+```csharp
+uint r;
+if (CudaAsm.IsSupported)
+    CudaAsm.Emit("mad.lo.u32 %0, %1, %2, %3;", out r, x, 3u, 1u);
+else
+    r = x * 3u + 1u;
+```
+
+`CudaAsm.IsSupported` is `Accelerator.CurrentType == AcceleratorType.Cuda`, which every backend replaces with its own
+type when it compiles the kernel (on WebGPU, WebGL and Wasm since after 5.4.59), so the untaken branch is removed and the
+other backends compile only the fallback. `Accelerator.CurrentType` itself works in a kernel on all backends. An
+UNGUARDED `CudaAsm.Emit` fails to load on WebGPU, WebGL and Wasm (`UnsupportedKernelFeatureException`) and on OpenCL
+and Velocity (`NotSupportedException`); through 5.4.59 those backends compiled it to nothing and the kernel returned
+wrong values. The CPU accelerator runs the kernel's own IL, where `CudaAsm.Emit` throws `NotImplementedException` at
+launch. Tested by `CudaAsm_IsSupportedGuard_RunsPtxOnCudaAndTheFallbackElsewhere`,
+`AcceleratorCurrentType_InKernel_IsTheBackendsType` and `CudaAsm_Unguarded_RunsOnCudaAndFailsToLoadElsewhere`.
 
 To ADDRESS memory from PTX (`ld.shared`, `ldmatrix`, `cp.async`), pass the address as an integer with
 `(ulong)Unsafe.AsPointer(ref x)` (5.4.16+). A `ref` argument to `CudaAsm` loads the VALUE, not the address. On CUDA the

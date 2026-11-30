@@ -67,6 +67,7 @@ public static class KernelDump
     // `kernel-dump --all-browser [outDir]`: every suite kernel through the WGSL (WebGPUFull) and GLSL (WebGL2Baseline)
     // generators; lists each call the generator could not implement ("// Call: X (Unmapped)", emitted as a zero) with
     // the kernels that reached it. Made 2026-11-18 to find what relies on that silent fallback before making it fail.
+    // Each generated source is also written as <Type.Method>.wgsl / .glsl, for a before/after diff of a codegen change.
     static int DumpAllBrowser(string dir)
     {
         Directory.CreateDirectory(dir);
@@ -89,6 +90,8 @@ public static class KernelDump
                 if (!ok) continue;
                 string name = $"{type.Name}.{m.Name}";
                 if (!seen.Add(name)) name += "_" + m.MetadataToken.ToString("x");
+                string fileName = name;
+                foreach (char c in Path.GetInvalidFileNameChars()) fileName = fileName.Replace(c, '_');
                 bool any = false;
                 foreach (var (lang, profile) in new[] { ("wgsl", CapabilityProfiles.WebGPUFull), ("glsl", CapabilityProfiles.WebGL2Baseline) })
                 {
@@ -101,6 +104,8 @@ public static class KernelDump
                     catch { failed++; }
                     if (src == null) continue;
                     any = true;
+                    // every kernel's source on disk, so two builds can be diffed file by file
+                    File.WriteAllText(Path.Combine(dir, fileName + "." + lang), src);
                     foreach (System.Text.RegularExpressions.Match match in unmapped.Matches(src))
                     {
                         string key = $"{lang} {match.Groups[1].Value}";

@@ -2036,7 +2036,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 !(value is MemoryBarrier) &&
                 !(value is global::ILGPU.IR.Values.Barrier) &&
                 !(value is PredicateBarrier) &&
-                !(value is MethodCall))
+                !(value is MethodCall) &&
+                // inline PTX goes to its handler, which throws (skipping it here compiled the kernel without it)
+                !(value is LanguageEmitValue))
                 return;
 
             if (WebGLBackend.VerboseLogging) WebGLBackend.Log($"[GLSL] Generating code for: {value.GetType().FullName} - {value}");
@@ -4164,9 +4166,14 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             Bind(value, source);
         }
 
-        /// <summary>Inline-language emit values are not supported in GLSL; emits nothing.</summary>
+        /// <summary>
+        /// Inline PTX (<c>CudaAsm.Emit</c>) cannot run here: throws <see cref="UnsupportedKernelFeatureException"/>. A block
+        /// behind <c>if (CudaAsm.IsSupported)</c> never gets here (BrowserAcceleratorSpecializer folds the condition and the
+        /// branch is removed); this one is unguarded. It used to emit nothing: the kernel ran without it, wrong values.
+        /// </summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(LanguageEmitValue value) { }
+        public virtual void GenerateCode(LanguageEmitValue value) =>
+            throw UnsupportedKernelFeatureException.InlinePtx(global::ILGPU.Runtime.AcceleratorType.WebGL, Method?.Name);
 
         /// <summary>
         /// Emits code for a throw: GLSL has no exceptions, so it writes a comment and a <c>return</c> (with the

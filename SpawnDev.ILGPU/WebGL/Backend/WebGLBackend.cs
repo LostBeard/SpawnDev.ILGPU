@@ -162,6 +162,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     TransformerConfiguration.Empty,
                     // GLSL cannot implement assertions or debug output; drop them so their operands die in the DCE below.
                     new RemoveDebugOperations(),
+                    // As on WebGPU: Accelerator.CurrentType -> WebGL with its compares folded, so the
+                    // UnreachableCodeElimination below drops `if (CudaAsm.IsSupported)` branches.
+                    new BrowserAcceleratorSpecializer(global::ILGPU.Runtime.AcceleratorType.WebGL, PointerType),
                     new InlineAddressParameterCalls(),
                     // As on WebGPU: a call inlined here ran past SSA construction, so a struct whose address it took is
                     // still an alloca, and a struct alloca holding a view became a GLSL struct local built from an

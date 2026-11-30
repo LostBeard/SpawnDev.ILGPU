@@ -108,6 +108,24 @@ namespace ILGPU.IR.Values
 
         #endregion
 
+        #region Static
+
+        /// <summary>
+        /// The message of the error a backend other than CUDA raises for an inline PTX
+        /// block (<c>CudaAsm.Emit</c>) that reached its code generator: an unguarded one.
+        /// The browser backends raise SpawnDev.ILGPU's UnsupportedKernelFeatureException
+        /// with the same feature name.
+        /// </summary>
+        /// <param name="backend">The backend name.</param>
+        public static string InlinePtxNotSupportedMessage(string backend) =>
+            $"Kernel feature 'CudaAsm.Emit (inline PTX)' is not supported on the " +
+            $"{backend} backend. Inline PTX runs only on CUDA. Guard it with " +
+            "`if (CudaAsm.IsSupported) { CudaAsm.Emit(...); } else { /* C# fallback */ }`: " +
+            "every other backend folds the condition at compile time and compiles only " +
+            "the fallback.";
+
+        #endregion
+
         #region Properties
 
         /// <summary cref="Value.ValueKind"/>

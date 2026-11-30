@@ -14,6 +14,7 @@ using ILGPU.IR.Types;
 using ILGPU.IR.Values;
 using ILGPU.Runtime.OpenCL;
 using ILGPU.Util;
+using System;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU.Backends.OpenCL
@@ -1407,8 +1408,14 @@ namespace ILGPU.Backends.OpenCL
             writeToOutput.Assert(false);
 
         /// <summary cref="IBackendCodeGenerator.GenerateCode(LanguageEmitValue)"/>
+        /// <remarks>
+        /// Inline PTX cannot run on OpenCL. It used to be skipped, so the kernel ran
+        /// without the instruction and returned wrong values; a block behind
+        /// <c>if (CudaAsm.IsSupported)</c> never gets here (the accelerator specializer
+        /// folds the condition and the branch is removed).
+        /// </remarks>
         public void GenerateCode(LanguageEmitValue value) =>
-            // Ignore PTX instructions.
-            value.Assert(value.LanguageKind == LanguageKind.PTX);
+            throw new NotSupportedException(
+                LanguageEmitValue.InlinePtxNotSupportedMessage("OpenCL"));
     }
 }

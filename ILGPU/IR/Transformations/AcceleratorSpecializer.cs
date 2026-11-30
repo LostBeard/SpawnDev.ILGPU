@@ -36,9 +36,11 @@ namespace ILGPU.IR.Transformations
             public SpecializerData(
                 AcceleratorSpecializer specializer,
                 IRContext context,
-                List<Value> toImplement)
+                List<Value> toImplement,
+                List<Value> toFold)
             {
                 ToImplement = toImplement;
+                ToFold = toFold;
                 Specializer = specializer;
                 Context = context;
             }
@@ -47,6 +49,12 @@ namespace ILGPU.IR.Transformations
             /// A list of values to be implemented in the next step.
             /// </summary>
             public List<Value> ToImplement { get; }
+
+            /// <summary>
+            /// The users of a specialized accelerator type, folded to constants in the
+            /// next step (see <see cref="FoldConstantUsers"/>).
+            /// </summary>
+            public List<Value> ToFold { get; }
 
             /// <summary>
             /// Returns the parent specializer instance.
@@ -109,8 +117,17 @@ namespace ILGPU.IR.Transformations
         private static void Specialize(
             RewriterContext context,
             SpecializerData data,
-            AcceleratorTypeValue value) =>
+            AcceleratorTypeValue value)
+        {
+            // `Accelerator.CurrentType == AcceleratorType.Cuda` (CudaAsm.IsSupported) is a
+            // compare built before this pass, so replacing its operand leaves
+            // compare(const, const), which no later pass folds: the branch it guards
+            // stayed in the code (with an inline PTX block a non-PTX backend cannot
+            // compile). Its users are folded after the rewrite.
+            foreach (Value use in value.Uses)
+                data.ToFold.Add(use);
             Specialize(context, value, (int)data.AcceleratorType);
+        }
 
         /// <summary>
         /// Specializes warp size values.
@@ -132,6 +149,7 @@ namespace ILGPU.IR.Transformations
         private static bool CanSpecialize(
             SpecializerData data,
             IntAsPointerCast value) =>
+            data.Specializer.SpecializePointerCasts &&
             value.SourceType != data.IntPointerType;
 
         /// <summary>
@@ -165,6 +183,7 @@ namespace ILGPU.IR.Transformations
         private static bool CanSpecialize(
             SpecializerData data,
             PointerAsIntCast value) =>
+            data.Specializer.SpecializePointerCasts &&
             value.TargetType != data.IntPointerType;
 
         /// <summary>
@@ -277,12 +296,54 @@ namespace ILGPU.IR.Transformations
             PrimitiveType intPointerType,
             bool enableAssertions,
             bool enableIOOperations)
+            : this(
+                  acceleratorType,
+                  warpSize,
+                  intPointerType,
+                  enableAssertions,
+                  enableIOOperations,
+                  specializePointerCasts: true,
+                  removeFoldedBranches: false)
+        { }
+
+        /// <summary>
+        /// Constructs a new device specializer.
+        /// </summary>
+        /// <param name="acceleratorType">The accelerator type.</param>
+        /// <param name="warpSize">
+        /// The warp size, or null to leave <see cref="WarpSizeValue"/> to the code
+        /// generator.
+        /// </param>
+        /// <param name="intPointerType">The native integer pointer type.</param>
+        /// <param name="enableAssertions">True, if the assertions are enabled.</param>
+        /// <param name="enableIOOperations">True, if the IO is enabled.</param>
+        /// <param name="specializePointerCasts">
+        /// True, if int/pointer casts are routed through
+        /// <paramref name="intPointerType"/>; false leaves them to the code generator
+        /// (a backend whose generator implements every cast width itself).
+        /// </param>
+        /// <param name="removeFoldedBranches">
+        /// True, if a method in which an accelerator type was folded gets its branches
+        /// on constant conditions removed right here (an
+        /// <see cref="UnreachableCodeElimination"/> of that method only), for a pipeline
+        /// with no such pass after this one.
+        /// </param>
+        public AcceleratorSpecializer(
+            AcceleratorType acceleratorType,
+            int? warpSize,
+            PrimitiveType intPointerType,
+            bool enableAssertions,
+            bool enableIOOperations,
+            bool specializePointerCasts,
+            bool removeFoldedBranches)
         {
             AcceleratorType = acceleratorType;
             WarpSize = warpSize;
             IntPointerType = intPointerType;
             EnableAssertions = enableAssertions;
             EnableIOOperations = enableIOOperations;
+            SpecializePointerCasts = specializePointerCasts;
+            RemoveFoldedBranches = removeFoldedBranches;
         }
 
         #endregion
@@ -314,6 +375,18 @@ namespace ILGPU.IR.Transformations
         /// </summary>
         public bool EnableIOOperations { get; }
 
+        /// <summary>
+        /// Returns true if int/pointer casts are routed through
+        /// <see cref="IntPointerType"/>.
+        /// </summary>
+        public bool SpecializePointerCasts { get; }
+
+        /// <summary>
+        /// Returns true if the branches a folded accelerator type made constant are
+        /// removed by this pass (see the constructor).
+        /// </summary>
+        public bool RemoveFoldedBranches { get; }
+
         #endregion
 
         #region Methods
@@ -326,9 +399,13 @@ namespace ILGPU.IR.Transformations
             Method.Builder builder)
         {
             var toImplement = new List<Value>(16);
-            var data = new SpecializerData(this, context, toImplement);
+            var toFold = new List<Value>();
+            var data = new SpecializerData(this, context, toImplement, toFold);
             if (!Rewriter.Rewrite(builder.SourceBlocks, builder, data))
                 return false;
+
+            bool foldedAcceleratorType = toFold.Count > 0;
+            FoldConstantUsers(builder, toFold);
 
             foreach (var value in toImplement)
             {
@@ -347,7 +424,79 @@ namespace ILGPU.IR.Transformations
                         throw builder.GetInvalidOperationException();
                 }
             }
+
+            // Only methods that read Accelerator.CurrentType: every other method keeps
+            // its code exactly as it was
+            if (RemoveFoldedBranches && foldedAcceleratorType)
+                new UnreachableCodeElimination().Apply(builder);
             return true;
+        }
+
+        /// <summary>
+        /// Folds the given compares and arithmetic operations whose operands are all
+        /// constants now, and then their users in turn, so a branch on
+        /// <c>Accelerator.CurrentType</c> (<c>if (CudaAsm.IsSupported)</c>, also negated
+        /// or combined) gets a constant condition that
+        /// <see cref="UnreachableCodeElimination"/> removes. The IR builder folds such
+        /// operations when it creates them; this rebuilds them once their operand became
+        /// a constant.
+        /// </summary>
+        private static void FoldConstantUsers(
+            Method.Builder builder,
+            List<Value> worklist)
+        {
+            while (worklist.Count > 0)
+            {
+                var value = worklist[worklist.Count - 1];
+                worklist.RemoveAt(worklist.Count - 1);
+                if (value.IsReplaced)
+                    continue;
+
+                var blockBuilder = builder[value.BasicBlock];
+                blockBuilder.SetupInsertPosition(value);
+                Value? folded = value switch
+                {
+                    CompareValue compare when
+                        compare.Left.Resolve() is PrimitiveValue &&
+                        compare.Right.Resolve() is PrimitiveValue =>
+                        (Value)blockBuilder.CreateCompare(
+                            compare.Location,
+                            compare.Left,
+                            compare.Right,
+                            compare.Kind,
+                            compare.Flags),
+                    UnaryArithmeticValue unary when
+                        unary.Value.Resolve() is PrimitiveValue =>
+                        (Value)blockBuilder.CreateArithmetic(
+                            unary.Location,
+                            unary.Value,
+                            unary.Kind,
+                            unary.Flags),
+                    BinaryArithmeticValue binary when
+                        binary.Left.Resolve() is PrimitiveValue &&
+                        binary.Right.Resolve() is PrimitiveValue =>
+                        (Value)blockBuilder.CreateArithmetic(
+                            binary.Location,
+                            binary.Left,
+                            binary.Right,
+                            binary.Kind,
+                            binary.Flags),
+                    _ => (Value?)null,
+                };
+                if (folded is null)
+                    continue;
+                if (folded is not PrimitiveValue)
+                {
+                    // Not folded by the builder: keep the original operation
+                    blockBuilder.Remove(folded);
+                    continue;
+                }
+
+                foreach (Value use in value.Uses)
+                    worklist.Add(use);
+                value.Replace(folded);
+                blockBuilder.Remove(value);
+            }
         }
 
         /// <summary>

@@ -41,4 +41,21 @@ public class UnsupportedKernelFeatureException : NotSupportedException
         Backend = backend;
         Remediation = remediation;
     }
+
+    /// <summary>The <see cref="Feature"/> of an inline PTX block (<c>CudaAsm.Emit</c>) on a backend other than CUDA.</summary>
+    public const string InlinePtxFeature = "CudaAsm.Emit (inline PTX)";
+
+    /// <summary>
+    /// The exception for an inline PTX block (<c>CudaAsm.Emit</c>) that reached the code generator of a backend other than
+    /// CUDA: an unguarded one, or one behind a condition that is not <c>CudaAsm.IsSupported</c> /
+    /// <c>Accelerator.CurrentType</c>. It used to compile to nothing, so the kernel ran without the instruction and
+    /// returned wrong values.
+    /// </summary>
+    /// <param name="backend">The backend that rejected the block.</param>
+    /// <param name="methodName">The kernel or helper the block is in, if known.</param>
+    internal static UnsupportedKernelFeatureException InlinePtx(AcceleratorType backend, string? methodName) =>
+        new(InlinePtxFeature, backend,
+            $"{(methodName == null ? "" : $"Method '{methodName}': ")}inline PTX runs only on CUDA. Guard it with " +
+            "`if (CudaAsm.IsSupported) { CudaAsm.Emit(...); } else { /* C# fallback */ }`: every other backend " +
+            "folds the condition at compile time and compiles only the fallback.");
 }

@@ -165,6 +165,13 @@ namespace ILGPU.IR.Transformations
 
         #endregion
 
+        /// <summary>
+        /// Applies the UCE transformation to one method, from another transformation that
+        /// made its branch conditions constant (see
+        /// <see cref="AcceleratorSpecializer.RemoveFoldedBranches"/>).
+        /// </summary>
+        internal bool Apply(Method.Builder builder) => PerformTransformation(builder);
+
         #region Methods
 
         /// <summary>

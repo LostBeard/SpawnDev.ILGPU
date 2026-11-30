@@ -1158,7 +1158,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 !(value is MemoryBarrier) &&
                 !(value is global::ILGPU.IR.Values.Barrier) &&
                 !(value is PredicateBarrier) &&
-                !(value is MethodCall))
+                !(value is MethodCall) &&
+                // inline PTX goes to its handler, which throws (skipping it here compiled the kernel without it)
+                !(value is LanguageEmitValue))
                 return;
 
             // Debug logging to trace instruction generation
@@ -4743,12 +4745,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 $"({((global::ILGPU.IR.Types.AddressSpaceType)value.Type).AddressSpace} memory) in method '{Method?.Name ?? "unknown"}' " +
                 "is not supported. Supported: a shared-memory array viewed between float/int/uint and a 16-byte struct of four of them.");
 
-        /// <summary>Inline-language emit values are not supported; emits nothing.</summary>
+        /// <summary>
+        /// Inline PTX (<c>CudaAsm.Emit</c>) cannot run here: throws <see cref="UnsupportedKernelFeatureException"/>. A block
+        /// behind <c>if (CudaAsm.IsSupported)</c> never gets here (BrowserAcceleratorSpecializer folds the condition and the
+        /// branch is removed); this one is unguarded. It used to emit nothing: the kernel ran without it, wrong values.
+        /// </summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(LanguageEmitValue value)
-        {
-            // Raw WGSL emission - not commonly used
-        }
+        public virtual void GenerateCode(LanguageEmitValue value) =>
+            throw UnsupportedKernelFeatureException.InlinePtx(global::ILGPU.Runtime.AcceleratorType.WebGPU, Method?.Name);
 
         /// <summary>
         /// Emits code for a throw: WGSL has no exceptions, so it writes a comment and leaves the state machine

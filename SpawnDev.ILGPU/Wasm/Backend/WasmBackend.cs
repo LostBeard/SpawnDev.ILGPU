@@ -337,9 +337,14 @@ namespace SpawnDev.ILGPU.Wasm.Backend
 
                 // The Wasm generator emits nothing for assertions or debug output, so drop them and let the DCE remove
                 // the operands only they used (every ArrayView access carries an index and a length assertion).
+                // Accelerator.CurrentType -> Wasm, with its compares folded and the branches that became dead removed
+                // (`if (CudaAsm.IsSupported) { CudaAsm.Emit(...) } else { ... }`): the value has no code here, so a kernel
+                // reading it did not compile (BrowserAcceleratorSpecializer; it removes the dead branches itself, in
+                // those methods only).
                 builder.Add(Transformer.Create(
                     TransformerConfiguration.Empty,
                     new RemoveDebugOperations(),
+                    new BrowserAcceleratorSpecializer(global::ILGPU.Runtime.AcceleratorType.Wasm, PointerType),
                     new DeadCodeElimination()));
             });
 

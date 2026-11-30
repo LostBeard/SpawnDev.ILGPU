@@ -837,6 +837,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // operands - emulated-i64 index/length compares from every ArrayView access - stayed alive as dead
                     // assignments (32-47 % of the TRELLIS.2 attention/gemm shaders). DeadCodeElimination below drops them.
                     new RemoveDebugOperations(),
+                    // Accelerator.CurrentType -> WebGPU, with its compares folded, so the UnreachableCodeElimination below
+                    // drops the other backends' branches (`if (CudaAsm.IsSupported) { CudaAsm.Emit(...) } else { ... }`).
+                    // Without it the value reached the generator, which has no code for it: the kernel did not compile.
+                    // Only the accelerator type: the generator implements the warp size, the pointer casts and the
+                    // alignment operations itself (debug operations are gone with RemoveDebugOperations above).
+                    new BrowserAcceleratorSpecializer(AcceleratorType.WebGPU, PointerType),
                     new InlineAddressParameterCalls(inlineBudgetSurvivors: true, keepGlobalViewCalls: true),
                     // A call inlined here ran past SSA construction: a struct whose address it took (`this` of a struct
                     // method, a `ref` argument) is still an alloca, and a struct alloca holding a view cannot be a WGSL

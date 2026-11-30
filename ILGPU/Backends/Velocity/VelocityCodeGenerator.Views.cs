@@ -12,6 +12,7 @@
 using ILGPU.IR;
 using ILGPU.IR.Types;
 using ILGPU.IR.Values;
+using System;
 
 namespace ILGPU.Backends.Velocity
 {
@@ -198,7 +199,14 @@ namespace ILGPU.Backends.Velocity
             Store(value);
         }
 
-        /// <inheritdoc />
-        public void GenerateCode(LanguageEmitValue value) { }
+        /// <summary>
+        /// Inline PTX cannot run on Velocity. It used to be skipped, so the kernel ran
+        /// without the instruction and returned wrong values; a block behind
+        /// <c>if (CudaAsm.IsSupported)</c> never gets here (the accelerator specializer
+        /// folds the condition and the branch is removed).
+        /// </summary>
+        public void GenerateCode(LanguageEmitValue value) =>
+            throw new NotSupportedException(
+                LanguageEmitValue.InlinePtxNotSupportedMessage("Velocity"));
     }
 }

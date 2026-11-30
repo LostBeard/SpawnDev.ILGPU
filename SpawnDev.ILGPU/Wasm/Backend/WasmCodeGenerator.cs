@@ -3679,9 +3679,14 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// <summary>Base handler: emits nothing. Branches are emitted by the kernel generator's state machine.</summary>
         /// <param name="branch">The branch terminator.</param>
         public virtual void GenerateCode(SwitchBranch branch) { }
-        /// <summary>Emits nothing; inline language emission is not supported on Wasm.</summary>
+        /// <summary>
+        /// Inline PTX (<c>CudaAsm.Emit</c>) cannot run here: throws <see cref="UnsupportedKernelFeatureException"/>. A block
+        /// behind <c>if (CudaAsm.IsSupported)</c> never gets here (BrowserAcceleratorSpecializer folds the condition and the
+        /// branch is removed); this one is unguarded. It used to emit nothing: the kernel ran without it, wrong values.
+        /// </summary>
         /// <param name="emit">The language emit value.</param>
-        public virtual void GenerateCode(LanguageEmitValue emit) { }
+        public virtual void GenerateCode(LanguageEmitValue emit) =>
+            throw UnsupportedKernelFeatureException.InlinePtx(global::ILGPU.Runtime.AcceleratorType.Wasm, Method?.Name);
 
         #endregion
 
@@ -3734,11 +3739,11 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             // Void values that need no code, named one by one (any other void value goes to the dispatcher below, which
             // generates it or throws: a skipped node with an effect is a silent miscompile). Debug assertions and kernel
             // output writes (printf-style) have no effect on any value; Wasm implements neither. An inline-language block
-            // (CudaAsm.Emit: PTX text) cannot run on Wasm; it is skipped as it always was (the suite's CudaAsm kernels are
-            // CUDA-only and skip before they compile here). A void MethodCall must reach the dispatcher:
+            // (CudaAsm.Emit: PTX text) is NOT skipped: it goes to the dispatcher, which throws (it used to be skipped here,
+            // so the kernel ran without the instruction). A void MethodCall must reach the dispatcher:
             // `void Helper(int a, ref int b)` writes through its ref parameter (without that the kernel codegen silently
             // dropped the call site).
-            if (value.Type.IsVoidType && value is DebugAssertOperation or WriteToOutput or LanguageEmitValue)
+            if (value.Type.IsVoidType && value is DebugAssertOperation or WriteToOutput)
             {
                 if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-IR] Skipping void value: {value.GetType().Name}");
                 return;
