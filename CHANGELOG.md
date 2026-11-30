@@ -1,6 +1,46 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.59 (forks 2.4.43) - 2026-11-29 - 16-byte shared-memory reads on WebGPU, OpenCL and Wasm; Wasm never silently skips IR
+
+Release gate (full default, code acdd621): 9,743 cases, 8,932 passed, 1 failed, 810 skipped (RTX 4070, Chrome). The failure,
+`VelocityScalar2Tests.RadixSortDescending4MTest`, is the test process exiting (-1) without reporting a result; it passes alone
+(62 s, twice) and no CPU or Velocity code changed. The first 5.4.59 gate (8eefdbd) found the Wasm bug below.
+Downstream: SpawnDev.ILGPU.ML full sweep (ML 39019551) on 5.4.59-local.1: 8,867 cases, 8,156 passed, 0 failed, 711 skipped.
+
+Reported by Tuvok (SpawnDev.ILGPU.ML) while giving the tiled GEMM 16-byte shared-memory reads (+45% on CUDA via `ld.shared.v4`).
+
+- **FIX (WebGPU): writing one field of a 16-byte struct element in shared memory (`s[i].X = v`, through an `AsAligned16`
+  view) generated invalid WGSL** ("invalid vector swizzle character"). The struct is a `vec4<f32>` there, and WGSL forbids a
+  pointer to a vector component, so a field address into a vec4 element is now the lane reference itself (`(*e).x`).
+- **NEW (WebGPU): a shared float / int / uint array can be cast to a 16-byte struct of four of them**
+  (`SharedMemory.Allocate<float>(n).Cast<F4>().AsAligned16()`), which threw "unhandled IR value type 'ViewCast'". Such an
+  array is declared `array<vec4<S>, ceil(n/4)>`: a 16-byte element at an index known to be a multiple of 4 is one 16-byte
+  workgroup access, a scalar access is `s[i >> 2u][i & 3]`. A 16-byte element of a sub view at a run-time offset is read lane
+  by lane (correct, not vectorized): cast the whole shared array for the vector access. Any other shared `ViewCast` fails
+  with a message naming the cast. The WGSL of the 815 other suite kernels is byte-identical to 5.4.58.
+- **PERF (OpenCL): 16-byte (and 8-byte) struct reads and writes of static shared memory through an aligned view are one
+  `float4` / `int4` access.** Vector accesses were emitted for global memory only; shared arrays are now declared with the
+  alignment the pointer analysis gives them (as the PTX backend's `.shared .align N`). Kernels with dynamic shared memory keep
+  scalar shared accesses (its alignment is not declared). 2048^3 tiled GEMM, RTX 4070: vec reads 3.01 -> 2.47 ms (CUDA 3.24).
+- **FIX (Wasm, silent wrong results): `ArrayView.Cast` was never generated.** The Wasm code generator's IR switch had no
+  `ViewCast` case and its default SKIPPED unknown values, so the cast view's address stayed 0 and every element of it read and
+  wrote the bottom of linear memory instead of the array. It is generated now (the cast view keeps its source's base address
+  and strides by the cast element), with the length of a cast view scaled by the element sizes, packed 4-bit sources
+  addressed by byte, and views inside struct parameters using the real element size.
+- **CHANGE (Wasm): an IR value the Wasm backend has no code for now THROWS** (`NotSupportedException`: "Wasm backend:
+  unhandled IR value type ..."), matching WebGPU, instead of compiling to a module that computes wrong values. Void values
+  that need no code are an explicit list (`DebugAssertOperation`, `WriteToOutput`, `LanguageEmitValue`). An offline scan of
+  all 856 suite kernels (both control-flow modes, SIMD on and off) found `ViewCast` was the only value that reached the old
+  default. `DemoConsole kernel-dump --all-wasm <dir>` now reports compile failures and exits non-zero.
+- New tests on every backend (bit-exact against a host reference): `VecShared_StructArrayFieldWrites_MatchHost`,
+  `VecShared_FloatArrayCastToF4_ReadAndWrite_MatchHost`, `VecShared_SubViewCastToF4_RuntimeAndConstantOffset_MatchHost`,
+  `VecShared_TiledGemmVecReads_ExactVsScalarAndHost` (vec equals scalar equals host; on OpenCL the source must hold
+  `local float4`). Red-checked per fix.
+- KNOWN: inline PTX (`LanguageEmitValue`, `CudaAsm`) is still a silent no-op on Wasm, WebGPU and WebGL. ML guards its inline
+  PTX with host-side CUDA checks. Making it throw needs `CudaAsm.IsSupported` verified to fold on those backends first
+  (otherwise an unfolded dead branch would throw); tracked for a later release.
+
 ## 5.4.58 (forks 2.4.42) - 2026-11-29 - Half is rounded on devices whose native f16 is not
 
 Release gate (full default, code c276340): 9,703 cases, 8,897 passed, 0 failed, 806 skipped, 67 min (RTX 4070, Chrome);
