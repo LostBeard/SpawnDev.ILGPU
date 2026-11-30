@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using ILGPU;
@@ -42,6 +43,23 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             else
                 CudaAsm.Emit("xor.b32 %0, %1, %2;", out s, x, 0xA5A5A5A5u);
             return s;
+        }
+
+        // a dead inline PTX arm behind a constant that appears only once the helper is inlined (no Accelerator.CurrentType
+        // involved): every backend must drop it before its generator. Wasm had no late UnreachableCodeElimination, so the
+        // arm reached its generator (the trimmed Demo turned CudaAsm.IsSupported into this shape, 2026-11-30).
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool DeadPtxArmFlag(int mode) => mode == 3;
+
+        static void DeadPtxArmKernel(Index1D i, ArrayView<uint> a, ArrayView<uint> o)
+        {
+            uint x = a[i];
+            uint r;
+            if (DeadPtxArmFlag(2))
+                CudaAsm.Emit("add.u32 %0, %1, %2;", out r, x, 9u);
+            else
+                r = x ^ 0x0F0F0F0Fu;
+            o[i] = r;
         }
 
         // the accelerator type itself, and a switch on it
@@ -106,6 +124,22 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         [TestMethod]
+        public async Task CudaAsm_DeadArmBehindAConstant_IsDroppedOnEveryBackend() => await RunTest(async accelerator =>
+        {
+            const int n = 1 << 16;
+            var a = new uint[n];
+            for (int k = 0; k < n; k++) a[k] = unchecked((uint)k * 2246822519u + 7u);
+            using var ab = accelerator.Allocate1D(a);
+            using var ob = accelerator.Allocate1D<uint>(n);
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<uint>, ArrayView<uint>>(DeadPtxArmKernel);
+            kernel((Index1D)n, ab.View, ob.View);
+            var got = await ob.CopyToHostAsync<uint>();
+            for (int k = 0; k < n; k++)
+                if (got[k] != (a[k] ^ 0x0F0F0F0Fu))
+                    throw new Exception($"{accelerator.AcceleratorType} [{k}]: got {got[k]}, expected {a[k] ^ 0x0F0F0F0Fu} (the live arm)");
+        });
+
+        [TestMethod]
         public async Task AcceleratorCurrentType_InKernel_IsTheBackendsType() => await RunTest(async accelerator =>
         {
             const int n = 1 << 16;
@@ -122,6 +156,36 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (got[k * 2] != (int)type || got[k * 2 + 1] != tag + k)
                     throw new Exception($"{type} [{k}]: Accelerator.CurrentType = {got[k * 2]} (switch {got[k * 2 + 1]}), " +
                         $"expected {(int)type} (switch {tag + k})");
+        });
+
+        // The trimmer must not fold Accelerator.CurrentType into its callers. Its managed getter used to be
+        // `=> AcceleratorType.CPU`, so ILLink treated it as a constant and replaced the call in every trimmed assembly with
+        // the literal 0: in the trimmed Demo, CudaAsm.get_IsSupported was `ldc.i4.0 ldc.i4.2 ceq ret`, the kernel never saw
+        // Accelerator.CurrentType, CUDA would never run the guarded PTX, and Wasm kept the dead PTX arm (2026-11-30). In a
+        // trimmed app (every browser lane) this reads the linked ILGPU.dll; on desktop the untrimmed one.
+        [TestMethod]
+        public async Task AcceleratorCurrentType_IsNotFoldedByTheTrimmer() => await RunTest(async accelerator =>
+        {
+            var getter = typeof(CudaAsm).GetProperty(nameof(CudaAsm.IsSupported))!.GetMethod!;
+            var il = getter.GetMethodBody()?.GetILAsByteArray()
+                ?? throw new UnsupportedTestException("CudaAsm.IsSupported has no IL body here (IL stripped)");
+            bool callsCurrentType = false;
+            for (int k = 0; k + 4 < il.Length; k++)
+            {
+                if (il[k] != 0x28) continue;   // call <token>
+                int token = BitConverter.ToInt32(il, k + 1);
+                MethodBase? target = null;
+                try { target = getter.Module.ResolveMethod(token); } catch (ArgumentException) { }
+                if (target != null && target.Name == "get_" + nameof(Accelerator.CurrentType) && target.DeclaringType == typeof(Accelerator))
+                {
+                    callsCurrentType = true;
+                    break;
+                }
+            }
+            if (!callsCurrentType)
+                throw new Exception("CudaAsm.IsSupported no longer calls Accelerator.CurrentType (IL: " +
+                    BitConverter.ToString(il) + "): the trimmer folded the property to a constant, so kernels never see the backend's type");
+            await Task.CompletedTask;
         });
 
         [TestMethod]

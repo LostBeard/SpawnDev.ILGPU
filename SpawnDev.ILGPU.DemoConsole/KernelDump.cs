@@ -3,6 +3,9 @@ using System.IO;
 using System.Reflection;
 using ILGPU.Runtime;
 using SpawnDev.ILGPU;
+using ILGPU;
+using ILGPU.Algorithms;
+using SpawnDev.ILGPU.Wasm;
 
 // Offline shader dump for ANY static kernel method on BackendTestBase (public or private): writes
 // the WGSL, GLSL and Wasm that the browser backends would compile, with no device or browser.
@@ -24,6 +27,8 @@ public static class KernelDump
             return Task.FromResult(DumpAllBrowser(args.Length > 2 ? args[2] : Path.Combine(Path.GetTempPath(), "kernel_dump_browser")));
         if (args[1] == "--all-wasm")
             return Task.FromResult(DumpAllWasm(args.Length > 2 ? args[2] : Path.Combine(Path.GetTempPath(), "kernel_dump_all")));
+        if (args[1] == "--wasm-runtime" && args.Length > 2)
+            return CompileThroughWasmAccelerator(args[2]);
         bool ozaki = Array.IndexOf(args, "--ozaki") >= 0;
         // --state-machine: WasmBackend.StructuredControlFlow = false (the A/B of WasmStructuredControlFlow.cs)
         if (Array.IndexOf(args, "--state-machine") >= 0)
@@ -193,6 +198,27 @@ public static class KernelDump
         Console.WriteLine($"kernels {kernels}, with structured functions {structuredKernels}, structured compile errors {scfErrors}, " +
             $"unhandled IR values {unhandled} -> {dir}");
         return scfErrors == 0 && unhandled == 0 ? 0 : 2;
+    }
+
+    // kernel-dump --wasm-runtime <Method>: compiles the kernel through a real WasmAccelerator built exactly as the browser
+    // WasmTests build theirs (Context.Create().EnableAlgorithms().EnableWasmAlgorithms().Wasm(), CreateWasmAcceleratorAsync),
+    // as an implicitly grouped kernel, the way LoadAutoGroupedStreamKernel compiles it.
+    static async Task<int> CompileThroughWasmAccelerator(string name)
+    {
+        var method = typeof(SpawnDev.ILGPU.Demo.Shared.UnitTests.BackendTestBase).GetMethod(
+            name, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static)
+            ?? throw new Exception($"static method '{name}' not found on BackendTestBase");
+        using var context = global::ILGPU.Context.Create()
+            .EnableAlgorithms()
+            .EnableWasmAlgorithms()
+            .Wasm()
+            .ToContext();
+        using var accelerator = await context.CreateWasmAcceleratorAsync();
+        var entry = global::ILGPU.Backends.EntryPoints.EntryPointDescription.FromImplicitlyGroupedKernel(method);
+        SpawnDev.ILGPU.Wasm.Backend.WasmBackend.LastWasmBinary = null;
+        accelerator.Backend.Compile(entry, default);
+        Console.WriteLine($"wasm-runtime {name}: {SpawnDev.ILGPU.Wasm.Backend.WasmBackend.LastWasmBinary?.Length ?? -1} bytes");
+        return 0;
     }
 
     static byte[] Compile(MethodInfo m, KernelSpecialization spec)

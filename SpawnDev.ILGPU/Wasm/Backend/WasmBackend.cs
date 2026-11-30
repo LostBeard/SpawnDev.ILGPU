@@ -339,12 +339,17 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 // the operands only they used (every ArrayView access carries an index and a length assertion).
                 // Accelerator.CurrentType -> Wasm, with its compares folded and the branches that became dead removed
                 // (`if (CudaAsm.IsSupported) { CudaAsm.Emit(...) } else { ... }`): the value has no code here, so a kernel
-                // reading it did not compile (BrowserAcceleratorSpecializer; it removes the dead branches itself, in
-                // those methods only).
+                // reading it did not compile (BrowserAcceleratorSpecializer).
+                // Then every branch on a constant condition is removed, as the WebGPU / WebGL pipelines do: a constant can
+                // reach this point from outside the specializer (the trimmer folds constant getters and feature switches
+                // into the IL; calls inlined by the frontend expose constants), and the generator must not see the dead
+                // arm. Without it a dead `CudaAsm.Emit` arm made Wasm alone reject a kernel the other backends compile
+                // (the trimmed Demo, 2026-11-30: CudaAsm.IsSupported had been folded to `0 == 2` in the IL).
                 builder.Add(Transformer.Create(
                     TransformerConfiguration.Empty,
                     new RemoveDebugOperations(),
                     new BrowserAcceleratorSpecializer(global::ILGPU.Runtime.AcceleratorType.Wasm, PointerType),
+                    new UnreachableCodeElimination(),
                     new DeadCodeElimination()));
             });
 

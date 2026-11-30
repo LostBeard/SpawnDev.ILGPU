@@ -111,8 +111,28 @@ namespace ILGPU.Runtime
         public static AcceleratorType CurrentType
         {
             [AcceleratorIntrinsic(AcceleratorIntrinsicKind.CurrentType)]
-            get => AcceleratorType.CPU;
+            get => managedCurrentType;
         }
+
+        /// <summary>
+        /// The value of <see cref="CurrentType"/> in managed code (and in kernels on the
+        /// CPU accelerator, which runs their IL). Kernels on every other backend never
+        /// read it: the frontend turns the property into an IR value that each backend
+        /// folds to its own type.
+        /// </summary>
+        /// <remarks>
+        /// 🔴 A FIELD, not a literal in the getter. With <c>get => AcceleratorType.CPU</c>
+        /// the trimmer (ILLink) treated the getter as a constant and replaced every call
+        /// to it in a trimmed assembly with the literal 0 (CPU): in a trimmed app (every
+        /// browser app) <c>CudaAsm.IsSupported</c> became <c>0 == 2</c> in ILGPU.dll, so a
+        /// kernel saw no Accelerator.CurrentType at all, CUDA never ran the guarded PTX and
+        /// Wasm kept the dead PTX branch (2026-11-30, the linked ILGPU.dll of the Demo:
+        /// get_IsSupported = ldc.i4.0 ldc.i4.2 ceq ret). Not readonly, so no tool may assume
+        /// its value; nothing writes it.
+        /// </remarks>
+#pragma warning disable IDE0044 // Add readonly modifier: readonly would let a tool fold it again
+        private static AcceleratorType managedCurrentType = AcceleratorType.CPU;
+#pragma warning restore IDE0044
 
         #endregion
 
