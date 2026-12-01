@@ -255,6 +255,25 @@ namespace ILGPU.IR.Transformations
             return false;
         }
 
+        /// <summary>
+        /// True when <paramref name="method"/>, or anything it calls, reads a device constant (a grid / group / warp
+        /// index or dimension, the warp size, the dynamic shared-memory length).
+        /// </summary>
+        private static bool ReadsDeviceConstants(Method method, HashSet<Method> visited)
+        {
+            if (!visited.Add(method) || !method.HasImplementation)
+                return false;
+            foreach (var block in method.Blocks)
+                foreach (var entry in block)
+                {
+                    if (entry.Value is DeviceConstantValue)
+                        return true;
+                    if (entry.Value is MethodCall call && ReadsDeviceConstants(call.Target, visited))
+                        return true;
+                }
+            return false;
+        }
+
         /// <summary>True when any parameter of <paramref name="method"/> carries an address.</summary>
         public static bool TakesAddress(Method method)
         {
@@ -300,8 +319,12 @@ namespace ILGPU.IR.Transformations
                 else
                 {
                     // WebGPU non-Inline helper ([NoInlining] / over the IL cap): a WGSL fn-def, which can take a
-                    // storage-buffer view (ptr<storage>) but not a local / shared / struct-carried address.
-                    inline = TakesAddress(target) && !(keepGlobalViewCalls && KeepsAsFunction(builder.Method, target, call));
+                    // storage-buffer view (ptr<storage>) but not a local / shared / struct-carried address. Nor can it
+                    // read a grid / group / warp index or dimension: those are builtins of the entry point (main's
+                    // parameters), so a helper reading one named an undeclared identifier and the pipeline failed to
+                    // build (GroupModel_HelperReadsGridAndGroupIndices_2DGroups, 2026-12-01): inline it.
+                    inline = (TakesAddress(target) && !(keepGlobalViewCalls && KeepsAsFunction(builder.Method, target, call)))
+                        || ReadsDeviceConstants(target, new HashSet<Method>());
                 }
                 if (!inline)
                     continue;

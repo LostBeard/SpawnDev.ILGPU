@@ -1146,22 +1146,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         private void GenerateCodeForCore(Value value)
         {
-            // Skip void values that have no observable side effects. The
-            // exclusions list contains every void-typed IR node whose handler
-            // emits code: terminators, side-effecting memory ops, and any
-            // method call (void-returning helpers can still write through
-            // ref/out pointer params and must be visited so the call site is
-            // emitted; this was the rc.16 fn-def-emission gap).
-            if (value.Type.IsVoidType &&
-                !(value is TerminatorValue) &&
-                !(value is Store) &&
-                !(value is MemoryBarrier) &&
-                !(value is global::ILGPU.IR.Values.Barrier) &&
-                !(value is PredicateBarrier) &&
-                !(value is MethodCall) &&
-                // inline PTX goes to its handler, which throws (skipping it here compiled the kernel without it)
-                !(value is LanguageEmitValue))
-                return;
+            // Every value, void or not, goes to the switch below, which generates it, names it as needing no code, or
+            // throws. There is no void-value skip here: the one this had (every void value except terminators, stores,
+            // barriers, calls and inline PTX was dropped) was the hole Wasm and WebGL closed too (2026-11-29 / 12-01): a
+            // dropped node with an effect compiles to a shader without it. The void values that need no code are explicit
+            // cases. (An offline scan of every suite kernel found no value that reached the old skip.)
 
             // Debug logging to trace instruction generation
             if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL] Generating code for: {value.GetType().FullName} - {value}");
@@ -1359,7 +1348,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     GenerateCode(v);
                     break;
 
-                // Debug/IO
+                // Void values that need no code: a debug assertion and a kernel output write (printf-style) have no
+                // effect on any value, and WGSL implements neither (their handlers emit nothing).
                 case global::ILGPU.IR.Values.DebugAssertOperation v:
                     GenerateCode(v);
                     break;
