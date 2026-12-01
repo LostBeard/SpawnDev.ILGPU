@@ -69,6 +69,85 @@ public static class QRRenderer
     }
 
     /// <summary>
+    /// An ARGB color (<c>0xAARRGGBB</c>, the form every QR API takes) as packed RGBA: R in the low byte, so the little-endian
+    /// bytes are R, G, B, A, the layout of a canvas <c>ImageData</c> and of <see cref="Rendering.ICanvasRenderer"/>.
+    /// </summary>
+    public static uint ArgbToRgba(uint argb) =>
+        (argb & 0xFF00FF00u) | ((argb >> 16) & 0xFFu) | ((argb & 0xFFu) << 16);
+
+    /// <summary>
+    /// Render a QR code matrix to a new device buffer of packed RGBA pixels (R in the low byte: the bytes are R, G, B, A),
+    /// ready for <see cref="Rendering.ICanvasRenderer.PresentAsync(MemoryBuffer2D{uint, Stride2D.DenseX})"/>, a
+    /// <c>CopyToHostUint8ArrayAsync</c> into <c>ImageData</c>, or further kernels, with no readback. The colors are converted
+    /// on the host (two constants), so the kernel's work is unchanged. The work is queued, not waited for. The caller owns
+    /// (disposes) the buffer.
+    /// </summary>
+    /// <param name="accelerator">GPU accelerator.</param>
+    /// <param name="modules">QR code matrix (true = dark).</param>
+    /// <param name="moduleSize">Pixels per module.</param>
+    /// <param name="quietZone">Quiet zone in modules.</param>
+    /// <param name="darkColor">Dark module ARGB color.</param>
+    /// <param name="lightColor">Light module ARGB color.</param>
+    public static MemoryBuffer2D<uint, Stride2D.DenseX> RenderToDevice(
+        Accelerator accelerator,
+        bool[,] modules,
+        int moduleSize = 10,
+        int quietZone = 4,
+        uint darkColor = 0xFF000000,
+        uint lightColor = 0xFFFFFFFF)
+    {
+        int qrSize = modules.GetLength(0);
+        int imageSize = (qrSize + quietZone * 2) * moduleSize;
+        var flatModules = new int[qrSize * qrSize];
+        for (int r = 0; r < qrSize; r++)
+            for (int c = 0; c < qrSize; c++)
+                flatModules[r * qrSize + c] = modules[r, c] ? 1 : 0;
+        using var modulesBuf = accelerator.Allocate1D(flatModules);
+        var pixels = accelerator.Allocate2DDenseX<uint>(new Index2D(imageSize, imageSize));
+        var kernel = accelerator.LoadAutoGroupedStreamKernel<
+            Index1D, ArrayView<int>, ArrayView<uint>, int, int, int, uint, uint>(RenderKernel);
+        kernel(imageSize * imageSize, modulesBuf.View, pixels.View.AsContiguous(),
+            qrSize, moduleSize, quietZone, ArgbToRgba(darkColor), ArgbToRgba(lightColor));
+        return pixels;
+    }
+
+    /// <summary>
+    /// The logo overlay on the device: clears the centered (logo + padding) square to white and composites the logo there,
+    /// one thread per pixel of that square. <paramref name="logo"/> is packed RGBA (R low byte), the same layout as
+    /// <paramref name="pixels"/>. Same placement as <see cref="ApplyLogo"/>. The work is queued, not waited for.
+    /// </summary>
+    public static void ApplyLogoOnDevice(
+        Accelerator accelerator,
+        ArrayView1D<uint, Stride1D.Dense> pixels, int imageWidth,
+        ArrayView1D<int, Stride1D.Dense> logo, int logoWidth, int logoHeight,
+        int padding = 4)
+    {
+        if (logoWidth <= 0 || logoHeight <= 0) throw new ArgumentOutOfRangeException(nameof(logoWidth), $"{logoWidth}x{logoHeight} is not a logo");
+        if (logo.Length < (long)logoWidth * logoHeight)
+            throw new ArgumentException($"logo holds {logo.Length} pixels, {logoWidth}x{logoHeight} needs {logoWidth * logoHeight}", nameof(logo));
+        int center = imageWidth / 2;
+        int clearW = logoWidth + padding * 2, clearH = logoHeight + padding * 2;
+        int startX = center - clearW / 2, startY = center - clearH / 2;
+        var kernel = accelerator.LoadAutoGroupedStreamKernel<
+            Index1D, ArrayView<uint>, ArrayView<int>, int, int, int, int, int, int, int, int>(LogoKernel);
+        kernel(clearW * clearH, pixels, logo, imageWidth, startX, startY, clearW,
+            center - logoWidth / 2, center - logoHeight / 2, logoWidth, logoHeight);
+    }
+
+    /// <summary>GPU kernel: one pixel of the logo square: the logo's pixel inside the logo rectangle, else white.</summary>
+    static void LogoKernel(Index1D idx, ArrayView<uint> pixels, ArrayView<int> logo, int imageWidth,
+        int startX, int startY, int clearW, int logoX, int logoY, int logoW, int logoH)
+    {
+        int x = startX + idx % clearW;
+        int y = startY + idx / clearW;
+        if (x < 0 || x >= imageWidth || y < 0 || y >= imageWidth) return;
+        int lx = x - logoX, ly = y - logoY;
+        uint value = 0xFFFFFFFFu;   // white in every channel order
+        if (lx >= 0 && lx < logoW && ly >= 0 && ly < logoH) value = (uint)logo[ly * logoW + lx];
+        pixels[y * imageWidth + x] = value;
+    }
+
+    /// <summary>
     /// Render to a simple byte array without GPU (CPU fallback).
     /// Useful when no accelerator is available.
     /// </summary>

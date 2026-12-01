@@ -1,4 +1,9 @@
 using SpawnDev.ILGPU.QR;
+using SpawnDev.ILGPU.Rendering;
+using ImageData = SpawnDev.SpawnJS.JSObjects.ImageData;
+using OffscreenCanvas = SpawnDev.SpawnJS.JSObjects.OffscreenCanvas;
+using VideoFrame = SpawnDev.SpawnJS.JSObjects.VideoFrame;
+using VideoFrameOptions = SpawnDev.SpawnJS.JSObjects.VideoFrameOptions;
 using SpawnDev.UnitTesting;
 using static SpawnDev.ILGPU.QR.QRTables;
 
@@ -821,5 +826,185 @@ public abstract partial class BackendTestBase
         }
         Console.WriteLine("[QR] decoded 3 codes from an independent encoder (byte, alphanumeric, numeric) ✓");
         return Task.CompletedTask;
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  QR Code — payload bytes, text encodings, modes (2026-12-01)
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>RGBA bytes (what the decoder reads) of a CPU-rendered matrix: the renderer's uint is ARGB, so its bytes are B, G, R, A.</summary>
+    static byte[] QRRgba(bool[,] matrix, int moduleSize, int quietZone, out int width)
+    {
+        var (pixels, w, _) = QRRenderer.RenderCpu(matrix, moduleSize, quietZone);
+        for (int i = 0; i < pixels.Length; i += 4) (pixels[i], pixels[i + 2]) = (pixels[i + 2], pixels[i]);
+        width = w;
+        return pixels;
+    }
+
+    /// <summary>
+    /// Raw bytes in, the same raw bytes out: a 191-byte binary payload (a Swarm pairing invite's size) through
+    /// <see cref="QRCode.EncodeMatrix(byte[], ECLevel)"/> and <see cref="QRCode.DecodeBytes"/>, including bytes that are not
+    /// valid UTF-8. Its code is smaller than the same payload as hex text.
+    /// </summary>
+    [TestMethod]
+    public Task QR_Bytes_RoundTrip_BinaryPayload()
+    {
+        var payload = new byte[191];
+        new Random(191).NextBytes(payload);
+        payload[0] = 0xFF; payload[1] = 0xC0; payload[2] = 0x80;   // never valid UTF-8
+        var rgba = QRRgba(QRCode.EncodeMatrix(payload, ECLevel.M), 6, 4, out int w);
+        var decoded = QRCode.DecodeBytes(rgba, w, w);
+        if (decoded == null) throw new Exception("binary payload: no QR code decoded");
+        if (!decoded.AsSpan().SequenceEqual(payload))
+            throw new Exception($"binary payload changed: {decoded.Length} bytes back for {payload.Length}, first difference at {FirstDifference(decoded, payload)}");
+        int binModules = QRCode.GetModuleCount(payload, ECLevel.M);
+        int hexModules = QRCode.GetModuleCount(Convert.ToHexString(payload).ToLowerInvariant(), ECLevel.M);
+        if (binModules >= hexModules) throw new Exception($"raw bytes should make a smaller code than hex text: {binModules} vs {hexModules} modules");
+        Console.WriteLine($"[QR] 191 raw bytes round-trip exactly; {binModules}x{binModules} modules vs {hexModules}x{hexModules} as hex text");
+        return Task.CompletedTask;
+    }
+
+    static int FirstDifference(byte[] a, byte[] b)
+    {
+        int n = Math.Min(a.Length, b.Length);
+        for (int i = 0; i < n; i++) if (a[i] != b[i]) return i;
+        return n;
+    }
+
+    /// <summary>
+    /// Non-ASCII text round-trips: the encoder writes text as UTF-8, and the decoder must read it back as UTF-8. Until
+    /// 2026-12-01 it turned each byte into a char (ISO-8859-1), so "é" came back as "Ã©".
+    /// </summary>
+    [TestMethod]
+    public Task QR_Utf8Text_RoundTrip()
+    {
+        const string text = "Café ☕ naïve 日本語 – ✓";
+        var rgba = QRRgba(QRCode.EncodeMatrix(text, ECLevel.M), 6, 4, out int w);
+        var decoded = QRCode.Decode(rgba, w, w);
+        if (decoded != text) throw new Exception($"UTF-8 text changed: encoded '{text}', decoded '{decoded}'");
+        Console.WriteLine($"[QR] UTF-8 text round-trips: '{decoded}'");
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Text made of alphanumeric characters uses alphanumeric mode (5.5 bits a character), digits numeric mode (3.3): smaller
+    /// codes than byte mode, decoding back to the same text, odd and even lengths.
+    /// </summary>
+    [TestMethod]
+    public Task QR_AlphanumericAndNumericModes_SmallerAndRoundTrip()
+    {
+        var bytes = new byte[191];
+        new Random(7).NextBytes(bytes);
+        var upperHex = Convert.ToHexString(bytes);                 // 382 alphanumeric characters
+        var lowerHex = upperHex.ToLowerInvariant();                // the same text in byte mode
+        foreach (var (text, mode) in new[] { (upperHex, Mode.Alphanumeric), (upperHex[..381], Mode.Alphanumeric),
+            ("HTTPS://SPAWNDEV.COM/JOIN $%*+-./: 42", Mode.Alphanumeric), ("01234567890123456789", Mode.Numeric),
+            ("0123456789012345678", Mode.Numeric), ("01234567890123456", Mode.Numeric), (lowerHex, Mode.Byte) })
+        {
+            if (QREncoder.TextMode(text) != mode) throw new Exception($"'{text[..Math.Min(20, text.Length)]}...': mode {QREncoder.TextMode(text)}, expected {mode}");
+            var matrix = QRCode.EncodeMatrix(text, ECLevel.M);
+            if (matrix.GetLength(0) != QRCode.GetModuleCount(text, ECLevel.M)) throw new Exception($"{mode}: GetModuleCount disagrees with the matrix");
+            var rgba = QRRgba(matrix, 4, 4, out int w);
+            var decoded = QRCode.Decode(rgba, w, w);
+            if (decoded != text) throw new Exception($"{mode} ({text.Length} chars) did not round-trip: got '{decoded}'");
+        }
+        int alnum = QRCode.GetModuleCount(upperHex, ECLevel.M), bytesMode = QRCode.GetModuleCount(lowerHex, ECLevel.M);
+        if (alnum >= bytesMode) throw new Exception($"alphanumeric should make a smaller code than byte mode: {alnum} vs {bytesMode} modules");
+        Console.WriteLine($"[QR] 382-char hex: alphanumeric {alnum}x{alnum} vs byte mode {bytesMode}x{bytesMode}; numeric and alphanumeric round-trip");
+        return Task.CompletedTask;
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  QR Code — JS image types (browser backends)
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// <see cref="QRCode.GenerateImageDataAsync"/> writes RGBA bytes (canvas order) for ARGB colors: a colored code's dark and
+    /// light pixels carry the colors' R, G, B, A in that order, and the ImageData decodes back (from ImageData, from its
+    /// typed array, and as raw bytes).
+    /// </summary>
+    [TestMethod]
+    public async Task QR_JS_GenerateImageData_RgbaOrder_DecodesBack() => await RunTest(async accelerator =>
+    {
+        RequireBrowserImageBackend(accelerator);
+        const string text = "https://spawndev.com/hive?join=1";
+        const uint dark = 0xFF102A5Cu, light = 0xFFF0E8D0u;   // ARGB: distinct R and B, so a swapped order shows
+        using var image = await QRCode.GenerateImageDataAsync(accelerator, text, ECLevel.M, moduleSize: 6, quietZone: 4, darkColor: dark, lightColor: light);
+        int w = (int)image.Width;
+        if (w != QRCode.GetModuleCount(text) * 6 + 48 || (int)image.Height != w) throw new Exception($"ImageData is {w}x{image.Height}");
+        using var data = image.Data;
+        var bytes = data.ToArray();
+        void Expect(int px, uint argb, string what)
+        {
+            byte r = (byte)(argb >> 16), g = (byte)(argb >> 8), b = (byte)argb, a = (byte)(argb >> 24);
+            int i = px * 4;
+            if (bytes[i] != r || bytes[i + 1] != g || bytes[i + 2] != b || bytes[i + 3] != a)
+                throw new Exception($"{what} pixel {px}: RGBA {bytes[i]},{bytes[i + 1]},{bytes[i + 2]},{bytes[i + 3]}, expected {r},{g},{b},{a}");
+        }
+        Expect(0, light, "quiet zone (light)");
+        Expect(4 * 6 * w + 4 * 6, dark, "finder corner (dark)");
+        if (await QRCode.DecodeAsync(accelerator, image) != text) throw new Exception("DecodeAsync(ImageData) did not read the code back");
+        if (await QRCode.DecodeAsync(accelerator, data, w, w) != text) throw new Exception("DecodeAsync(Uint8ClampedArray) did not read the code back");
+        var raw = await QRCode.DecodeBytesAsync(accelerator, image);
+        if (raw == null || System.Text.Encoding.UTF8.GetString(raw) != text) throw new Exception("DecodeBytesAsync(ImageData) did not return the payload");
+        Console.WriteLine($"[QR] ImageData {w}x{w} RGBA order checked, decoded from ImageData and Uint8ClampedArray ✓");
+    });
+
+    /// <summary>
+    /// Decoding straight from browser image sources (an OffscreenCanvas and, where the browser has it, a VideoFrame), with a
+    /// binary payload as a pairing invite would carry it, through one reused copier (a scan loop).
+    /// </summary>
+    [TestMethod]
+    public async Task QR_JS_DecodeFromImageSources_BinaryPayload() => await RunTest(async accelerator =>
+    {
+        RequireBrowserImageBackend(accelerator);
+        var payload = new byte[191];
+        new Random(3).NextBytes(payload);
+        using var image = await QRCode.RenderImageDataAsync(accelerator, QRCode.EncodeMatrix(payload, ECLevel.M), moduleSize: 5, quietZone: 4);
+        int w = (int)image.Width;
+        using var canvas = new OffscreenCanvas(w, w);
+        using (var ctx = canvas.Get2DContext()) ctx.PutImageData(image, 0, 0);
+        using var copier = ExternalImageCopier.Create(accelerator);
+        var fromCanvas = await QRCode.DecodeBytesAsync(accelerator, canvas, w, w, copier);
+        if (fromCanvas == null || !fromCanvas.AsSpan().SequenceEqual(payload)) throw new Exception("OffscreenCanvas source: the payload did not come back");
+        string sources = "OffscreenCanvas";
+        if (QRJsGlobalExists("VideoFrame"))
+        {
+            using var frame = new VideoFrame(canvas, new VideoFrameOptions { Timestamp = 0 });
+            try
+            {
+                var fromFrame = await QRCode.DecodeBytesAsync(accelerator, frame, w, w, copier);
+                if (fromFrame == null || !fromFrame.AsSpan().SequenceEqual(payload)) throw new Exception("VideoFrame source: the payload did not come back");
+            }
+            finally { frame.Close(); }
+            sources += ", VideoFrame";
+        }
+        Console.WriteLine($"[QR] 191-byte payload decoded from {sources} ({w}x{w}) ✓");
+    });
+
+    /// <summary>A code with a logo (an ImageData) composited on the GPU still decodes, and the logo's pixels are in place.</summary>
+    [TestMethod]
+    public async Task QR_JS_GenerateImageDataWithLogo_Decodes() => await RunTest(async accelerator =>
+    {
+        RequireBrowserImageBackend(accelerator);
+        const string text = "https://hub.spawndev.com";
+        const int lw = 24, lh = 16;
+        var logoRgba = new byte[lw * lh * 4];
+        for (int i = 0; i < lw * lh; i++) { logoRgba[i * 4] = 200; logoRgba[i * 4 + 1] = 30; logoRgba[i * 4 + 2] = 90; logoRgba[i * 4 + 3] = 255; }
+        using var logo = ImageData.FromBytes(logoRgba, lw, lh);
+        using var image = await QRCode.GenerateImageDataWithLogoAsync(accelerator, text, logo, moduleSize: 8, quietZone: 4);
+        int w = (int)image.Width;
+        using var data = image.Data;
+        var bytes = data.ToArray();
+        int c = (w / 2 * w + w / 2) * 4;
+        if (bytes[c] != 200 || bytes[c + 1] != 30 || bytes[c + 2] != 90) throw new Exception($"center pixel RGB {bytes[c]},{bytes[c + 1]},{bytes[c + 2]}, expected the logo's 200,30,90");
+        if (await QRCode.DecodeAsync(accelerator, image) != text) throw new Exception("the code with a logo did not decode");
+        Console.WriteLine($"[QR] logo composited on the GPU at the center of a {w}x{w} code, still decodes ✓");
+    });
+
+    static bool QRJsGlobalExists(string name)
+    {
+        try { using var value = SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<SpawnDev.SpawnJS.SpawnJSObject?>(name); return value != null; }
+        catch { return false; }
     }
 }

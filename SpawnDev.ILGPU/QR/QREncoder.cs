@@ -24,8 +24,68 @@ public class QREncoder
     /// <returns>The QR code as a boolean matrix (true = dark).</returns>
     public static bool[,] Encode(string text, ECLevel ecLevel = ECLevel.M, int minVersion = 0)
     {
-        var data = System.Text.Encoding.UTF8.GetBytes(text);
-        return Encode(data, ecLevel, minVersion);
+        // Text made only of digits, or only of the 45 alphanumeric characters (0-9 A-Z space $ % * + - . / :), goes in the
+        // denser numeric (3.3 bits a character) or alphanumeric (5.5) mode instead of byte mode (8): a smaller code for the
+        // same text. Anything else is UTF-8 in byte mode.
+        var mode = TextMode(text);
+        if (mode == Mode.Byte) return Encode(System.Text.Encoding.UTF8.GetBytes(text), ecLevel, minVersion);
+        int version = Math.Max(minVersion, FindMinVersionForMode(mode, text.Length, ecLevel));
+        var ecInfo = GetECInfo(version, ecLevel);
+        var bits = new BitWriter();
+        bits.Write((int)mode, 4);
+        bits.Write(text.Length, CharCountBits(version, mode));
+        if (mode == Mode.Numeric)
+        {
+            int i = 0;
+            for (; i + 3 <= text.Length; i += 3) bits.Write(int.Parse(text.AsSpan(i, 3)), 10);
+            if (text.Length - i == 2) bits.Write(int.Parse(text.AsSpan(i, 2)), 7);
+            else if (text.Length - i == 1) bits.Write(text[i] - '0', 4);
+        }
+        else
+        {
+            int i = 0;
+            for (; i + 2 <= text.Length; i += 2) bits.Write(AlphanumericIndex(text[i]) * 45 + AlphanumericIndex(text[i + 1]), 11);
+            if (i < text.Length) bits.Write(AlphanumericIndex(text[i]), 6);
+        }
+        return BuildMatrix(FinishBits(bits, ecInfo), version, ecLevel, ecInfo);
+    }
+
+    /// <summary>The mode <see cref="Encode(string, ECLevel, int)"/> uses for <paramref name="text"/>: numeric, alphanumeric or byte.</summary>
+    public static Mode TextMode(string text)
+    {
+        if (text.Length == 0) return Mode.Byte;
+        bool numeric = true;
+        foreach (var c in text)
+        {
+            if (c is >= '0' and <= '9') continue;
+            numeric = false;
+            if (AlphanumericIndex(c) < 0) return Mode.Byte;
+        }
+        return numeric ? Mode.Numeric : Mode.Alphanumeric;
+    }
+
+    /// <summary>The alphanumeric-mode value of <paramref name="c"/> (0-44), or -1 when it has none.</summary>
+    internal static int AlphanumericIndex(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'A' and <= 'Z' => c - 'A' + 10,
+        ' ' => 36, '$' => 37, '%' => 38, '*' => 39, '+' => 40, '-' => 41, '.' => 42, '/' => 43, ':' => 44,
+        _ => -1,
+    };
+
+    /// <summary>The smallest version whose data capacity holds <paramref name="count"/> characters in <paramref name="mode"/>, exactly.</summary>
+    static int FindMinVersionForMode(Mode mode, int count, ECLevel ecLevel)
+    {
+        int payload = mode switch
+        {
+            Mode.Numeric => 10 * (count / 3) + (count % 3 == 2 ? 7 : count % 3 == 1 ? 4 : 0),
+            Mode.Alphanumeric => 11 * (count / 2) + 6 * (count % 2),
+            _ => 8 * count,
+        };
+        for (int v = 1; v <= 40; v++)
+            if (GetECInfo(v, ecLevel).TotalDataCodewords * 8 >= 4 + CharCountBits(v, mode) + payload)
+                return v;
+        throw new ArgumentException($"Data too large for any QR version at EC level {ecLevel}");
     }
 
     /// <summary>
@@ -36,10 +96,16 @@ public class QREncoder
         // 1. Determine version
         int version = Math.Max(minVersion, FindMinVersion(data.Length, ecLevel));
         var ecInfo = GetECInfo(version, ecLevel);
-        int size = ModuleCount(version);
 
         // 2. Build data bitstream
         var bits = EncodeDataBits(data, version, ecInfo);
+        return BuildMatrix(bits, version, ecLevel, ecInfo);
+    }
+
+    /// <summary>Error correction, placement, masking and format / version information for a finished data bitstream.</summary>
+    static bool[,] BuildMatrix(List<byte> bits, int version, ECLevel ecLevel, ECBlockInfo ecInfo)
+    {
+        int size = ModuleCount(version);
 
         // 3. Generate error correction and interleave
         var codewords = BuildCodewords(bits, version, ecLevel, ecInfo);
@@ -73,10 +139,15 @@ public class QREncoder
     /// </summary>
     public static int GetSize(string text, ECLevel ecLevel = ECLevel.M)
     {
-        var data = System.Text.Encoding.UTF8.GetBytes(text);
-        int version = FindMinVersion(data.Length, ecLevel);
+        var mode = TextMode(text);
+        int version = mode == Mode.Byte
+            ? FindMinVersion(System.Text.Encoding.UTF8.GetByteCount(text), ecLevel)
+            : FindMinVersionForMode(mode, text.Length, ecLevel);
         return ModuleCount(version);
     }
+
+    /// <summary>Get the module count for raw bytes (byte mode) at the given EC level.</summary>
+    public static int GetSize(byte[] data, ECLevel ecLevel = ECLevel.M) => ModuleCount(FindMinVersion(data.Length, ecLevel));
 
     #region Data Encoding
 
@@ -94,7 +165,12 @@ public class QREncoder
         // Data bytes
         foreach (var b in data)
             bits.Write(b, 8);
+        return FinishBits(bits, ecInfo);
+    }
 
+    /// <summary>Terminator, byte alignment and the 0xEC / 0x11 padding up to the version's data capacity.</summary>
+    private static List<byte> FinishBits(BitWriter bits, ECBlockInfo ecInfo)
+    {
         // Terminator (up to 4 zero bits)
         int totalDataBits = ecInfo.TotalDataCodewords * 8;
         int terminatorLen = Math.Min(4, totalDataBits - bits.Length);

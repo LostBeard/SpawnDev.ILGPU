@@ -1,5 +1,8 @@
 using ILGPU;
 using ILGPU.Runtime;
+using SpawnDev.SpawnJS.JSObjects;
+// SpawnJS declares this WebGPU typedef as a global using, which is visible only inside SpawnJS.
+using GPUCopyExternalImageSource = SpawnDev.SpawnJS.Union<SpawnDev.SpawnJS.JSObjects.ImageBitmap, SpawnDev.SpawnJS.JSObjects.ImageData, SpawnDev.SpawnJS.JSObjects.HTMLImageElement, SpawnDev.SpawnJS.JSObjects.HTMLVideoElement, SpawnDev.SpawnJS.JSObjects.VideoFrame, SpawnDev.SpawnJS.JSObjects.HTMLCanvasElement, SpawnDev.SpawnJS.JSObjects.OffscreenCanvas>;
 
 namespace SpawnDev.ILGPU.QR;
 
@@ -30,19 +33,48 @@ public static class QRDecoder
     /// <param name="width">Image width.</param>
     /// <param name="height">Image height.</param>
     /// <returns>Decoded text, or null if no QR code found.</returns>
-    public static async Task<string?> DecodeAsync(Accelerator accelerator, byte[] pixels, int width, int height)
+    public static async Task<string?> DecodeAsync(Accelerator accelerator, byte[] pixels, int width, int height) =>
+        PayloadText(await DecodeBytesAsync(accelerator, pixels, width, height));
+
+    /// <summary>Decode a QR code's raw payload bytes from RGBA pixel data (GPU-accelerated). Null if no QR code found.</summary>
+    public static async Task<byte[]?> DecodeBytesAsync(Accelerator accelerator, byte[] pixels, int width, int height)
     {
         int totalPixels = width * height;
+        if (pixels.Length < totalPixels * 4)
+            throw new ArgumentException($"pixels holds {pixels.Length} bytes, {width}x{height} RGBA needs {totalPixels * 4}", nameof(pixels));
+        var packed = new int[totalPixels];
+        Buffer.BlockCopy(pixels, 0, packed, 0, totalPixels * 4);
+        using var packedBuf = accelerator.Allocate1D(packed);
+        return await DecodeBytesAsync(accelerator, packedBuf.View, width, height);
+    }
+
+    /// <summary>
+    /// Decode a QR code from RGBA pixels already on the device: one packed <c>int</c> per pixel, R in the low byte, row-major,
+    /// top row first. That is the layout <see cref="Rendering.IExternalImageCopier"/> writes and a canvas <c>ImageData</c> holds,
+    /// so a frame can go source -> buffer -> decode without passing through .NET.
+    /// </summary>
+    /// <param name="accelerator">The accelerator that owns <paramref name="rgba"/>.</param>
+    /// <param name="rgba">At least width * height packed RGBA pixels.</param>
+    /// <param name="width">Image width.</param>
+    /// <param name="height">Image height.</param>
+    /// <returns>Decoded text, or null if no QR code found.</returns>
+    public static async Task<string?> DecodeAsync(Accelerator accelerator, ArrayView1D<int, Stride1D.Dense> rgba, int width, int height) =>
+        PayloadText(await DecodeBytesAsync(accelerator, rgba, width, height));
+
+    /// <summary>The raw payload bytes of a QR code in RGBA pixels already on the device. Null if no QR code found.</summary>
+    public static async Task<byte[]?> DecodeBytesAsync(Accelerator accelerator, ArrayView1D<int, Stride1D.Dense> rgba, int width, int height)
+    {
+        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width), $"{width}x{height} is not an image");
+        int totalPixels = width * height;
+        if (rgba.Length < totalPixels)
+            throw new ArgumentException($"rgba holds {rgba.Length} pixels, {width}x{height} needs {totalPixels}", nameof(rgba));
 
         // 1. GPU: convert RGBA (packed as int) to grayscale
-        var packed = new int[totalPixels];
-        Buffer.BlockCopy(pixels, 0, packed, 0, pixels.Length);
-        using var packedBuf = accelerator.Allocate1D(packed);
         using var grayBuf = accelerator.Allocate1D<byte>(totalPixels);
 
         var grayscaleKernel = accelerator.LoadAutoGroupedStreamKernel<
             Index1D, ArrayView<int>, ArrayView<byte>>(GrayscaleKernel);
-        grayscaleKernel(totalPixels, packedBuf.View, grayBuf.View);
+        grayscaleKernel(totalPixels, rgba, grayBuf.View);
         await accelerator.SynchronizeAsync();
 
         // 2. GPU: block-based adaptive binarization, the same scheme as the CPU path (Binarize). Per 8x8 block the GPU
@@ -76,6 +108,77 @@ public static class QRDecoder
 
         // Rest of pipeline: finder detection, grid sampling, decode
         return DecodeFromBinary(binary, gray, width, height);
+    }
+
+    /// <summary>
+    /// Decode a QR code from a JS typed array of RGBA bytes (4 per pixel, e.g. <c>ImageData.data</c>, a
+    /// <see cref="Uint8ClampedArray"/> or <see cref="Uint8Array"/>). On the browser backends the bytes go JS -> device
+    /// (<see cref="IBrowserMemoryBuffer.CopyFromJS(TypedArray, long)"/>) without entering the .NET heap.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The accelerator is not a browser backend (a JS array has no other route to it).</exception>
+    public static async Task<string?> DecodeAsync(Accelerator accelerator, TypedArray rgba, int width, int height) =>
+        PayloadText(await DecodeBytesAsync(accelerator, rgba, width, height));
+
+    /// <summary>The raw payload bytes of a QR code in a JS typed array of RGBA bytes (see the string overload). Null if no QR code found.</summary>
+    public static async Task<byte[]?> DecodeBytesAsync(Accelerator accelerator, TypedArray rgba, int width, int height)
+    {
+        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width), $"{width}x{height} is not an image");
+        long needed = (long)width * height * 4;
+        if (rgba.ByteLength < needed)
+            throw new ArgumentException($"rgba holds {rgba.ByteLength} bytes, {width}x{height} RGBA needs {needed}", nameof(rgba));
+        using var packedBuf = accelerator.Allocate1D<int>((long)width * height);
+        if (((IArrayView)packedBuf).Buffer is not IBrowserMemoryBuffer browser)
+            throw new NotSupportedException($"Decoding from a JS typed array needs a browser accelerator (WebGPU, WebGL or Wasm), not {accelerator.AcceleratorType}.");
+        if (rgba.ByteLength == needed) browser.CopyFromJS(rgba);
+        else
+        {
+            using var backing = rgba.Buffer;
+            using var exact = new Uint8Array(backing, rgba.ByteOffset, needed);   // a view: the first width*height pixels, no copy
+            browser.CopyFromJS(exact);
+        }
+        return await DecodeBytesAsync(accelerator, packedBuf.View, width, height);
+    }
+
+    /// <summary>
+    /// Decode a QR code from canvas pixels (<c>ctx.getImageData(...)</c>). Its RGBA bytes go JS -> device on the browser
+    /// backends without entering the .NET heap.
+    /// </summary>
+    public static async Task<string?> DecodeAsync(Accelerator accelerator, ImageData image) =>
+        PayloadText(await DecodeBytesAsync(accelerator, image));
+
+    /// <summary>The raw payload bytes of a QR code in canvas pixels (<c>ctx.getImageData(...)</c>). Null if no QR code found.</summary>
+    public static async Task<byte[]?> DecodeBytesAsync(Accelerator accelerator, ImageData image)
+    {
+        using var data = image.Data;
+        return await DecodeBytesAsync(accelerator, data, (int)image.Width, (int)image.Height);
+    }
+
+    /// <summary>
+    /// Decode a QR code straight from a browser image source: a playing <c>&lt;video&gt;</c> (a camera), an <c>&lt;img&gt;</c>, a
+    /// canvas, an <see cref="ImageBitmap"/> or a <see cref="VideoFrame"/>. On WebGPU the pixels go source -> texture -> buffer on
+    /// the GPU (no canvas, no <c>getImageData</c>); WebGL and Wasm go through a 2D canvas, still JS-side
+    /// (<see cref="Rendering.ExternalImageCopier"/>). Copies the top-left <paramref name="width"/> x <paramref name="height"/>
+    /// pixels at the source's natural size (<c>videoWidth</c> / <c>videoHeight</c> for a video).
+    /// </summary>
+    /// <param name="accelerator">A browser accelerator.</param>
+    /// <param name="source">The image source.</param>
+    /// <param name="width">Pixels per row.</param>
+    /// <param name="height">Rows.</param>
+    /// <param name="copier">A copier to reuse across frames (a scan loop): it keeps its staging resources. Null creates one
+    /// for this call.</param>
+    public static async Task<string?> DecodeAsync(Accelerator accelerator, GPUCopyExternalImageSource source, int width, int height,
+        Rendering.IExternalImageCopier? copier = null) =>
+        PayloadText(await DecodeBytesAsync(accelerator, source, width, height, copier));
+
+    /// <summary>The raw payload bytes of a QR code in a browser image source (see the string overload). Null if no QR code found.</summary>
+    public static async Task<byte[]?> DecodeBytesAsync(Accelerator accelerator, GPUCopyExternalImageSource source, int width, int height,
+        Rendering.IExternalImageCopier? copier = null)
+    {
+        using var packedBuf = accelerator.Allocate1D<int>((long)width * height);
+        var owned = copier == null ? Rendering.ExternalImageCopier.Create(accelerator) : null;
+        try { (copier ?? owned!).CopyToBuffer(source, width, height, packedBuf.View); }
+        finally { owned?.Dispose(); }
+        return await DecodeBytesAsync(accelerator, packedBuf.View, width, height);
     }
 
     /// <summary>GPU kernel: sum, min, max and pixel count of one 8x8 block (one thread per block).</summary>
@@ -129,7 +232,10 @@ public static class QRDecoder
     /// <param name="width">Image width.</param>
     /// <param name="height">Image height.</param>
     /// <returns>Decoded text, or null if no QR code found.</returns>
-    public static string? Decode(byte[] pixels, int width, int height)
+    public static string? Decode(byte[] pixels, int width, int height) => PayloadText(DecodeBytes(pixels, width, height));
+
+    /// <summary>The raw payload bytes of a QR code in RGBA pixel data (CPU). Null if no QR code found.</summary>
+    public static byte[]? DecodeBytes(byte[] pixels, int width, int height)
     {
         // 1. Convert to grayscale
         var gray = new byte[width * height];
@@ -144,13 +250,13 @@ public static class QRDecoder
     }
 
     /// <summary>Decode from pre-computed binary + grayscale (GPU path).</summary>
-    private static string? DecodeFromBinary(bool[] binary, byte[] gray, int width, int height)
+    private static byte[]? DecodeFromBinary(bool[] binary, byte[] gray, int width, int height)
     {
         return DecodeFromBinaryData(binary, width, height);
     }
 
     /// <summary>Shared decode pipeline from grayscale image (CPU path).</summary>
-    private static string? DecodeFromGrayscale(byte[] gray, int width, int height)
+    private static byte[]? DecodeFromGrayscale(byte[] gray, int width, int height)
     {
         // 2. Binarize (adaptive threshold using local mean)
         var binary = Binarize(gray, width, height);
@@ -158,7 +264,7 @@ public static class QRDecoder
     }
 
     /// <summary>Core decode pipeline from binary image.</summary>
-    private static string? DecodeFromBinaryData(bool[] binary, int width, int height)
+    private static byte[]? DecodeFromBinaryData(bool[] binary, int width, int height)
     {
 
         // 3. Find finder patterns (rotation-invariant: a 1:1:3:1:1 run ratio holds along any line through the centre)
@@ -196,7 +302,7 @@ public static class QRDecoder
     /// Reed-Solomon, again with the alignment pattern as the fourth point, which corrects for perspective. Reed-Solomon
     /// verifies each attempt, so a wrong sampling can only fail, never return wrong text.
     /// </summary>
-    private static string? DecodeAtVersion(bool[] binary, int width, int height,
+    private static byte[]? DecodeAtVersion(bool[] binary, int width, int height,
         FinderPattern tl, FinderPattern tr, FinderPattern bl, double moduleSize, int version)
     {
         // 6. Sample the grid
@@ -209,7 +315,7 @@ public static class QRDecoder
     }
 
     /// <summary>Format info, unmask, extract, correct and decode a sampled module grid.</summary>
-    private static string? DecodeModules(bool[,] modules, int version)
+    private static byte[]? DecodeModules(bool[,] modules, int version)
     {
         int qrSize = QRTables.ModuleCount(version);
 
@@ -817,7 +923,7 @@ public static class QRDecoder
 
     #region Data Decoding
 
-    private static string? DecodeData(byte[] data, int version = 1)
+    private static byte[]? DecodeData(byte[] data, int version = 1)
     {
         int bitPos = 0;
 
@@ -837,7 +943,7 @@ public static class QRDecoder
             return val;
         }
 
-        var result = new System.Text.StringBuilder();
+        var result = new List<byte>();
 
         while (bitPos < data.Length * 8 - 4)
         {
@@ -851,7 +957,7 @@ public static class QRDecoder
                 for (int i = 0; i < charCount; i++)
                 {
                     int b = ReadBits(8);
-                    result.Append((char)b);
+                    result.Add((byte)b);
                 }
             }
             else if (mode == 2) // Alphanumeric
@@ -861,13 +967,13 @@ public static class QRDecoder
                 for (int i = 0; i < charCount - 1; i += 2)
                 {
                     int pair = ReadBits(11);
-                    result.Append(AlphanumericChar(pair / 45));
-                    result.Append(AlphanumericChar(pair % 45));
+                    result.Add((byte)AlphanumericChar(pair / 45));
+                    result.Add((byte)AlphanumericChar(pair % 45));
                 }
                 if (charCount % 2 == 1)
                 {
                     int single = ReadBits(6);
-                    result.Append(AlphanumericChar(single));
+                    result.Add((byte)AlphanumericChar(single));
                 }
             }
             else if (mode == 1) // Numeric
@@ -878,18 +984,18 @@ public static class QRDecoder
                 while (remaining >= 3)
                 {
                     int triple = ReadBits(10);
-                    result.Append(triple.ToString("D3"));
+                    AddAscii(result, triple.ToString("D3"));
                     remaining -= 3;
                 }
                 if (remaining == 2)
                 {
                     int pair = ReadBits(7);
-                    result.Append(pair.ToString("D2"));
+                    AddAscii(result, pair.ToString("D2"));
                 }
                 else if (remaining == 1)
                 {
                     int single = ReadBits(4);
-                    result.Append(single.ToString());
+                    AddAscii(result, single.ToString());
                 }
             }
             else
@@ -898,8 +1004,26 @@ public static class QRDecoder
             }
         }
 
-        return result.Length > 0 ? result.ToString() : null;
+        return result.Count > 0 ? result.ToArray() : null;
     }
+
+    private static void AddAscii(List<byte> result, string digits)
+    {
+        foreach (var c in digits) result.Add((byte)c);
+    }
+
+    /// <summary>
+    /// The text of a decoded payload: UTF-8 (what <see cref="QREncoder"/> writes for text, and what phones produce); a payload
+    /// that is not valid UTF-8 is read as ISO-8859-1, the QR default for byte mode, so no byte is ever lost. Null stays null.
+    /// </summary>
+    internal static string? PayloadText(byte[]? payload)
+    {
+        if (payload == null) return null;
+        try { return StrictUtf8.GetString(payload); }
+        catch (System.Text.DecoderFallbackException) { return System.Text.Encoding.Latin1.GetString(payload); }
+    }
+
+    private static readonly System.Text.UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private static char AlphanumericChar(int value) => value switch
     {

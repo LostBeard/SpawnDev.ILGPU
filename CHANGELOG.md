@@ -44,6 +44,29 @@ were alone. Every such case now throws, or is implemented when it is only index 
   only, so the same Index-first method loaded auto-grouped and then explicitly in one session got the first load's shader. The key now
   ends in `/explicit` for that one shape; every other key is unchanged, so build-time manifests stay valid.
 - NEW: `kernel-dump --all-browser` also writes `<name>.explicit.wgsl` / `.glsl` for Index-first kernels.
+- **NEW (QR, browser): decode straight from JS image types, no frame through .NET.** `QRCode.DecodeAsync` / `DecodeBytesAsync`
+  take a browser image source (`<video>` from a camera, `<img>`, canvas, `OffscreenCanvas`, `ImageBitmap`, `VideoFrame`,
+  `ImageData`; through `ExternalImageCopier`, so on WebGPU source -> texture -> buffer on the GPU, with an optional copier to reuse
+  in a scan loop), an `ImageData`, a JS typed array of RGBA bytes (`IBrowserMemoryBuffer.CopyFromJS`), or packed RGBA already on the
+  device. Requested by Lore (SpawnGen invite scanning) and Lenticulous (its `RobotService` copied every frame into .NET).
+- **NEW (QR, browser): render to JS types.** `QRCode.GenerateImageDataAsync` / `RenderImageDataAsync` /
+  `GenerateImageDataWithLogoAsync` return an `ImageData` (RGBA, read back device -> JS); `QRCode.GenerateToDevice` /
+  `QRRenderer.RenderToDevice` return the packed-RGBA device buffer for `ICanvasRenderer.PresentAsync` (no readback). Colors stay
+  ARGB everywhere: the two constants are converted on the host (`QRRenderer.ArgbToRgba`), so the kernel does no extra work. A logo
+  (`ImageData`) is composited on the GPU (`QRRenderer.ApplyLogoOnDevice`).
+- **NEW (QR): raw payload bytes.** `QRCode.EncodeMatrix(byte[])`, `GetModuleCount(byte[])` and `DecodeBytes` / `DecodeBytesAsync`:
+  a binary payload round-trips exactly at 8 bits a byte (a 191-byte invite needs a smaller code than its 382-char hex text).
+- **NEW (QR): numeric and alphanumeric modes.** Text of digits only, or only of `0-9 A-Z space $ % * + - . / :`, is encoded in
+  numeric (3.3 bits a character) or alphanumeric (5.5) mode instead of byte mode (8): smaller codes. Other text is unchanged
+  (UTF-8, byte mode). `QREncoder.TextMode` reports the choice.
+- **FIX (silent wrong results, QR): non-ASCII text came back garbled.** The encoder writes text as UTF-8 but the decoder turned each
+  byte into a char (ISO-8859-1), so "Café" decoded as "CafÃ©". Decoding now yields the payload bytes; the string forms read them as
+  UTF-8 (falling back to ISO-8859-1 for bytes that are not UTF-8, so nothing is lost).
+- QR tests: `QR_Bytes_RoundTrip_BinaryPayload`, `QR_Utf8Text_RoundTrip`, `QR_AlphanumericAndNumericModes_SmallerAndRoundTrip` (all
+  lanes), `QR_JS_GenerateImageData_RgbaOrder_DecodesBack`, `QR_JS_DecodeFromImageSources_BinaryPayload` (OffscreenCanvas and
+  VideoFrame), `QR_JS_GenerateImageDataWithLogo_Decodes` (browser lanes). Every QR test on every lane: 284 passed, 0 failed, 18
+  skipped (the browser-only tests on desktop lanes). Red-checked: the old ISO-8859-1 decode gives "CafÃ©"; colors not converted give
+  B and R swapped (240,232,208 read as 208,232,240); mode detection off puts hex text in byte mode.
 - New test `GroupModel_ExplicitLaunch_IndexParameterIsThePassedValue`; the implicit-launch group-model test covers CPU in 2D and
   adds 3D.
 
