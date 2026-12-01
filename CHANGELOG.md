@@ -1,9 +1,14 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.63 (forks 2.4.47) - (date) - WebGL and WebGPU: unsupported kernel features fail loudly
+## 5.4.63 (forks 2.4.47) - 2026-12-01 - WebGL and WebGPU: unsupported kernel features fail loudly; QR from JS image types
 
-Release gate: GATE_PENDING. Downstream: ML_PENDING.
+Release gate (full default, code 5b5e5c2, RTX 4070, Chrome, 71 min): 10,413 cases, 9,590 passed, 1 failed, 822 skipped. The
+failure, CudaTests.Tests_MemoryPressure_ReclaimsIdleMemoryBeforeAllocating ("free device memory fell to 0 MiB"), passed 3 of 3 alone:
+the test fills the GPU's memory on purpose, and in PMT's Phase A the browser WebGPU and OpenCL lanes allocate on the same card in that
+window. PMT now runs such tests alone in a Phase A2 (39b7605). Downstream: SpawnDev.ILGPU.ML full sweep (ML d2a25f79 = 5.8.54) on
+5.4.63-local.1: 8,951 cases, 8,236 passed, 0 failed, 715 skipped, the same pass count as ML 5.8.54's own gate (the local package
+predates the QR change, which ML does not use).
 
 The WebGL backend compiled some kernels into shaders that silently computed something else: an IR value the GLSL generator did not
 handle was skipped, and WebGL (one thread per fragment, no shared memory, no barriers) ran group-cooperative kernels as if each thread
