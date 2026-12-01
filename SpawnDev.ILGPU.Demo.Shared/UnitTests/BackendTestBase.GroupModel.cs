@@ -212,6 +212,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             globalY[i.Y * width + i.X] = Grid.GlobalIndex.Y;
         }
 
+        // Grid.GlobalIndex packed x + 100 y + 10000 z, at the thread's own element
+        static void GmImplicitIndices3DKernel(Index3D i, ArrayView<int> packed, int width, int height)
+        {
+            var g = Grid.GlobalIndex;
+            packed[(i.Z * height + i.Y) * width + i.X] = g.X + 100 * g.Y + 10000 * g.Z;
+        }
+
         [TestMethod]
         public async Task GroupModel_ImplicitLaunch_GridGlobalIndexIsTheKernelIndex() => await RunTest(async accelerator =>
         {
@@ -240,15 +247,28 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             await accelerator.SynchronizeAsync();
             var gx = await x.CopyToHostAsync<int>();
             var gy = await y.CopyToHostAsync<int>();
-            // The CPU (debugging) accelerator does not keep Grid.GlobalIndex equal to an implicitly grouped Index2D kernel's
-            // index (measured 2026-12-01: (19, 0) at (0, 1) in one run, (0, 1) at (5, 1) in the next), so the 2D check
-            // covers the other backends; the 1D one above holds on all of them.
-            if (accelerator.AcceleratorType == AcceleratorType.CPU)
-                return;
+            // 19 wide: not a multiple of any group size, so the grid pads X. The CPU accelerator gave (19, 0) at (0, 1) here
+            // until 2026-12-01: its launch loops passed gridLinear * groupSize + threadIdx as the kernel's linear index,
+            // which skips the padding only in 1D (CPUAcceleratorTask.UserLinearIndex).
             for (int j = 0; j < h; j++)
                 for (int i = 0; i < w; i++)
                     if (gx[j * w + i] != i || gy[j * w + i] != j)
                         throw new Exception($"Index2D launch at ({i}, {j}): Grid.GlobalIndex = ({gx[j * w + i]}, {gy[j * w + i]})");
+
+            const int w3 = 5, h3 = 3, d3 = 4;
+            using var p3 = accelerator.Allocate1D<int>(w3 * h3 * d3);
+            var k3 = accelerator.LoadAutoGroupedStreamKernel<Index3D, ArrayView<int>, int, int>(GmImplicitIndices3DKernel);
+            k3(new Index3D(w3, h3, d3), p3.View, w3, h3);
+            await accelerator.SynchronizeAsync();
+            var g3 = await p3.CopyToHostAsync<int>();
+            for (int z3 = 0; z3 < d3; z3++)
+                for (int y3 = 0; y3 < h3; y3++)
+                    for (int x3 = 0; x3 < w3; x3++)
+                    {
+                        int got = g3[(z3 * h3 + y3) * w3 + x3];
+                        if (got != x3 + 100 * y3 + 10000 * z3)
+                            throw new Exception($"Index3D launch at ({x3}, {y3}, {z3}): Grid.GlobalIndex = ({got % 100}, {got / 100 % 100}, {got / 10000})");
+                    }
         });
 
         // --- A [NoInlining] helper that reads the grid and group indices itself (WebGL's helper generator emitted 0
@@ -330,6 +350,84 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (gotLengths[i] != wantLength || gotFirsts[i] != wantFirst)
                     throw new Exception($"thread {i}: length {gotLengths[i]}, first element {gotFirsts[i]}; expected {wantLength}, {wantFirst}");
             }
+        });
+
+        // --- An explicitly grouped kernel's Index1D / Index2D parameter is an ordinary argument: the value the launch
+        //     passes (here an extent smaller than the grid), not the thread's index. WebGPU and WebGL bound it to the
+        //     thread index (2026-12-01) ---
+        static void GmExplicitIndexArgKernel(Index1D extent, ArrayView<int> output)
+        {
+            int g = Grid.GlobalIndex.X;
+            if (g < extent.X)
+                output[g] = extent.X * 1000 + g;
+        }
+
+        // the same with a plain int first parameter (Wasm read an explicit kernel's int first parameter as the thread index)
+        static void GmExplicitIntArgKernel(int extent, ArrayView<int> output)
+        {
+            int g = Grid.GlobalIndex.X;
+            if (g < extent)
+                output[g] = extent * 1000 + g;
+        }
+
+        static void GmExplicitIndex2DArgKernel(Index2D size, ArrayView<int> output)
+        {
+            int g = Grid.GlobalIndex.X;
+            output[g] = size.X * 1000 + size.Y * 10 + (g & 7);
+        }
+
+        [TestMethod]
+        public async Task GroupModel_ExplicitLaunch_IndexParameterIsThePassedValue() => await RunTest(async accelerator =>
+        {
+            int n = GmGroup * 2;   // 64 threads
+            const int extent = 50;
+            var init = new int[n];
+            Array.Fill(init, -1);
+
+            // The same method loaded AUTO-GROUPED first: there the Index1D is the thread's index, so g < extent never holds
+            // and nothing is written. The explicit load below must not reuse this shader (the browser backends' shader
+            // artifact cache keyed both loads alike until 2026-12-01: ShaderArtifactCache.IsExplicitIndexFirst).
+            using var bufImplicit = accelerator.Allocate1D(init);
+            var kImplicit = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(GmExplicitIndexArgKernel);
+            kImplicit(n, bufImplicit.View);
+            await accelerator.SynchronizeAsync();
+            var gotImplicit = await bufImplicit.CopyToHostAsync<int>();
+            for (int g = 0; g < n; g++)
+                if (gotImplicit[g] != -1)
+                    throw new Exception($"auto-grouped load: out[{g}] = {gotImplicit[g]}, expected -1 (the index is the thread's own, never below itself)");
+
+            using var buf = accelerator.Allocate1D(init);
+            var k = accelerator.LoadStreamKernel<Index1D, ArrayView<int>>(GmExplicitIndexArgKernel);
+            k(new KernelConfig(2, GmGroup), new Index1D(extent), buf.View);
+            await accelerator.SynchronizeAsync();
+            var got = await buf.CopyToHostAsync<int>();
+            for (int g = 0; g < n; g++)
+            {
+                int want = g < extent ? extent * 1000 + g : -1;
+                if (got[g] != want)
+                    throw new Exception($"Index1D argument: out[{g}] = {got[g]}, expected {want} (the kernel compares the thread with the passed extent {extent})");
+            }
+
+            using var bufInt = accelerator.Allocate1D(init);
+            var kInt = accelerator.LoadStreamKernel<int, ArrayView<int>>(GmExplicitIntArgKernel);
+            kInt(new KernelConfig(2, GmGroup), extent, bufInt.View);
+            await accelerator.SynchronizeAsync();
+            var gotInt = await bufInt.CopyToHostAsync<int>();
+            for (int g = 0; g < n; g++)
+            {
+                int want = g < extent ? extent * 1000 + g : -1;
+                if (gotInt[g] != want)
+                    throw new Exception($"int argument: out[{g}] = {gotInt[g]}, expected {want} (the kernel compares the thread with the passed extent {extent})");
+            }
+
+            using var buf2 = accelerator.Allocate1D<int>(n);
+            var k2 = accelerator.LoadStreamKernel<Index2D, ArrayView<int>>(GmExplicitIndex2DArgKernel);
+            k2(new KernelConfig(2, GmGroup), new Index2D(7, 9), buf2.View);
+            await accelerator.SynchronizeAsync();
+            var got2 = await buf2.CopyToHostAsync<int>();
+            for (int g = 0; g < n; g++)
+                if (got2[g] != 7090 + (g & 7))
+                    throw new Exception($"Index2D argument: out[{g}] = {got2[g]}, expected {7090 + (g & 7)} (the passed (7, 9))");
         });
     }
 }

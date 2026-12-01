@@ -126,6 +126,25 @@ public static class KernelDump
                         if (!list.Contains(name)) list.Add(name);
                     }
                 }
+                // An Index1D/2D/3D-first kernel compiles implicitly above (LoadAutoGrouped*); it can also be loaded explicitly
+                // (LoadStreamKernel, its first parameter then an ordinary argument): written as <name>.explicit.<lang> too.
+                var first = ps[0].ParameterType;
+                if (first == typeof(Index1D) || first == typeof(Index2D) || first == typeof(Index3D))
+                {
+                    foreach (var (lang, profile) in new[] { ("wgsl", CapabilityProfiles.WebGPUFull), ("glsl", CapabilityProfiles.WebGL2Baseline) })
+                    {
+                        string? src = null;
+                        try { src = ShaderCompiler.Generate(m, profile, spec, explicitlyGrouped: true).Source; }
+                        catch (Exception ex) when (ex.ToString().Contains("backend: unhandled") || ex.ToString().Contains("WebGL backend: the length of view"))
+                        {
+                            Console.WriteLine($"[KD-{lang.ToUpperInvariant()}-UNHANDLED] {name} (explicit): {ex.GetBaseException().Message}");
+                            unhandled++;
+                        }
+                        catch { failed++; }
+                        if (src != null)
+                            File.WriteAllText(Path.Combine(dir, fileName + ".explicit." + lang), src);
+                    }
+                }
                 if (any) kernels++;
             }
         }

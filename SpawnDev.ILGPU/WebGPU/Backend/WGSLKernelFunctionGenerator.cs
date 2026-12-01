@@ -910,7 +910,24 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             IndexType.Index3D or IndexType.LongIndex3D => 3,
             _ => 1,
         };
-        private int FirstScalarSlot => UserDimSlotCount;
+        private int FirstScalarSlot => UserDimSlotCount + ExplicitIndexSlotCount;
+
+        /// <summary>
+        /// The slots of an explicitly grouped kernel's Index1D / Index2D / Index3D first parameter (one per component,
+        /// <see cref="ScalarPackingEntry.IsExplicitIndex"/>): the binding layout skips that parameter (KernelParamOffset 1,
+        /// the host's runtimeIndexSkip), but its value is the launch's first argument, not the thread's index (it was
+        /// global_id.x until 2026-12-01). 0 for every other kernel, so their slots are unchanged.
+        /// </summary>
+        private int ExplicitIndexSlotCount
+        {
+            get
+            {
+                if (!EntryPoint.IsExplicitlyGrouped || KernelParamOffset == 0 || EntryPoint.Parameters.Count == 0)
+                    return 0;
+                var first = EntryPoint.Parameters[0];
+                return first == typeof(Index1D) ? 1 : first == typeof(Index2D) ? 2 : first == typeof(Index3D) ? 3 : 0;
+            }
+        }
 
         private void ScanBodyStructParams()
         {
@@ -2449,6 +2466,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 {
                     ParamIndex = -2, ByteOffset = axis * 4, ByteSize = 4, WgslType = "u32", IsUserDim = true,
                     UserDimAxis = axis,
+                });
+            for (int axis = 0; axis < ExplicitIndexSlotCount; axis++)
+                scalarManifest.Add(new ScalarPackingEntry
+                {
+                    ParamIndex = -4, ByteOffset = (UserDimSlotCount + axis) * 4, ByteSize = 4, WgslType = "i32",
+                    IsExplicitIndex = true, UserDimAxis = axis,
                 });
             // Track view (buffer) params and their binding indices for view offset entries
             var viewParamBindingIndices = new List<(int paramIndex, int bindingIndex)>();
@@ -5459,6 +5482,33 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 AppendLine($"var {indexVar.Name}_z : vec2<u32> = vec2<u32>(u32(global_id.z), 0u); // LongIndex3D Z");
                 if (needsRangeCheck)
                     AppendLine($"if (global_id.x >= _ilgpu_user_dim || global_id.y >= _ilgpu_user_dim_y || global_id.z >= _ilgpu_user_dim_z) {{ return; }}");
+            }
+            // An explicitly grouped kernel's Index1D/2D/3D first parameter: the value the launch passed (its
+            // ScalarPackingEntry.IsExplicitIndex slots), an ordinary argument like on every other backend
+            else if (ExplicitIndexSlotCount > 0)
+            {
+                int first = UserDimSlotCount;
+                _bodyReferencesScalarParams = true;
+                if (ExplicitIndexSlotCount == 1)
+                    AppendLine($"var {indexVar.Name} : i32 = bitcast<i32>(_scalar_params[{first}]); // the Index1D argument");
+                else
+                {
+                    var components = new System.Collections.Generic.List<string>();
+                    for (int c = 0; c < ExplicitIndexSlotCount; c++)
+                        components.Add($"bitcast<i32>(_scalar_params[{first + c}])");
+                    AppendLine($"var {indexVar.Name} : vec{ExplicitIndexSlotCount}<i32> = vec{ExplicitIndexSlotCount}<i32>({string.Join(", ", components)}); // the Index{ExplicitIndexSlotCount}D argument");
+                    foreach (var use in indexParam.Uses)
+                    {
+                        if (use.Target is global::ILGPU.IR.Values.GetField gf)
+                        {
+                            var componentVar = Allocate(gf);
+                            _hoistedIndexFields.Add(gf);
+                            declaredVariables.Add(componentVar.Name);
+                            string comp = gf.FieldSpan.Index == 0 ? "x" : (gf.FieldSpan.Index == 1 ? "y" : "z");
+                            AppendLine($"var {componentVar.Name} : i32 = {indexVar.Name}.{comp};");
+                        }
+                    }
+                }
             }
             else
             {

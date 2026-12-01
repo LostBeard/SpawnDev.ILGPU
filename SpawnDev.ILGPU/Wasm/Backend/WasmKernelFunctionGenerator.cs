@@ -701,7 +701,12 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             //   PrefixSumKernel(ArrayView)             → param[0]=View → startIdx=0
             //   Kernel2D(Index2D, ArrayView2D)          → param[0]=StructureType(2 i32 fields) → startIdx=1
             //   ExplicitKernel(BodyStruct{12 views})    → param[0]=StructureType(12 views) → startIdx=0
+            // An explicitly grouped kernel (KernelConfig) has no implicit index: its first parameter, an Index1D/2D/3D
+            // included, is an ordinary argument, as on every other backend. It was classified by shape until 2026-12-01: an
+            // explicit kernel's Index1D (or plain int) first parameter read the thread's global index, and an Index2D one
+            // became a user parameter while WasmAccelerator skipped its argument (GroupModel_ExplicitLaunch_*).
             bool hasImplicitIndex = entryPoint.IndexType != IndexType.None
+                && !entryPoint.IsExplicitlyGrouped
                 && parameters.Count > 0
                 && !IsViewType(parameters[0].Type)
                 && LooksLikeIndexType(parameters[0].Type, entryPoint.IndexType);

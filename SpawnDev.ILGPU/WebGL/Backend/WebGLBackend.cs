@@ -602,7 +602,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         {
             var method = entry.MethodSource;
             if (ArtifactCacheable(method)
-                && ShaderArtifactCache.TryPeek(method!, ProfileForThisBackend(), specialization, out var art)
+                && ShaderArtifactCache.TryPeek(method!, ProfileForThisBackend(), specialization, ShaderArtifactCache.IsExplicitIndexFirst(entry), out var art)
                 && art.Source is { } cachedGlsl
                 && art.CodegenMetadata is WebGLKernelMetadata meta)
             {
@@ -632,7 +632,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             var method = entryPoint.MethodInfo;
             bool cacheable = ArtifactCacheable(method);
             if (cacheable
-                && ShaderArtifactCache.TryGet(method!, ProfileForThisBackend(), specialization, out var art)
+                && ShaderArtifactCache.TryGet(method!, ProfileForThisBackend(), specialization, ShaderArtifactCache.IsExplicitIndexFirst(entryPoint.Description), out var art)
                 && art.Source is { } cachedGlsl
                 && art.CodegenMetadata is WebGLKernelMetadata cachedMeta)
             {
@@ -644,7 +644,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             if (cacheable && kernel is WebGLCompiledKernel gk)
             {
                 var profile = ProfileForThisBackend();
-                ShaderArtifactCache.Register(method!, profile, specialization, new ShaderArtifact
+                ShaderArtifactCache.Register(method!, profile, specialization, ShaderArtifactCache.IsExplicitIndexFirst(entryPoint.Description), new ShaderArtifact
                 {
                     Backend = AcceleratorType.WebGL,
                     ProfileCacheKey = profile.ToCacheKeyString(),

@@ -1169,7 +1169,10 @@ namespace SpawnDev.ILGPU.Wasm
                 // mapped to _globalIdxLocal in the kernel. LongIndex types are NOT skipped
                 // because they represent data like paddedNumDataElements in GridStrideLoopKernel
                 // which is used as the loop bound (different from globalIdx).
+                // An explicitly grouped kernel has no implicit extent: its Index argument is an ordinary one (the generator
+                // agrees: WasmKernelFunctionGenerator.SetupParameters, hasImplicitIndex).
                 bool hasImplicitIndex = args.Length > 0
+                    && !compiledKernel.EntryPoint.IsExplicitlyGrouped
                     && (args[0] is Index1D || args[0] is Index2D || args[0] is Index3D);
                 if (_dispatchCount <= 4)
                     _lastImplicitIndexDebug = $"[D{_dispatchCount}] hasImpl={hasImplicitIndex}, dim={dimension}, argCnt={args.Length}, piCnt={paramInfos.Count}";
@@ -1451,6 +1454,8 @@ namespace SpawnDev.ILGPU.Wasm
                             // Unwrap LongIndex types to their underlying long value
                             object arg = args[i];
                             if (arg is LongIndex1D li1) arg = li1.X;
+                            // an explicit kernel's Index1D argument: its IR type is the int X
+                            else if (arg is Index1D i1) arg = i1.X;
                             else if (arg is LongIndex2D)
                                 throw new NotSupportedException("LongIndex2D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
                             else if (arg is LongIndex3D)

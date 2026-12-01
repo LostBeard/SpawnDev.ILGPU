@@ -128,11 +128,36 @@ public static class ShaderArtifactCache
     }
 
     /// <summary>Looks an artifact up WITHOUT counting a hit or a miss (a backend's early hook, which may decline).</summary>
-    public static bool TryPeek(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, out ShaderArtifact artifact)
+    public static bool TryPeek(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, out ShaderArtifact artifact) =>
+        TryPeek(method, profile, specialization, explicitIndexFirst: false, out artifact);
+
+    /// <summary>
+    /// <see cref="TryPeek(MethodInfo, CapabilityProfile, in KernelSpecialization, out ShaderArtifact)"/> for a load that
+    /// knows its launch kind (<paramref name="explicitIndexFirst"/>: <see cref="IsExplicitIndexFirst"/>).
+    /// </summary>
+    public static bool TryPeek(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, bool explicitIndexFirst, out ShaderArtifact artifact)
     {
         if (method is null) throw new ArgumentNullException(nameof(method));
-        var key = Key(KernelId(method), profile.ToCacheKeyString(), SpecKey(specialization));
+        var key = Key(KernelId(method), profile.ToCacheKeyString(), SpecKey(specialization, explicitIndexFirst));
         return Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact);
+    }
+
+    /// <summary>
+    /// True for the one kernel shape the launch kind changes the shader of: an EXPLICITLY grouped load (LoadStreamKernel /
+    /// LoadKernel) of a method whose first parameter is an Index1D / Index2D / Index3D. The same method loaded auto-grouped
+    /// takes that parameter as the thread's index; loaded explicitly it is an ordinary argument. Its artifacts are keyed
+    /// apart (<see cref="SpecKey(in KernelSpecialization, bool)"/>): with one key the second load of such a method in a
+    /// session got the first load's shader (2026-12-01).
+    /// </summary>
+    public static bool IsExplicitIndexFirst(in global::ILGPU.Backends.EntryPoints.EntryPointDescription entry)
+    {
+        if (entry.IndexType != global::ILGPU.IndexType.KernelConfig || entry.MethodSource is not { } method)
+            return false;
+        var parameters = method.GetParameters();
+        if (parameters.Length == 0)
+            return false;
+        var first = parameters[0].ParameterType;
+        return first == typeof(global::ILGPU.Index1D) || first == typeof(global::ILGPU.Index2D) || first == typeof(global::ILGPU.Index3D);
     }
 
     /// <summary>
@@ -202,6 +227,14 @@ public static class ShaderArtifactCache
         (s.MinNumGroupsPerMultiprocessor?.ToString() ?? "_");
 
     /// <summary>
+    /// The specialization segment with the launch kind: "/explicit" appended for an explicitly grouped load of an
+    /// Index-first method (<see cref="IsExplicitIndexFirst"/>), so it never shares an artifact with the same method loaded
+    /// auto-grouped. Every other key is <see cref="SpecKey(in KernelSpecialization)"/> unchanged (manifests stay valid).
+    /// </summary>
+    public static string SpecKey(in KernelSpecialization s, bool explicitIndexFirst) =>
+        explicitIndexFirst ? SpecKey(s) + "/explicit" : SpecKey(s);
+
+    /// <summary>
     /// The spec segment for a kernel compiled with no explicit specialization - the offline/manifest
     /// case and a plain auto-grouped load. Offline static kernels register under this; a static
     /// runtime load looks up under this, so an offline artifact still hits.
@@ -246,11 +279,18 @@ public static class ShaderArtifactCache
     /// Register an artifact for a method + profile + explicit specialization (the runtime warm path,
     /// which knows the real <see cref="KernelSpecialization"/>).
     /// </summary>
-    public static void Register(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, ShaderArtifact artifact)
+    public static void Register(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, ShaderArtifact artifact) =>
+        Register(method, profile, specialization, explicitIndexFirst: false, artifact);
+
+    /// <summary>
+    /// <see cref="Register(MethodInfo, CapabilityProfile, in KernelSpecialization, ShaderArtifact)"/> for a load that knows
+    /// its launch kind (<see cref="IsExplicitIndexFirst"/>).
+    /// </summary>
+    public static void Register(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, bool explicitIndexFirst, ShaderArtifact artifact)
     {
         if (method is null) throw new ArgumentNullException(nameof(method));
         if (profile is null) throw new ArgumentNullException(nameof(profile));
-        Cache[Key(KernelId(method), profile.ToCacheKeyString(), SpecKey(specialization))] =
+        Cache[Key(KernelId(method), profile.ToCacheKeyString(), SpecKey(specialization, explicitIndexFirst))] =
             artifact ?? throw new ArgumentNullException(nameof(artifact));
     }
 
@@ -277,7 +317,14 @@ public static class ShaderArtifactCache
     /// hit/miss counters. Returns false (miss) when no exact-tuple artifact exists - the caller then
     /// falls back to runtime generation.
     /// </summary>
-    public static bool TryGet(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, out ShaderArtifact artifact)
+    public static bool TryGet(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, out ShaderArtifact artifact) =>
+        TryGet(method, profile, specialization, explicitIndexFirst: false, out artifact);
+
+    /// <summary>
+    /// <see cref="TryGet(MethodInfo, CapabilityProfile, in KernelSpecialization, out ShaderArtifact)"/> for a load that
+    /// knows its launch kind (<see cref="IsExplicitIndexFirst"/>).
+    /// </summary>
+    public static bool TryGet(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, bool explicitIndexFirst, out ShaderArtifact artifact)
     {
         if (method is null) throw new ArgumentNullException(nameof(method));
         artifact = null!;
@@ -286,7 +333,7 @@ public static class ShaderArtifactCache
             Interlocked.Increment(ref _misses);
             return false;
         }
-        var key = Key(KernelId(method), profile.ToCacheKeyString(), SpecKey(specialization));
+        var key = Key(KernelId(method), profile.ToCacheKeyString(), SpecKey(specialization, explicitIndexFirst));
         bool found = Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact);
         if (found) Interlocked.Increment(ref _hits);
         else Interlocked.Increment(ref _misses);

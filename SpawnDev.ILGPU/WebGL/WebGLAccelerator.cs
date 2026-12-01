@@ -1001,6 +1001,28 @@ namespace SpawnDev.ILGPU.WebGL
                 }
             }
 
+            // The skipped Index argument is still an argument: its components go to u_param0_f{c} (synthetic parameter
+            // index 1000 + c, which glWorker.js resolves to that name). The generator bound it to the thread index's
+            // variable until 2026-12-01 (GLSLKernelFunctionGenerator.ExplicitIndexComponents).
+            if (argSkip == 1 && args.Length > 0)
+            {
+                int[]? components = args[0] switch
+                {
+                    Index1D e1 => new[] { e1.X },
+                    Index2D e2 => new[] { e2.X, e2.Y },
+                    Index3D e3 => new[] { e3.X, e3.Y, e3.Z },
+                    _ => null
+                };
+                if (components != null)
+                    for (int c = 0; c < components.Length; c++)
+                        jsParams.Add(new GLParamScalar
+                        {
+                            paramIndex = 1000 + c,
+                            scalarType = "int",
+                            value = EncodeUniformScalarValue(components[c], "int")
+                        });
+            }
+
             for (int pIdx = argSkip; pIdx < args.Length; pIdx++)
             {
                 int glslParamIndex = pIdx + glslParamOffset;

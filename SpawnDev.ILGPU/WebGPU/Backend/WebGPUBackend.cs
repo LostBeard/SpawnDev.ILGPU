@@ -1658,7 +1658,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // reads nor writes the artifact cache
             if (method != null && ShaderArtifactCache.Enabled && NarrowInt64LowWordArithmetic
                 && !ShaderArtifactCache.UsesRuntimeValueSpecialization(method)
-                && ShaderArtifactCache.TryPeek(method, ProfileForThisBackend(), specialization, out var art)
+                && ShaderArtifactCache.TryPeek(method, ProfileForThisBackend(), specialization, ShaderArtifactCache.IsExplicitIndexFirst(entry), out var art)
                 && art.Source is { } cachedWgsl
                 && art.CodegenMetadata is WebGPUKernelMetadata { SharedMemoryStaticSize: int staticSize } meta)
             {
@@ -1712,7 +1712,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (cacheable)
             {
                 var profile = ProfileForThisBackend();
-                if (ShaderArtifactCache.TryGet(method!, profile, specialization, out var art)
+                if (ShaderArtifactCache.TryGet(method!, profile, specialization, ShaderArtifactCache.IsExplicitIndexFirst(entryPoint.Description), out var art)
                     && art.Source is { } cachedWgsl
                     && art.CodegenMetadata is WebGPUKernelMetadata meta)
                 {
@@ -1725,7 +1725,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (cacheable && kernel is WebGPUCompiledKernel wk)
             {
                 var profile = ProfileForThisBackend();
-                ShaderArtifactCache.Register(method!, profile, specialization, new ShaderArtifact
+                ShaderArtifactCache.Register(method!, profile, specialization, ShaderArtifactCache.IsExplicitIndexFirst(entryPoint.Description), new ShaderArtifact
                 {
                     Backend = AcceleratorType.WebGPU,
                     ProfileCacheKey = profile.ToCacheKeyString(),
@@ -2328,8 +2328,16 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         public bool IsUserDim { get; set; }
 
-        /// <summary>For IsUserDim entries: which extent this slot holds (0 = X, 1 = Y, 2 = Z).</summary>
+        /// <summary>For IsUserDim and IsExplicitIndex entries: which component this slot holds (0 = X, 1 = Y, 2 = Z).</summary>
         public int UserDimAxis { get; set; }
+
+        /// <summary>
+        /// True for a component (<see cref="UserDimAxis"/>) of an explicitly grouped kernel's Index1D / Index2D / Index3D
+        /// first parameter: an ordinary argument, packed from the launch's first argument (the slots right after any user
+        /// dimension; <see cref="ParamIndex"/> is -4). The generator bound that parameter to the thread's global index
+        /// until 2026-12-01 (a kernel comparing its thread with a passed extent compared it with itself).
+        /// </summary>
+        public bool IsExplicitIndex { get; set; }
 
         /// <summary>
         /// A slot that is always 0 (the packers leave it as allocated; <see cref="ParamIndex"/> is -3, so no argument

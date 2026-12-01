@@ -924,7 +924,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             var method = entry.MethodSource;
             if (method != null && ShaderArtifactCache.Enabled
                 && !ShaderArtifactCache.UsesRuntimeValueSpecialization(method)
-                && ShaderArtifactCache.TryPeek(method, ProfileForThisBackend(), specialization, out var art)
+                && ShaderArtifactCache.TryPeek(method, ProfileForThisBackend(), specialization, ShaderArtifactCache.IsExplicitIndexFirst(entry), out var art)
                 && art.Binary is { } cachedModule
                 && art.CodegenMetadata is WasmKernelMetadata meta)
             {
@@ -956,7 +956,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             bool cacheable = method != null && ShaderArtifactCache.Enabled
                 && !ShaderArtifactCache.UsesRuntimeValueSpecialization(method);
             if (cacheable
-                && ShaderArtifactCache.TryGet(method!, ProfileForThisBackend(), specialization, out var art)
+                && ShaderArtifactCache.TryGet(method!, ProfileForThisBackend(), specialization, ShaderArtifactCache.IsExplicitIndexFirst(entryPoint.Description), out var art)
                 && art.Binary is { } cachedModule
                 && art.CodegenMetadata is WasmKernelMetadata cachedMeta)
             {
@@ -971,7 +971,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             if (cacheable && kernel is WasmCompiledKernel wk)
             {
                 var profile = ProfileForThisBackend();
-                ShaderArtifactCache.Register(method!, profile, specialization, new ShaderArtifact
+                ShaderArtifactCache.Register(method!, profile, specialization, ShaderArtifactCache.IsExplicitIndexFirst(entryPoint.Description), new ShaderArtifact
                 {
                     Backend = AcceleratorType.Wasm,
                     ProfileCacheKey = profile.ToCacheKeyString(),

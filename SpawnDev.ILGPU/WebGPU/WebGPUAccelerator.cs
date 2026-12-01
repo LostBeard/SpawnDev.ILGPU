@@ -1472,6 +1472,13 @@ namespace SpawnDev.ILGPU.WebGPU
             // its coalesced shared buffer (computed during coalesce-processing pre-pass).
             foreach (var entry in manifest)
             {
+                if (entry.IsExplicitIndex)
+                {
+                    // an explicit kernel's Index argument component, as passed (dispatchUserDim* carry it, see RunKernel)
+                    uint component = entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, _ => dispatchUserDim };
+                    BitConverter.GetBytes(component).CopyTo(packedData, entry.ByteOffset);
+                    continue;
+                }
                 if (entry.IsUserDim)
                 {
                     // 0 (no dimension) = no limit, matching the old override's default.
@@ -1637,7 +1644,12 @@ namespace SpawnDev.ILGPU.WebGPU
             data = all;
             foreach (var entry in manifest)
             {
-                if (entry.IsUserDim)
+                if (entry.IsExplicitIndex)
+                {
+                    // an explicit kernel's Index argument component, as passed (dispatchUserDim* carry it, see RunKernel)
+                    WriteU32(data, entry.ByteOffset, entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, _ => dispatchUserDim });
+                }
+                else if (entry.IsUserDim)
                 {
                     uint axisDim = entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, _ => dispatchUserDim };
                     WriteU32(data, entry.ByteOffset, axisDim > 0 ? axisDim : uint.MaxValue);
@@ -1782,6 +1794,15 @@ namespace SpawnDev.ILGPU.WebGPU
                 else if (dimension is LongIndex1D l1d) dispatchUserDim = (uint)l1d.X;
                 else if (dimension is LongIndex2D l2d) { dispatchUserDim = (uint)l2d.X; dispatchUserDimY = (uint)l2d.Y; }
                 else if (dimension is LongIndex3D l3d) { dispatchUserDim = (uint)l3d.X; dispatchUserDimY = (uint)l3d.Y; dispatchUserDimZ = (uint)l3d.Z; }
+            }
+            else if (args.Length > 0)
+            {
+                // An explicitly grouped kernel has no user dimension; an Index1D/2D/3D first parameter is an ordinary
+                // argument, packed into its ScalarPackingEntry.IsExplicitIndex slots from these (the binding layout keeps
+                // skipping args[0], runtimeIndexSkip below).
+                if (args[0] is Index1D e1) dispatchUserDim = (uint)e1.X;
+                else if (args[0] is Index2D e2) { dispatchUserDim = (uint)e2.X; dispatchUserDimY = (uint)e2.Y; }
+                else if (args[0] is Index3D e3) { dispatchUserDim = (uint)e3.X; dispatchUserDimY = (uint)e3.Y; dispatchUserDimZ = (uint)e3.Z; }
             }
 
             // For explicitly grouped kernels (KernelConfig), the dispatch's GroupDim
@@ -2364,7 +2385,7 @@ namespace SpawnDev.ILGPU.WebGPU
                             // C# scalar args. Adding them to packedScalarLookup would cause Phase 2's
                             // scalar fill to try to serialize the underlying ArrayView arg as a struct
                             // (CopyStructToBytes fails: ArrayView has pointer fields).
-                            if (entry.IsViewOffset || entry.IsViewCount || entry.IsCoalesceFieldOffset || entry.IsUserDim) continue;
+                            if (entry.IsViewOffset || entry.IsViewCount || entry.IsCoalesceFieldOffset || entry.IsUserDim || entry.IsExplicitIndex) continue;
                             // Use argsToEffectiveOffset to map past body-struct expansion. Each body
                             // struct param consumes its IR slot (1 args index) but its FIELDS occupy
                             // multiple expandedArgs slots. So a trailing scalar at args[N] is actually

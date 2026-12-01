@@ -1521,6 +1521,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // The grid/group size uniforms (u_gridDim*, u_groupDim*) are declared by WebGLBackend at the top of the
             // shader, before the [NoInlining] helpers, which read them too (GLSLCodeGenerator device constants).
 
+            // An explicitly grouped kernel's Index1D/2D/3D argument, one int uniform per component (SetupIndexVariables)
+            for (int c = 0; c < ExplicitIndexComponents; c++)
+                Builder.AppendLine($"uniform highp int u_param0_f{c}; // component {c} of the Index argument");
+
             foreach (var param in Method.Parameters)
             {
                 if (param.Index < paramOffset) continue;
@@ -2408,8 +2412,36 @@ namespace SpawnDev.ILGPU.WebGL.Backend
 
         #region Index Setup
 
+        /// <summary>
+        /// The components of an explicitly grouped kernel's Index1D / Index2D / Index3D first parameter (1 / 2 / 3), else 0.
+        /// That parameter has no binding of its own (KernelParamOffset 1, the host skips args[0]) but its value is the
+        /// launch's first argument: the uniforms <c>u_param0_f{c}</c> (synthetic parameter index 1000 + c), which
+        /// WebGLAccelerator sends. It used to be read as <c>_idx</c>, which only an implicitly grouped kernel declares.
+        /// </summary>
+        private int ExplicitIndexComponents
+        {
+            get
+            {
+                if (!EntryPoint.IsExplicitlyGrouped || KernelParamOffset == 0 || EntryPoint.Parameters.Count == 0)
+                    return 0;
+                var first = EntryPoint.Parameters[0];
+                return first == typeof(Index1D) ? 1 : first == typeof(Index2D) ? 2 : first == typeof(Index3D) ? 3 : 0;
+            }
+        }
+
         private void SetupIndexVariables()
         {
+            // An explicitly grouped kernel's Index argument: the passed value (ExplicitIndexComponents)
+            int explicitComponents = ExplicitIndexComponents;
+            if (explicitComponents == 1)
+                AppendLine("int _idx = u_param0_f0; // the Index1D argument");
+            else if (explicitComponents > 1)
+            {
+                var parts = new System.Collections.Generic.List<string>();
+                for (int c = 0; c < explicitComponents; c++) parts.Add($"u_param0_f{c}");
+                AppendLine($"ivec{explicitComponents} _idx = ivec{explicitComponents}({string.Join(", ", parts)}); // the Index{explicitComponents}D argument");
+            }
+
             // gl_VertexID provides the flat invocation index
             switch (EntryPoint.IndexType)
             {
@@ -2441,7 +2473,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     IndexType.Index1D => "int",
                     IndexType.Index2D => "ivec2",
                     IndexType.Index3D => "ivec3",
-                    _ => "int"
+                    _ => explicitComponents switch { 2 => "ivec2", 3 => "ivec3", _ => "int" }
                 };
                 var variable = new Variable("_idx", idxType);
                 Bind(indexParam, variable);
@@ -4160,13 +4192,14 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     var source = Load(value.ObjectValue);
                     string prefix = DeclarationPrefix(value, target, "int ");
 
-                    if (EntryPoint.IndexType == IndexType.Index2D)
+                    // (an explicitly grouped kernel's Index2D / Index3D argument is an ivec2 / ivec3 too: ExplicitIndexComponents)
+                    if (EntryPoint.IndexType == IndexType.Index2D || ExplicitIndexComponents == 2)
                     {
                         string comp = value.FieldSpan.Index == 0 ? "x" : "y";
                         AppendLine($"{prefix}{target} = {source}.{comp};");
                         return;
                     }
-                    else if (EntryPoint.IndexType == IndexType.Index3D)
+                    else if (EntryPoint.IndexType == IndexType.Index3D || ExplicitIndexComponents == 3)
                     {
                         string comp = value.FieldSpan.Index switch { 0 => "x", 1 => "y", _ => "z" };
                         AppendLine($"{prefix}{target} = {source}.{comp};");
