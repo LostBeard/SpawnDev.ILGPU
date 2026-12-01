@@ -1238,6 +1238,15 @@ namespace PlaywrightMultiTest
 
         private static bool IsWasm(ProjectTest t) => (t.TestTypeName ?? "").Contains("Wasm", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// Tests that fill the GPU's memory ON PURPOSE (to check reclaim before the driver spills) and then measure the free
+        /// memory left. In Phase A another lane on the same card (the browser's WebGPU lane, OpenCL) allocates in that window
+        /// and the measurement fails: the 5.4.63 gate (2026-12-01) failed Tests_MemoryPressure_ReclaimsIdleMemoryBeforeAllocating
+        /// with "free device memory fell to 0 MiB", and the same test passed 3 of 3 alone. They run in Phase A2, alone.
+        /// </summary>
+        private static bool IsDeviceExclusive(ProjectTest t) =>
+            (t.TestMethodName ?? t.Name).StartsWith("Tests_MemoryPressure_", StringComparison.Ordinal);
+
         // Substring, case-insensitive match against a test's full name / type / method.
         // ── PMT_LANES: run only the named backend lanes ────────────────────────────────────────────
         //
@@ -1333,7 +1342,7 @@ namespace PlaywrightMultiTest
             foreach (var console in TestableProjects.OfType<TestableConsole>())
             {
                 foreach (var laneGroup in console.Tests
-                             .Where(t => t.TestTypeName != null)
+                             .Where(t => t.TestTypeName != null && !IsDeviceExclusive(t))
                              .GroupBy(t => DesktopLaneOf(t.TestTypeName)))
                 {
                     var tests = laneGroup.ToList();
@@ -1345,13 +1354,28 @@ namespace PlaywrightMultiTest
 
             if (blazor?.Page != null)
             {
-                var nonWasm = blazor.Tests.Where(t => t.TestTypeName != null && !IsWasm(t)).ToList();
+                var nonWasm = blazor.Tests.Where(t => t.TestTypeName != null && !IsWasm(t) && !IsDeviceExclusive(t)).ToList();
                 LogStatus($"Phase A browser non-Wasm lane: {nonWasm.Count} tests (sequential on shared page)");
                 phaseA.Add(RunLaneSequentialAsync(nonWasm, blazor));
             }
 
             await Task.WhenAll(phaseA).ConfigureAwait(false);
-            LogStatus($"Phase A complete in {swAll.Elapsed:hh\\:mm\\:ss}. Starting Phase B (Wasm, isolated)...");
+            LogStatus($"Phase A complete in {swAll.Elapsed:hh\\:mm\\:ss}.");
+
+            // ── Phase A2: tests that fill the GPU's memory, alone (see IsDeviceExclusive) ──
+            var exclusiveDesktop = TestableProjects.OfType<TestableConsole>()
+                .SelectMany(c => c.Tests.Where(t => t.TestTypeName != null && IsDeviceExclusive(t))).ToList();
+            if (exclusiveDesktop.Count > 0)
+            {
+                LogStatus($"Phase A2 device-exclusive: {exclusiveDesktop.Count} tests, one at a time, nothing else running");
+                await RunLaneConcurrentAsync(exclusiveDesktop, 1, null).ConfigureAwait(false);
+            }
+            if (blazor?.Page != null)
+            {
+                var exclusiveBrowser = blazor.Tests.Where(t => t.TestTypeName != null && !IsWasm(t) && IsDeviceExclusive(t)).ToList();
+                if (exclusiveBrowser.Count > 0) await RunLaneSequentialAsync(exclusiveBrowser, blazor).ConfigureAwait(false);
+            }
+            LogStatus("Starting Phase B (Wasm, isolated)...");
 
             // ── Phase B: Wasm lane alone (no other CPU-heavy lane running) ──────────
             if (blazor?.Page != null)
