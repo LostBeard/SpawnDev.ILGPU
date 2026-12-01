@@ -724,7 +724,12 @@ namespace SpawnDev.ILGPU.WebGL
             int totalVertices = 1;
             int dimX = 1, dimY = 1, dimZ = 1;
 
-            int groupDimX = 1, gridDimX = 1, gridDimY = 1;
+            // Grid (in groups) and group (in threads) sizes for Grid.Idx / Group.Idx / Grid.Dim / Group.Dim: the shader
+            // decodes gl_VertexID as groupLinear * groupSize + localLinear, X fastest (GLSLCodeGenerator device
+            // constants). An Index1D/2D/3D launch is a grid of one-thread groups, the extent in groups. Until 2026-12-01
+            // only groupDimX / gridDimX / gridDimY were sent and an IndexND launch kept a 1x1 grid: a 2D or 3D group
+            // read wrong indices, and Grid.GlobalIndex was 0 in every thread of an implicitly grouped launch.
+            int groupDimX = 1, groupDimY = 1, groupDimZ = 1, gridDimX = 1, gridDimY = 1, gridDimZ = 1;
 
             if (dimension is KernelConfig config)
             {
@@ -733,15 +738,37 @@ namespace SpawnDev.ILGPU.WebGL
                 dimZ = config.GridDim.Z * config.GroupDim.Z;
                 totalVertices = dimX * dimY * dimZ;
                 groupDimX = config.GroupDim.X;
+                groupDimY = config.GroupDim.Y;
+                groupDimZ = config.GroupDim.Z;
                 gridDimX = config.GridDim.X;
                 gridDimY = config.GridDim.Y;
+                gridDimZ = config.GridDim.Z;
             }
-            else if (dimension is Index1D i1) { dimX = i1.X; totalVertices = dimX; }
-            else if (dimension is Index2D i2) { dimX = i2.X; dimY = i2.Y; totalVertices = dimX * dimY; }
-            else if (dimension is Index3D i3) { dimX = i3.X; dimY = i3.Y; dimZ = i3.Z; totalVertices = dimX * dimY * dimZ; }
-            else if (dimension is LongIndex1D l1) { dimX = (int)l1.X; totalVertices = dimX; }
-            else if (dimension is LongIndex2D l2) { dimX = (int)l2.X; dimY = (int)l2.Y; totalVertices = dimX * dimY; }
-            else if (dimension is LongIndex3D l3) { dimX = (int)l3.X; dimY = (int)l3.Y; dimZ = (int)l3.Z; totalVertices = dimX * dimY * dimZ; }
+            else
+            {
+                if (dimension is Index1D i1) { dimX = i1.X; totalVertices = dimX; }
+                else if (dimension is Index2D i2) { dimX = i2.X; dimY = i2.Y; totalVertices = dimX * dimY; }
+                else if (dimension is Index3D i3) { dimX = i3.X; dimY = i3.Y; dimZ = i3.Z; totalVertices = dimX * dimY * dimZ; }
+                else if (dimension is LongIndex1D l1) { dimX = (int)l1.X; totalVertices = dimX; }
+                else if (dimension is LongIndex2D l2) { dimX = (int)l2.X; dimY = (int)l2.Y; totalVertices = dimX * dimY; }
+                else if (dimension is LongIndex3D l3) { dimX = (int)l3.X; dimY = (int)l3.Y; dimZ = (int)l3.Z; totalVertices = dimX * dimY * dimZ; }
+                gridDimX = dimX; gridDimY = dimY; gridDimZ = dimZ;
+            }
+
+            // Shared memory, Group.Barrier and Group.Broadcast are exact in a one-thread group (WebGLCompiledKernel.GroupFeatures)
+            // and cannot run in a larger one: no thread of a WebGL dispatch sees another's writes. Until 2026-12-01 such a
+            // launch ran, each thread with its own copy of the "shared" array and no barrier (silent wrong results).
+            int groupSize = groupDimX * groupDimY * groupDimZ;
+            if (groupSize > 1 && compiledKernel.GroupFeatures.Count > 0)
+                throw new SpawnDev.ILGPU.UnsupportedKernelFeatureException(
+                    feature: compiledKernel.GroupFeatures[0],
+                    backend: AcceleratorType.WebGL,
+                    remediation: $"The kernel uses {string.Join(", ", compiledKernel.GroupFeatures)}, which WebGL runs only " +
+                        $"in groups of one thread (this launch has {groupSize}: {groupDimX}x{groupDimY}x{groupDimZ}). WebGL2 " +
+                        "Transform-Feedback vertex shaders have no shared memory or barriers: no thread can see another's " +
+                        "writes during a dispatch. Launch it with one-thread groups, or use WebGPU, Wasm, or a desktop backend; " +
+                        "consumers can declare RequiresSharedMemory / RequiresBarriers = true on AcceleratorRequirements to " +
+                        "filter WebGL at selection time.");
 
             if (VerboseLogging) Log($"[WebGL-Debug] Dispatch: {totalVertices} vertices (dim={dimX}x{dimY}x{dimZ})");
 
@@ -777,8 +804,11 @@ namespace SpawnDev.ILGPU.WebGL
                 dimY = dimY,
                 dimZ = dimZ,
                 groupDimX = groupDimX,
+                groupDimY = groupDimY,
+                groupDimZ = groupDimZ,
                 gridDimX = gridDimX,
                 gridDimY = gridDimY,
+                gridDimZ = gridDimZ,
                 @params = jsParams.ToArray(),
                 strides = strideMap,
                 outputs = outputs.ToArray()
@@ -949,7 +979,13 @@ namespace SpawnDev.ILGPU.WebGL
             // Without this alignment, the host's args[0] maps to a different GLSL binding than
             // the kernel expects, leaving body-struct field bindings unfilled (texelFetch returns
             // zero) — Tests23_RegisterHeavyBody_ExplicitOneByOne_NoLaunchFailure regression.
+            // An explicit launch passes EVERY kernel parameter in args, the Index1D/2D/3D one included, while the generator
+            // gives that parameter no binding (it is the thread index): skip args[0] there (argSkip), as WebGPU does
+            // (runtimeIndexSkip). This shifted every argument up one binding instead, so a LoadStreamKernel<Index1D, ...>
+            // kernel bound its first view to the second view's slot and its stores never landed (all zeros, no error:
+            // GridGroupDimensionTest, the first such kernel without shared memory to run on WebGL, 2026-12-01).
             int glslParamOffset = 1;
+            int argSkip = 0;
             var ep = compiledKernel.EntryPoint;
             if (ep.IndexType == IndexType.None)
             {
@@ -957,18 +993,15 @@ namespace SpawnDev.ILGPU.WebGL
             }
             else if (ep.IndexType == IndexType.KernelConfig)
             {
+                glslParamOffset = 0;
                 if (ep.Parameters.Count > 0)
                 {
                     var first = ep.Parameters[0];
-                    glslParamOffset = (first == typeof(Index1D) || first == typeof(Index2D) || first == typeof(Index3D)) ? 1 : 0;
-                }
-                else
-                {
-                    glslParamOffset = 0;
+                    argSkip = (first == typeof(Index1D) || first == typeof(Index2D) || first == typeof(Index3D)) ? 1 : 0;
                 }
             }
 
-            for (int pIdx = 0; pIdx < args.Length; pIdx++)
+            for (int pIdx = argSkip; pIdx < args.Length; pIdx++)
             {
                 int glslParamIndex = pIdx + glslParamOffset;
                 var arg = args[pIdx];

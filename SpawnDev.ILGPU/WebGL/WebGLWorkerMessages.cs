@@ -175,12 +175,18 @@ namespace SpawnDev.ILGPU.WebGL
         public int dimY { get; init; }
         /// <summary>Launch extent Z.</summary>
         public int dimZ { get; init; }
-        /// <summary>Group size X (explicitly grouped kernels).</summary>
+        /// <summary>Group size X in threads (1 for an Index1D/2D/3D launch).</summary>
         public int groupDimX { get; init; }
-        /// <summary>Grid size X.</summary>
+        /// <summary>Group size Y in threads.</summary>
+        public int groupDimY { get; init; }
+        /// <summary>Group size Z in threads.</summary>
+        public int groupDimZ { get; init; }
+        /// <summary>Grid size X in groups (the launch extent X for an Index1D/2D/3D launch).</summary>
         public int gridDimX { get; init; }
-        /// <summary>Grid size Y.</summary>
+        /// <summary>Grid size Y in groups.</summary>
         public int gridDimY { get; init; }
+        /// <summary>Grid size Z in groups.</summary>
+        public int gridDimZ { get; init; }
         /// <summary>Kernel parameters.</summary>
         public object[] @params { get; init; } = System.Array.Empty<object>();
         /// <summary>Per-parameter view strides.</summary>

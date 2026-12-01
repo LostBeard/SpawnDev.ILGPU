@@ -554,13 +554,12 @@ function dispatchKernel(msg) {
     const dimHLoc = getUniformLoc(cached, 'u_dimHeight');
     if (dimHLoc) gl.uniform1i(dimHLoc, dimY);
 
-    // Grid/group dimension uniforms (for Grid.IdxX/Y, Group.IdxX, Group.DimX)
-    const groupDimXLoc = getUniformLoc(cached, 'u_groupDimX');
-    if (groupDimXLoc) gl.uniform1i(groupDimXLoc, msg.groupDimX || 1);
-    const gridDimXLoc = getUniformLoc(cached, 'u_gridDimX');
-    if (gridDimXLoc) gl.uniform1i(gridDimXLoc, msg.gridDimX || 1);
-    const gridDimYLoc = getUniformLoc(cached, 'u_gridDimY');
-    if (gridDimYLoc) gl.uniform1i(gridDimYLoc, msg.gridDimY || 1);
+    // Grid size in groups and group size in threads, X/Y/Z (Grid.Idx/Dim, Group.Idx/Dim: the shader decodes
+    // gl_VertexID as groupLinear * groupSize + localLinear, X fastest). A uniform the compiler removed is null.
+    for (const name of ['gridDimX', 'gridDimY', 'gridDimZ', 'groupDimX', 'groupDimY', 'groupDimZ']) {
+        const loc = getUniformLoc(cached, 'u_' + name);
+        if (loc) gl.uniform1i(loc, msg[name] || 1);
+    }
 
     // ---- Step 3: Bind parameters ----
     let textureUnit = 0;

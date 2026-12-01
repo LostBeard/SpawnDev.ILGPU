@@ -935,6 +935,13 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 }
             }
 
+            // -0.5. Shared memory: dynamic is refused, static recorded as a group feature (NoteSharedAllocation), before
+            //       anything is generated (an allocation the body never reaches counts too; the kernel declares it).
+            foreach (var shared in SharedAllocations.Allocas)
+                NoteSharedAllocation(shared.Alloca);
+            foreach (var shared in DynamicSharedAllocations.Allocas)
+                NoteSharedAllocation(shared.Alloca);
+
             // 0. Scan kernel parameters for body structs (struct params with multiple
             //    ArrayView fields). Must run BEFORE the analyzers so AnalyzeOutputBuffers
             //    and AnalyzeInputBuffers can route through GetField for body-struct view
@@ -1511,11 +1518,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 Builder.AppendLine("uniform highp int u_dimHeight; // grid Y dimension");
             }
 
-            // Emit grid/group dimension uniforms for kernels using Grid.Idx/Group.Idx
-            // These are always available — set by the WebGL dispatch code
-            Builder.AppendLine("uniform highp int u_groupDimX; // threads per workgroup (X)");
-            Builder.AppendLine("uniform highp int u_gridDimX; // number of workgroups (X)");
-            Builder.AppendLine("uniform highp int u_gridDimY; // number of workgroups (Y)");
+            // The grid/group size uniforms (u_gridDim*, u_groupDim*) are declared by WebGLBackend at the top of the
+            // shader, before the [NoInlining] helpers, which read them too (GLSLCodeGenerator device constants).
 
             foreach (var param in Method.Parameters)
             {
@@ -2636,6 +2640,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// </summary>
         public override void GenerateCode(Alloca value)
         {
+            NoteSharedAllocation(value);
             if (value.IsArrayAllocation(out var lengthVal))
             {
                 int arraySize = lengthVal.Int32Value;
@@ -4711,61 +4716,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 }
             }
             return null;
-        }
-
-        #endregion
-
-        #region Grid/Group Index Support
-
-        // WebGL has no native workgroups — we emulate using uniforms set at dispatch time.
-        // u_groupDimX = threads per workgroup (X), u_gridDimX = number of workgroups (X/Y)
-        // linearGridIdx = gl_VertexID / u_groupDimX
-        // Grid.IdxX = linearGridIdx % u_gridDimX
-        // Grid.IdxY = linearGridIdx / u_gridDimX
-        // Group.IdxX = gl_VertexID % u_groupDimX
-
-        public override void GenerateCode(GridIndexValue value)
-        {
-            var target = Load(value);
-            Declare(target);
-            if (value.Dimension == DeviceConstantDimension3D.X)
-                AppendLine($"{target} = (gl_VertexID / u_groupDimX) % u_gridDimX;");
-            else if (value.Dimension == DeviceConstantDimension3D.Y)
-                AppendLine($"{target} = (gl_VertexID / u_groupDimX) / u_gridDimX;");
-            else
-                AppendLine($"{target} = ((gl_VertexID / u_groupDimX) / u_gridDimX) / u_gridDimY;");
-        }
-
-        public override void GenerateCode(GroupIndexValue value)
-        {
-            var target = Load(value);
-            Declare(target);
-            if (value.Dimension == DeviceConstantDimension3D.X)
-                AppendLine($"{target} = gl_VertexID % u_groupDimX;");
-            else
-                AppendLine($"{target} = 0; // WebGL only supports 1D groups");
-        }
-
-        public override void GenerateCode(GroupDimensionValue value)
-        {
-            var target = Load(value);
-            Declare(target);
-            if (value.Dimension == DeviceConstantDimension3D.X)
-                AppendLine($"{target} = u_groupDimX;");
-            else
-                AppendLine($"{target} = 1; // WebGL only supports 1D groups");
-        }
-
-        public override void GenerateCode(GridDimensionValue value)
-        {
-            var target = Load(value);
-            Declare(target);
-            if (value.Dimension == DeviceConstantDimension3D.X)
-                AppendLine($"{target} = u_gridDimX;");
-            else if (value.Dimension == DeviceConstantDimension3D.Y)
-                AppendLine($"{target} = u_gridDimY;");
-            else
-                AppendLine($"{target} = 1;");
         }
 
         #endregion

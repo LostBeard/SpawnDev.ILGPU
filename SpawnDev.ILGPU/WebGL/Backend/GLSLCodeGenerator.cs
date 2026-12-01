@@ -60,7 +60,17 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 BodyStructManifest = new List<BodyStructBindingEntry>();
                 HelperPackedViewParams = new Dictionary<(long, int), PackedViewParamInfo>();
                 HelperPrototypes = new List<string>();
+                GroupFeatures = new List<string>();
             }
+
+            /// <summary>
+            /// The group-communication features the kernel or one of its helpers uses (SharedMemory.Allocate,
+            /// Group.Barrier, Group.Broadcast), in the order the generators met them. They are exact in a group of ONE
+            /// thread (the private array is the group's memory, the barrier waits for nobody, thread 0 broadcasts to
+            /// itself) and impossible in a larger one: <see cref="WebGLCompiledKernel.GroupFeatures"/>, refused by a launch
+            /// with more than one thread per group (WebGLAccelerator.RunKernel). Lock it when adding.
+            /// </summary>
+            public List<string> GroupFeatures { get; }
 
             /// <summary>
             /// The signature of every [NoInlining] helper (GLSLFunctionGenerator), each ending in ';'. WebGLBackend writes them
@@ -175,6 +185,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             Method = method;
             Allocas = allocas;
             Builder = new StringBuilder();
+            _groupFeatures = args.GroupFeatures;
 
             _cfg = method.Blocks.CreateCFG();
             _postDominators = _cfg.Blocks.CreatePostDominators();
@@ -3249,6 +3260,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(Alloca value)
         {
+            NoteSharedAllocation(value);
             // Handle array allocations: declare GLSL local arrays
             if (value.IsArrayAllocation(out var lengthVal))
             {
@@ -3483,13 +3495,66 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             }
         }
 
-        /// <summary>Barriers do not exist in WebGL2 vertex shaders; emits only a comment.</summary>
+        /// <summary>
+        /// A barrier needs no code: a warp is one thread, and a group barrier waits for nobody in the one-thread group
+        /// the kernel is allowed to run in. <c>Group.Barrier</c> is recorded as a group feature (<see cref="NoteGroupFeature"/>):
+        /// a launch with more than one thread per group refuses the kernel (no thread of a WebGL dispatch can wait for
+        /// another, or see its writes). Until 2026-12-01 a larger group ran as if the barrier were not there.
+        /// </summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(global::ILGPU.IR.Values.Barrier value)
         {
+            if (value.Kind == BarrierKind.GroupLevel)
+                NoteGroupFeature("Group.Barrier");
             // WebGL2 vertex shaders do not support barriers
             AppendLine("// barrier not supported in WebGL2 vertex shaders");
         }
+
+        private readonly List<string> _groupFeatures;
+
+        /// <summary>
+        /// Records a group-communication feature the kernel uses (<see cref="GeneratorArgs.GroupFeatures"/>): exact in a
+        /// one-thread group, refused by a launch with a larger one.
+        /// </summary>
+        /// <param name="feature">The feature, as the user wrote it.</param>
+        protected void NoteGroupFeature(string feature)
+        {
+            lock (_groupFeatures)
+            {
+                if (!_groupFeatures.Contains(feature))
+                    _groupFeatures.Add(feature);
+            }
+        }
+
+        /// <summary>
+        /// A shared-memory allocation. <c>SharedMemory.Allocate</c> becomes a private array per thread, which IS the
+        /// group's memory in a one-thread group, and is recorded as a group feature (a launch with a larger group refuses
+        /// the kernel: until 2026-12-01 it ran, and no thread saw what another wrote). Dynamic shared memory
+        /// (<c>SharedMemory.GetDynamic</c>) throws at load: its length is set per launch, and a GLSL array needs a
+        /// constant length.
+        /// </summary>
+        /// <param name="value">The allocation.</param>
+        /// <exception cref="SpawnDev.ILGPU.UnsupportedKernelFeatureException">Dynamic shared memory.</exception>
+        protected void NoteSharedAllocation(Alloca value)
+        {
+            if (value.AddressSpace != MemoryAddressSpace.Shared)
+                return;
+            if (value.IsDynamicAllocation)
+                throw SharedMemoryUnsupported("SharedMemory.GetDynamic (dynamic shared memory)");
+            NoteGroupFeature("SharedMemory.Allocate");
+        }
+
+        /// <summary>The refusal of a shared-memory feature on WebGL.</summary>
+        /// <param name="feature">The feature, as the user wrote it.</param>
+        /// <returns>The exception to throw.</returns>
+        protected static SpawnDev.ILGPU.UnsupportedKernelFeatureException SharedMemoryUnsupported(string feature) =>
+            new SpawnDev.ILGPU.UnsupportedKernelFeatureException(
+                feature: feature,
+                backend: global::ILGPU.Runtime.AcceleratorType.WebGL,
+                remediation: "WebGL2 Transform-Feedback vertex shaders have no shared (group) memory: each thread " +
+                    "would get its own copy, and no thread would see what another wrote. Use WebGPU, Wasm, or a desktop " +
+                    "backend. Consumers can declare RequiresSharedMemory = true on AcceleratorRequirements to filter " +
+                    "WebGL at selection time.");
 
         /// <summary>GLSL has no strings; emits the string as a comment.</summary>
         /// <param name="value">The IR value.</param>
@@ -3575,41 +3640,61 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                    (typeName.Contains("1D") || typeName.Contains("2D") || typeName.Contains("3D"));
         }
 
-        // Device Constants — mapped from gl_VertexID in kernel generator
-        /// <summary>Base implementation emits 0; the kernel generator overrides it.</summary>
+        // Device constants. WebGL has no workgroups: one vertex is one thread, and the dispatch lays the vertices out
+        // group by group, each group's threads X fastest (vertex = groupLinear * groupSize + localLinear). The grid
+        // and group sizes are the u_gridDim{X,Y,Z} / u_groupDim{X,Y,Z} uniforms WebGLBackend declares at the top of
+        // every shader (before the [NoInlining] helpers, which are generated by this class too) and glWorker.js sets
+        // per dispatch (an Index1D/2D/3D launch is a grid of one-thread groups). Until 2026-12-01 Y and Z were 0 / 1
+        // whatever the launch (a 2D or 3D group launch read wrong indices), Grid.Idx ignored the group's Y and Z
+        // sizes, an implicitly grouped launch had a 1x1 grid (Grid.GlobalIndex was 0 in every thread), and a helper
+        // emitted 0 for all of them.
+        private const string GroupSizeExpr = "(u_groupDimX * u_groupDimY * u_groupDimZ)";
+
+        /// <summary>Emits the thread's group index in the grid (Grid.IdxX/Y/Z) from gl_VertexID.</summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(GridIndexValue value)
         {
             var target = Load(value);
             Declare(target);
-            AppendLine($"{target} = 0; // GridIndex not supported in WebGL2 TF");
+            string linearGroup = $"(gl_VertexID / {GroupSizeExpr})";
+            if (value.Dimension == DeviceConstantDimension3D.X)
+                AppendLine($"{target} = {linearGroup} % u_gridDimX;");
+            else if (value.Dimension == DeviceConstantDimension3D.Y)
+                AppendLine($"{target} = ({linearGroup} / u_gridDimX) % u_gridDimY;");
+            else
+                AppendLine($"{target} = ({linearGroup} / u_gridDimX) / u_gridDimY;");
         }
 
-        /// <summary>Base implementation emits 0; the kernel generator overrides it.</summary>
+        /// <summary>Emits the thread's index in its group (Group.IdxX/Y/Z) from gl_VertexID.</summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(GroupIndexValue value)
         {
             var target = Load(value);
             Declare(target);
-            AppendLine($"{target} = 0; // GroupIndex not supported in WebGL2 TF");
+            if (value.Dimension == DeviceConstantDimension3D.X)
+                AppendLine($"{target} = gl_VertexID % u_groupDimX;");
+            else if (value.Dimension == DeviceConstantDimension3D.Y)
+                AppendLine($"{target} = (gl_VertexID / u_groupDimX) % u_groupDimY;");
+            else
+                AppendLine($"{target} = (gl_VertexID % {GroupSizeExpr}) / (u_groupDimX * u_groupDimY);");
         }
 
-        /// <summary>Base implementation emits 0; the kernel generator overrides it.</summary>
+        /// <summary>Emits the grid size in groups (Grid.DimX/Y/Z).</summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(GridDimensionValue value)
         {
             var target = Load(value);
             Declare(target);
-            AppendLine($"{target} = 0; // GridDimension not supported in WebGL2 TF");
+            AppendLine($"{target} = u_gridDim{value.Dimension};");
         }
 
-        /// <summary>Base implementation emits 0; the kernel generator overrides it.</summary>
+        /// <summary>Emits the group size in threads (Group.DimX/Y/Z).</summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(GroupDimensionValue value)
         {
             var target = Load(value);
             Declare(target);
-            AppendLine($"{target} = 0; // GroupDimension not supported in WebGL2 TF");
+            AppendLine($"{target} = u_groupDim{value.Dimension};");
         }
 
         /// <summary>Base implementation emits 1 (WebGL has no warps).</summary>
@@ -4066,7 +4151,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     "Consumers can declare RequiresAtomics = true on AcceleratorRequirements to filter WebGL at selection time.");
         }
 
-        /// <summary>Memory barriers do not exist in WebGL2 vertex shaders; emits only a comment.</summary>
+        /// <summary>
+        /// A memory fence needs no code: it orders this thread's memory operations as other threads see them, and no
+        /// thread of a WebGL2 dispatch sees another's writes (stores land after the draw). Emits only a comment.
+        /// </summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(MemoryBarrier value)
         {
@@ -4090,11 +4178,18 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     "RequiresBarriers = true on AcceleratorRequirements to filter WebGL at selection time.");
         }
 
-        // Warp Operations — not supported
-        /// <summary>WebGL has no warps; emits a copy of the thread's own value.</summary>
+        // Warp operations: a WebGL warp is one thread (WarpSize = 1, LaneIdx = 0), so a warp broadcast or shuffle
+        // reads the thread's own value, which is exactly the result on a one-lane warp.
+        /// <summary>
+        /// A broadcast is the thread's own value: exact on a one-lane warp, and in the one-thread group the kernel is
+        /// allowed to run in. <c>Group.Broadcast</c> is recorded as a group feature: a launch with a larger group refuses
+        /// the kernel (until 2026-12-01 every thread got its own value).
+        /// </summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(Broadcast value)
         {
+            if (value.Kind == BroadcastKind.GroupLevel)
+                NoteGroupFeature("Group.Broadcast");
             var target = Load(value);
             var source = Load(value.Variable);
             Declare(target);
@@ -4149,14 +4244,13 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             AppendLine($"{target} = {cond} ? {trueVal} : {falseVal};");
         }
 
-        /// <summary>Emits 0 for the dynamic shared memory length (WebGL has no shared memory).</summary>
+        /// <summary>
+        /// Always throws: the length of dynamic shared memory (WebGL has no shared memory; this emitted 0).
+        /// </summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(DynamicMemoryLengthValue value)
-        {
-            var target = Load(value);
-            Declare(target);
-            AppendLine($"{target} = 0; // dynamic memory length (placeholder)");
-        }
+        /// <exception cref="SpawnDev.ILGPU.UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(DynamicMemoryLengthValue value) =>
+            throw SharedMemoryUnsupported("SharedMemory.GetDynamic (dynamic shared memory)");
 
         /// <summary>Emits a plain copy of the source; alignment is not applied in GLSL.</summary>
         /// <param name="value">The IR value.</param>

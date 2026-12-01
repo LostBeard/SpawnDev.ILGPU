@@ -466,6 +466,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // Declared here, before helper functions, which contain loops too.
             builder.AppendLine("uniform highp int u_loopLimit;");
             builder.AppendLine();
+            // Grid size in groups and group size in threads (Grid.Dim / Group.Dim; Grid.Idx / Group.Idx decode
+            // gl_VertexID with them, GLSLCodeGenerator device constants). glWorker.js sets them per dispatch. Declared
+            // here, before the helper functions, which may read them too.
+            builder.AppendLine("uniform highp int u_gridDimX, u_gridDimY, u_gridDimZ; // groups in the grid");
+            builder.AppendLine("uniform highp int u_groupDimX, u_groupDimY, u_groupDimZ; // threads in a group");
+            builder.AppendLine();
             // The Ieee emulated double is a struct; helper prototypes (emitted before the emulation library) use it.
             if (UseIeeeF64Emulation)
             {
@@ -549,6 +555,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             public required int SharedMemoryStaticSize { get; init; }
             /// <summary>Whether the entry point has dynamic shared memory (early hook).</summary>
             public required bool SharedMemoryHasDynamic { get; init; }
+            /// <summary>See <see cref="WebGLCompiledKernel.GroupFeatures"/>.</summary>
+            public required IReadOnlyList<string> GroupFeatures { get; init; }
         }
 
         /// <summary>The artifact-cache profile of this backend as configured now (the key's profile segment).</summary>
@@ -649,6 +657,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         ProgramId = gk.ProgramId,
                         SharedMemoryStaticSize = entryPoint.SharedMemory.StaticSize,
                         SharedMemoryHasDynamic = entryPoint.SharedMemory.HasDynamicMemory,
+                        GroupFeatures = gk.GroupFeatures,
                     },
                 });
             }
@@ -669,7 +678,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 parameterBindings: meta.ParameterBindings,
                 outputVaryings: meta.OutputVaryings,
                 bodyStructManifest: meta.BodyStructManifest,
-                programId: meta.ProgramId);
+                programId: meta.ProgramId,
+                groupFeatures: meta.GroupFeatures);
         }
 
         #endregion
@@ -764,7 +774,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 glslSource,
                 parameterBindings: data.ParameterBindings,
                 outputVaryings: data.OutputVaryings,
-                bodyStructManifest: data.BodyStructManifest);
+                bodyStructManifest: data.BodyStructManifest,
+                groupFeatures: data.GroupFeatures.ToArray());
         }
 
         #endregion
@@ -838,6 +849,14 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// </summary>
         public IReadOnlyList<BodyStructBindingEntry> BodyStructManifest { get; }
 
+        /// <summary>
+        /// The group-communication features the kernel uses (<c>SharedMemory.Allocate</c>, <c>Group.Barrier</c>,
+        /// <c>Group.Broadcast</c>). WebGL runs them exactly in a group of one thread and has no way to run them in a larger
+        /// one (no group memory, no barrier), so a launch with more than one thread per group throws
+        /// <see cref="SpawnDev.ILGPU.UnsupportedKernelFeatureException"/> naming the first one. Empty for most kernels.
+        /// </summary>
+        public IReadOnlyList<string> GroupFeatures { get; }
+
         /// <summary>Creates a compiled WebGL kernel. Null metadata lists become empty lists.</summary>
         /// <param name="context">The ILGPU context.</param>
         /// <param name="entryPoint">The kernel entry point.</param>
@@ -845,6 +864,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <param name="parameterBindings">Parameter binding metadata.</param>
         /// <param name="outputVaryings">Transform Feedback output varying metadata.</param>
         /// <param name="bodyStructManifest">Per-field body-struct metadata.</param>
+        /// <param name="programId">The program id of the kernel a cached artifact came from (0: from the source).</param>
+        /// <param name="groupFeatures">See <see cref="GroupFeatures"/>.</param>
         public WebGLCompiledKernel(
             Context context,
             EntryPoint entryPoint,
@@ -852,7 +873,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             IReadOnlyList<KernelParameterBinding>? parameterBindings = null,
             IReadOnlyList<OutputVaryingInfo>? outputVaryings = null,
             IReadOnlyList<BodyStructBindingEntry>? bodyStructManifest = null,
-            int programId = 0)
+            int programId = 0,
+            IReadOnlyList<string>? groupFeatures = null)
             : base(context, entryPoint, null)
         {
             // a kernel rebuilt from the shader-artifact cache passes the id of the kernel its (identical) GLSL came from
@@ -861,6 +883,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             ParameterBindings = parameterBindings ?? Array.Empty<KernelParameterBinding>();
             OutputVaryings = outputVaryings ?? Array.Empty<OutputVaryingInfo>();
             BodyStructManifest = bodyStructManifest ?? Array.Empty<BodyStructBindingEntry>();
+            GroupFeatures = groupFeatures ?? Array.Empty<string>();
         }
     }
 

@@ -526,11 +526,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Batched2DGridDispatchTest() => await RunTest(async accelerator =>
         {
-            // WebGL uses vertex shaders for compute — LoadStreamKernel with KernelConfig
-            // and explicit Grid.IdxX/Y is not fully supported on WebGL yet.
-            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
-                throw new UnsupportedTestException("WebGL does not support LoadStreamKernel with 2D grid dispatch (no native workgroup support)");
-
             int batches = 4;
             int cols = 100;
             int groupSize = 32;
@@ -760,9 +755,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task MultipleStreamKernelTest() => await RunTest(async accelerator =>
         {
-            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
-                throw new UnsupportedTestException("WebGL does not support LoadStreamKernel");
-
             int length = 128;
             int groupSize = 32;
             int numGroups = (length + groupSize - 1) / groupSize;
@@ -797,8 +789,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task MultipleGridIdxKernelsStressTest() => await RunTest(async accelerator =>
         {
-            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
-                throw new UnsupportedTestException("WebGL does not support LoadStreamKernel");
             int length = 128, groupSize = 32, numGroups = (length + groupSize - 1) / groupSize;
             using var buf = accelerator.Allocate1D<float>(length);
             buf.MemSetToZero();
