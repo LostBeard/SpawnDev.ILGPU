@@ -1,6 +1,35 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.62 (forks 2.4.46) - 2026-11-30 - Sub-word loads keep their sign in every view shape
+
+Release gate (full default, code c5a47bb): 10,263 cases, 9,452 passed, 0 failed, 811 skipped (RTX 4070, Chrome); +330 cases vs
+5.4.61 = the 33 new tests on each lane. Downstream: SpawnDev.ILGPU.ML full sweep (ML cfb722b2) on 5.4.62-local.1: 8,916 cases, 8,205
+passed, 0 failed, 711 skipped.
+
+Reported by Tuvok (SpawnDev.ILGPU.ML): after 5.4.61, UINT8 loaded exactly on CUDA, OpenCL, CPU and WebGL, but on WebGPU a byte 255 came
+back as 4294967295.
+
+- **FIX (silent wrong results, WebGPU): a `byte` / `ushort` / `QUInt4` view inside a struct parameter loaded sign-extended.**
+  `WGSLKernelFunctionGenerator.PreScanEmulatedParameters` took a sub-word element's sign from the kernel parameter's .NET type, and only
+  for a view passed directly as a parameter. An `ArrayView1D<byte, Stride1D.Dense>` is bound as a struct field on WebGPU, so its bytes
+  loaded sign-extended (255 became -1, and 4294967295 after 5.4.61's unsigned convert). Each view inside a struct is now matched to its
+  .NET field, so byte, ushort and QUInt4 load zero-extended there. The 5.4.61 tests read only `ArrayView<T>` passed directly.
+- **FIX (silent wrong results, WebGPU / WebGL): reinterpreting an unsigned sub-word value as signed kept the unsigned value.**
+  `PrecisionConvert.ConvertToSingle((sbyte)byteValue)` and `(long)(sbyte)b` gave 255 instead of -1. A byte or short source is now
+  re-extended by the convert's own sign before every widening (WGSL and GLSL), as Wasm already did.
+- **FIX (WebGL): a QInt4 / QUInt4 view inside a struct read a whole texel per element** instead of one 4-bit value.
+- **FIX (silent wrong results, CUDA / OpenCL): a QUInt4 view inside a struct loaded sign-extended** (code 15 came back as -1); the PTX and
+  OpenCL converts now re-extend the 4-bit value by its sign.
+- KNOWN: Wasm refuses a packed 4-bit view inside a struct with a clear error (unchanged); that one test skips on Wasm.
+- New tests (`BackendTestBase.ByteLoadViewShapes.cs`, 33): byte, sbyte, ushort and short through every view shape (`ArrayView<T>`,
+  `ArrayView1D<T, Stride1D.Dense>`, a sub-view at an offset, a struct-parameter view, the generic `INumber<T>` path, a plain cast) into
+  float (cast and PrecisionConvert / NumericConvert), int, uint, and some to long and double; the four sign reinterprets; QUInt4 in
+  `ArrayView1D` and in a struct. Red-checked: with the fix removed, 28 fail (20 WebGPU, including Tuvok's 4.2949673E+09; 8 WebGL), and the
+  QUInt4-in-struct test failed on CUDA and OpenCL before the PTX / OpenCL change. Offline: of 899 suite kernels, loads changed only for
+  sub-word views inside structs; every other change is a convert re-extension that leaves an already-extended value unchanged; every
+  changed WGSL file passes naga validation.
+
 ## 5.4.61 (forks 2.4.45) - 2026-11-30 - Unsigned integer conversions keep their sign
 
 Release gate (full default, code dcc6efc): 9,933 cases, 9,122 passed, 1 failed, 810 skipped (RTX 4070, Chrome); +140 cases vs 5.4.60 = the
