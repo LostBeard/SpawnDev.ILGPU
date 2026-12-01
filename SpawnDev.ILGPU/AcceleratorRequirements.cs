@@ -27,13 +27,12 @@ namespace SpawnDev.ILGPU;
 /// This class is the SELECTION gate. The complementary kernel-compile guard - an
 /// <c>UnsupportedKernelFeatureException</c> thrown when a user pins directly to an incapable
 /// backend despite this mechanism - is shipped for the WebGL atomics
-/// (<c>GenericAtomic</c>/<c>AtomicCAS</c>) and in-kernel group/warp Scan/Reduce classes. A
-/// compile guard for <see cref="RequiresScatterStores"/> (multi-store-per-thread / scatter
-/// output) is NOT yet shipped - a blunt first attempt false-positived on legitimate positional
-/// multi-store + grid-stride-loop kernels and was backed out; the correct criterion is an open
-/// problem, so for now that flag is selection-gate-only. For requirements without a compile-time
-/// guard, a consumer that pins to a backend not meeting its own requirements surfaces the mismatch
-/// downstream via silent-wrong-output or <c>CapabilityNotSupportedException</c> depending on the path.
+/// (<c>GenericAtomic</c>/<c>AtomicCAS</c>), in-kernel group/warp Scan/Reduce, and (5.4.63) shared memory,
+/// <c>Group.Barrier</c> and <c>Group.Broadcast</c> in a launch with more than one thread per group (refused at
+/// launch). WebGL stores go to their computed address since 5.4.7 (see <see cref="RequiresScatterStores"/>); the
+/// one store shape it cannot capture, one store site writing several elements in one thread, fails the dispatch.
+/// For requirements without a guard, a consumer that pins to a backend not meeting its own requirements surfaces
+/// the mismatch downstream via wrong output or <c>CapabilityNotSupportedException</c> depending on the path.
 /// </summary>
 public sealed class AcceleratorRequirements
 {
@@ -221,17 +220,21 @@ public sealed class AcceleratorRequirements
     public int RequiresWarpShuffleLanes { get; init; }
 
     /// <summary>
-    /// Kernel writes more than one element of the same output buffer per thread, or writes to a
-    /// computed/scattered output index (<c>out[someComputedIndex] = ...</c>, e.g. a per-thread
-    /// loop filling several output elements, an in-place butterfly writing two slots, or any
-    /// <c>dst[perm[i]] = src[i]</c> reorder). True rules out WebGL.
+    /// Kernel has a store SITE (one store instruction) that writes several different elements of an output buffer in
+    /// one thread, e.g. a store inside a per-thread loop over elements (an FWHT butterfly pass, a per-thread fill
+    /// loop). True rules out WebGL.
     ///
-    /// <para>WebGL's Transform-Feedback model captures exactly ONE output record per vertex
-    /// (thread) and the readback places it at the thread's own slot, so in-kernel scatter /
-    /// multi-element-per-thread writes are structurally impossible - they silently drop every
-    /// store but the thread's own (this is the failure class the WebGL codegen now throws
-    /// <c>UnsupportedKernelFeatureException</c> for at compile time). Every other backend
-    /// (WebGPU, Wasm, CUDA, OpenCL, CPU) supports arbitrary in-kernel stores.</para>
+    /// <para>WebGL writes through transform feedback, which captures one value per store site per thread. Since 5.4.7
+    /// each site's computed element address is captured with it (a base and constant per output, a stored-site mask)
+    /// and the readback writes the value there, so on WebGL these all work: stores at computed indices
+    /// (<c>buf[b + i0] = x; buf[b + i1] = y;</c>, <c>dst[perm[i]] = src[i]</c>), several store sites per thread,
+    /// conditional stores (a site not taken leaves its element unchanged), and a thread reading back its own store.
+    /// What it cannot capture fails loudly: a site that stores two different elements in one thread fails the
+    /// dispatch with an error naming the output; an element outside the view fails the dispatch; a kernel whose
+    /// store sites need more transform feedback components than the device has is refused at load
+    /// (<c>UnsupportedKernelFeatureException</c>). Several threads storing the same element: the highest thread
+    /// wins, a race as on every GPU backend. Every other backend (WebGPU, Wasm, CUDA, OpenCL, CPU) supports
+    /// arbitrary in-kernel stores.</para>
     ///
     /// <para>Note: WebGL CAN still scatter at the HOST/algorithm layer via the render-to-texture
     /// path (<c>WebGLAccelerator.Scatter</c> / <c>IScatterProvider</c>, used by RadixSort) - this
