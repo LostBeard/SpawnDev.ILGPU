@@ -1,6 +1,41 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.63 (forks 2.4.47) - (date) - WebGL and WebGPU: unsupported kernel features fail loudly
+
+Release gate: GATE_PENDING. Downstream: ML_PENDING.
+
+The WebGL backend compiled some kernels into shaders that silently computed something else: an IR value the GLSL generator did not
+handle was skipped, and WebGL (one thread per fragment, no shared memory, no barriers) ran group-cooperative kernels as if each thread
+were alone. Every such case now throws, or is implemented when it is only index arithmetic.
+
+- **FIX (silent wrong results, WebGL): an unhandled IR value now THROWS** (`NotSupportedException` naming the value) when the kernel
+  loads, instead of compiling to a shader without it. `SubViewValue` is an explicit no-op (WebGL views are texture offsets).
+- **FIX (silent wrong results, WebGL): `SharedMemory`, `Group.Barrier` and `Group.Broadcast` throw `UnsupportedKernelFeatureException`
+  at LAUNCH** when a group has more than one thread. They were per-thread arrays, a no-op and the thread's own value. In a one-thread
+  group those are exactly right, so kernels that only LOAD (e.g. tiled MatMul variants loaded on every backend) are unaffected and
+  one-thread launches still run. Dynamic shared memory is refused at load (a GLSL array needs a constant length). Warp barrier and
+  broadcast need nothing: a WebGL warp is one thread.
+- **FIX (silent wrong results, WebGL): 2D / 3D grids and groups.** The shader now decodes Y and Z for grid and group indices; an
+  Index1D / 2D / 3D launch is a grid of one-thread groups (before, `Grid.GlobalIndex` was 0 in every thread). The grid / group formulas
+  moved to the shared generator and the uniforms to the top of the shader, so non-inlined helpers read the right values.
+- **FIX (silent wrong results, WebGL): an explicit kernel whose first parameter is `Index1D`** shifted every other argument one binding
+  up, so its stores landed nowhere (all zeros). That argument is now skipped, as WebGPU does.
+- **FIX (WebGPU, forks 2.4.47): a `[NoInlining]` helper that reads a grid / group / warp index or dimension** referenced `main`'s
+  builtins and the pipeline failed validation. `InlineAddressParameterCalls` now inlines helpers that read device constants.
+- WebGPU: the void-value skip before the IR switch is gone; `DebugAssertOperation` and `WriteToOutput` are explicit cases. Every
+  existing suite kernel's WGSL is byte-identical.
+- 7 WebGL tests that skipped as "no workgroup model" now run and pass. New tests (`BackendTestBase.GroupModel.cs`,
+  `BackendTestBase.ViewCast.cs`), passing on CPU, Velocity, CUDA, OpenCL, Wasm, WebGPU and WebGL. Red-checked: with the WebGL changes
+  reverted, all 8 group-model WebGL tests fail; the explicit-Index1D test read all zeros; the helper test failed on both WebGPU lanes.
+- Offline: of the suite's kernels, WGSL changed only for the new helper test; GLSL changed by the uniform move (741), the grid / group
+  index lines (52), and the two dynamic-shared kernels now refused at load.
+- KNOWN (consumers): four SpawnDev.ILGPU.ML kernels are cross-thread reductions that were silently wrong on WebGL and now throw at
+  launch there (`FusedDequantMatMul.RepackQ8_0GroupedImpl`, `GgufBatchDecoder.HeadNorm` / `HeadNormQk`,
+  `LtxKernels.ChannelStatsImpl` + `Gemma3Kernels.StatsImpl`, `SkinTokensKernels.GemvImpl`); ML is giving each a real WebGL path.
+- KNOWN (not changed here): on the CPU accelerator, `Grid.GlobalIndex` in an implicit Index2D launch is not the kernel's index; on
+  WebGPU and WebGL an explicit kernel's `Index1D` parameter is read as the thread index, not the value passed in.
+
 ## 5.4.62 (forks 2.4.46) - 2026-11-30 - Sub-word loads keep their sign in every view shape
 
 Release gate (full default, code c5a47bb): 10,263 cases, 9,452 passed, 0 failed, 811 skipped (RTX 4070, Chrome); +330 cases vs
