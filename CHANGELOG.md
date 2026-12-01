@@ -33,8 +33,19 @@ were alone. Every such case now throws, or is implemented when it is only index 
 - KNOWN (consumers): four SpawnDev.ILGPU.ML kernels are cross-thread reductions that were silently wrong on WebGL and now throw at
   launch there (`FusedDequantMatMul.RepackQ8_0GroupedImpl`, `GgufBatchDecoder.HeadNorm` / `HeadNormQk`,
   `LtxKernels.ChannelStatsImpl` + `Gemma3Kernels.StatsImpl`, `SkinTokensKernels.GemvImpl`); ML is giving each a real WebGL path.
-- KNOWN (not changed here): on the CPU accelerator, `Grid.GlobalIndex` in an implicit Index2D launch is not the kernel's index; on
-  WebGPU and WebGL an explicit kernel's `Index1D` parameter is read as the thread index, not the value passed in.
+- **FIX (silent wrong results, CPU): `Grid.GlobalIndex`, `Grid.Idx` and `Group.Idx` in an implicitly grouped Index2D / 3D launch
+  now match the kernel's index.** The runtime grid's X is padded to whole groups while the kernel's index was rebuilt over the user's
+  extent, so every row after the first was shifted ((19, 0) at (0, 1) for a 19-wide launch). Every element was still visited once;
+  only reads of `Grid.*` / `Group.*` were wrong. 1D and explicit launches are unchanged.
+- **FIX (silent wrong results, WebGPU / WebGL / Wasm): an explicitly grouped kernel's `Index1D` / `2D` / `3D` parameter is the value
+  passed.** WebGPU read the thread's global index (and an `Index2D` one produced invalid WGSL); WebGL failed to compile; Wasm read the
+  thread index, also for a plain `int` first parameter, which shifted every other argument by one.
+- **FIX (silent wrong results, browser backends): the shader artifact cache** keyed a method by kernel id, profile and specialization
+  only, so the same Index-first method loaded auto-grouped and then explicitly in one session got the first load's shader. The key now
+  ends in `/explicit` for that one shape; every other key is unchanged, so build-time manifests stay valid.
+- NEW: `kernel-dump --all-browser` also writes `<name>.explicit.wgsl` / `.glsl` for Index-first kernels.
+- New test `GroupModel_ExplicitLaunch_IndexParameterIsThePassedValue`; the implicit-launch group-model test covers CPU in 2D and
+  adds 3D.
 
 ## 5.4.62 (forks 2.4.46) - 2026-11-30 - Sub-word loads keep their sign in every view shape
 
