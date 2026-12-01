@@ -2027,20 +2027,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
 
         private void GenerateCodeForCore(Value value)
         {
-            // Same exclusion list as WGSL: void-typed Values without observable
-            // side effects are skipped, but void-returning MethodCalls must be
-            // visited (helpers may write through ref/out pointer params).
-            if (value.Type.IsVoidType &&
-                !(value is TerminatorValue) &&
-                !(value is Store) &&
-                !(value is MemoryBarrier) &&
-                !(value is global::ILGPU.IR.Values.Barrier) &&
-                !(value is PredicateBarrier) &&
-                !(value is MethodCall) &&
-                // inline PTX goes to its handler, which throws (skipping it here compiled the kernel without it)
-                !(value is LanguageEmitValue))
-                return;
-
+            // Every value, void or not, goes to the switch below, which generates it, names it as needing no code, or
+            // throws. There is no void-value skip here: the one this had (every void value except terminators, stores,
+            // barriers, calls and inline PTX) was the same hole as the default below in another form, a dropped node
+            // with an effect compiling to a shader without it. The void values that need no code are explicit cases.
             if (WebGLBackend.VerboseLogging) WebGLBackend.Log($"[GLSL] Generating code for: {value.GetType().FullName} - {value}");
 
             if (value.GetType().Name.Contains("Throw"))
@@ -2103,6 +2093,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 case global::ILGPU.IR.Values.Broadcast v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.WarpShuffle v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.SubWarpShuffle v: GenerateCode(v); break;
+                // Void values that need no code: a debug assertion and a kernel output write (printf-style) have no
+                // effect on any value, and WebGL implements neither (their handlers emit nothing).
                 case global::ILGPU.IR.Values.DebugAssertOperation v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.WriteToOutput v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.Predicate v: GenerateCode(v); break;
@@ -2111,9 +2103,18 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 case global::ILGPU.IR.Values.AlignTo v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.AsAligned v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.LanguageEmitValue v: GenerateCode(v); break;
+                // An in-kernel sub view (view.SubView(o, n)) needs no code of its own: it has no GLSL variable, every
+                // consumer resolves through it (LoadElementAddress adds its offset at the element address, the view
+                // resolvers walk it to its parameter), and the IR builder folds its length to its Length operand.
+                case global::ILGPU.IR.Values.SubViewValue: break;
                 default:
-                    AppendLine($"// Unhandled value type: {value.GetType().Name}");
-                    break;
+                    // An IR value with no code here must never compile: this wrote a "// Unhandled value type" comment,
+                    // and the shader computed without the value (or named an undeclared identifier). WebGPU and Wasm throw
+                    // the same way. An in-kernel ArrayView.Cast (ViewCast) lands here: WebGL does not implement it.
+                    throw new NotSupportedException(
+                        $"WebGL backend: unhandled IR value type '{value.GetType().Name}' (IR type {value.Type}, value {value}) " +
+                        $"in method '{Method?.Name ?? "unknown"}'. " +
+                        $"This IR node type must be implemented or added as an explicit case.");
             }
         }
 
@@ -2576,19 +2577,17 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 UnaryArithmeticKind.CLZ => EmitCLZ(target, operand),
                 // CTZ: count trailing zeros via binary search 
                 UnaryArithmeticKind.CTZ => EmitCTZ(target, operand),
-                _ => "DEBUG_MISSING"
+                // A kind with no mapping must never compile: this used to write a comment and copy the operand (every
+                // kind of UnaryArithmeticKind is mapped above today; a new one fails here until it is).
+                _ => throw new NotSupportedException(
+                    $"WebGL backend: unhandled unary arithmetic kind '{value.Kind}' (IR type {value.Type}, value {value}) " +
+                    $"in method '{Method?.Name ?? "unknown"}'.")
             };
 
             if (result == null)
             {
                 // Multi-line emission (PopC/CLZ/CTZ) already assigned target directly
                 return;
-            }
-
-            if (result == "DEBUG_MISSING")
-            {
-                AppendLine($"// [GLSL] Unhandled UnaryArithmeticKind: {value.Kind}");
-                result = $"{operand}";
             }
 
             // GLSL ES 3.0: cast result to target type if needed
@@ -3187,15 +3186,15 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         }
 
         /// <summary>
-        /// Default GetViewLength handler: emits 0. Overridden in GLSLKernelFunctionGenerator
-        /// to emit the u_param{N}_length uniform that was set at dispatch time.
+        /// Default GetViewLength handler: throws (the length of a view is known only where the view resolves to a
+        /// kernel parameter or a local array). Overridden in GLSLKernelFunctionGenerator to emit the u_param{N}_length
+        /// uniform that was set at dispatch time. It used to emit 0: a loop to view.Length ran zero times.
         /// </summary>
-        public virtual void GenerateCode(global::ILGPU.IR.Values.GetViewLength value)
-        {
-            var target = Load(value);
-            Declare(target);
-            AppendLine($"{target} = 0; // GetViewLength (base: no param info)");
-        }
+        /// <exception cref="NotSupportedException">Always.</exception>
+        public virtual void GenerateCode(global::ILGPU.IR.Values.GetViewLength value) =>
+            throw new NotSupportedException(
+                $"WebGL backend: the length of view '{value.View}' cannot be resolved in method '{Method?.Name ?? "unknown"}' " +
+                "(it does not trace to a kernel parameter or a local array).");
 
         /// <summary>Base implementation declares the target and emits only a comment.</summary>
         /// <param name="value">The IR value.</param>

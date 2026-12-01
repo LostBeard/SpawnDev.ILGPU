@@ -3905,9 +3905,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             }
             else
             {
-                // Fallback: emit typed zero (should not happen for well-formed kernels)
-                Declare(target);
-                AppendLine($"{target} = {GetDefaultValue(TypeGenerator[value.Type])}; // GetViewLength: could not resolve view to parameter");
+                // A view that traces to no parameter and no local array: its length is unknown here. This emitted 0 (a
+                // loop to view.Length ran zero times); the base handler throws instead.
+                base.GenerateCode(value);
             }
         }
 

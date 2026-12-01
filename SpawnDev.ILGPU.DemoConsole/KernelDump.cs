@@ -73,13 +73,15 @@ public static class KernelDump
     // generators; lists each call the generator could not implement ("// Call: X (Unmapped)", emitted as a zero) with
     // the kernels that reached it. Made 2026-11-18 to find what relies on that silent fallback before making it fail.
     // Each generated source is also written as <Type.Method>.wgsl / .glsl, for a before/after diff of a codegen change.
+    // A kernel whose generator met an IR value it has no code for ("<Backend> backend: unhandled ...", and WebGL's
+    // unresolvable view length) is listed as [KD-WGSL-UNHANDLED] / [KD-GLSL-UNHANDLED] and the exit code is 2.
     static int DumpAllBrowser(string dir)
     {
         Directory.CreateDirectory(dir);
         var asm = typeof(SpawnDev.ILGPU.Demo.Shared.UnitTests.BackendTestBase).Assembly;
         var spec = new KernelSpecialization(64, null);
         var hits = new SortedDictionary<string, List<string>>();
-        int kernels = 0, failed = 0;
+        int kernels = 0, failed = 0, unhandled = 0;
         var seen = new HashSet<string>();
         var unmapped = new System.Text.RegularExpressions.Regex(@"// Call: (\S+) \(Unmapped\)");
         foreach (var type in asm.GetTypes())
@@ -106,6 +108,12 @@ public static class KernelDump
                         try { src = ShaderCompiler.Generate(m, profile, spec, explicitlyGrouped: false).Source; }
                         catch (NotSupportedException) { src = ShaderCompiler.Generate(m, profile, spec, explicitlyGrouped: true).Source; }
                     }
+                    catch (Exception ex) when (ex.ToString().Contains("backend: unhandled") || ex.ToString().Contains("WebGL backend: the length of view"))
+                    {
+                        // the generator has no code for a value of this kernel: a kernel that does not compile, listed (not a skip)
+                        Console.WriteLine($"[KD-{lang.ToUpperInvariant()}-UNHANDLED] {name}: {ex.GetBaseException().Message}");
+                        unhandled++;
+                    }
                     catch { failed++; }
                     if (src == null) continue;
                     any = true;
@@ -125,9 +133,10 @@ public static class KernelDump
         foreach (var (key, list) in hits)
             report.Append(key).Append('\t').Append(list.Count).Append('\t').Append(string.Join(", ", list)).Append('\n');
         File.WriteAllText(Path.Combine(dir, "unmapped.tsv"), report.ToString());
-        Console.WriteLine($"kernels compiled {kernels} (generator exceptions {failed}); unmapped call kinds {hits.Count} -> {dir}");
+        Console.WriteLine($"kernels compiled {kernels} (generator exceptions {failed}, unhandled IR values {unhandled}); " +
+            $"unmapped call kinds {hits.Count} -> {dir}");
         Console.Write(report.ToString());
-        return 0;
+        return unhandled == 0 ? 0 : 2;
     }
 
     static int DumpAllWasm(string dir)

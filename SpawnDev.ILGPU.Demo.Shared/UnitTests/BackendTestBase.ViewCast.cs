@@ -91,5 +91,62 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (got[j] != packed[1 + j])
                     throw new Exception($"byte[{j}] = 0x{got[j]:X2}, expected 0x{packed[1 + j]:X2}: nibble 2 is byte 1");
         });
+
+        // An ArrayView.Cast INSIDE the kernel (the IR ViewCast value), of a global buffer.
+        static void InKernelViewCastKernel(Index1D i, ArrayView<int> bits, ArrayView<float> output) =>
+            output[i] = bits.Cast<float>()[i] * 2.0f;
+
+        /// <summary>
+        /// An in-kernel ArrayView.Cast of a global view either reads the right values or fails to load; it never runs with
+        /// wrong ones. WebGL does not implement it, and its code generator wrote "// Unhandled value type: ViewCast" into the
+        /// shader for any IR value it had no code for (5.4.62 and earlier): the kernel compiled without the value. WebGL must
+        /// now refuse it at load with "WebGL backend: unhandled IR value type 'ViewCast'". (WebGPU refuses a global-memory
+        /// cast by name; the others run it.)
+        /// </summary>
+        [TestMethod]
+        public async Task ViewCast_InKernelGlobalView_MatchesHostOrFailsToLoad() => await RunTest(async accelerator =>
+        {
+            const int n = 64;
+            var floats = new float[n];
+            var bits = new int[n];
+            for (int k = 0; k < n; k++)
+            {
+                floats[k] = k * 0.75f - 13.25f;
+                bits[k] = BitConverter.SingleToInt32Bits(floats[k]);
+            }
+            using var src = accelerator.Allocate1D(bits);
+            using var dst = accelerator.Allocate1D<float>(n);
+            Exception? error = null;
+            float[]? got = null;
+            try
+            {
+                var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<float>>(InKernelViewCastKernel);
+                kernel((Index1D)n, src.View, dst.View);
+                await accelerator.SynchronizeAsync();
+                got = await dst.CopyToHostAsync<float>();
+            }
+            catch (Exception e)
+            {
+                error = e;
+            }
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
+            {
+                if (error == null)
+                    throw new Exception($"WebGL: an in-kernel ArrayView.Cast compiled and ran (output[1] = {got![1]:R}, expected " +
+                        $"{floats[1] * 2.0f:R}); WebGL does not implement it and must refuse it at load");
+                if (!error.ToString().Contains("unhandled IR value type 'ViewCast'"))
+                    throw new Exception($"WebGL: expected the code generator's \"unhandled IR value type 'ViewCast'\" refusal, got " +
+                        $"{error.GetType().Name}: {error.Message}");
+            }
+            if (error != null)
+            {
+                Console.WriteLine($"[report] {accelerator.AcceleratorType}: fails to load: {error.GetType().Name}: {error.Message.Split('\n')[0]}");
+                return;
+            }
+            for (int k = 0; k < n; k++)
+                if (BitConverter.SingleToInt32Bits(got![k]) != BitConverter.SingleToInt32Bits(floats[k] * 2.0f))
+                    throw new Exception($"output[{k}] = {got[k]:R}, expected {floats[k] * 2.0f:R}: the cast view read the wrong bits");
+            Console.WriteLine($"[report] {accelerator.AcceleratorType}: runs, {n} values bit-exact");
+        });
     }
 }
