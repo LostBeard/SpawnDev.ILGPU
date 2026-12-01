@@ -363,7 +363,6 @@ namespace ILGPU.Runtime.CPU
                                 linearGridDim,
                                 Accelerator.NumMultiprocessors);
                             int gridOffset = gridChunkSize * ProcessorIndex;
-                            int linearUserDim = task.TotalUserDim.Size;
                             for (
                                 int i = gridOffset, e = gridOffset + gridChunkSize;
                                 i < e;
@@ -378,9 +377,12 @@ namespace ILGPU.Runtime.CPU
                                         i,
                                         task.GridDim);
 
-                                    // Invoke the actual kernel launcher
-                                    int globalIndex = i * groupSize + threadIdx;
-                                    if (globalIndex < linearUserDim)
+                                    // Invoke the actual kernel launcher with the index of this grid / group
+                                    // position (CPUAcceleratorTask.UserLinearIndex; -1 = outside the extent)
+                                    int globalIndex = task.UserLinearIndex(
+                                        threadContext.GridIndex,
+                                        threadContext.GroupIndex);
+                                    if (globalIndex >= 0)
                                         launcher(task, globalIndex);
                                 }
                                 finally
@@ -444,7 +446,6 @@ namespace ILGPU.Runtime.CPU
 
             SetupRuntimeClasses(task);
             int groupSize = task.GroupDim.Size;
-            int linearUserDim = task.TotalUserDim.Size;
             var launcher = task.KernelExecutionDelegate;
 
             if (laneLoopContexts.Length < groupSize)
@@ -472,13 +473,14 @@ namespace ILGPU.Runtime.CPU
                 for (int i = gridStart; i < gridEnd; ++i)
                 {
                     var gridIndex = Stride3D.DenseXY.ReconstructFromElementIndex(i, task.GridDim);
-                    int groupBase = i * groupSize;
                     for (int t = 0; t < groupSize; ++t)
                     {
-                        int globalIndex = groupBase + t;
-                        if (globalIndex >= linearUserDim)
-                            break;
+                        // the index of this grid / group position; a padding lane (outside the extent) can sit in the
+                        // middle of a 2D/3D launch, at the end of each row, so it is skipped, not the end of the loop
                         var lane = laneLoopContexts[t];
+                        int globalIndex = task.UserLinearIndex(gridIndex, lane.GroupIndex);
+                        if (globalIndex < 0)
+                            continue;
                         lane.GridIndex = gridIndex;
                         lane.MakeCurrent();
                         warpContexts[t / WarpSize].MakeCurrent();
@@ -980,7 +982,6 @@ namespace ILGPU.Runtime.CPU
                 int gridChunkSize = IntrinsicMath.DivRoundUp(
                     linearGridDim, Accelerator.NumMultiprocessors);
                 int gridOffset = gridChunkSize * ProcessorIndex;
-                int linearUserDim = task.TotalUserDim.Size;
 
                 // Setup group context once
                 groupContext.MakeCurrent();
@@ -1008,8 +1009,10 @@ namespace ILGPU.Runtime.CPU
                         threadContext.GridIndex = Stride3D.DenseXY
                             .ReconstructFromElementIndex(i, task.GridDim);
 
-                        int globalIndex = i * groupSize + threadIdx;
-                        if (globalIndex < linearUserDim)
+                        int globalIndex = task.UserLinearIndex(
+                            threadContext.GridIndex,
+                            threadContext.GroupIndex);
+                        if (globalIndex >= 0)
                             launcher(task, globalIndex);
                     }
                 }

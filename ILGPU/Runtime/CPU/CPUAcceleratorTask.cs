@@ -14,6 +14,7 @@ using ILGPU.Util;
 using System;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Diagnostics.CodeAnalysis;
 
 namespace ILGPU.Runtime.CPU
@@ -154,6 +155,30 @@ namespace ILGPU.Runtime.CPU
         /// Extracts the upper XY part from the <see cref="TotalUserDim"/>.
         /// </summary>
         internal Index2D TotalUserDimXY => TotalUserDim.XY;
+
+        /// <summary>
+        /// The kernel's linear index (X fastest in <see cref="TotalUserDim"/>, the form the IL backend's startup code
+        /// rebuilds an Index1D/2D/3D from) of the thread at <paramref name="gridIndex"/> / <paramref name="groupIndex"/>:
+        /// its <c>Grid.Idx * Group.Dim + Group.Idx</c>, or -1 when that lies outside the extent (a padding thread of a
+        /// partly filled group). The launch loops used <c>gridLinear * groupSize + threadIdx</c> instead: the same index
+        /// in 1D, but an implicitly grouped 2D/3D launch pads X to whole groups (<c>ceil(X / G)</c> groups), so every row
+        /// after the first was shifted and <c>Grid.GlobalIndex</c> disagreed with the kernel's index ((19, 0) at
+        /// (0, 1) for a 19-wide launch; GroupModel_ImplicitLaunch_GridGlobalIndexIsTheKernelIndex, 2026-12-01).
+        /// </summary>
+        /// <param name="gridIndex">The group's index in the grid.</param>
+        /// <param name="groupIndex">The thread's index in its group.</param>
+        /// <returns>The linear index, or -1 for a thread outside the extent.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int UserLinearIndex(Index3D gridIndex, Index3D groupIndex)
+        {
+            int x = gridIndex.X * GroupDim.X + groupIndex.X;
+            int y = gridIndex.Y * GroupDim.Y + groupIndex.Y;
+            int z = gridIndex.Z * GroupDim.Z + groupIndex.Z;
+            var user = TotalUserDim;
+            if (x >= user.X || y >= user.Y || z >= user.Z)
+                return -1;
+            return (z * user.Y + y) * user.X + x;
+        }
 
         /// <summary>
         /// Returns the current grid dimension.
