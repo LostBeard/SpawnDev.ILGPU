@@ -74,6 +74,42 @@ if (decoded != null)
 string? decoded = await QRCode.DecodeAsync(accelerator, rgbaPixels, width, height);
 ```
 
+### In the browser: decode from a camera, canvas or image (5.4.63+)
+
+Hand the decoder the JS object; the frame never enters the .NET heap. On WebGPU the pixels go source -> texture -> buffer on the GPU;
+WebGL and Wasm go through a 2D canvas JS-side.
+
+```csharp
+// A playing <video> (camera stream), <img>, canvas, OffscreenCanvas, ImageBitmap, VideoFrame or ImageData.
+// In a scan loop, create ONE copier and reuse it for every frame; dispose it with the accelerator.
+using var copier = ExternalImageCopier.Create(accelerator);
+string? text = await QRCode.DecodeAsync(accelerator, video, video.VideoWidth, video.VideoHeight, copier);
+
+// Canvas pixels (ctx.getImageData(...)) or a JS typed array of RGBA bytes (4 per pixel):
+string? fromImage = await QRCode.DecodeAsync(accelerator, imageData);
+string? fromArray = await QRCode.DecodeAsync(accelerator, uint8Array, width, height);
+
+// Pixels already on the device (packed RGBA, R in the low byte):
+string? fromDevice = await QRCode.DecodeAsync(accelerator, rgbaView, width, height);
+```
+
+Each has a `DecodeBytes` / `DecodeBytesAsync` twin that returns the raw payload bytes. The string overloads decode the payload as strict UTF-8
+and fall back to Latin-1. Numeric and alphanumeric modes are decoded as well as byte mode.
+
+### In the browser: generate to a canvas (5.4.63+)
+
+```csharp
+// Rendered on the GPU, read back device -> JS (never through .NET), ready for ctx.putImageData:
+ImageData img = await QRCode.GenerateImageDataAsync(accelerator, "https://spawndev.com");
+ImageData withLogo = await QRCode.GenerateImageDataWithLogoAsync(accelerator, "https://spawndev.com", logoImageData);
+
+// Or keep it on the device for ICanvasRenderer.PresentAsync (no readback); you own the buffer:
+using var pixels = QRCode.GenerateToDevice(accelerator, "https://spawndev.com");
+```
+
+Colors are ARGB everywhere in this API (`0xFF000000` is opaque black). The device and `ImageData` outputs are RGBA, and the swap happens once
+when the colors are packed, not per pixel.
+
 ### Encode to Matrix Only (No Rendering)
 
 ```csharp
