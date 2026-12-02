@@ -1,9 +1,14 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.64 (forks 2.4.47) - (date) - WebGL: Half / BFloat16 / FP8 outputs with several store sites store their bits
+## 5.4.64 (forks 2.4.47) - 2026-12-02 - WebGL: Half / BFloat16 / FP8 outputs with several store sites store their bits
 
-Release gate: GATE_PENDING. Downstream: ML_PENDING.
+Release gate (full default, code b737e28, RTX 4070, Chrome, 68 min): 10,453 cases, 9,630 passed, 1 failed, 822 skipped. The failure is
+again CudaTests.Tests_MemoryPressure_ReclaimsIdleMemoryBeforeAllocating ("free device memory fell to 148 MiB"), this time in PMT's isolated
+Phase A2, so concurrency with the other lanes was not the whole cause (it measures the whole device's free memory; the browser's GPU process
+from Phase A still holds memory); it passed 3 of 3 alone, and 5.4.64 changes only WebGL shader generation. Making the test independent of
+other processes' memory is a follow-up. Downstream: SpawnDev.ILGPU.ML full sweep (ML aa3cbafe = 5.8.56) on 5.4.64-local.1: 8,958 cases,
+8,244 passed, 0 failed, 714 skipped, the same pass count as ML 5.8.56's own gate.
 
 Reported by Tuvok (SpawnDev.ILGPU.ML): on WebGL, GgufBatchDecoder with its default Half KV cache emitted token 0 every step; the same
 decoder with an f32 cache produced the reference text.
