@@ -1,6 +1,29 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.64 (forks 2.4.47) - (date) - WebGL: Half / BFloat16 / FP8 outputs with several store sites store their bits
+
+Release gate: GATE_PENDING. Downstream: ML_PENDING.
+
+Reported by Tuvok (SpawnDev.ILGPU.ML): on WebGL, GgufBatchDecoder with its default Half KV cache emitted token 0 every step; the same
+decoder with an f32 cache produced the reference text.
+
+- **FIX (WebGL, silent wrong results): a Half, BFloat16 or FP8 output written from two or more store sites stored `int(value)` instead of
+  the value's bit pattern.** A sub-word float must reach transform feedback as its bits (`int(_f32_to_f16(v))`); only outputs with ONE store
+  site did that, so with two sites a Half 41 was stored as the integer 41 and read back as the Half bits 0x0029 (2.4E-06).
+  SpawnDev.ILGPU.ML's `QkvPostImpl` writes each K pair from two store sites, so every K of a Half cache was garbage (V, one site, was right).
+  One helper now produces the encoded value for every store path. The sub-word store-address readback itself (base + constant in elements,
+  the element's own bytes) was checked and is correct.
+- **FIX (WebGL): packed FP4 / QInt4 stores are refused on every store path** (the multi-site path skipped the refusal), and a store the
+  generator cannot place (a pointer crossing blocks) throws instead of being silently dropped; no suite kernel reaches it.
+- Every existing suite shader is byte-identical (3,304): none had a multi-site sub-word float store, which is why no gate caught this.
+- New tests (`BackendTestBase.SubWordComputedStores.cs`, all backends; Half, ushort, byte, plus BFloat16 and FP8 for the two-site shape):
+  `StoreImpl`'s shape (a 64-bit `row * kvC + c` index into two outputs), `QkvPostImpl`'s (a branch writing a pair to one output or one
+  element to the other), a permutation with a conditional store writing odd elements only (the other half of each word must keep its value),
+  and a production-size round trip (a 128 x 1024 cache, 8 steps of write a row then read every row). Red-checked: before the fix the two-site
+  test failed on WebGL with "Half element 3 = 2.4437904E-06, expected 41", and reverting only the multi-site encoding reproduces it.
+  WebGL / WebGPU / NoSubgroups lanes: 2,874 passed, 0 failed, 239 skipped (every 5.4.63 outcome kept, +10 new tests a lane).
+
 ## 5.4.63 (forks 2.4.47) - 2026-12-01 - WebGL and WebGPU: unsupported kernel features fail loudly; QR from JS image types
 
 Release gate (full default, code 5b5e5c2, RTX 4070, Chrome, 71 min): 10,413 cases, 9,590 passed, 1 failed, 822 skipped. The
