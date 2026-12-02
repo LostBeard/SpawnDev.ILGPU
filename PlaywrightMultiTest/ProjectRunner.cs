@@ -1242,7 +1242,7 @@ namespace PlaywrightMultiTest
         /// Tests that fill the GPU's memory ON PURPOSE (to check reclaim before the driver spills) and then measure the free
         /// memory left. In Phase A another lane on the same card (the browser's WebGPU lane, OpenCL) allocates in that window
         /// and the measurement fails: the 5.4.63 gate (2026-12-01) failed Tests_MemoryPressure_ReclaimsIdleMemoryBeforeAllocating
-        /// with "free device memory fell to 0 MiB", and the same test passed 3 of 3 alone. They run in Phase A2, alone.
+        /// with "free device memory fell to 0 MiB", and the same test passed 3 of 3 alone. They run in Phase C: last, alone, after the browser has closed.
         /// </summary>
         private static bool IsDeviceExclusive(ProjectTest t) =>
             (t.TestMethodName ?? t.Name).StartsWith("Tests_MemoryPressure_", StringComparison.Ordinal);
@@ -1362,19 +1362,6 @@ namespace PlaywrightMultiTest
             await Task.WhenAll(phaseA).ConfigureAwait(false);
             LogStatus($"Phase A complete in {swAll.Elapsed:hh\\:mm\\:ss}.");
 
-            // ── Phase A2: tests that fill the GPU's memory, alone (see IsDeviceExclusive) ──
-            var exclusiveDesktop = TestableProjects.OfType<TestableConsole>()
-                .SelectMany(c => c.Tests.Where(t => t.TestTypeName != null && IsDeviceExclusive(t))).ToList();
-            if (exclusiveDesktop.Count > 0)
-            {
-                LogStatus($"Phase A2 device-exclusive: {exclusiveDesktop.Count} tests, one at a time, nothing else running");
-                await RunLaneConcurrentAsync(exclusiveDesktop, 1, null).ConfigureAwait(false);
-            }
-            if (blazor?.Page != null)
-            {
-                var exclusiveBrowser = blazor.Tests.Where(t => t.TestTypeName != null && !IsWasm(t) && IsDeviceExclusive(t)).ToList();
-                if (exclusiveBrowser.Count > 0) await RunLaneSequentialAsync(exclusiveBrowser, blazor).ConfigureAwait(false);
-            }
             LogStatus("Starting Phase B (Wasm, isolated)...");
 
             // ── Phase B: Wasm lane alone (no other CPU-heavy lane running) ──────────
@@ -1402,6 +1389,32 @@ namespace PlaywrightMultiTest
                 var wasm = blazor.Tests.Where(t => t.TestTypeName != null && IsWasm(t)).ToList();
                 LogStatus($"Phase B Wasm lane: {wasm.Count} tests (isolated, sequential)");
                 await RunLaneSequentialAsync(wasm, blazor).ConfigureAwait(false);
+            }
+
+            // ── Phase C: tests that fill the GPU's memory, LAST and alone (see IsDeviceExclusive) ──
+            // Not between A and B: the browser's GPU process still held and released memory there, and the 5.4.64 gate failed
+            // Tests_MemoryPressure_ReclaimsIdleMemoryBeforeAllocating in that slot too ("free device memory fell to 148 MiB"; 3 of 3 alone).
+            // So any browser one runs while the page is up, then the browser CLOSES (Shutdown tolerates that), then the desktop ones run
+            // with nothing else of this run on the card.
+            var exclusiveDesktop = TestableProjects.OfType<TestableConsole>()
+                .SelectMany(c => c.Tests.Where(t => t.TestTypeName != null && IsDeviceExclusive(t))).ToList();
+            if (blazor?.Page != null)
+            {
+                var exclusiveBrowser = blazor.Tests.Where(t => t.TestTypeName != null && IsDeviceExclusive(t)).ToList();
+                if (exclusiveBrowser.Count > 0) await RunLaneSequentialAsync(exclusiveBrowser, blazor).ConfigureAwait(false);
+            }
+            if (exclusiveDesktop.Count > 0)
+            {
+                if (blazor != null)
+                {
+                    try { if (blazor.Page != null) await blazor.Page.CloseAsync().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false); } catch { }
+                    try { if (blazor.BrowserContext != null) await blazor.BrowserContext.CloseAsync().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false); } catch { }
+                    try { if (blazor.Browser != null) await blazor.Browser.CloseAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false); } catch { }
+                    await Task.Delay(3000).ConfigureAwait(false);   // the GPU process exits and its memory returns to the device
+                    LogStatus("Browser closed for Phase C (its GPU process held device memory).");
+                }
+                LogStatus($"Phase C device-exclusive: {exclusiveDesktop.Count} tests, one at a time, nothing else running");
+                await RunLaneConcurrentAsync(exclusiveDesktop, 1, null).ConfigureAwait(false);
             }
 
             LogStatus($"All scheduled tests complete in {swAll.Elapsed:hh\\:mm\\:ss} ({_outcomes.Count} outcomes cached).");
