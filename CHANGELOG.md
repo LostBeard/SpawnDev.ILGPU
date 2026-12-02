@@ -1,14 +1,19 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## Unreleased (on master after 5.4.64)
+## 5.4.65 (forks 2.4.47, unchanged) - 2026-12-02 - SpawnDev.SpawnJS 3.0.13; WebGL BufferRetypeCount
+
+Gate: 9632/0/831 (the first full gate with PMT Phase C; both device-exclusive MemoryPressure tests pass), ML downstream (5.8.58 on
+5.4.65-local.1) 8244/0/714.
+
+- **Depends on SpawnDev.SpawnJS 3.0.13** (was 3.0.12): `Array<T>` foreach / LINQ and ranged `ToArray` / `ToList` in one interop call.
 
 - **WebGL: `WebGLAccelerator.BufferRetypeCount`** counts texture-format changes (a whole-texture re-upload each). New test
   `WebGLTextureRetypes_KvCacheLoop_NoneAfterWarmUp_TypePunCounted`: a Half KV-cache decoder loop must make 0 format changes after its warm-up
   step; a float/int type pun over one buffer proves the counter counts (b4de583).
 - **PlaywrightMultiTest: Phase C.** Tests that fill the GPU's memory on purpose (`Tests_MemoryPressure_*`, `IsDeviceExclusive`) run LAST,
   one at a time, after the browser has closed: they read the whole device's free memory, and the browser's GPU process skewed it (the 5.4.64
-  gate's one failure). Not yet through a full gate (845c9ea).
+  gate's one failure). Through the 5.4.65 gate: 2 tests, both pass (845c9ea).
 
 ## 5.4.64 (forks 2.4.47) - 2026-12-02 - WebGL: Half / BFloat16 / FP8 outputs with several store sites store their bits
 
