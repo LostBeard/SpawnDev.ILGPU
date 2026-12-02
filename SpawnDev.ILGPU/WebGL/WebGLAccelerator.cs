@@ -413,6 +413,16 @@ namespace SpawnDev.ILGPU.WebGL
         internal int AllocateWorkerBufferId() => Interlocked.Increment(ref _nextWorkerBufferId);
 
         /// <summary>
+        /// Texture-format changes since process start (diagnostic; every WebGL accelerator): a kernel bound a buffer as another
+        /// texture type than the buffer's (an R32F float view and an R32I int / sub-word view of one buffer), and the worker
+        /// re-created its texture and re-uploaded the whole buffer. A buffer every kernel binds as one type (a Half KV cache:
+        /// R32I in the kernels that write it and in those that read it) changes at most once, on its first kernel after a copy
+        /// or memset created it as float. BackendTestBase.WebGLTextureRetypes.
+        /// </summary>
+        public static long BufferRetypeCount => Interlocked.Read(ref s_bufferRetypeCount);
+        private static long s_bufferRetypeCount;
+
+        /// <summary>
         /// Ensures a WebGLMemoryBuffer is allocated and uploaded in the GL worker.
         /// Called before dispatch for any buffer that needs to exist in the worker.
         /// </summary>
@@ -453,6 +463,7 @@ namespace SpawnDev.ILGPU.WebGL
                 // back all zeros (KernelOutput_AfterTwoGrowthsAndManySmallHostWrites_IsWritten). The worker keeps the bytes.
                 _glWorker.PostMessage(new GLWorkerRetypeBufferMessage { bufferId = memBuffer.WorkerBufferId, glslType = glslType });
                 memBuffer.GlslType = glslType;
+                Interlocked.Increment(ref s_bufferRetypeCount);
             }
 
             if (memBuffer.NeedsUpload)
