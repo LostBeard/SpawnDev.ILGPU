@@ -3637,6 +3637,51 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             base.GenerateCode(value);
         }
 
+        /// <summary>
+        /// The varying value of a store into output <paramref name="paramIdx"/> when its element is a sub-word FLOAT: the bit
+        /// pattern as an int (Half <c>_f32_to_f16</c>, BFloat16 <c>_f32_to_bf16</c>, FP8 <c>_f32_to_e4m3</c> / <c>_f32_to_e5m2</c>),
+        /// which the readback packs at the element; null for every other element type (the caller casts the value). Used by
+        /// EVERY store path of an output (one slot, several slots, a cross-block pointer): only the one-store path encoded until
+        /// 2026-12-01. Packed 4-bit stores (FP4, QInt4) throw: 8 elements share a texel and WebGL cannot repack them.
+        /// </summary>
+        /// <param name="paramIdx">The output parameter index.</param>
+        /// <param name="val">The stored value (a GLSL float for the sub-word float types).</param>
+        /// <returns>The encoded value, or null.</returns>
+        private string? SubWordStoreValue(int paramIdx, object val)
+        {
+            if (_subWordFloat16Params.Contains(paramIdx))
+                return $"int(_f32_to_f16({val}))";
+            if (_subWordBFloat16Params.Contains(paramIdx))
+                return $"int(_f32_to_bf16({val}))";
+            if (_subWordFloat8Params.TryGetValue(paramIdx, out bool e4m3))
+                return $"int({(e4m3 ? "_f32_to_e4m3" : "_f32_to_e5m2")}({val}))";
+            if (_subWordFloat4Params.Contains(paramIdx))
+            {
+                // Packed 4-bit (FP4) store: FP4 is TRUE packed (8 nibbles/texel, [PackedBits(4)]), so a store would need the host
+                // to repack at 8/texel - not wired on WebGL (no atomics for the nibble RMW). Fail loud, exactly like QInt4.
+                // Reading a packed FP4 view on WebGL IS supported (nibble texelFetch + decode). (A widening store
+                // floatBuf[i] = (float)fp4Buf[i] has a Float32 target and never gets here.)
+                throw new SpawnDev.ILGPU.UnsupportedKernelFeatureException(
+                    feature: "packed FP4 (Float4E2M1) in-kernel store",
+                    backend: global::ILGPU.Runtime.AcceleratorType.WebGL,
+                    remediation: "Packed 4-bit (Float4E2M1) stores need host-side 8-nibbles-per-texel " +
+                        "repacking not yet wired on WebGL. Use WebGPU/CUDA/OpenCL/Wasm for packed writes; " +
+                        "reading a packed FP4 view on WebGL is supported.");
+            }
+            if (_subWordQInt4Params.Contains(paramIdx))
+            {
+                // Packed 4-bit (QInt4) store: each thread writes ONE nibble but 8 share a texel - the host readback would have to
+                // repack at 8 nibbles per texel (the byte path packs 4). Not wired: fail loud (no silent garbage).
+                throw new SpawnDev.ILGPU.UnsupportedKernelFeatureException(
+                    feature: "packed QInt4 in-kernel store",
+                    backend: global::ILGPU.Runtime.AcceleratorType.WebGL,
+                    remediation: "Packed 4-bit (QInt4) stores need host-side 8-nibbles-per-texel repacking " +
+                        "not yet wired on WebGL. Use WebGPU/CUDA/OpenCL for packed writes; reading a packed " +
+                        "QInt4 view on WebGL is supported.");
+            }
+            return null;
+        }
+
         public override void GenerateCode(global::ILGPU.IR.Values.Store storeVal)
         {
             var address = Load(storeVal.Target);
@@ -3760,6 +3805,14 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     }
                 }
 
+                // The value as the output's varying holds it: a sub-word float's bit pattern (Half, BFloat16, FP8), for EVERY
+                // store of the output. It was applied to an output's ONE store only: with two or more store sites (a slot each)
+                // the slot varying took CastIfNeeded(val) = int(value), so a Half 41 was stored as the integer 41, which the
+                // readback wrote as the Half bits 0x0029 (2.4E-06). SpawnDev.ILGPU.ML's QkvPostImpl writes its K pair that way:
+                // a Half KV cache on WebGL made GgufBatchDecoder emit token 0 (Tuvok 2026-12-01;
+                // SubWordComputedStore_PairOrSingleBranch_*). Packed 4-bit stores are refused on every path (SubWordStoreValue).
+                string? encodedStore = SubWordStoreValue(leaParamIdx, val);
+
                 int storeCount = _outputStoreCount.GetValueOrDefault(leaParamIdx, 1);
                 if (storeCount > 1)
                 {
@@ -3768,7 +3821,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     _storeSlotIndex!.TryGetValue((leaParamIdx, slot), out var slotOutput);
                     if (slotOutput != null)
                     {
-                        string tfValExpr = CastIfNeeded(val, slotOutput.GlslType ?? "float");
+                        string tfValExpr = encodedStore ?? CastIfNeeded(val, slotOutput.GlslType ?? "float");
                         AppendLine($"{slotOutput.VaryingName} = {tfValExpr};");
                         EmitStoreAddress(leaParamIdx, slot, address.Name, val);
                         return;
@@ -3778,59 +3831,13 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 _singleStoreIndex!.TryGetValue(leaParamIdx, out var output);
                 if (output != null)
                 {
-                    // Float16 sub-word Store: call _f32_to_f16 helper, cast to int
-                    // for the Transform Feedback varying. Helper from
-                    // GLSLEmulationLibrary.F16Functions preserves mantissa on overflow
-                    // so NaN stays NaN (previous inline code zeroed mantissa, losing NaN).
-                    if (_subWordFloat16Params.Contains(leaParamIdx))
+                    // Sub-word float store (Half: _f32_to_f16, BFloat16, FP8): the bit pattern, cast to int for the varying; the
+                    // host readback packs it at its element (2 or 4 per texel). _f32_to_f16 keeps a NaN's mantissa.
+                    if (encodedStore != null)
                     {
-                        AppendLine($"{output.VaryingName} = int(_f32_to_f16({val}));");
+                        AppendLine($"{output.VaryingName} = {encodedStore};");
                         EmitStoreAddress(leaParamIdx, GetStoreSlot(leaParamIdx, storeVal), address.Name, val);
                         return;
-                    }
-                    if (_subWordBFloat16Params.Contains(leaParamIdx))
-                    {
-                        AppendLine($"{output.VaryingName} = int(_f32_to_bf16({val}));");
-                        EmitStoreAddress(leaParamIdx, GetStoreSlot(leaParamIdx, storeVal), address.Name, val);
-                        return;
-                    }
-                    if (_subWordFloat8Params.TryGetValue(leaParamIdx, out bool fp8IsE4M3Store))
-                    {
-                        // FP8 sub-word store: convert f32 -> 8-bit pattern, write to the TF varying;
-                        // host readback packs 4 bytes per texel (the byte sub-word layout).
-                        AppendLine($"{output.VaryingName} = int({(fp8IsE4M3Store ? "_f32_to_e4m3" : "_f32_to_e5m2")}({val}));");
-                        EmitStoreAddress(leaParamIdx, GetStoreSlot(leaParamIdx, storeVal), address.Name, val);
-                        return;
-                    }
-                    if (_subWordFloat4Params.Contains(leaParamIdx))
-                    {
-                        // Packed 4-bit (FP4) store: FP4 is now TRUE packed (8 nibbles/texel, [PackedBits(4)]),
-                        // so a Transform-Feedback own-slot store would need the host to repack at 8/texel -
-                        // the same density QInt4 needs and which is NOT wired on WebGL (no atomics for the
-                        // nibble RMW). Fail loud (no silent garbage - WebGL rule), exactly like the QInt4
-                        // store. Reading a packed FP4 view on WebGL IS supported (nibble texelFetch+decode).
-                        // (A widening store floatBuf[i]=(float)fp4Buf[i] has a Float32 target param, is NOT
-                        // in _subWordFloat4Params, and falls through to the f32 store below - unaffected.)
-                        throw new SpawnDev.ILGPU.UnsupportedKernelFeatureException(
-                            feature: "packed FP4 (Float4E2M1) in-kernel store",
-                            backend: global::ILGPU.Runtime.AcceleratorType.WebGL,
-                            remediation: "Packed 4-bit (Float4E2M1) stores need host-side 8-nibbles-per-texel " +
-                                "repacking not yet wired on WebGL. Use WebGPU/CUDA/OpenCL/Wasm for packed writes; " +
-                                "reading a packed FP4 view on WebGL is supported.");
-                    }
-                    if (_subWordQInt4Params.Contains(leaParamIdx))
-                    {
-                        // Packed 4-bit (QInt4) store: each thread writes ONE nibble, but 8 share a
-                        // texel - the host readback would have to repack at 8-nibbles-per-texel (the
-                        // FP4/byte path packs 4). That host-side density is not yet wired, so a store
-                        // here would silently mis-pack. Fail loud (no silent garbage - WebGL rule).
-                        // Reading packed QInt4 on WebGL IS supported (the nibble texelFetch+shift load).
-                        throw new SpawnDev.ILGPU.UnsupportedKernelFeatureException(
-                            feature: "packed QInt4 in-kernel store",
-                            backend: global::ILGPU.Runtime.AcceleratorType.WebGL,
-                            remediation: "Packed 4-bit (QInt4) stores need host-side 8-nibbles-per-texel repacking " +
-                                "not yet wired on WebGL. Use WebGPU/CUDA/OpenCL for packed writes; reading a packed " +
-                                "QInt4 view on WebGL is supported.");
                     }
 
                     // Single-element TF output (one value per vertex invocation)
@@ -3852,14 +3859,16 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     _paramFallbackIndex!.TryGetValue(cbParamIdx, out var cbOutput);
                     if (cbOutput != null)
                     {
-                        string cbValExpr = CastIfNeeded(val, cbOutput.GlslType ?? "float");
+                        string cbValExpr = SubWordStoreValue(cbParamIdx, val) ?? CastIfNeeded(val, cbOutput.GlslType ?? "float");
                         AppendLine($"{cbOutput.VaryingName} = {cbValExpr};");
                         EmitStoreAddress(cbParamIdx, GetStoreSlot(cbParamIdx, storeVal), address.Name, val);
                         return;
                     }
                 }
-                AppendLine($"// Store to cross-block pointer (no TF output found)");
-                return;
+                // A store no output captures would be dropped (the kernel ran without it): refuse it
+                throw new NotSupportedException(
+                    $"WebGL backend: a store through '{address}' in kernel '{Method?.Name ?? "unknown"}' has no transform feedback " +
+                    "output to capture it (a pointer that crosses blocks and resolves to no output buffer).");
             }
 
             // GLSL ES 3.0: cast value to match address type if needed (bool <-> int explicitly: a bool local stored
