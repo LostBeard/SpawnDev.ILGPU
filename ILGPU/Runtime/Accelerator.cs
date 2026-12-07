@@ -171,6 +171,7 @@ namespace ILGPU.Runtime
             Device = device
                 ?? throw new ArgumentNullException(nameof(device));
             WarpSize = device.WarpSize;
+            MaxBufferLengthInBytes = device.MaxBufferLengthInBytes;
             InstanceId = InstanceId.CreateNew();
 
             InitKernelCache();
@@ -493,15 +494,32 @@ namespace ILGPU.Runtime
             if (elementSize < 1)
                 throw new ArgumentOutOfRangeException(nameof(elementSize));
 
+            // The bytes MemoryBuffer.LengthInBytes will report. Checked: a length * size past long.MaxValue is a
+            // request no device can take, not a small or negative number to pass on.
+            long bytes;
+            try
+            {
+                bytes = bitsPerElement > 0
+                    ? checked(length * bitsPerElement + 7) / 8
+                    : checked(length * elementSize);
+            }
+            catch (OverflowException)
+            {
+                throw new BufferTooLargeException(AcceleratorType, Name, long.MaxValue, MaxBufferLengthInBytes);
+            }
+            // Refuse a buffer the device cannot hold or bind HERE, with both numbers. WebGPU accepted a 7.6 GB
+            // createBuffer and failed every later bind group and submit instead (55 validation errors, LTX-Video
+            // in SpawnGen, 2026-12-07); WebGL / Wasm failed at dispatch. Before the reclaim below: freeing memory
+            // cannot make a too-large buffer fit.
+            if (bytes > MaxBufferLengthInBytes)
+                throw new BufferTooLargeException(AcceleratorType, Name, bytes, MaxBufferLengthInBytes);
+
             Bind();
             if (ReclaimRegistry == null)
                 return TrackAllocation(AllocateRawInternal(length, elementSize, bitsPerElement));
 
             // Something on this accelerator holds memory it can give back: make room BEFORE allocating, since
             // a driver that spills to system RAM never fails the allocation (see MemoryPressure).
-            long bytes = bitsPerElement > 0
-                ? (length * bitsPerElement + 7) / 8
-                : length * elementSize;
             MemoryPressure.BeforeAllocate(this, bytes);
             try
             {
@@ -1031,6 +1049,16 @@ namespace ILGPU.Runtime
         /// Returns the memory size in bytes.
         /// </summary>
         public long MemorySize => Device.MemorySize;
+
+        /// <summary>
+        /// The largest single buffer this accelerator can allocate AND bind to a kernel, in bytes (SpawnDev 5.4.66):
+        /// <see cref="AllocateRaw(long, int, int)"/> and every Allocate1D/2D/3D throw <see cref="BufferTooLargeException"/>
+        /// for a larger one before allocating anything. Plan tiles from this number. It starts as
+        /// <see cref="Device.MaxBufferLengthInBytes"/> (per backend values there); WebGPU replaces it with the limits its
+        /// GPUDevice was granted and Wasm caps it at the accelerator's linear memory. It is a per-buffer cap, not free
+        /// memory: see <see cref="TryGetFreeMemory(out long)"/>.
+        /// </summary>
+        public long MaxBufferLengthInBytes { get; protected set; }
 
         /// <summary>
         /// Returns the max grid size.

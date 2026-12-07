@@ -362,6 +362,13 @@ namespace PlaywrightMultiTest
                             page.RequestFailed += (_, req) => LogNetwork($"FAILED {req.Url}: {req.Failure}");
                             page.Response += (_, resp) => { if (resp.Status >= 400) LogNetwork($"HTTP {resp.Status} {resp.Url}"); };
                             page.PageError += (_, error) => LogNetwork($"PAGE ERROR {error}");
+                            // A renderer that dies (out of memory, a renderer fault) logs nothing to the console; without this a
+                            // "page runtime dead" test left no trace of why (MaxBufferLength Wasm at-limit, 2026-12-07).
+                            page.Crash += (_, _) =>
+                            {
+                                LogNetwork("PAGE CRASHED: the renderer process is gone (out of memory or a renderer fault)");
+                                LogStatus($"PAGE CRASHED ({label}): the renderer process is gone (out of memory or a renderer fault)");
+                            };
                             page.Console += (_, msg) =>
                             {
                                 var text = msg.Text;
@@ -390,7 +397,7 @@ namespace PlaywrightMultiTest
                                 // Log WGSL/Wasm traces, errors, and P2P-layer diagnostic lines so
                                 // multi-popup WebRTC flows (P2P two-tab test) leave a trail for
                                 // offline diagnosis.
-                                if (text.Contains("WGSL") || text.Contains("@compute") || text.Contains("@workgroup_size") || text.Contains("WGSL_DUMP") || text.Contains("GLSL_DUMP") || text.Contains("[WasmWorker]") || text.Contains("[Wasm") || text.Contains("[report]") || text.Contains("CONV2D_TRACE") || text.Contains("TEX_UNIT") || text.Contains("PREPROCESS_TRACE") || text.Contains("LAYER_TRACE") || text.Contains("LOGITS_TRACE") || text.Contains("CPU_LOGITS") || text.Contains("DISP_TRACE") || text.Contains("TF_OFFSET") || text.Contains("[Peer]") || text.Contains("[RtcPeer]") || text.Contains("[sd_compute]") || text.Contains("[P2PCompute") || text.Contains("[P2P ") || text.Contains("[Torrent") || msg.Type == "error")
+                                if (text.Contains("WGSL") || text.Contains("@compute") || text.Contains("@workgroup_size") || text.Contains("WGSL_DUMP") || text.Contains("GLSL_DUMP") || text.Contains("[WasmWorker]") || text.Contains("[Wasm") || text.Contains("[report]") || text.Contains("CONV2D_TRACE") || text.Contains("TEX_UNIT") || text.Contains("PREPROCESS_TRACE") || text.Contains("LAYER_TRACE") || text.Contains("LOGITS_TRACE") || text.Contains("CPU_LOGITS") || text.Contains("DISP_TRACE") || text.Contains("TF_OFFSET") || text.Contains("[Peer]") || text.Contains("[RtcPeer]") || text.Contains("[sd_compute]") || text.Contains("[P2PCompute") || text.Contains("[P2P ") || text.Contains("[Torrent") || msg.Type == "error" || ConsoleAll)
                                 {
                                     try
                                     {
@@ -1236,6 +1243,10 @@ namespace PlaywrightMultiTest
             _ => EnvInt("PMT_DESKTOP_PARALLELISM", 4),
         };
 
+        /// <summary>PMT_CONSOLE_ALL=1: browser_console.log gets EVERY console line, not only errors and the tagged traces (a runtime
+        /// that aborts through console.log left no line at all).</summary>
+        private static readonly bool ConsoleAll = Environment.GetEnvironmentVariable("PMT_CONSOLE_ALL") == "1";
+
         private static bool IsWasm(ProjectTest t) => (t.TestTypeName ?? "").Contains("Wasm", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
@@ -1243,9 +1254,12 @@ namespace PlaywrightMultiTest
         /// memory left. In Phase A another lane on the same card (the browser's WebGPU lane, OpenCL) allocates in that window
         /// and the measurement fails: the 5.4.63 gate (2026-12-01) failed Tests_MemoryPressure_ReclaimsIdleMemoryBeforeAllocating
         /// with "free device memory fell to 0 MiB", and the same test passed 3 of 3 alone. They run in Phase C: last, alone, after the browser has closed.
+        /// Tests named <c>*_DeviceExclusive</c> run there too (MaxBufferLength_AtTheLimitAllocatesAndBinds_DeviceExclusive: one
+        /// buffer of the backend's whole per-buffer limit, up to 2 GiB on WebGPU, which concurrent lanes on the card must not race).
         /// </summary>
         private static bool IsDeviceExclusive(ProjectTest t) =>
-            (t.TestMethodName ?? t.Name).StartsWith("Tests_MemoryPressure_", StringComparison.Ordinal);
+            (t.TestMethodName ?? t.Name).StartsWith("Tests_MemoryPressure_", StringComparison.Ordinal)
+            || (t.TestMethodName ?? t.Name).EndsWith("_DeviceExclusive", StringComparison.Ordinal);
 
         // Substring, case-insensitive match against a test's full name / type / method.
         // ── PMT_LANES: run only the named backend lanes ────────────────────────────────────────────
@@ -1386,7 +1400,7 @@ namespace PlaywrightMultiTest
                 // (never throws) as a second line of defense, but the real fix is simply not
                 // disturbing the page while Phase A is still mid-flight.
                 await RecyclePageAsync(blazor).ConfigureAwait(false);
-                var wasm = blazor.Tests.Where(t => t.TestTypeName != null && IsWasm(t)).ToList();
+                var wasm = blazor.Tests.Where(t => t.TestTypeName != null && IsWasm(t) && !IsDeviceExclusive(t)).ToList();   // Phase C runs those (once: a second Run of a row that already passed reads as "never ran")
                 LogStatus($"Phase B Wasm lane: {wasm.Count} tests (isolated, sequential)");
                 await RunLaneSequentialAsync(wasm, blazor).ConfigureAwait(false);
             }

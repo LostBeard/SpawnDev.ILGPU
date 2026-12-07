@@ -141,6 +141,8 @@ namespace ILGPU.Runtime.Velocity
             MaxGroupSize = new Index3D(maxGroupDim, maxGroupDim, maxGroupDim);
 
             MemorySize = long.MaxValue;
+            // NativeMemory.AlignedAlloc takes a nuint: 2^31 - 1 bytes in a 32-bit process
+            MaxBufferLengthInBytes = IntPtr.Size == 4 ? int.MaxValue : long.MaxValue;
             MaxGridSize = new Index3D(int.MaxValue, ushort.MaxValue, ushort.MaxValue);
             MaxConstantMemory = int.MaxValue;
             NumThreads = MaxNumThreads;

@@ -37,6 +37,11 @@ namespace ILGPU.Runtime
         long MemorySize { get; }
 
         /// <summary>
+        /// The largest single buffer this device can allocate and bind to a kernel, in bytes (SpawnDev).
+        /// </summary>
+        long MaxBufferLengthInBytes { get; }
+
+        /// <summary>
         /// Returns the max grid size.
         /// </summary>
         Index3D MaxGridSize { get; }
@@ -139,6 +144,27 @@ namespace ILGPU.Runtime
         /// Returns the memory size in bytes.
         /// </summary>
         public long MemorySize { get; protected set; }
+
+        /// <summary>
+        /// The largest single buffer this device can allocate AND bind to a kernel, in bytes (SpawnDev 5.4.66). Tile
+        /// data that is larger than this into several buffers; <see cref="Accelerator.AllocateRaw(long, int, int)"/>
+        /// throws <see cref="BufferTooLargeException"/> for a larger buffer before allocating anything.
+        /// <list type="bullet">
+        /// <item>CUDA: the device memory (<see cref="MemorySize"/>).</item>
+        /// <item>OpenCL: <c>CL_DEVICE_MAX_MEM_ALLOC_SIZE</c>.</item>
+        /// <item>WebGPU: the smaller of <c>maxBufferSize</c> and <c>maxStorageBufferBindingSize</c>, rounded down to
+        /// a multiple of 4 (the adapter's limits here; the accelerator reports the limits its device was granted).</item>
+        /// <item>WebGL: a buffer is one R32 texture at most min(16384, MAX_TEXTURE_SIZE) texels square, so
+        /// min(16384, MAX_TEXTURE_SIZE)^2 * 4 bytes (1 GiB at 16384), at most 2^31 - 1.</item>
+        /// <item>Wasm: a buffer is a SharedArrayBuffer of at most 2^31 - 1 bytes; the accelerator also caps it at its
+        /// linear memory less two pages ((<c>WasmBackendOptions.MaxLinearMemoryPages</c> - 2) * 64 KiB, 1 GiB - 128 KiB by
+        /// default), since a dispatch copies every buffer it binds into that memory. The buffers one dispatch binds
+        /// TOGETHER (and a barrier kernel's per-thread scratch and shared memory) must fit in it as well.</item>
+        /// <item>CPU and Velocity: process memory, 2^31 - 1 bytes in a 32-bit process.</item>
+        /// </list>
+        /// Not a promise that the memory is free: see <see cref="Accelerator.TryGetFreeMemory(out long)"/>.
+        /// </summary>
+        public long MaxBufferLengthInBytes { get; protected set; } = long.MaxValue;
 
         /// <summary>
         /// Returns the max grid size.
@@ -272,6 +298,12 @@ namespace ILGPU.Runtime
                 "{0} bytes, {1} MB",
                 MemorySize,
                 MemorySize / (1024 * 1024));
+
+            writer.Write("  Largest single buffer:                   ");
+            writer.WriteLine(
+                "{0} bytes, {1} MB",
+                MaxBufferLengthInBytes,
+                MaxBufferLengthInBytes / (1024 * 1024));
 
             writer.Write("  Total amount of constant memory:         ");
             writer.WriteLine(

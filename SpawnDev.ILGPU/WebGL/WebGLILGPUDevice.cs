@@ -86,6 +86,10 @@ namespace SpawnDev.ILGPU.WebGL
 
             // Memory limits (not directly queryable for WebGL2 GPU memory)
             MemorySize = 256 * 1024 * 1024; // 256 MB estimate
+            // A buffer is ONE R32 texture (glWorker.js computeTiling): rows of min(16384, MAX_TEXTURE_SIZE) texels, at most
+            // that many rows, 4 bytes a texel; and its CPU mirror is a Uint8Array of int length (WebGLMemoryBuffer).
+            long texSide = Math.Min(16384, device.MaxTextureSize > 0 ? device.MaxTextureSize : 4096);
+            MaxBufferLengthInBytes = Math.Min(int.MaxValue, texSide * texSide * 4);
             MaxSharedMemoryPerGroup = 0; // No shared memory in vertex shaders
             MaxConstantMemory = device.MaxUniformBlockSize;
 

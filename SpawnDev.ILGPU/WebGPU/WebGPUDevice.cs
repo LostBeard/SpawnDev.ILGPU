@@ -235,6 +235,7 @@ namespace SpawnDev.ILGPU.WebGPU
             MaxComputeWorkgroupsPerDimension = ReadLimit(adapter, l => (int)(l.MaxComputeWorkgroupsPerDimension ?? 65535), 65535);
             MaxComputeWorkgroupStorageSize = ReadLimit(adapter, l => (int)(l.MaxComputeWorkgroupStorageSize ?? 16384), 16384);
             MaxBufferSize = ReadLimit(adapter, l => l.MaxBufferSize ?? 268435456L, 268435456L);
+            MaxStorageBufferBindingSize = ReadLimit(adapter, l => l.MaxStorageBufferBindingSize ?? 134217728L, 134217728L);
             if (Backend.WebGPUBackend.VerboseLogging) Backend.WebGPUBackend.Log($"[WebGPUDevice] Limits: Invocations={MaxComputeInvocationsPerWorkgroup}, WorkgroupSizeX={MaxComputeWorkgroupSizeX}, SharedMem={MaxComputeWorkgroupStorageSize}, MaxBuf={MaxBufferSize}, MaxBufType={typeof(GPUSupportedLimits).GetProperty("MaxBufferSize")?.PropertyType.Name ?? "?"}");
         }
 
@@ -352,6 +353,12 @@ namespace SpawnDev.ILGPU.WebGPU
         /// Gets the maximum buffer size in bytes.
         /// </summary>
         public long MaxBufferSize { get; }
+
+        /// <summary>
+        /// Gets the adapter's maximum storage buffer binding size in bytes (<c>maxStorageBufferBindingSize</c>): the
+        /// largest range of a buffer one kernel parameter can bind.
+        /// </summary>
+        public long MaxStorageBufferBindingSize { get; }
 
         /// <summary>
         /// Gets the set of WebGPU features supported by this adapter.

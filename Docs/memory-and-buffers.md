@@ -27,6 +27,35 @@ float[] hostData = { 1, 2, 3, 4, 5 };
 using var buffer = accelerator.Allocate1D(hostData);
 ```
 
+### The Largest Single Buffer (`MaxBufferLengthInBytes`, 5.4.66+)
+
+`accelerator.MaxBufferLengthInBytes` (a `long`, bytes) is the largest ONE buffer the accelerator can allocate **and bind to a
+kernel**. Plan tiles from it. Every Allocate1D/2D/3D (they all go through `AllocateRaw`) throws
+`ILGPU.Runtime.BufferTooLargeException` for a larger buffer **before anything is allocated**, with `RequestedBytes`, `MaxBytes`
+and `AcceleratorType`. It is an `ArgumentOutOfRangeException`, as the old WebGL / Wasm size checks were.
+
+| Backend | MaxBufferLengthInBytes |
+|---------|------------------------|
+| WebGPU | min(`maxBufferSize`, `maxStorageBufferBindingSize`) the GPUDevice was **granted**, rounded down to a multiple of 4 |
+| WebGL | min(16384, `MAX_TEXTURE_SIZE`)² × 4 (a buffer is one R32 texture): 1 GiB at 16384 |
+| Wasm | (`MaxLinearMemoryPages` − 2) × 64 KiB: 1 GiB − 128 KiB by default. A dispatch copies every buffer it binds into the linear memory, so the buffers one dispatch binds **together** (and a barrier kernel's scratch and shared memory) must fit as well |
+| CUDA | the device memory (`MemorySize`) |
+| OpenCL | `CL_DEVICE_MAX_MEM_ALLOC_SIZE` |
+| CPU / Velocity | `long.MaxValue` (process memory; `int.MaxValue` in a 32-bit process) |
+
+It is a per-buffer cap, not free memory: use `accelerator.TryGetFreeMemory(out long free)` (CUDA, AMD OpenCL, or any backend with
+`DeviceMemoryBudgetBytes` set) for that. `Device.MaxBufferLengthInBytes` gives the same number before an accelerator exists
+(WebGPU: from the adapter's limits).
+
+Before 5.4.66 WebGPU accepted an over-limit `Allocate1D` and failed later, at every bind group and submit that used the buffer
+(SpawnGen's LTX-Video asked for 7.6 GB on a 2 GiB limit and got 55 validation errors). Note that WebGPU's `MemorySize` is its
+`maxBufferSize`, not the card's memory: browsers expose no device memory size.
+
+```csharp
+long max = accelerator.MaxBufferLengthInBytes;
+int framesPerTile = (int)Math.Max(1, max / bytesPerFrame);
+```
+
 ### 2D Buffers
 
 ```csharp

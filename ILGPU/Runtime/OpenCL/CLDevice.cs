@@ -389,6 +389,11 @@ namespace ILGPU.Runtime.OpenCL
                 DeviceId,
                 CLDeviceInfoType.CL_DEVICE_GLOBAL_MEM_SIZE);
 
+            // Resolve the largest single buffer (clCreateBuffer returns CL_INVALID_BUFFER_SIZE past it)
+            MaxBufferLengthInBytes = CurrentAPI.GetDeviceInfo<long>(
+                DeviceId,
+                CLDeviceInfoType.CL_DEVICE_MAX_MEM_ALLOC_SIZE);
+
             // Resolve max shared memory per block
             MaxSharedMemoryPerGroup = (int)IntrinsicMath.Min(
                 CurrentAPI.GetDeviceInfo<long>(

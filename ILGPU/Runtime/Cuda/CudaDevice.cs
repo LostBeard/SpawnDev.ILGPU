@@ -268,6 +268,8 @@ namespace ILGPU.Runtime.Cuda
             ThrowIfFailed(
                 CurrentAPI.GetTotalDeviceMemory(out long total, DeviceId));
             MemorySize = total;
+            // One cuMemAlloc can take at most the device's memory.
+            MaxBufferLengthInBytes = total;
 
             // Resolve max shared memory per block
             MaxSharedMemoryPerGroup = CurrentAPI.GetDeviceAttribute(

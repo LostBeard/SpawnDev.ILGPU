@@ -1,6 +1,35 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.66 (forks 2.4.48) - 2026-12-07 - Accelerator.MaxBufferLengthInBytes; an over-limit allocation throws at once
+
+Reported by Lore (SpawnGen): LTX-Video at 1024x768x185 frames asked WebGPU for a 7,679,508,480-byte buffer. `Allocate1D` returned, and the
+run failed later with 55 validation errors ("Buffer size ... exceeds the max buffer size limit (2147483648)", then every bind group and
+submit). Callers had no backend-neutral number to tile by.
+
+- **NEW: `Accelerator.MaxBufferLengthInBytes`** (also `Device.MaxBufferLengthInBytes`, `IDevice`): the largest single buffer the
+  accelerator can allocate AND bind. WebGPU: min(granted `maxBufferSize`, granted `maxStorageBufferBindingSize`) rounded down to 4, read
+  from the GPUDevice after `requestDevice` (its fallbacks can end on a default device); WebGL: min(16384, `MAX_TEXTURE_SIZE`)^2 * 4;
+  Wasm: (`MaxLinearMemoryPages` - 2) * 64 KiB (a dispatch copies each bound buffer whole into the linear memory); CUDA: device memory;
+  OpenCL: `CL_DEVICE_MAX_MEM_ALLOC_SIZE`; CPU / Velocity: `long.MaxValue` (`int.MaxValue` in a 32-bit process). `WebGPUDevice` gains
+  `MaxStorageBufferBindingSize`; `Device.PrintInformation` prints the limit.
+- **NEW: `BufferTooLargeException`** (an `ArgumentOutOfRangeException`, with `RequestedBytes`, `MaxBytes`, `AcceleratorType`): `AllocateRaw`
+  and every Allocate1D/2D/3D throw it for a buffer over the limit before allocating anything and before the memory-pressure reclaim
+  (freeing memory cannot make it fit). A byte count that overflows a long throws it too (it used to wrap).
+- **Measured (RTX 4070, Chrome):** WebGPU 2,147,483,644 (granted maxBufferSize 2,147,483,648 but maxStorageBufferBindingSize
+  2,147,483,644: an exactly-2 GiB buffer was creatable and not bindable), WebGL 1,073,741,824, Wasm 1,073,610,752, OpenCL 3,219,521,536
+  (NVIDIA enforces CL_DEVICE_MAX_MEM_ALLOC_SIZE: +64 MiB fails CL_INVALID_BUFFER_SIZE, `DemoConsole -- cl-max-alloc-probe`), CUDA 12,878,086,144.
+- **Note:** a view with more than int.MaxValue elements (an OpenCL or CUDA buffer near its limit) needs the 64-bit `SubView(long, long)` /
+  `LongIndex1D` overloads; ILGPU's 32-bit `SubView` / indexer / `IntExtent` `Trace.Assert` (FailFast) on such a view.
+- **PlaywrightMultiTest:** tests named `*_DeviceExclusive` run in Phase C with `Tests_MemoryPressure_*`; device-exclusive Wasm tests no
+  longer ALSO run in Phase B (the second Run of an already-passed row read as "never ran"); a renderer crash is logged (`page.Crash`);
+  `PMT_CONSOLE_ALL=1` writes every browser console line to `WGSLDumps/browser_console.log`.
+- Tests (`BackendTestBase.MaxBufferLength.cs`, every backend): the limit equals the backend's own source read independently; limit + 256
+  bytes throws with both numbers and allocates nothing; a buffer of exactly the limit is allocated, bound to a kernel that writes its first
+  and last bytes, and read back (Phase C). Scoped run 27/0/5 (CPU/Velocity: no cap; CUDA at-limit: the limit is all of the memory);
+  red-checked (check removed, WebGPU binding cap removed: 10 fail).
+- Docs: `Docs/memory-and-buffers.md` "The Largest Single Buffer".
+
 ## 5.4.65 (forks 2.4.47, unchanged) - 2026-12-02 - SpawnDev.SpawnJS 3.0.13; WebGL BufferRetypeCount
 
 Gate: 9632/0/831 (the first full gate with PMT Phase C; both device-exclusive MemoryPressure tests pass), ML downstream (5.8.58 on

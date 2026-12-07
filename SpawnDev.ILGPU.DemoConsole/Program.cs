@@ -11,6 +11,10 @@ try
     if (args.Length > 0 && args[0] == "autolykos2-bench")
         return await Autolykos2Bench.Run(args);
 
+    // 5.4.66: does the OpenCL driver enforce CL_DEVICE_MAX_MEM_ALLOC_SIZE (Accelerator.MaxBufferLengthInBytes on OpenCL)?
+    if (args.Length > 0 && args[0] == "cl-max-alloc-probe")
+        return await ClMaxAllocProbe.Run(args);
+
     // 5.4.18 strict-float default vs EnableFloatingPointContraction on CUDA/OpenCL (measured cost). Release build.
     if (args.Length > 0 && args[0] == "fma-ab")
         return await FmaContractionBench.Run(args);

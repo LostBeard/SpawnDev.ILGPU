@@ -117,6 +117,9 @@ namespace SpawnDev.ILGPU.WebGPU
 
             // Memory limits
             MemorySize = device.MaxBufferSize;
+            // WebGPU exposes no device memory size: MemorySize above is the adapter's maxBufferSize. The largest buffer a kernel can
+            // use must also fit one storage binding. The accelerator replaces this with the limits its GPUDevice was granted.
+            MaxBufferLengthInBytes = WebGPUNativeAccelerator.MaxBindableBufferBytes(device.MaxBufferSize, device.MaxStorageBufferBindingSize);
             MaxSharedMemoryPerGroup = device.MaxComputeWorkgroupStorageSize;
             MaxConstantMemory = 65536; // WebGPU uniform buffer limit
 
@@ -151,6 +154,7 @@ namespace SpawnDev.ILGPU.WebGPU
             int maxWorkgroupSizeX = 256, maxWorkgroupSizeY = 256, maxWorkgroupSizeZ = 64;
             int maxInvocations = 256, maxWorkgroups = 65535, maxSharedMem = 16384;
             long maxBufferSize = 268435456;
+            long maxStorageBufferBindingSize = 134217728;
 
             try
             {
@@ -164,6 +168,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     maxWorkgroups = (int)(limits.MaxComputeWorkgroupsPerDimension ?? 65535);
                     maxSharedMem = (int)(limits.MaxComputeWorkgroupStorageSize ?? 16384);
                     maxBufferSize = (long)(limits.MaxBufferSize ?? 268435456);
+                    maxStorageBufferBindingSize = limits.MaxStorageBufferBindingSize ?? 134217728;
                 }
             }
             catch { }
@@ -174,6 +179,7 @@ namespace SpawnDev.ILGPU.WebGPU
             MaxNumThreadsPerMultiprocessor = maxInvocations;
             MaxGridSize = new Index3D(maxWorkgroups, maxWorkgroups, maxWorkgroups);
             MemorySize = maxBufferSize;
+            MaxBufferLengthInBytes = WebGPUNativeAccelerator.MaxBindableBufferBytes(maxBufferSize, maxStorageBufferBindingSize);
             MaxSharedMemoryPerGroup = maxSharedMem;
             MaxConstantMemory = 65536;
 

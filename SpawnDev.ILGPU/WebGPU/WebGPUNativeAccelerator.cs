@@ -214,6 +214,8 @@ namespace SpawnDev.ILGPU.WebGPU
             // Monitor device loss (resolves once when the device becomes invalid)
             _ = MonitorDeviceLostAsync();
 
+            MaxBufferLengthInBytes = ReadGrantedMaxBufferBytes(externalDevice);
+
             if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log("[WebGPU] Accelerator created from external GPUDevice (shared with ORT)");
         }
 
@@ -340,6 +342,10 @@ namespace SpawnDev.ILGPU.WebGPU
             }
             if (_gpuDevice == null)
                 throw new InvalidOperationException("Failed to request WebGPU device");
+
+            // What the device was GRANTED, not what was asked for: the fallbacks above end on a default device (256 MiB buffers,
+            // 128 MiB bindings).
+            MaxBufferLengthInBytes = ReadGrantedMaxBufferBytes(_gpuDevice);
 
             // Store actually enabled features
             EnabledFeatures = new HashSet<string>(requestedFeatures, StringComparer.OrdinalIgnoreCase);
@@ -494,6 +500,34 @@ namespace SpawnDev.ILGPU.WebGPU
         /// Use structs to pack related data into fewer bindings.
         /// </summary>
         public int MaxStorageBuffersPerShaderStage { get; private set; } = 10;
+
+        /// <summary>
+        /// The largest buffer this device can create AND bind as one storage buffer, in bytes: the smaller of its granted
+        /// <c>maxBufferSize</c> and <c>maxStorageBufferBindingSize</c>, rounded down to a multiple of 4 (buffer sizes are
+        /// padded to 4). Past it <c>createBuffer</c> or every bind group of the buffer fails with a validation error.
+        /// </summary>
+        public long MaxBufferLengthInBytes { get; private set; } = MaxBindableBufferBytes(268435456, 134217728);
+
+        /// <summary>The smaller of the two limits, rounded down to a multiple of 4.</summary>
+        internal static long MaxBindableBufferBytes(long maxBufferSize, long maxStorageBufferBindingSize) =>
+            Math.Min(maxBufferSize, maxStorageBufferBindingSize) & ~3L;
+
+        /// <summary>Reads <see cref="MaxBindableBufferBytes"/> from a device's granted limits (spec defaults when unreadable).</summary>
+        private static long ReadGrantedMaxBufferBytes(GPUDevice device)
+        {
+            long maxBufferSize = 268435456, maxStorageBufferBindingSize = 134217728;
+            try
+            {
+                using var limits = device.Limits;
+                if (limits != null)
+                {
+                    maxBufferSize = limits.MaxBufferSize ?? maxBufferSize;
+                    maxStorageBufferBindingSize = limits.MaxStorageBufferBindingSize ?? maxStorageBufferBindingSize;
+                }
+            }
+            catch { /* the spec defaults: every device has at least these */ }
+            return MaxBindableBufferBytes(maxBufferSize, maxStorageBufferBindingSize);
+        }
 
         /// <summary>
         /// Optional callback to flush pending batched ILGPU kernel dispatches.

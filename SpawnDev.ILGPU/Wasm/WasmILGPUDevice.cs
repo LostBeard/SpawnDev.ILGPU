@@ -82,6 +82,8 @@ namespace SpawnDev.ILGPU.Wasm
             MaxNumThreadsPerMultiprocessor = 256;
             MaxGridSize = new Index3D(int.MaxValue, 1, 1);
             MemorySize = 2L * 1024 * 1024 * 1024;
+            // A buffer is one SharedArrayBuffer of int length (WasmMemoryBuffer); the accelerator lowers this to its linear memory.
+            MaxBufferLengthInBytes = int.MaxValue;
             MaxSharedMemoryPerGroup = 65536;
             MaxConstantMemory = 65536;
             Capabilities = new WasmCapabilityContext();

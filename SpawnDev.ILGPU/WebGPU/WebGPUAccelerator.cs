@@ -929,6 +929,7 @@ namespace SpawnDev.ILGPU.WebGPU
         {
             var accelerator = new WebGPUAccelerator(context, device);
             accelerator.NativeAccelerator = await device.NativeDevice.CreateAcceleratorAsync();
+            accelerator.MaxBufferLengthInBytes = accelerator.NativeAccelerator.MaxBufferLengthInBytes;
             // F64ErrorTermGuard.Auto: guard the Dekker / Ozaki error-free transforms only on a device whose compiler breaks
             // them (WebGPUF64ReassociationProbe), so a device that keeps them runs the unguarded (faster) code. Started as soon as the
             // device exists and awaited at the end, so its shader compile overlaps the rest of the creation (the backend's
@@ -1023,6 +1024,7 @@ namespace SpawnDev.ILGPU.WebGPU
             var ilgpuDevice = new WebGPUILGPUDevice(externalDevice);
             var accelerator = new WebGPUAccelerator(context, ilgpuDevice);
             accelerator.NativeAccelerator = WebGPUNativeAccelerator.CreateFromExternalDevice(externalDevice);
+            accelerator.MaxBufferLengthInBytes = accelerator.NativeAccelerator.MaxBufferLengthInBytes;
             accelerator.NativeAccelerator.DeviceLost += (reason, msg) => accelerator.DeviceLost?.Invoke(reason, msg);
             // Purge our references to a shader BEFORE the native accelerator disposes it (LRU eviction or an
             // explicit ClearShaderCache), so no cache can hand back a released pipeline.

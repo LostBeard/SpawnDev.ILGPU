@@ -257,6 +257,8 @@ namespace ILGPU.Runtime.CPU
                 MaxNumThreadsPerGroup);
 
             MemorySize = long.MaxValue;
+            // Marshal.AllocHGlobal takes an IntPtr: 2^31 - 1 bytes in a 32-bit process (browser Wasm)
+            MaxBufferLengthInBytes = IntPtr.Size == 4 ? int.MaxValue : long.MaxValue;
             MaxGridSize = new Index3D(int.MaxValue, ushort.MaxValue, ushort.MaxValue);
             MaxSharedMemoryPerGroup = int.MaxValue;
             MaxConstantMemory = int.MaxValue;

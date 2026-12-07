@@ -211,6 +211,13 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         private const int DefaultMaxLinearMemoryPages = 16384;
 
+        /// <summary>
+        /// Linear-memory pages a dispatch needs beyond its buffers when the kernel is simple (no barriers, little scratch): the
+        /// 64 KiB safety page and one page for the scratch, fence and yield-state regions. <see cref="Accelerator.MaxBufferLengthInBytes"/>
+        /// leaves them out.
+        /// </summary>
+        internal const int LinearMemoryReservePages = 2;
+
         // Process-static SHARED linear memory — the memory analog of s_sharedWorkerPool.
         //
         // A `WebAssembly.Memory({ shared: true })` reserves its FULL maximum of virtual address space at
@@ -760,6 +767,13 @@ namespace SpawnDev.ILGPU.Wasm
             // `options?.WorkerCount == null` check was wrong — the option is a non-null defaulted int).
             accelerator._useSharedPool = accelerator._workerCount == defaultWorkerCount;
             accelerator._maxLinearMemoryPages = options?.MaxLinearMemoryPages ?? 16384;
+            // A dispatch copies each bound buffer WHOLE into the linear memory, after which come its scratch, fence and yield-state
+            // regions (at least 64 bytes of scratch and 16 of yield state a worker, 24 of fence) and a 64 KiB safety page, the
+            // whole rounded up to pages (see the memory layout in the dispatch). So a buffer binds alone if it leaves two pages
+            // of the linear memory: the safety page and one for those regions.
+            accelerator.MaxBufferLengthInBytes = Math.Min(
+                accelerator.MaxBufferLengthInBytes,
+                Math.Max(0, accelerator._maxLinearMemoryPages - LinearMemoryReservePages) * 65536L);
             // Variant C (Trip 2026-05-27, revised after TJ's Fallout76 contention repro):
             // default to ENABLED. The original section-9 design auto-gated on
             // (WorkerCount > hwConcurrency-2), assuming healthy default-config accelerators
