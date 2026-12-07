@@ -265,14 +265,37 @@ namespace SpawnDev.ILGPU
         /// <returns>An array of <c>view.Length</c> elements.</returns>
         public static async Task<T[]> CopyToHostAsync<T>(this ArrayView<T> view) where T : unmanaged
         {
+            if (view.Length == 0) return System.Array.Empty<T>();
+            var result = new T[view.Length];
+            await CopyToHostAsync(view, result, 0);
+            return result;
+        }
+
+        /// <summary>
+        /// Copies the data of an <see cref="ArrayView{T}"/> into <paramref name="destination"/> starting at element
+        /// <paramref name="destinationOffset"/> (SpawnDev 5.4.66). Works on all backends, reads back only the view's bytes
+        /// (as <see cref="CopyToHostAsync{T}(ArrayView{T})"/>) and writes them straight into the caller's array: no result
+        /// array, no intermediate byte array. For assembling a host array from several device views (tiles, channel
+        /// planes) without a copy per piece.
+        /// </summary>
+        /// <typeparam name="T">The element type of the view.</typeparam>
+        /// <param name="view">The view to read back.</param>
+        /// <param name="destination">The array to write <c>view.Length</c> elements into.</param>
+        /// <param name="destinationOffset">The element of <paramref name="destination"/> the first element goes to.</param>
+        public static async Task CopyToHostAsync<T>(this ArrayView<T> view, T[] destination, long destinationOffset) where T : unmanaged
+        {
+            if (destination == null) throw new ArgumentNullException(nameof(destination));
+            long countElems = view.Length;
+            if (destinationOffset < 0 || destinationOffset + countElems > destination.LongLength)
+                throw new ArgumentOutOfRangeException(nameof(destinationOffset),
+                    $"{countElems} elements at offset {destinationOffset} do not fit a destination of {destination.LongLength} elements.");
+            if (countElems == 0) return;
             var iContig = (IContiguousArrayView)view;
             var buffer = iContig.Buffer ?? throw new InvalidOperationException(
                 "ArrayView has no backing buffer.");
-            long countElems = view.Length;
             int elementSize = ((IArrayView)view).ElementSize;
             long byteOffset = iContig.IndexInBytes;
             long byteCount = countElems * elementSize;
-            if (countElems == 0) return System.Array.Empty<T>();
             if (byteOffset + byteCount > buffer.LengthInBytes)
             {
                 throw new ArgumentOutOfRangeException(
@@ -284,10 +307,8 @@ namespace SpawnDev.ILGPU
             if (buffer is WebGPUMemoryBuffer webGpuBuffer)
             {
                 using var u8 = await webGpuBuffer.NativeBuffer.CopyToHostUint8ArrayAsync(byteOffset, byteCount);
-                var bytes = u8.ReadBytes();
-                var result = new T[countElems];
-                MemoryMarshal.Cast<byte, T>(bytes).CopyTo(new Span<T>(result));
-                return result;
+                ReadInto(u8, destination, destinationOffset, countElems);
+                return;
             }
 
             // WebGL: existing partial GL-worker readback (sourceByteOffset, length).
@@ -295,32 +316,47 @@ namespace SpawnDev.ILGPU
             {
                 var accel = (WebGLAccelerator)buffer.Accelerator;
                 using var u8 = await accel.ReadbackAndGetUint8ArrayAsync(webGlBuffer, byteOffset, byteCount);
-                var bytes = u8.ReadBytes();
-                var result = new T[countElems];
-                MemoryMarshal.Cast<byte, T>(bytes).CopyTo(new Span<T>(result));
-                return result;
+                ReadInto(u8, destination, destinationOffset, countElems);
+                return;
             }
 
             // Wasm: SharedArrayBuffer direct slot slice. Only the slot's bytes are
             // copied off the SAB - the rest of the wasm linear memory is not touched.
-            // CopyToHostUint8ArrayAsync syncs and returns a Uint8Array windowed onto
+            // GetHostWindowAsync syncs and returns a Uint8Array windowed onto
             // exactly [byteOffset, byteOffset + byteCount).
             if (buffer is WasmMemoryBuffer wasmBuffer)
             {
                 using var u8 = await wasmBuffer.GetHostWindowAsync(byteOffset, byteCount);   // read at once: no copy needed
-                var bytes = u8.ReadBytes();
-                var result = new T[countElems];
-                MemoryMarshal.Cast<byte, T>(bytes).CopyTo(new Span<T>(result));
-                return result;
+                ReadInto(u8, destination, destinationOffset, countElems);
+                return;
             }
 
-            // Desktop (CUDA / OpenCL / CPU): ILGPU's ArrayView<T>.CopyToCPU is a
-            // per-backend partial copy through cudaMemcpy / clEnqueueReadBuffer /
-            // direct memcpy. The view's start offset and length encode the partial
-            // range; the call only moves the view's bytes off the device.
-            var cpuResult = new T[countElems];
-            view.CopyToCPU(cpuResult);
-            return cpuResult;
+            // Desktop (CUDA / OpenCL / CPU): ILGPU's CopyToCPU is a per-backend partial copy through cudaMemcpy /
+            // clEnqueueReadBuffer / direct memcpy of the view's range, here straight into the caller's array (pinned
+            // for the copy).
+            view.CopyToCPU(ref destination[destinationOffset], countElems);
+        }
+
+        /// <summary>
+        /// <see cref="ArrayView1D{T, TStride}"/> overload of <see cref="CopyToHostAsync{T}(ArrayView{T}, T[], long)"/>.
+        /// </summary>
+        /// <typeparam name="T">The element type of the view.</typeparam>
+        /// <typeparam name="TStride">The 1D stride type.</typeparam>
+        /// <param name="view">The view to read back.</param>
+        /// <param name="destination">The array to write <c>view.Length</c> elements into.</param>
+        /// <param name="destinationOffset">The element of <paramref name="destination"/> the first element goes to.</param>
+        public static Task CopyToHostAsync<T, TStride>(this ArrayView1D<T, TStride> view, T[] destination, long destinationOffset)
+            where T : unmanaged
+            where TStride : struct, IStride1D
+            => CopyToHostAsync<T>(view.BaseView, destination, destinationOffset);
+
+        /// <summary>One JS-to-.NET copy of a read-back window into the caller's array (no intermediate byte array).</summary>
+        [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2091", Justification = global::ILGPU.Util.TrimmingAnnotations.UnmanagedElement)]
+        static void ReadInto<T>(Uint8Array window, T[] destination, long destinationOffset, long count) where T : unmanaged
+        {
+            long read = window.Read<T>(0, destination, destinationOffset, count);
+            if (read != count)
+                throw new InvalidOperationException($"Read back {read} of {count} elements of {typeof(T).Name}.");
         }
 
         /// <summary>

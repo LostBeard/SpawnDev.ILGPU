@@ -29,6 +29,11 @@ submit). Callers had no backend-neutral number to tile by.
   and last bytes, and read back (Phase C). Scoped run 27/0/5 (CPU/Velocity: no cap; CUDA at-limit: the limit is all of the memory);
   red-checked (check removed, WebGPU binding cap removed: 10 fail).
 - Docs: `Docs/memory-and-buffers.md` "The Largest Single Buffer".
+- **NEW (Tuvok, SpawnDev.ILGPU.ML LtxVae): `ArrayView<T>.CopyToHostAsync(T[] destination, long destinationOffset)`** (and the
+  `ArrayView1D<T, TStride>` form) on every backend: reads the view's bytes straight into the caller's array at an offset, for assembling one
+  host array from several device views (tiles, channel planes) without a copy per piece. The `T[]`-returning `ArrayView` overload now goes
+  through it, so on WebGPU / WebGL / Wasm it copies the JS window into the result directly (`TypedArray.Read<T>`) instead of `ReadBytes()`
+  plus a cast copy. Test `ArrayViewCopyToHost_IntoDestinationAtOffset_ChannelPlanes` (3 x 262,144 floats, sentinels around each plane).
 
 ## 5.4.65 (forks 2.4.47, unchanged) - 2026-12-02 - SpawnDev.SpawnJS 3.0.13; WebGL BufferRetypeCount
 
