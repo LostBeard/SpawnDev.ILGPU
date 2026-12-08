@@ -29,6 +29,11 @@ submit). Callers had no backend-neutral number to tile by.
   and last bytes, and read back (Phase C). Scoped run 27/0/5 (CPU/Velocity: no cap; CUDA at-limit: the limit is all of the memory);
   red-checked (check removed, WebGPU binding cap removed: 10 fail).
 - Docs: `Docs/memory-and-buffers.md` "The Largest Single Buffer".
+- **WebGPU: a helper taking a 64-bit view (`ArrayView<long>` / `<ulong>` / `<double>`) is emitted ONCE as a WGSL function** (per
+  binding tuple) instead of being copied into every call site. The helper-function view ABI took 8/16/32-bit elements only, so
+  `[MethodImpl(NoInlining)]` on such a helper had no effect: Codecs' VP8L `FastSLog2(ArrayView<long> tables, uint v)` was ~100k
+  characters of WGSL per call site (one kernel 1.02M; Geordi). Test `WideViewHelper_LongAndDoubleViews_EmittedOnceAndMatchHost`
+  (offsets at both levels: the kernel's view a sub-view of a larger buffer, the helper called with a sub-view of it).
 - **NEW (WebGPU, sub-word views): `[ExclusiveWordWrites]` + plain words for never-written views.** Every written byte / short /
   bf16 / FP8 / FP4 view was `array<atomic<u32>>` (stores atomicOr + atomicAnd, every load an atomicLoad). Geordi measured Codecs'
   WebP stages 3-6x slower than PTX; a latency-bound per-thread byte scratch is 1.7-1.9x slower than int scratch on WebGPU (CUDA 1.3x)

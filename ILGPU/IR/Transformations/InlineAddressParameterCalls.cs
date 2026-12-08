@@ -170,8 +170,11 @@ namespace ILGPU.IR.Transformations
 
         /// <summary>
         /// Element types the WGSL helper-function view ABI (binding pointer + element offset) supports: plain 32-bit
-        /// (<c>array&lt;i32|u32|f32&gt;</c>) and the sub-word types packed into <c>array&lt;atomic&lt;u32&gt;&gt;</c>. 64-bit
-        /// (emulated vec2 storage), packed 4-bit and structure elements keep the inlining path.
+        /// (<c>array&lt;i32|u32|f32&gt;</c>), the sub-word types packed into <c>array&lt;atomic&lt;u32&gt;&gt;</c>, and (5.4.66)
+        /// 64-bit long / ulong / double (two u32 words per element: the helper's element offset doubles into words as the
+        /// kernel's own accesses do). Packed 4-bit and structure elements keep the inlining path. Before 64-bit qualified, a
+        /// [NoInlining] helper taking an ArrayView&lt;long&gt; was copied into every call site (SpawnDev.Codecs' VP8L FastSLog2,
+        /// ~100k characters of WGSL a copy, one kernel 1.02M; Geordi 2026-12-08; BackendTestBase.WideViewHelperFunctions).
         /// </summary>
         private static bool IsHelperAbiElement(TypeNode elementType) =>
             elementType is PrimitiveType primitive && primitive.BasicValueType switch
@@ -179,6 +182,7 @@ namespace ILGPU.IR.Transformations
                 BasicValueType.Int8 or BasicValueType.Int16 or BasicValueType.Int32 or
                 BasicValueType.Float16 or BasicValueType.BFloat16 or BasicValueType.Float32 or
                 BasicValueType.Float8E4M3 or BasicValueType.Float8E5M2 => true,
+                BasicValueType.Int64 or BasicValueType.Float64 => true,
                 _ => false,
             };
 
