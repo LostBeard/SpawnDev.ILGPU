@@ -168,7 +168,8 @@ public sealed class Vp9Idct16x16Kernel
 | Large helper (> ~200 IL), ≥ 8 call sites | **Yes** | Inlining produces giant straight-line shader code. |
 | Helper does butterfly arithmetic / DCT / FFT-style stages | **Likely yes** | These are typically dense and called many times; even if they fit at small scale, scale with kernel size. |
 | Helper uses `Group.Barrier()`, `LocalMemory`, atomics | **No** | WGSL barrier-uniformity requires barriers to be at the same textual depth for all threads — only safe under inlining. |
-| Helper takes `ArrayView<T>` / `LocalMemory` view parameters | **No effect on WebGPU/WebGL** | Correct on every backend, but the WGSL/GLSL function emitters cannot pass an address, so on WebGPU and WebGL such a call is always inlined at IR level (`InlineAddressParameterCalls`, 5.2.18+), `[NoInlining]` or not. The attribute still applies on Wasm, CUDA, OpenCL and CPU. |
+| Helper takes `ArrayView<T>` view parameters | **Yes, for the same size reasons** | WebGPU emits such a helper once per *binding tuple* (5.4.x, view helpers as functions; 64-bit `long` / `ulong` / `double` views since 5.4.66) when each view argument is a kernel parameter or a sub-view of one, of a byte / short / 32-bit / 64-bit / Half / BFloat16 / FP8 element type, the helper uses no atomics, barriers, memory barriers, warp shuffles / broadcasts, grid / group / warp / lane indices or dimensions, or shared memory, and the kernel uses no atomics anywhere. Otherwise, and always on WebGL, the call is inlined at IR level (`InlineAddressParameterCalls`), `[NoInlining]` or not. The attribute applies as usual on Wasm, CUDA, OpenCL and CPU. |
+| Helper takes a `LocalMemory` view | Depends | WebGPU passes a local array as `ptr<function, array<T, N>>` plus an offset; WebGL inlines it. |
 
 ### What the codegen does on each backend
 
@@ -190,9 +191,13 @@ The fn-definition codegen path (4.9.2-rc.18+) supports:
 - Struct value types (lowered field-by-field)
 - Multiple call sites (each gets its own scratch slot for ref/out params)
 
-Kept inline on WebGPU/WebGL even when marked `[NoInlining]` (correct, but no shader-size benefit there):
+Kept inline even when marked `[NoInlining]` (correct, but no shader-size benefit there):
 
-- `ArrayView<T>` / `LocalMemory` view parameters (always inlined at IR level, 5.2.18+)
+- On WebGL: any `ArrayView<T>` / `LocalMemory` view parameter.
+- On WebGPU: a view argument that is not a kernel parameter or a sub-view of one (a view chosen at run time, loaded from
+  memory, cast to another element type), a packed 4-bit or structure element type, a helper that uses atomics, barriers,
+  memory barriers, warp shuffles / broadcasts, grid / group / warp / lane indices or dimensions, or shared memory, or any
+  helper call in a kernel that uses atomics anywhere.
 
 Not supported inside `[NoInlining]` helpers (use default inlining instead):
 
@@ -203,7 +208,31 @@ Not supported inside `[NoInlining]` helpers (use default inlining instead):
 
 ILGPU's `Inliner` pass at `ILGPU/IR/Transformations/Inliner.cs` checks the `MethodImplementationFlags` of each method's source `MethodInfo`. When `NoInlining` is set, the Inliner returns early before tagging the method with `MethodFlags.Inline` — so the call survives as a `MethodCall` IR node instead of being expanded into the caller. The backend codegen then sees the call and emits a real function-definition + call-site pair (or the inline-at-codegen-time fallback on backends that don't yet support fn definitions for that helper shape).
 
-`[MethodImpl(MethodImplOptions.AggressiveInlining)]` always inlines (overrides the body-size heuristic). The default is "inline if AggressiveInlining or if the method body fits a heuristic size cap"; the cap is intentionally generous so most user helpers inline.
+### The default rules, exactly
+
+Whether a call is inlined is decided per method (`Inliner.SetupInliningAttributes`) and then per kernel (`Inliner.InlineCalls`):
+
+| Method | Inlined? |
+|--------|----------|
+| `[MethodImpl(NoInlining)]` | **Never.** Stays a call. |
+| `[MethodImpl(AggressiveInlining)]`, or a method of ILGPU itself | **Always**, past both caps and the budget below. |
+| Over 1,024 IL instructions | **Never** automatically. Stays a call (mark it `AggressiveInlining` to force it). |
+| Up to 1,024 IL instructions, `InliningMode.Aggressive` (**the default**) | Yes, while the kernel's budget lasts. |
+| Up to 32 IL instructions, `InliningMode.Conservative` | Yes (larger methods stay calls in this mode). |
+
+**The per-kernel budget:** inlining stops adding methods of more than 32 IL instructions once the kernel has absorbed 2,048 IL
+instructions from them; the remaining calls stay calls (methods of 32 or fewer instructions always inline and do not count).
+So whether a mid-size helper ends up inlined can depend on how much else the kernel inlined first. For a helper you want shared
+on every backend, say so with `[MethodImpl(NoInlining)]` rather than relying on its size or the budget.
+
+Choose the mode on the context:
+
+```csharp
+using var context = Context.Create(builder => builder.AllAccelerators().Inlining(InliningMode.Conservative));
+```
+
+The numbers are `MaxNumILInstructionsAggressiveCap`, `MaxNumILInstructionsToInline` and `CumulativeInlinedILBudget` in
+`ILGPU/IR/Transformations/Inliner.cs`.
 
 ### Diagnosing the compile cliff
 
