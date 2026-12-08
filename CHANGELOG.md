@@ -1,7 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.66 (forks 2.4.48) - 2026-12-07 - Accelerator.MaxBufferLengthInBytes; an over-limit allocation throws at once
+## 5.4.66 (forks 2.4.48) - 2026-12-08 - MaxBufferLengthInBytes; WebGPU [ExclusiveWordWrites] + plain read-only sub-word views; smaller WGSL
+
+Gate: (filled at release).
 
 Reported by Lore (SpawnGen): LTX-Video at 1024x768x185 frames asked WebGPU for a 7,679,508,480-byte buffer. `Allocate1D` returned, and the
 run failed later with 55 validation errors ("Buffer size ... exceeds the max buffer size limit (2147483648)", then every bind group and

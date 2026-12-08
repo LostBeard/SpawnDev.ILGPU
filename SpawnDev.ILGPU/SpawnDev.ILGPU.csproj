@@ -9,7 +9,7 @@
 		<!-- This is the text nuget.org shows on the listing page. It MUST lead with the version being shipped:
 		     Directory.Build.targets (SDPKG001) fails the build when the leading version differs from <Version>.
 		     It sat at "v5.4.16" through 5.4.29 because nothing checked it. -->
-		<PackageReleaseNotes>v5.4.66 (forks 2.4.48) - Accelerator.MaxBufferLengthInBytes on every backend; a larger allocation throws BufferTooLargeException at once. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v5.4.66 (forks 2.4.48) - Accelerator.MaxBufferLengthInBytes + BufferTooLargeException; WebGPU [ExclusiveWordWrites] and plain read-only sub-word views; smaller WGSL (early returns, 64-bit view helpers as functions); ArrayView CopyToHostAsync into a destination. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>
