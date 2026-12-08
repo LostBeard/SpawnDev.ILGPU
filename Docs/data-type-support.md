@@ -156,6 +156,28 @@ All sub-word types now have **complete Read/Write/EndToEnd support on all 6 back
 | **OpenCL** | Native types for Int8/UInt8/Int16/UInt16. Float16 via `vload_half`/`vstore_half` with tracked LEA base pointer. | Native type support |
 | **CPU/CUDA** | Native sub-word support, no special handling needed. | Native |
 
+**WebGPU: plain words where they are safe (5.4.66).** WGSL has no byte or 16-bit stores, so a sub-word store rewrites its
+whole u32 word, atomically, because neighbouring invocations may store neighbouring elements of one word; and a view declared
+`array<atomic<u32>>` can only be read with `atomicLoad`. Two cases skip that:
+- A view the kernel never writes (any sub-word type) is a plain `array<u32>` read with plain loads.
+- A written view whose kernel parameter carries **`[ExclusiveWordWrites]`** (`SpawnDev.ILGPU`) is a plain `array<u32>` too:
+  stores are a plain load / mask / store of the word, loads are plain. The attribute is a PROMISE that no two invocations of a
+  launch write elements sharing a 4-byte word at the same time (a per-thread scratch region that starts on a 4-byte boundary
+  and is a multiple of 4 bytes, or whole-word writes); broken, one of the writes is silently lost. Not for one-pixel-per-lane
+  byte images. Measured on an RTX 4070 (Chrome), latency-bound per-thread byte scratch ran 1.7-1.9x slower than int scratch
+  with the atomics (`BackendTestBase.SubWordScratchCost`). Other backends ignore the attribute; on WebGPU it is not applied
+  (the view stays atomic, always correct) to a view passed by pointer to a non-inlined helper, in a coalesced binding, a field
+  of a struct parameter, or the target of an `Atomic.*` operation.
+
+```csharp
+static void Stage(Index1D t, [ExclusiveWordWrites] ArrayView<byte> scratch, ArrayView<byte> source, ArrayView<int> o)
+{
+    int b = t * 256;              // each thread's own 256-byte region: no word is shared
+    scratch[b] = source[t];       // plain load/mask/store on WebGPU; `source` (never written) is a plain array<u32>
+    ...
+}
+```
+
 ### BFloat16 (bf16 / "brain float") buffer access
 
 `ILGPU.BFloat16` + the `BasicValueType.BFloat16` IR primitive add a second 16-bit float that, unlike

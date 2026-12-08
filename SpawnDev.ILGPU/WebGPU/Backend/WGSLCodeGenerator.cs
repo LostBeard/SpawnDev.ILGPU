@@ -4520,6 +4520,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var predicate = Load(value.Predicate);
             Declare(target);
             AppendLine("workgroupBarrier();");
+            // Also orders the lanes' STORAGE writes before the barrier, as Group.Barrier() does (workgroupBarrier covers only
+            // workgroup memory): plain storage stores (int views, [ExclusiveWordWrites] byte views) made before a
+            // Group.BarrierOr / And / PopCount must be visible to the group's other lanes after it (Geordi, 2026-12-07).
+            AppendLine("storageBarrier();");
             AppendLine("if (local_index == 0u) { atomicStore(&_pred_barrier_count, 0u); }");
             AppendLine("workgroupBarrier();");
             AppendLine(value.Kind == PredicateBarrierKind.And

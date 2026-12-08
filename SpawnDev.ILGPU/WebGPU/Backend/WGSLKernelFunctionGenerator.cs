@@ -114,6 +114,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         // stores (there are none), so its buffer can be declared plain array<u32> and read with
         // a plain indexed load instead of atomicLoad. Populated by ScanForStoredSubWordParams().
         private HashSet<int> _storedSubWordParams = new HashSet<int>();
+        // The subset of _storedSubWordParams that is the target of a GenericAtomic / AtomicCAS (kept atomic under
+        // [ExclusiveWordWrites]: an atomic operation needs the atomic<u32> binding).
+        private HashSet<int> _atomicOpSubWordParams = new HashSet<int>();
         // Kernel params whose BUFFER (not a loaded value) is passed by pointer to a NoInlining
         // helper. Such a buffer's WGSL binding type must match the helper's ptr param type, and
         // the helper generator independently declares sub-word f16 ptr params as atomic<u32>.
@@ -126,7 +129,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         // sites (body gen) and the binding declaration (GenerateHeader, runs after body) agree.
         // The atomicLoad on a small weight buffer read by tens of millions of threads serializes
         // (~220x slower measured); a plain load of a never-atomically-written buffer is value-identical.
-        private HashSet<int> _plainLoadFloat16Params = new HashSet<int>();
+        private HashSet<int> _plainSubWordParams = new HashSet<int>();
         private HashSet<int> _subWordBFloat16Params = new HashSet<int>();
         // FP8 sub-word params (1-byte storage, 4 per atomic<u32>): paramIdx -> isE4M3
         // (true = Float8E4M3, false = Float8E5M2). Load/store apply _e4m3/_e5m2 conversion.
@@ -677,19 +680,24 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 foreach (var entry in block)
                 {
                     Value? target = null;
+                    bool isAtomicOp = false;
                     if (entry.Value is global::ILGPU.IR.Values.Store store)
                         target = store.Target;
                     else if (entry.Value is global::ILGPU.IR.Values.GenericAtomic atomic)
-                        target = atomic.Target;
+                        { target = atomic.Target; isAtomicOp = true; }
                     else if (entry.Value is global::ILGPU.IR.Values.AtomicCAS cas)
-                        target = cas.Target;
+                        { target = cas.Target; isAtomicOp = true; }
                     if (target == null) continue;
 
                     foreach (var (param, _) in ResolveWrittenParameters(target))
                     {
                         int kernelParamIdx = paramMapper(param.Index);
                         if (kernelParamIdx >= 0)
+                        {
                             _storedSubWordParams.Add(kernelParamIdx);
+                            // an atomic operation needs the atomic<u32> binding: [ExclusiveWordWrites] cannot demote it
+                            if (isAtomicOp) _atomicOpSubWordParams.Add(kernelParamIdx);
+                        }
                     }
                 }
             }
@@ -744,7 +752,41 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// binding + plain indexed load. Both the load-site codegen and the binding declaration key
         /// off this single set so they always agree on the element type.
         /// </summary>
-        private bool IsPlainLoadF16(int paramIdx) => _plainLoadFloat16Params.Contains(paramIdx);
+        private bool IsPlainSubWord(int paramIdx) => _plainSubWordParams.Contains(paramIdx);
+
+        /// <summary>
+        /// The u32 word <paramref name="wordIdx"/> of a sub-word view's packed binding: a plain indexed load when the view
+        /// was demoted to a plain array&lt;u32&gt; (<see cref="IsPlainSubWord"/>), else <c>atomicLoad</c>. EVERY sub-word load
+        /// site goes through here, so a demoted binding can never meet an atomicLoad (a WGSL type error) or the reverse.
+        /// </summary>
+        private string SubWordWordLoad(int paramIdx, string binding, string wordIdx) =>
+            IsPlainSubWord(paramIdx) ? $"{binding}[{wordIdx}]" : $"atomicLoad(&{binding}[{wordIdx}])";
+
+        /// <summary>
+        /// Stores <paramref name="bits"/> (masked by <paramref name="mask"/>) at <paramref name="shift"/> in the u32 word
+        /// <paramref name="wordIdx"/> of a sub-word view: a plain load / mask / store when the view is plain
+        /// (<see cref="IsPlainSubWord"/>: never written, or written under <see cref="ExclusiveWordWritesAttribute"/>), else the
+        /// atomic <see cref="WGSLCodeGenerator.SubWordAtomicStore"/>.
+        /// </summary>
+        private string SubWordStore(int paramIdx, string binding, string wordIdx, string mask, string shift, string bits) =>
+            IsPlainSubWord(paramIdx)
+                ? $"{{ let _swp = &{binding}[{wordIdx}]; let _sws = {shift}; let _swb = ({bits}) & {mask}u; " +
+                  $"*_swp = (*_swp & ~({mask}u << _sws)) | (_swb << _sws); }}"
+                : SubWordAtomicStore($"&{binding}[{wordIdx}]", mask, shift, bits);
+
+        /// <summary>True when the kernel method's parameter behind IR parameter <paramref name="paramIdx"/> carries
+        /// <see cref="ExclusiveWordWritesAttribute"/> (IR parameter N is C# parameter N of a static kernel, N - 1 of an
+        /// instance one; the type is checked to be a view so a shifted index can never pick up another parameter's attribute).</summary>
+        private bool HasExclusiveWordWrites(int paramIdx)
+        {
+            var method = EntryPoint.MethodInfo;
+            if (method == null) return false;
+            var ps = method.GetParameters();
+            int i = method.IsStatic ? paramIdx : paramIdx - 1;
+            if (i < 0 || i >= ps.Length) return false;
+            if (!ps[i].ParameterType.Name.Contains("ArrayView", StringComparison.Ordinal)) return false;
+            return ps[i].IsDefined(typeof(SpawnDev.ILGPU.ExclusiveWordWritesAttribute), false);
+        }
 
         /// <summary>
         /// Recursively walks MethodCall nodes in a method, scanning each called helper
@@ -2914,7 +2956,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // such race, so it is declared plain array<u32> and read with a plain
                         // indexed load (still read_write access mode - the aliasing rules are about
                         // access mode, unchanged here; only the atomicLoad serialization is removed).
-                        bindingWgslType = IsPlainLoadF16(param.Index) ? "u32" : "atomic<u32>";
+                        bindingWgslType = IsPlainSubWord(param.Index) ? "u32" : "atomic<u32>";
                     }
 
                     if (isAtomic)
@@ -4088,13 +4130,17 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // params that get their OWN direct binding (not coalesced, not a body-struct field, not
             // passed by pointer to a helper whose ptr param type would then mismatch).
             ScanForStoredSubWordParams();
-            foreach (var f16ParamIdx in _subWordFloat16Params)
+            // 5.4.66: every sub-word type (byte, sbyte, short, ushort, Half, BFloat16, FP8, FP4, packed 4-bit), not only Float16:
+            // a never-written byte view (a codec's source picture) paid an atomicLoad per word for nothing (Geordi, Codecs WebP).
+            foreach (var swParamIdx in _subWordParams.Keys)
             {
-                if (_storedSubWordParams.Contains(f16ParamIdx)) continue;        // ever written -> keep atomic
-                if (_paramPassedToHelper.Contains(f16ParamIdx)) continue;        // helper ptr type would mismatch
-                if (_directParamCoalesceMembership.ContainsKey(f16ParamIdx)) continue; // shares a coalesced binding
-                if (_bodyStructParams.ContainsKey(f16ParamIdx)) continue;        // body-struct field, not a direct binding
-                _plainLoadFloat16Params.Add(f16ParamIdx);
+                if (_paramPassedToHelper.Contains(swParamIdx)) continue;        // helper ptr type would mismatch
+                if (_directParamCoalesceMembership.ContainsKey(swParamIdx)) continue; // shares a coalesced binding
+                if (_bodyStructParams.ContainsKey(swParamIdx)) continue;        // body-struct field, not a direct binding
+                if (_subWordBodyStructBindingNames.ContainsKey(swParamIdx)) continue; // synthetic body-struct field index
+                // ever written: plain only when the caller promises word-exclusive writes ([ExclusiveWordWrites])
+                if (_storedSubWordParams.Contains(swParamIdx) && (!HasExclusiveWordWrites(swParamIdx) || _atomicOpSubWordParams.Contains(swParamIdx))) continue;
+                _plainSubWordParams.Add(swParamIdx);
             }
 
             // 0c. Views chosen at run time (select / phi of views) become offsets into their root view.
@@ -6916,7 +6962,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                 // FP8 (4 per word): the cross-block inline use is the loaded VALUE,
                                 // so convert the extracted byte to f32 (matches the Load path), not
                                 // the raw byte the generic elemSize==1 branch would emit.
-                                var cbRaw = $"((u32(atomicLoad(&{swBindRef}[(u32({target.Name}) / 4u)])) >> ((u32({target.Name}) % 4u) * 8u)) & 0xFFu)";
+                                var cbRaw = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) / 4u)")}) >> ((u32({target.Name}) % 4u) * 8u)) & 0xFFu)";
                                 _crossBlockPointerExprs[target.Name] = $"{(cbIsE4M3 ? "_e4m3_to_f32" : "_e5m2_to_f32")}({cbRaw})";
                             }
                             else if (_subWordFloat4Params.Contains(param.Index))
@@ -6925,13 +6971,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                 // VALUE - extract the nibble (word=idx>>3, shift=(idx&7)*4) and decode the
                                 // E2M1 code to f32, matching the packed Load path below. (Was 4/word byte
                                 // addressing from the old 1-byte FP4 storage - corrupted cross-block radix reads.)
-                                var cbRaw = $"((u32(atomicLoad(&{swBindRef}[(u32({target.Name}) >> 3u)])) >> ((u32({target.Name}) & 7u) * 4u)) & 0xFu)";
+                                var cbRaw = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) >> 3u)")}) >> ((u32({target.Name}) & 7u) * 4u)) & 0xFu)";
                                 _crossBlockPointerExprs[target.Name] = $"_e2m1_to_f32({cbRaw})";
                             }
                             else if (elemSize == 1) // byte
-                                _crossBlockPointerExprs[target.Name] = $"((u32(atomicLoad(&{swBindRef}[(u32({target.Name}) / 4u)])) >> ((u32({target.Name}) % 4u) * 8u)) & 0xFFu)";
+                                _crossBlockPointerExprs[target.Name] = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) / 4u)")}) >> ((u32({target.Name}) % 4u) * 8u)) & 0xFFu)";
                             else // short (2 bytes)
-                                _crossBlockPointerExprs[target.Name] = $"((u32(atomicLoad(&{swBindRef}[(u32({target.Name}) / 2u)])) >> ((u32({target.Name}) % 2u) * 16u)) & 0xFFFFu)";
+                                _crossBlockPointerExprs[target.Name] = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) / 2u)")}) >> ((u32({target.Name}) % 2u) * 16u)) & 0xFFFFu)";
                         }
                         return;
                     }
@@ -7156,7 +7202,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // values 0..7 stay, 8..15 -> -8..-1.
                     var wordIdx = $"(u32({idx}) >> 3u)";
                     var shift = $"((u32({idx}) & 7u) * 4u)";
-                    var rawNib = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFu)";
+                    var rawNib = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFu)";
                     extractExpr = _subWordUnsignedParams.Contains(subWordParamIdx)
                         ? $"i32({rawNib})"                                                  // QUInt4: zero-extend (0..15)
                         : $"select(i32({rawNib}), (i32({rawNib}) - 16), ({rawNib}) >= 8u)"; // QInt4: sign-extend (-8..7)
@@ -7167,7 +7213,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // addressing as QInt4), then decode the 4-bit E2M1 code to f32.
                     var wordIdx = $"(u32({idx}) >> 3u)";
                     var shift = $"((u32({idx}) & 7u) * 4u)";
-                    var rawNib = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFu)";
+                    var rawNib = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFu)";
                     extractExpr = $"_e2m1_to_f32({rawNib})";
                 }
                 else if (elemSize == 1)
@@ -7175,7 +7221,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // Byte extraction: 4 bytes per atomic<u32> word
                     var wordIdx = $"(u32({idx}) / 4u)";
                     var shift = $"((u32({idx}) % 4u) * 8u)";
-                    var rawByte = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFFu)";
+                    var rawByte = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFFu)";
                     if (_subWordFloat8Params.TryGetValue(subWordParamIdx, out bool fp8IsE4M3))
                         // FP8: same 1-byte storage, but convert the raw byte to f32 (value computes as f32).
                         extractExpr = $"{(fp8IsE4M3 ? "_e4m3_to_f32" : "_e5m2_to_f32")}({rawByte})";
@@ -7191,13 +7237,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // signed zero, denormals (flushed), normal, Inf, NaN. Previous inline code
                     // mishandled exp==0 denormals and exp==31 Inf/NaN (produced huge finites).
                     // Read-only weight/activation params are demoted to a plain array<u32> binding
-                    // (IsPlainLoadF16) and read with a plain indexed load - value-identical to
+                    // (IsPlainSubWord) and read with a plain indexed load - value-identical to
                     // atomicLoad on a never-atomically-written buffer, but ~220x faster at conv scale.
                     var wordIdx = $"(u32({idx}) / 2u)";
                     var shift = $"((u32({idx}) % 2u) * 16u)";
-                    var wordLoad = IsPlainLoadF16(subWordParamIdx)
-                        ? $"{subWordBinding}[{wordIdx}]"
-                        : $"atomicLoad(&{subWordBinding}[{wordIdx}])";
+                    var wordLoad = SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx);
                     var rawExpr = $"((u32({wordLoad}) >> {shift}) & 0xFFFFu)";
                     extractExpr = $"_f16_to_f32({rawExpr})";
                 }
@@ -7207,7 +7251,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // (same 2-byte sub-word layout as Float16, different conversion).
                     var wordIdx = $"(u32({idx}) / 2u)";
                     var shift = $"((u32({idx}) % 2u) * 16u)";
-                    var rawExpr = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFFFFu)";
+                    var rawExpr = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFFFFu)";
                     extractExpr = $"_bf16_to_f32({rawExpr})";
                 }
                 else if (_subWordUnsignedParams.Contains(subWordParamIdx))
@@ -7215,7 +7259,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // UInt16 extraction: 2 ushorts per atomic<u32> word, zero-extension
                     var wordIdx = $"(u32({idx}) / 2u)";
                     var shift = $"((u32({idx}) % 2u) * 16u)";
-                    var rawExpr = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFFFFu)";
+                    var rawExpr = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFFFFu)";
                     extractExpr = $"i32({rawExpr})"; // zero-extend: & 0xFFFF already ensures 0-65535
                 }
                 else
@@ -7223,7 +7267,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // Int16 extraction: 2 shorts per atomic<u32> word, with sign extension
                     var wordIdx = $"(u32({idx}) / 2u)";
                     var shift = $"((u32({idx}) % 2u) * 16u)";
-                    var rawExpr = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFFFFu)";
+                    var rawExpr = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFFFFu)";
                     // Sign-extend: if bit 15 is set, extend to full i32 negative
                     extractExpr = $"select(i32({rawExpr}), (i32({rawExpr}) - 65536), ({rawExpr}) >= 32768u)";
                 }
@@ -7413,7 +7457,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // ONLY this thread's nibble (disjoint masks compose under any interleaving).
                     var wordIdx = $"(u32({idx}) >> 3u)";
                     var shift = $"((u32({idx}) & 7u) * 4u)";
-                    AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xF", shift, $"u32({val})"));
+                    AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xF", shift, $"u32({val})"));
                     return;
                 }
                 if (_subWordFloat4Params.Contains(storeParamIdx))
@@ -7423,7 +7467,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // _f32_to_e2m1 is what re-narrows a widened f32 to the FP4 storage type.
                     var wordIdx = $"(u32({idx}) >> 3u)";
                     var shift = $"((u32({idx}) & 7u) * 4u)";
-                    AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xF", shift, $"u32(_f32_to_e2m1({val}))"));
+                    AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xF", shift, $"u32(_f32_to_e2m1({val}))"));
                     return;
                 }
                 if (elemSize == 1)
@@ -7434,14 +7478,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     var shift = $"((u32({idx}) % 4u) * 8u)";
                     if (_subWordFloat8Params.TryGetValue(storeParamIdx, out bool fp8IsE4M3))
                         // FP8: convert the f32 value to the 8-bit pattern (RNE), then pack the byte.
-                        AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFF", shift, $"{(fp8IsE4M3 ? "_f32_to_e4m3" : "_f32_to_e5m2")}({val})"));
+                        AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xFF", shift, $"{(fp8IsE4M3 ? "_f32_to_e4m3" : "_f32_to_e5m2")}({val})"));
                     else if (_subWordFloat4Params.Contains(storeParamIdx))
                         // FP4: convert the f32 value to the E2M1 byte (RNE, code in low nibble), then pack.
                         // Converting through _f32_to_e2m1 (not u32(val)) is what re-narrows a widened f32
                         // to the FP4 storage type - the latent (float)fp4 -> store no-op-alias case.
-                        AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFF", shift, $"_f32_to_e2m1({val})"));
+                        AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xFF", shift, $"_f32_to_e2m1({val})"));
                     else
-                        AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFF", shift, $"u32({val})"));
+                        AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xFF", shift, $"u32({val})"));
                 }
                 else if (_subWordFloat16Params.Contains(storeParamIdx))
                 {
@@ -7452,7 +7496,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // inline store zeroed the mantissa on overflow, losing NaN.
                     var wordIdx = $"(u32({idx}) / 2u)";
                     var shift = $"((u32({idx}) % 2u) * 16u)";
-                    AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFFFF", shift, $"_f32_to_f16({val})"));
+                    AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xFFFF", shift, $"_f32_to_f16({val})"));
                 }
                 else if (_subWordBFloat16Params.Contains(storeParamIdx))
                 {
@@ -7460,7 +7504,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // word via RMW (same 2-byte sub-word layout as Float16).
                     var wordIdx = $"(u32({idx}) / 2u)";
                     var shift = $"((u32({idx}) % 2u) * 16u)";
-                    AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFFFF", shift, $"_f32_to_bf16({val})"));
+                    AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xFFFF", shift, $"_f32_to_bf16({val})"));
                 }
                 else // elemSize == 2, Int16/UInt16
                 {
@@ -7468,7 +7512,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // WGSL requires explicit parenthesization for mixed-precedence operators
                     var wordIdx = $"(u32({idx}) / 2u)";
                     var shift = $"((u32({idx}) % 2u) * 16u)";
-                    AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFFFF", shift, $"u32({val})"));
+                    AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xFFFF", shift, $"u32({val})"));
                 }
                 return;
             }

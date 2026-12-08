@@ -29,6 +29,20 @@ submit). Callers had no backend-neutral number to tile by.
   and last bytes, and read back (Phase C). Scoped run 27/0/5 (CPU/Velocity: no cap; CUDA at-limit: the limit is all of the memory);
   red-checked (check removed, WebGPU binding cap removed: 10 fail).
 - Docs: `Docs/memory-and-buffers.md` "The Largest Single Buffer".
+- **NEW (WebGPU, sub-word views): `[ExclusiveWordWrites]` + plain words for never-written views.** Every written byte / short /
+  bf16 / FP8 / FP4 view was `array<atomic<u32>>` (stores atomicOr + atomicAnd, every load an atomicLoad). Geordi measured Codecs'
+  WebP stages 3-6x slower than PTX; a latency-bound per-thread byte scratch is 1.7-1.9x slower than int scratch on WebGPU (CUDA 1.3x)
+  (`SubWordScratchCost_LatencyBoundChase_Report`). Now (a) a never-written view of ANY sub-word type is a plain `array<u32>` read
+  with plain loads (was Float16 only); (b) a written view whose parameter carries `[ExclusiveWordWrites]` (a promise: no two
+  invocations write elements of one 4-byte word concurrently) is a plain `array<u32>` with load/mask/store stores and plain loads.
+  Not applied (stays atomic) to a view passed by pointer to a non-inlined helper, coalesced, a struct field, or an `Atomic.*` target.
+  Tests `PlainSubWord_ReadOnlyViews_PlainLoadsAndMatchHost`, `PlainSubWord_ExclusiveWordWrites_PlainStoresAndMatchAtomicTwin`.
+  Docs: data-type-support.md "WebGPU: plain words where they are safe".
+- **FIX (WebGPU): `Group.BarrierOr` / `BarrierAnd` / `BarrierPopCount` now also order STORAGE writes** (`storageBarrier()` with
+  their first `workgroupBarrier()`, as `Group.Barrier()` already did): plain storage stores made before one (int views, and now
+  `[ExclusiveWordWrites]` byte views) were not guaranteed visible to the group's other lanes after it. Test
+  `PlainSubWord_ExclusiveWritesVisibleAfterGroupBarriers` (per-lane writes, barrier, lane 0 reads all; both barrier kinds).
+  Measured with the opt-in: latency-bound byte scratch 13 ms vs 26-29 ms atomic (int scratch 15.5 ms).
 - **FIX (WebGPU / WebGL, shader size): a `return` inside a loop plus later early returns repeated the rest of the function in every arm.**
   After such a loop its exits are dispatched as `if (flag == 0) { rest } else { return path }`, a region ending at the function's bare exit;
   `StructuredReturnMerge.FindMerge` counted every early return in it as skipping the merge, found none, and merged at the exit. A region end
