@@ -35,7 +35,10 @@ submit). Callers had no backend-neutral number to tile by.
   (`SubWordScratchCost_LatencyBoundChase_Report`). Now (a) a never-written view of ANY sub-word type is a plain `array<u32>` read
   with plain loads (was Float16 only); (b) a written view whose parameter carries `[ExclusiveWordWrites]` (a promise: no two
   invocations write elements of one 4-byte word concurrently) is a plain `array<u32>` with load/mask/store stores and plain loads.
-  Not applied (stays atomic) to a view passed by pointer to a non-inlined helper, coalesced, a struct field, or an `Atomic.*` target.
+  Not applied (stays atomic) to a view coalesced, a struct field, an `Atomic.*` target, or handed to a separately generated helper
+  function; a view passed to a view helper this generator emits as a function (once per binding tuple, addressing the kernel's
+  binding directly) IS covered (Geordi: Codecs' Intra4Preds kept 3 of 7 WebP stages atomic in -local.5; test
+  `PlainSubWord_ThroughViewHelperFunctions_PlainAndMatchHost`).
   Tests `PlainSubWord_ReadOnlyViews_PlainLoadsAndMatchHost`, `PlainSubWord_ExclusiveWordWrites_PlainStoresAndMatchAtomicTwin`.
   Docs: data-type-support.md "WebGPU: plain words where they are safe".
 - **FIX (WebGPU): `Group.BarrierOr` / `BarrierAnd` / `BarrierPopCount` now also order STORAGE writes** (`storageBarrier()` with

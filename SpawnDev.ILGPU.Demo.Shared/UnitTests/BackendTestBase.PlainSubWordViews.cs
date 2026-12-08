@@ -50,6 +50,29 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             o[t] = acc;
         }
 
+        // Through view helpers emitted as functions (Geordi: Intra4Preds kept 3 WebP stages atomic): the helpers address the
+        // kernel's binding directly, so the opt-in and the read-only demotion must reach their bodies too.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static void PlainSubWordHelperWrite(ArrayView<byte> s, int b, int v)
+        {
+            for (int k = 0; k < 4; k++) s[b + k] = (byte)(v + k * 3);
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static int PlainSubWordHelperSum(ArrayView<byte> src, int b)
+        {
+            int sum = 0;
+            for (int k = 0; k < 4; k++) sum += src[b + k];
+            return sum;
+        }
+
+        static void PlainSubWordThroughHelpersKernel(Index1D t, [ExclusiveWordWrites] ArrayView<byte> s, ArrayView<byte> src, ArrayView<int> o)
+        {
+            int b = t * 4;
+            PlainSubWordHelperWrite(s, b, PlainSubWordHelperSum(src, b));
+            o[t] = s[b] + s[b + 1] * 256 + s[b + 2] * 65536 + s[b + 3] * 16777216;
+        }
+
         static string PlainSubWordWgsl(string kernel)
         {
             var m = typeof(BackendTestBase).GetMethod(kernel, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
@@ -118,6 +141,33 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (ga[t] != gb[t]) throw new Exception($"thread {t}: exclusive {ga[t]}, atomic twin {gb[t]}");
             for (int i = 0; i < sca.Length; i++)
                 if (sca[i] != scb[i]) throw new Exception($"scratch byte {i}: exclusive {sca[i]}, atomic twin {scb[i]}");
+        });
+        [TestMethod(Timeout = 120000)]
+        public async Task PlainSubWord_ThroughViewHelperFunctions_PlainAndMatchHost() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGPU)
+            {
+                var wgsl = PlainSubWordWgsl(nameof(PlainSubWordThroughHelpersKernel));
+                if (!wgsl.Contains("fn PlainSubWordHelperWrite", StringComparison.Ordinal) || !wgsl.Contains("fn PlainSubWordHelperSum", StringComparison.Ordinal))
+                    throw new Exception("the helpers were not emitted as WGSL functions: the test no longer covers its shape");
+                if (wgsl.Contains("atomic", StringComparison.Ordinal))
+                    throw new Exception("a sub-word view used through a view-helper function is still atomic (the [ExclusiveWordWrites] scratch or the read-only source)");
+            }
+            const int threads = 2053;
+            var src = new byte[threads * 4];
+            for (int i = 0; i < src.Length; i++) src[i] = (byte)(i * 11 + 1);
+            using var ds = accelerator.Allocate1D<byte>(threads * 4);
+            using var dsrc = accelerator.Allocate1D(src);
+            using var o = accelerator.Allocate1D<int>(threads);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<byte>, ArrayView<byte>, ArrayView<int>>(PlainSubWordThroughHelpersKernel)(threads, ds.View, dsrc.View, o.View);
+            var got = await o.CopyToHostAsync<int>();
+            for (int t = 0; t < threads; t++)
+            {
+                int sum = src[t * 4] + src[t * 4 + 1] + src[t * 4 + 2] + src[t * 4 + 3];
+                int want = 0;
+                for (int k = 0; k < 4; k++) want += (byte)(sum + k * 3) << (8 * k);
+                if (got[t] != want) throw new Exception($"thread {t}: {got[t]}, host {want}");
+            }
         });
     }
 }

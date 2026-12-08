@@ -719,6 +719,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     var targetMethod = methodCall.Target;
                     var paramMap = new Dictionary<int, int>();
                     var targetParams = targetMethod.Parameters.ToArray();
+                    // A view-taking helper with a body is emitted by THIS generator (once per binding tuple, or inlined at
+                    // emission when it allocates shared memory), addressing the kernel's own binding through the same load /
+                    // store sites: its accesses follow the binding's declared type, so passing a view to it does not pin the
+                    // binding to atomic<u32>. Only another call can hand the buffer to a separately generated function whose
+                    // pointer parameter type would have to match. (Geordi, Codecs WebP: Intra4Preds, emitted as a view helper,
+                    // kept [ExclusiveWordWrites] work scratch atomic in 3 of 7 stages.)
+                    bool sameGeneratorHelper = targetMethod.HasImplementation && WGSLFunctionGenerator.IsMonomorphizedViewHelper(targetMethod);
 
                     for (int argIdx = 0; argIdx < methodCall.Count && argIdx < targetParams.Length; argIdx++)
                     {
@@ -730,7 +737,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             int kernelIdx = parentParamMapper(parentParam.Index);
                             if (kernelIdx >= 0)
                             {
-                                _paramPassedToHelper.Add(kernelIdx);
+                                if (!sameGeneratorHelper) _paramPassedToHelper.Add(kernelIdx);
                                 paramMap[targetParams[argIdx].Index] = kernelIdx;
                             }
                         }
