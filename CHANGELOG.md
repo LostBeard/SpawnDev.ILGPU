@@ -3,7 +3,9 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.66 (forks 2.4.48) - 2026-12-08 - MaxBufferLengthInBytes; WebGPU [ExclusiveWordWrites] + plain read-only sub-word views; smaller WGSL
 
-Gate: (filled at release).
+Gate (full default, e65a85a, RTX 4070, Chrome, 85 min): 10,573 cases, 9,736 passed, 2 failed, 835 skipped. The 2 failures were the new
+WebGL runs of the `SubWordScratchCost` timing reports, whose scratch loop is the one store shape WebGL rejects by design
+(`RequiresScatterStores`); they now skip on WebGL (rerun: 2 pass, 2 skip). No failure in library code.
 
 Reported by Lore (SpawnGen): LTX-Video at 1024x768x185 frames asked WebGPU for a 7,679,508,480-byte buffer. `Allocate1D` returned, and the
 run failed later with 55 validation errors ("Buffer size ... exceeds the max buffer size limit (2147483648)", then every bind group and

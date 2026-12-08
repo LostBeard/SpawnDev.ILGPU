@@ -98,6 +98,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             if (accelerator.AcceleratorType == AcceleratorType.CPU || accelerator.AcceleratorType == AcceleratorType.Velocity || accelerator.AcceleratorType == AcceleratorType.Wasm)
                 throw new UnsupportedTestException($"{accelerator.AcceleratorType}: GPU-backend timing report");
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
+                throw new UnsupportedTestException("WebGL: the scratch loop stores several elements from one store site per thread, which transform feedback cannot capture (AcceleratorRequirements.RequiresScatterStores)");
             var kb = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<byte>, ArrayView<int>>(SubWordChaseByteKernel);
             var ki = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(SubWordChaseIntKernel);
             var kx = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<byte>, ArrayView<int>>(SubWordChaseByteExclusiveKernel);
@@ -146,6 +148,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             if (accelerator.AcceleratorType == AcceleratorType.CPU || accelerator.AcceleratorType == AcceleratorType.Velocity || accelerator.AcceleratorType == AcceleratorType.Wasm)
                 throw new UnsupportedTestException($"{accelerator.AcceleratorType}: GPU-backend timing report");
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
+                throw new UnsupportedTestException("WebGL: the scratch loop stores several elements from one store site per thread, which transform feedback cannot capture (AcceleratorRequirements.RequiresScatterStores)");
             const int Threads = 8192;
             var init = new byte[Threads * ScratchPerThread];
             for (int i = 0; i < init.Length; i++) init[i] = (byte)(i * 13);
