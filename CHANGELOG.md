@@ -1,6 +1,17 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.67 (forks 2.4.48) - unreleased
+
+- **FIX (WebGPU): a break / return / continue in the MIDDLE of a loop body whose condition reads storage, in a loop with a barrier,
+  made Tint reject the module** ("'workgroupBarrier' must only be called from uniform control flow ... reading from read_write
+  storage buffer may result in a non-uniform value"). Only the loop HEADER's exit took the uniform path; a mid-body one was emitted
+  plain, and so was an `if` whose arm leaves the loop (`if (p[k] == stop && i >= 3) break;` lowers to nested `if`s). Now every exit
+  whose arm can leave the loop (break / return / continue, found on the IR: ArmLeavesLoop) is resolved when the loop body is complete: taken from invocation 0 through `workgroupUniformLoad` when the loop has
+  a barrier anywhere (a barrier in the loop already requires every thread to leave it together), the plain condition otherwise.
+  Codecs' four VP8L group kernels (`if (s == maxS) break;`, `if (cand[1] == 0) break;`) never ran on browser WebGPU (Geordi, Dawn/Tint
+  offline). Test `MidBodyLoopExit_OnMemoryValue_WithBarriers_CompilesAndMatchesHost`.
+
 ## 5.4.66 (forks 2.4.48) - 2026-12-08 - MaxBufferLengthInBytes; WebGPU [ExclusiveWordWrites] + plain read-only sub-word views; smaller WGSL
 
 Gate (full default, e65a85a, RTX 4070, Chrome, 85 min): 10,573 cases, 9,736 passed, 2 failed, 835 skipped. The 2 failures were the new

@@ -9537,7 +9537,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // Case: if (cond) break/return; — true exits loop (directly or transitively)
                         if (trueExitsLoop && !falseExitsLoop)
                         {
-                            AppendLine($"if ({Load(branch.Condition)}) {{");
+                            AppendLine($"if ({BeginLoopExitIf(branch.Condition, false, currentLoop)}) {{");
                             PushIndent();
                             // return / plain break / flagged break (divergent destination).
                             EmitBodyBreak(trueTarget, trueExitBlock, block, currentLoop, visited);
@@ -9550,7 +9550,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // Case: if (!cond) break/return; — false exits loop (directly or transitively)
                         else if (falseExitsLoop && !trueExitsLoop)
                         {
-                            AppendLine($"if (!{Load(branch.Condition)}) {{");
+                            AppendLine($"if ({BeginLoopExitIf(branch.Condition, true, currentLoop)}) {{");
                             PushIndent();
                             EmitBodyBreak(falseTarget, falseExitBlock, block, currentLoop, visited);
                             PopIndent();
@@ -9562,7 +9562,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // Case: if (cond) continue; — true goes back to header
                         else if (trueIsBackEdge && !falseIsBackEdge)
                         {
-                            AppendLine($"if ({Load(branch.Condition)}) {{");
+                            AppendLine($"if ({BeginLoopExitIf(branch.Condition, false, currentLoop)}) {{");
                             PushIndent();
                             PushPhiValues(trueTarget, block);
                             AppendLine("continue;");
@@ -9575,7 +9575,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // Case: if (!cond) continue; — false goes back to header
                         else if (falseIsBackEdge && !trueIsBackEdge)
                         {
-                            AppendLine($"if (!{Load(branch.Condition)}) {{");
+                            AppendLine($"if ({BeginLoopExitIf(branch.Condition, true, currentLoop)}) {{");
                             PushIndent();
                             PushPhiValues(falseTarget, block);
                             AppendLine("continue;");
@@ -9746,9 +9746,16 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 WebGPUBackend.Log($"[CODEGEN] IF BB_{block.Id}: merge=B{mergeNode?.Id.ToString() ?? "null"} true=B{trueTarget.Id} false=B{falseTarget.Id}");
             }
 
+            // An arm that can leave the loop (break / return / continue) before the merge makes this a loop exit: resolved
+            // against the whole loop body when it ends (BeginLoopExitIf), not against these arms only.
+            bool exitsLoop = currentLoop != null && !_emittingHelperFunction
+                && (ArmLeavesLoop(trueTarget, mergeNode, currentLoop) || ArmLeavesLoop(falseTarget, mergeNode, currentLoop));
+
             if (falseTarget == mergeNode)
             {
-                var ufCond = BeginUniformIf(branch.Condition, false, currentLoop, out var ufSite);
+                UniformIfSite? ufSite = null;
+                var ufCond = exitsLoop ? BeginLoopExitIf(branch.Condition, false, currentLoop)
+                    : BeginUniformIf(branch.Condition, false, currentLoop, out ufSite);
                 AppendLine($"if ({ufCond}) {{");
                 PushIndent();
                 PushPhiValues(trueTarget, block);
@@ -9767,7 +9774,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
             else if (trueTarget == mergeNode)
             {
-                var ufCond = BeginUniformIf(branch.Condition, true, currentLoop, out var ufSite);
+                UniformIfSite? ufSite = null;
+                var ufCond = exitsLoop ? BeginLoopExitIf(branch.Condition, true, currentLoop)
+                    : BeginUniformIf(branch.Condition, true, currentLoop, out ufSite);
                 AppendLine($"if ({ufCond}) {{");
                 PushIndent();
                 PushPhiValues(falseTarget, block);
@@ -9800,7 +9809,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // that shared target so the false path can emit it too.
                 var visitedBeforeTrueBranch = new HashSet<BasicBlock>(visited);
 
-                AppendLine($"if ({Load(branch.Condition)}) {{");
+                AppendLine($"if ({(exitsLoop ? BeginLoopExitIf(branch.Condition, false, currentLoop) : Load(branch.Condition).ToString())}) {{");
                 PushIndent();
                 PushPhiValues(trueTarget, block);
                 GenerateStructuredCodeRecursive(trueTarget, mergeNode, pd, visited, currentLoop);
@@ -11068,6 +11077,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // emitted) and never copy the body into a string: replacing in the whole builder and copying each loop's
             // body made WGSL generation quadratic - 9.6 GB allocated for a 9 M-character kernel, and an
             // OutOfMemoryException in the browser (2026-10-25, SpawnDev.Codecs VP8/VP9 entropy and transcode kernels).
+            ResolveLoopExitIfs(loopNode, _ufBodyStartPos);
             if (_ufBreakSentinel != null)
             {
                 bool _ufLoopHasBarrier = BuilderContainsFrom(_ufBodyStartPos, "workgroupBarrier(")
@@ -11204,6 +11214,65 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine(pre);
             site = new UniformIfSite(id, start, preLine, $"/*__UFIF{id}__*/", natural, currentLoop != null);
             return site.Sentinel;
+        }
+
+        /// <summary>
+        /// True when a path from <paramref name="arm"/> that does not pass <paramref name="merge"/> leaves the current iteration
+        /// of <paramref name="loop"/>: reaches a block outside the loop (a break), the loop's header (a continue) or a return.
+        /// </summary>
+        private static bool ArmLeavesLoop(BasicBlock arm, BasicBlock? merge, Loops<ReversePostOrder, Forwards>.Node loop)
+        {
+            if (arm == merge) return false;
+            var seen = new HashSet<BasicBlock>(new BasicBlock.Comparer()) { arm };
+            var work = new Stack<BasicBlock>();
+            work.Push(arm);
+            while (work.Count > 0)
+            {
+                var block = work.Pop();
+                if (!loop.Contains(block) || block.Terminator is global::ILGPU.IR.Values.ReturnTerminator) return true;
+                foreach (var succ in block.Successors)
+                {
+                    if (succ == merge) continue;
+                    foreach (var header in loop.Headers)
+                        if (succ == header) return true;
+                    if (seen.Add(succ)) work.Push(succ);
+                }
+            }
+            return false;
+        }
+
+        /// <summary>The mid-body break / continue sites of each loop being emitted (see <see cref="BeginLoopExitIf"/>).</summary>
+        private readonly Dictionary<Loops<ReversePostOrder, Forwards>.Node, List<UniformIfSite>> _loopExitIfSites = new();
+
+        /// <summary>
+        /// The condition text of a break, return or continue in the MIDDLE of a loop body (<c>if (s == maxS) break;</c>). If
+        /// the loop body contains a barrier, leaving (or skipping the rest of) the iteration on a value Tint calls non-uniform
+        /// (any load from read_write storage) puts every later barrier of the loop in non-uniform control flow, and Tint
+        /// rejects the module ("'workgroupBarrier' must only be called from uniform control flow"). Only the loop HEADER's
+        /// exit had the uniform flag (BeginNonUniformBreak); a mid-body one was emitted plain, so Codecs' four VP8L group
+        /// kernels never ran on browser WebGPU (Geordi 2026-12-08, Dawn/Tint offline). The site is resolved when the loop
+        /// body is complete (<see cref="ResolveLoopExitIfs"/>): from invocation 0 through workgroupUniformLoad if the loop
+        /// has a barrier anywhere (before or after the exit), the plain condition otherwise.
+        /// </summary>
+        private string BeginLoopExitIf(global::ILGPU.IR.Value condition, bool negate, Loops<ReversePostOrder, Forwards>.Node? loop)
+        {
+            var text = BeginUniformIf(condition, negate, loop, out var site);
+            if (site != null && loop != null)
+            {
+                if (!_loopExitIfSites.TryGetValue(loop, out var list))
+                    _loopExitIfSites[loop] = list = new List<UniformIfSite>();
+                list.Add(site);
+            }
+            return text;
+        }
+
+        /// <summary>Resolves the loop-exit sites of <paramref name="loop"/> against its whole body (which starts at
+        /// <paramref name="bodyStart"/>): a barrier anywhere in it makes every such exit uniform.</summary>
+        private void ResolveLoopExitIfs(Loops<ReversePostOrder, Forwards>.Node loop, int bodyStart)
+        {
+            if (!_loopExitIfSites.Remove(loop, out var sites)) return;
+            foreach (var site in sites)
+                EndUniformIf(site with { StartPos = bodyStart });
         }
 
         /// <summary>Resolves the `if` begun by <see cref="BeginUniformIf"/>, once its arms are emitted.</summary>
