@@ -29,6 +29,11 @@ submit). Callers had no backend-neutral number to tile by.
   and last bytes, and read back (Phase C). Scoped run 27/0/5 (CPU/Velocity: no cap; CUDA at-limit: the limit is all of the memory);
   red-checked (check removed, WebGPU binding cap removed: 10 fail).
 - Docs: `Docs/memory-and-buffers.md` "The Largest Single Buffer".
+- **FIX (WebGPU / WebGL, shader size): a `return` inside a loop plus later early returns repeated the rest of the function in every arm.**
+  After such a loop its exits are dispatched as `if (flag == 0) { rest } else { return path }`, a region ending at the function's bare exit;
+  `StructuredReturnMerge.FindMerge` counted every early return in it as skipping the merge, found none, and merged at the exit. A region end
+  that is a code-free return path now counts as returning. Geordi's repro: 48,059 -> 10,777 characters of WGSL (Codecs' Opus AssembleKernel
+  437k vs 24k with one exit; CELT 0.5-0.9M; first use in Chrome tens of seconds on an RTX 2060). Test `EarlyReturnDuplication_AllExits_MatchHost`.
 - **NEW (Tuvok, SpawnDev.ILGPU.ML LtxVae): `ArrayView<T>.CopyToHostAsync(T[] destination, long destinationOffset)`** (and the
   `ArrayView1D<T, TStride>` form) on every backend: reads the view's bytes straight into the caller's array at an offset, for assembling one
   host array from several device views (tiles, channel planes) without a copy per piece. The `T[]`-returning `ArrayView` overload now goes

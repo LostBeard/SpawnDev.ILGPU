@@ -80,6 +80,13 @@ public sealed class StructuredReturnMerge
     /// </summary>
     public BasicBlock? FindMerge(BasicBlock a, BasicBlock b, BasicBlock? stop)
     {
+        // A region that ends at the function's bare exit (a code-free return path) ends where every path returns: nothing
+        // lies past it, so reaching it IS returning, as at the top level. Taken as a region end, every early return
+        // "skipped the merge", no merge was found, and each arm emitted the rest of the function up to the exit: after a
+        // loop with a `return` in it (its exits dispatched as `if (flag == 0) { rest } else { return path }`, region end =
+        // the exit), N later early returns repeated the tail per arm. Geordi, 2026-12-07: 5.4k -> 48k characters of WGSL;
+        // Codecs' Opus AssembleKernel 437k vs 24k with one exit (BackendTestBase.EarlyReturnDuplication).
+        if (stop != null && IsCodeFreeReturnPath(stop)) stop = null;
         // Reachable from EITHER arm: an arm whose every path returns never reaches the merge at all
         // (`if (fits) { write } else { undo; return; }` merges at the write arm's own block).
         var common = new List<BasicBlock>();
