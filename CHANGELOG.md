@@ -1,7 +1,12 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.67 (forks 2.4.48) - unreleased
+## 5.4.67 (forks 2.4.48) - 2026-12-08 - Wasm barrier kernels: one locals save per function; WebGPU mid-body loop exits
+
+Gate (full default, 9bc2476, RTX 4070, Chrome, 73 min): 10,593 cases, 9,754 passed, 0 failed, 839 skipped. Forks 2.4.48 unchanged
+(already on nuget.org). ML end to end (Tuvok, run 43): `AttnOp_FusedAttention_TiledFlashRoute_MatchesCPU` on the Wasm lane with ML's
+Wasm route-around removed, 3/0 (it failed at the 18 MB CrossD80 function in the ML 5.8.59 gate). Codecs (Geordi): the four VP8L
+group kernels pass Dawn/Tint (they failed on 5.4.66).
 
 - **FIX (Wasm): a kernel with many barriers compiled to a Wasm function past V8's 7,654,321-byte limit** ("Compiling function #0
   failed: size > maximum function size"). A Wasm kernel with barriers runs in phases and saves its locals at each yield; the save
