@@ -251,6 +251,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// </summary>
         private readonly List<int> _saveAllLocalsInsertPoints = new();
 
+        /// <summary>Yield sites in the current function body. Each one branches to $exit with
+        /// _yieldedLocal = 1, where the function's single save block runs.</summary>
+        private int _yieldSiteCount;
+
         /// <summary>
         /// Cumulative scratch offset for helper calls. Each helper with barriers
         /// gets its own region AFTER the kernel's state + previous helpers' state.
@@ -1488,6 +1492,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             // here as they are reached. Reset per function (kernel + each helper share this
             // generator's fields) so positions never leak across function bodies.
             _saveAllLocalsInsertPoints.Clear();
+            _yieldSiteCount = 0;
 
             // block $exit (void — return value tracked via _yieldedLocal)
             Code.Add(WasmOpCodes.Block);
@@ -1572,6 +1577,18 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     Code.Add(WasmOpCodes.I32Add);
                     WasmModuleBuilder.EmitLocalGet(Code, _yieldedLocal);
                     WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store, 2, 0);
+                }
+                if (_yieldSiteCount > 0)
+                {
+                    // ONE SAVE PER FUNCTION (2026-12-08, Data). Every yield site sets the state, sets
+                    // _yieldedLocal = 1 and branches to $exit, and nothing between a site and that
+                    // branch writes a spilled local (_yieldedLocal is spill-excluded), so the locals
+                    // here are exactly the ones the site held. The save used to be spliced in at every
+                    // site: Trellis2 CrossD80 had a 42,676-byte save at 386 sites, 16.5 MB of an 18 MB
+                    // function, past V8's 7,654,321-byte function limit. Deferred like before (inserted
+                    // at the end, so it covers the final local list), now inserted once.
+                    Code.Add(WasmOpCodes.Else);
+                    _saveAllLocalsInsertPoints.Add(Code.Count);
                 }
                 Code.Add(WasmOpCodes.End); // end if
             }
@@ -5773,23 +5790,19 @@ EmitSaveAllLocals();
         }
 
         /// <summary>
-        /// Emits code to save all non-parameter locals to per-thread scratch memory.
-        /// Used at barrier points in phase mode to preserve state across phase calls.
-        /// Layout: scratchBase + _phaseStateOffset, one slot per local.
-        /// </summary>
-        /// <summary>
-        /// Records that a full-locals SAVE block must be inserted at the current code
-        /// position. The block itself is emitted later (see <see cref="_saveAllLocalsInsertPoints"/>
-        /// and the deferred-insert pass at the end of body generation) so it captures the
-        /// FINAL local count — exactly mirroring the deferred restore prologue. Emitting
-        /// nothing inline is safe: a save leaves the Wasm value stack empty, so the
-        /// subsequent yield bookkeeping (continuation store, br) is unaffected, and the
-        /// block lands in front of it when inserted. Wasm uses structured control flow
-        /// (br depth, not byte offsets), so later byte insertion does not disturb branches.
+        /// Marks a yield site: the locals must be saved to per-thread scratch
+        /// (scratchBase + _phaseStateOffset, one slot per local) before this phase returns.
+        /// Emits nothing here. Every yield site branches to $exit with _yieldedLocal = 1, and
+        /// the function's ONE save block runs there (the else arm of the completion check),
+        /// inserted at the end of body generation so it covers the FINAL local list, exactly
+        /// mirroring the deferred restore prologue. One block per function instead of one per
+        /// site (2026-12-08): a 386-site kernel's copies were 16.5 MB of an 18 MB Wasm function.
         /// </summary>
         private void EmitSaveAllLocals()
         {
-            _saveAllLocalsInsertPoints.Add(Code.Count);
+            // The save itself runs once, after $exit (the else arm of the completion check):
+            // every yield site reaches it through its br $exit with the same locals.
+            _yieldSiteCount++;
         }
 
         /// <summary>

@@ -1,6 +1,9 @@
 # Wasm: a barrier kernel with many live locals compiles to one function past V8's size limit
 
-Status: OPEN (2026-12-08, Data). Not a 5.4.66 regression. ML routes the affected kernel around Wasm meanwhile (Tuvok).
+Status: FUNCTION SIZE FIXED in 5.4.67 (2026-12-08, Data). Measured on the real kernel: the save block was 42,676 bytes at 386 yield
+sites (16.5 MB of 18,130,194). Every yield site branches to $exit with `yielded = 1` and the same locals, so the save now runs ONCE
+there: CrossD80 = 186,113 bytes, valid in wabt and V8. Still open, smaller: per-site shuffle shared regions (`shared=9682944`; memory,
+not function size) and per-barrier liveness (fewer saved slots per phase), below.
 
 ## The report (Tuvok, ML 5.8.59 release gate)
 

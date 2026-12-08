@@ -3,6 +3,16 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.67 (forks 2.4.48) - unreleased
 
+- **FIX (Wasm): a kernel with many barriers compiled to a Wasm function past V8's 7,654,321-byte limit** ("Compiling function #0
+  failed: size > maximum function size"). A Wasm kernel with barriers runs in phases and saves its locals at each yield; the save
+  block was spliced in at EVERY barrier site. ML's Trellis2 tiled attention `CrossD80` had a 42,676-byte save at 386 sites: 16.5 MB
+  of an 18,130,194-byte function, so ML routed Wasm around the tiled attention kernel (Tuvok). Every yield site already sets the
+  state and `yielded = 1` and branches to the function's exit, and nothing in between writes a saved local, so the save now runs
+  ONCE there (the else arm of the completion check) with exactly the same values. `CrossD80`: 186,113 bytes (97x smaller); it
+  validates and compiles in V8. Less code per phase for every barrier kernel on Wasm. Test
+  `ManyBarrierSites_LocalsLiveAcrossAll_MatchHost_WasmSaveOncePerFunction` (64 barrier sites, 16 values live across all of them:
+  13,503 bytes, was 188,770). DemoConsole `wasm-size-ext <assembly> <type> <method> [groupSize]` measures any kernel's Wasm module.
+
 - **FIX (WebGPU): a break / return / continue in the MIDDLE of a loop body whose condition reads storage, in a loop with a barrier,
   made Tint reject the module** ("'workgroupBarrier' must only be called from uniform control flow ... reading from read_write
   storage buffer may result in a non-uniform value"). Only the loop HEADER's exit took the uniform path; a mid-body one was emitted

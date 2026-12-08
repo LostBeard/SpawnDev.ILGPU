@@ -12,6 +12,10 @@ try
         return await Autolykos2Bench.Run(args);
 
     // 5.4.66: does the OpenCL driver enforce CL_DEVICE_MAX_MEM_ALLOC_SIZE (Accelerator.MaxBufferLengthInBytes on OpenCL)?
+    // 2026-12-08: Wasm module size of any kernel method (external assemblies too), for the V8 function-size limit.
+    if (args.Length > 0 && args[0] == "wasm-size-ext")
+        return await WasmSizeProbe.Run(args);
+
     if (args.Length > 0 && args[0] == "cl-max-alloc-probe")
         return await ClMaxAllocProbe.Run(args);
 
