@@ -1,7 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.69 (forks 2.4.48) - unreleased
+## 5.4.69 (forks 2.4.48) - 2026-12-09 - PersistentShaderCache.ResetForTest public
+
+Gate (full default, b19caaa, RTX 4070, Chrome, 79 min): 10,603 cases, 9,756 passed, 0 failed, 847 skipped. Forks 2.4.48 unchanged.
 
 - `PersistentShaderCache.ResetForTest()` is public (was internal): a consumer's test simulates a return visit with it plus
   `ShaderArtifactCache.Clear()` (Tuvok, ML's store forwards to this one).
