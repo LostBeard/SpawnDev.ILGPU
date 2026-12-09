@@ -11,7 +11,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   background once the page stops generating new ones. The file is streamed both ways in 1 MB pieces, never whole in the .NET heap.
   Docs/precompiled-shaders.md, "Automatic: PersistentShaderCache". Test
   `PersistentShaderCache_StoresThenReimports_TheKernelThisPageGenerated` (WebGPU lanes; red-checked: with the export hook off it fails
-  "nothing was stored").
+  "nothing was stored"). MEASURED (Codecs, Geordi, RTX 4070, Chrome WebGPU, Dawn's disk cache cleared): the WebP encoder warm-up
+  (231 kernels) 32.6 s cold -> 15.0 s with the store (9.9 MB, imported in 183 ms), encode byte-identical.
 - **NEW: `ShaderArtifactSerializer.ExportCacheToAsync(stream)`**: the export for a stream that is only written asynchronously (an OPFS
   file), in chunks as the JSON is produced.
 

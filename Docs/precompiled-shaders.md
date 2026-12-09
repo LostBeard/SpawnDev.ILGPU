@@ -251,6 +251,15 @@ using var accelerator = await context.CreatePreferredAcceleratorAsync();   // We
 - **Staleness:** the file is named by the SpawnDev.ILGPU build and the app's build id, and inside it every shader carries the build ids
   of the assemblies it was generated from (below), so an updated library's kernels are generated again, never loaded stale.
   `MaxBytes` (32 MB) bounds the file.
+- **A new app build starts a fresh store.** The build id is the entry assembly's MVID. With the SDK's default deterministic builds,
+  republishing the same code keeps it, but anything that changes the compiled app changes it, including a build time or a version
+  stamped into the assembly at every publish. Such an app never reuses the store across two publishes, even of the same code (the
+  first visit after each deploy generates and stores again; every later visit hits). Correct for a deployment; surprising when
+  comparing two test publishes.
+- **MEASURED (Codecs, Geordi, 2026-12-09, RTX 4070, Chrome WebGPU, Dawn's disk cache cleared):** the WebP encoder's warm-up (lossy +
+  libwebp alpha, 231 kernels) took 32.6 s cold and 15.0 s with the store imported; the store was 9.9 MB and imported in 183 ms; the
+  encode after it was byte-identical. The remaining time is pipeline creation and first dispatches on the new device, which the
+  browser's own shader cache shortens on a real return visit.
 - **Memory:** the file is streamed both ways, 1 MB at a time (`ChunkBytes`): the import parses it as it is read out of OPFS, and the
   export writes the JSON as it is produced (`ShaderArtifactSerializer.ExportCacheToAsync`). The file is never held whole in the .NET heap.
 - Diagnostics: `LastImported`, `LastImportBytes`, `LastImportMs`, `LastExportBytes`; `await FlushAsync()` waits for a pending export;
