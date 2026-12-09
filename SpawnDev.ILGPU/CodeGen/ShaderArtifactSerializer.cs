@@ -305,6 +305,17 @@ public static class ShaderArtifactSerializer
         JsonSerializer.Serialize(utf8Json, BuildExport(), ShaderCacheExportJsonContext.Default.ShaderCacheExport);
     }
 
+    /// <summary>
+    /// <see cref="ExportCacheTo"/> for a stream that can only be written asynchronously (an OPFS file in the browser): the JSON is
+    /// written in chunks as it is produced, so the export is never held whole in the .NET heap (the shader texts are written from
+    /// the cache's own strings). The stream is not closed.
+    /// </summary>
+    public static System.Threading.Tasks.Task ExportCacheToAsync(System.IO.Stream utf8Json, System.Threading.CancellationToken cancellationToken = default)
+    {
+        if (utf8Json is null) throw new ArgumentNullException(nameof(utf8Json));
+        return JsonSerializer.SerializeAsync(utf8Json, BuildExport(), ShaderCacheExportJsonContext.Default.ShaderCacheExport, cancellationToken);
+    }
+
     private static ShaderCacheExport BuildExport()
     {
         var export = new ShaderCacheExport { LibraryVersion = LibraryVersion };

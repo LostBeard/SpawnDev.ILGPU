@@ -1,6 +1,20 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.68 (forks 2.4.48) - unreleased
+
+- **NEW: `PersistentShaderCache` (browser WebGPU, opt-in).** Every page load translated each kernel from IL to WGSL again in the page's
+  .NET: Codecs' WebP warm-up (~229 kernels) took ~26 s on an RTX 4070 and ~66 s on an RTX 2060, nearly all of it that translation
+  (Geordi). The session export / import already existed (`ShaderArtifactSerializer`, 5.3.2+) and SpawnDev.ILGPU.ML had its own OPFS store;
+  this is that store for every library on a page. `PersistentShaderCache.Enabled = true` before creating the WebGPU accelerator: the
+  stored shaders are imported during `WebGPUAccelerator.CreateAsync` (awaited before it returns), and the store is rewritten in the
+  background once the page stops generating new ones. The file is streamed both ways in 1 MB pieces, never whole in the .NET heap.
+  Docs/precompiled-shaders.md, "Automatic: PersistentShaderCache". Test
+  `PersistentShaderCache_StoresThenReimports_TheKernelThisPageGenerated` (WebGPU lanes; red-checked: with the export hook off it fails
+  "nothing was stored").
+- **NEW: `ShaderArtifactSerializer.ExportCacheToAsync(stream)`**: the export for a stream that is only written asynchronously (an OPFS
+  file), in chunks as the JSON is produced.
+
 ## 5.4.67 (forks 2.4.48) - 2026-12-08 - Wasm barrier kernels: one locals save per function; WebGPU mid-body loop exits
 
 Gate (full default, 9bc2476, RTX 4070, Chrome, 73 min): 10,593 cases, 9,754 passed, 0 failed, 839 skipped. Forks 2.4.48 unchanged

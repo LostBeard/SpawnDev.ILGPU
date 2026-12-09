@@ -10,6 +10,7 @@ The system has three layers, each independently useful:
 | **3 - Runtime cache** | At kernel-load time, use a ready artifact for the active device profile instead of transpiling; fall back to runtime generation on a miss. A hit skips ILGPU's IR construction too (5.3.2+). | **Shipped (WebGPU)** |
 | **2 - Build-time precompile** | A `.targets` (gated by `<SpawnDevPrecompileShaders>`) spawns a worker that reflects the built assembly, runs Layer 1 per `[PrecompiledKernel]` (kernel x profile), and writes `wwwroot/_shaders/{manifest.json + sidecars}` the runtime loader consumes. | **Shipped** - the precompiler worker is bundled in the package `tools/` folder (see [Layer 2 - Packaging](#packaging-shipping-the-build-tool)). |
 | **Session export / import** | Save the shaders one session compiled (`ShaderArtifactSerializer.ExportCache()`) and register them in the next (`ImportCache(json)`), for apps that compile the same kernels every start. | **Shipped (WebGPU, 5.3.2+)** - see [Persisting a session's shaders](#persisting-a-sessions-shaders) |
+| **`PersistentShaderCache`** | The session export / import done for you in the browser: one switch, stored in OPFS, imported when the WebGPU accelerator is created, rewritten in the background when the page generates new shaders. One store for every library on the page. | **Shipped (browser WebGPU, 5.4.68+)** - see [Automatic: PersistentShaderCache](#automatic-persistentshadercache) |
 
 > The whole pipeline is verified end-to-end with no device/browser: `dotnet run --project SpawnDev.ILGPU.DemoConsole -- precompile-e2e` (build-time precompile -> emit -> runtime load -> cache hit), and a real `dotnet build` of a consumer with `<SpawnDevPrecompileShaders>true</...>` emits the artifacts via the `.targets`.
 
@@ -227,6 +228,33 @@ The `.targets` is auto-imported from the package `build/` folder and is gated OF
 The published package bundles the `SpawnDev.ILGPU.Precompiler` worker and its dependency closure in `tools/`, so a NuGet consumer that sets `<SpawnDevPrecompileShaders>true</SpawnDevPrecompileShaders>` needs no override. A repo build packs it only with `-p:PackPrecompilerTool=true` (off by default to keep everyday packs fast); without the tool, the `.targets` fails with an error pointing at `<SpawnDevPrecompilerToolPath>`.
 
 ---
+
+## Automatic: PersistentShaderCache
+
+The same export / import as below, done for you in the browser. One switch, set before the WebGPU accelerator is created:
+
+```csharp
+using SpawnDev.ILGPU;
+
+PersistentShaderCache.Enabled = true;          // opt-in, off by default
+using var accelerator = await context.CreatePreferredAcceleratorAsync();   // WebGPU in the browser
+// The stored shaders were imported while the accelerator was created: matching kernels load as hits (no IR, no WGSL).
+```
+
+- **Import:** once per page, inside `WebGPUAccelerator.CreateAsync`, overlapping the device setup and awaited before it returns,
+  so no kernel of yours loads ahead of it. Enabling it after the accelerator exists: `await PersistentShaderCache.ImportOnceAsync()`
+  before loading kernels. (`CreateFromExternalDevice` is synchronous: it starts the import without waiting.)
+- **Export:** whenever ILGPU generates a shader the store lacks, the store is rewritten in the background once no new shader has
+  appeared for `ExportQuietMs` (3 s; the page's first export after `FirstExportQuietMs`, 250 ms, since a tab may close soon after
+  its first result). The new file replaces the old one in one step (OPFS commits on close); a page closed mid-write keeps the old one.
+- **One store for the page:** every library's kernels (Codecs, ML, the app's own) go into the same file.
+- **Staleness:** the file is named by the SpawnDev.ILGPU build and the app's build id, and inside it every shader carries the build ids
+  of the assemblies it was generated from (below), so an updated library's kernels are generated again, never loaded stale.
+  `MaxBytes` (32 MB) bounds the file.
+- **Memory:** the file is streamed both ways, 1 MB at a time (`ChunkBytes`): the import parses it as it is read out of OPFS, and the
+  export writes the JSON as it is produced (`ShaderArtifactSerializer.ExportCacheToAsync`). The file is never held whole in the .NET heap.
+- Diagnostics: `LastImported`, `LastImportBytes`, `LastImportMs`, `LastExportBytes`; `await FlushAsync()` waits for a pending export;
+  `await ClearAsync()` deletes the store.
 
 ## Persisting a session's shaders
 

@@ -336,7 +336,11 @@ public static class ShaderArtifactCache
         var key = Key(KernelId(method), profile.ToCacheKeyString(), SpecKey(specialization, explicitIndexFirst));
         bool found = Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact);
         if (found) Interlocked.Increment(ref _hits);
-        else Interlocked.Increment(ref _misses);
+        else
+        {
+            Interlocked.Increment(ref _misses);
+            PersistentShaderCache.NoteMiss();   // a shader is about to be generated: the persistent store (opt-in) is rewritten once the page settles
+        }
         return found;
     }
 

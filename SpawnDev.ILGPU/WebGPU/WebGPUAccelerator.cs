@@ -928,6 +928,9 @@ namespace SpawnDev.ILGPU.WebGPU
         public static async Task<WebGPUAccelerator> CreateAsync(Context context, WebGPUILGPUDevice device, WebGPUBackendOptions? options)
         {
             var accelerator = new WebGPUAccelerator(context, device);
+            // PersistentShaderCache (opt-in): the stored shaders' OPFS read and import run while the device is set up below, and are
+            // awaited before this returns, so none of the caller's kernels loads ahead of them. Once per page.
+            var storedShaders = PersistentShaderCache.ImportOnceAsync();
             accelerator.NativeAccelerator = await device.NativeDevice.CreateAcceleratorAsync();
             accelerator.MaxBufferLengthInBytes = accelerator.NativeAccelerator.MaxBufferLengthInBytes;
             // F64ErrorTermGuard.Auto: guard the Dekker / Ozaki error-free transforms only on a device whose compiler breaks
@@ -987,6 +990,7 @@ namespace SpawnDev.ILGPU.WebGPU
             if (device.Capabilities is WebGPUCapabilityContext probedCaps)
                 probedCaps.Float16Native = accelerator.Backend.HasShaderF16;
 
+            await storedShaders;
             return accelerator;
         }
 
@@ -1023,6 +1027,9 @@ namespace SpawnDev.ILGPU.WebGPU
         {
             var ilgpuDevice = new WebGPUILGPUDevice(externalDevice);
             var accelerator = new WebGPUAccelerator(context, ilgpuDevice);
+            // PersistentShaderCache (opt-in): started, not awaited (this path is synchronous); a kernel loaded before the import
+            // lands is generated as before. An app that needs the import first awaits PersistentShaderCache.ImportOnceAsync().
+            _ = PersistentShaderCache.ImportOnceAsync();
             accelerator.NativeAccelerator = WebGPUNativeAccelerator.CreateFromExternalDevice(externalDevice);
             accelerator.MaxBufferLengthInBytes = accelerator.NativeAccelerator.MaxBufferLengthInBytes;
             accelerator.NativeAccelerator.DeviceLost += (reason, msg) => accelerator.DeviceLost?.Invoke(reason, msg);
