@@ -212,9 +212,9 @@ public static class PersistentShaderCache
         ResetForTest();
     }
 
-    /// <summary>Tests: forget this page's import and export state, so the next <see cref="ImportOnceAsync"/> reads the stored file
-    /// again as a new visit would.</summary>
-    internal static void ResetForTest()
+    /// <summary>Tests: forget this page's import and export state (the stored file is kept), so the next <see cref="ImportOnceAsync"/>
+    /// reads the stored file again as a new visit would. Pair it with <see cref="ShaderArtifactCache.Clear"/> to simulate a return visit.</summary>
+    public static void ResetForTest()
     {
         s_import = null; s_export = null; s_exportedAtMisses = -1; s_exportedThisPage = false;
         LastImported = 0; LastImportBytes = 0; LastImportMs = 0;
