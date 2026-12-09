@@ -1,7 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.68 (forks 2.4.48) - unreleased
+## 5.4.68 (forks 2.4.48) - 2026-12-09 - PersistentShaderCache
+
+Gate (full default, f744672, RTX 4070, Chrome, 77 min): 10,603 cases, 9,756 passed, 0 failed, 847 skipped. Forks 2.4.48 unchanged.
 
 - **NEW: `PersistentShaderCache` (browser WebGPU, opt-in).** Every page load translated each kernel from IL to WGSL again in the page's
   .NET: Codecs' WebP warm-up (~229 kernels) took ~26 s on an RTX 4070 and ~66 s on an RTX 2060, nearly all of it that translation
