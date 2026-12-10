@@ -102,8 +102,10 @@ foreach (var d in report.Dispatches)              // per dispatch, in order: ker
   not with `WebGPUBackend.EnableBindGroupCaching`).
 - A profiling switch: a pass per dispatch plus a query set and a readback per batch. Leave it off otherwise. Changing it
   submits the open batch, so every batch is timed entirely or not at all.
-- The drain submits pending work and waits for the readbacks; it returns the dispatches timed since the last drain and
-  forgets them. Drain periodically in a very long run.
+- A drain submits pending work and returns the dispatches whose timestamps have been read back, in dispatch order,
+  keeping the rest for the next drain. `waitForPending: true` (default) first waits for the work submitted before the
+  call (on a backlogged GPU that takes as long as the work ahead of it); `false` returns at once. For a long run, drain
+  periodically with `waitForPending: false` and once more with the default at the end.
 - Chrome quantizes the timestamps to 100 us unless it runs with `--enable-webgpu-developer-features`, so a short
   dispatch can read 0 there; the kernels that matter in a slow pipeline are far longer.
 
