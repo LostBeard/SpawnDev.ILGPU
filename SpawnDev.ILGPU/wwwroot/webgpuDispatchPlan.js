@@ -24,6 +24,7 @@
     // groups, but the adaptive depth level cycles through many shapes (55k groups in all) - a single map cleared at a
     // cap kept dropping the hot shape (20% hits); with generations the hot shapes stay.
     const BG_GEN_MAX = 8192;
+    const TS_CAP = 4096;      // timestamps per query set (2 per timed dispatch); the spec maximum is 4096
     const api = {
         // JS-side timing of the most recent replay() call on this page: encodeMs = the re-encode
         // loop (createCommandEncoder .. last op), submitMs = enc.finish() + queue.submit(). GPU
@@ -37,6 +38,7 @@
         // (binding, buffer id, offset, size) -> GPUBindGroup, in two generations of up to BG_GEN_MAX (see there), so a
         // workload whose buffers churn costs a bounded amount of memory. bgHits/bgMisses are cumulative counters.
         _bindGroups: new WeakMap(),
+        _ts: new WeakMap(),   // device -> GPU timestamp state of timed eager dispatches (tsFinish / drainTimestamps)
         bgHits: 0,
         bgMisses: 0,
         bgDrops: 0,      // generations started (first use per device, then one per rotation)
@@ -68,13 +70,14 @@
         // Float64 header - and everything else is read from the wasm heap here:
         //   [0] device id  [1] records addr  [2] record count  [3] data addr  [4] data byte length
         //   [5] maxPassesPerSubmit  [6] upload bytes  [7..10] arenaR id, bytes, arenaW id, bytes
-        //   [11] single pass (0/1)  [12] ablation  [13] bind-group reuse (0/1)
+        //   [11] single pass (0/1)  [12] ablation  [13] bind-group reuse (0/1)  [14] GPU timestamps (0/1)
         // The records and data arrays are pinned C# arrays (never moved), so views over the heap at their
         // addresses ARE the arrays - nothing is copied and no HeapView object is created per submit.
         submitHeader(hdrAddr) {
             const heap = api._heapInst.getHeap();
-            const h = new Float64Array(heap, hdrAddr, 14);
+            const h = new Float64Array(heap, hdrAddr, 15);
             api.singlePass = h[11] !== 0;
+            api.timestamps = h[14] !== 0;
             api.ablation = h[12] | 0;
             const reuse = h[13] !== 0;
             if (reuse !== (api.bindGroupReuse !== false)) api.setBindGroupReuse(reuse);
@@ -165,6 +168,22 @@
                 else if (bgCache.cur.size > BG_GEN_MAX) { bgCache.prev = bgCache.cur; bgCache.cur = new Map(); api.bgDrops++; }
             }
             const single = api.singlePass !== false;
+            // GPU TIMESTAMPS (WebGPUBackend.EnableDispatchTimestamps, header [14]): every dispatch gets its OWN pass with
+            // begin/end timestampWrites into query sets of TS_CAP entries; resolved after the batch's last submit and read
+            // back in the background (tsFinish). C# notes the same dispatches in the same order and zips them at drain.
+            const timed = api.timestamps === true && device.features.has('timestamp-query');
+            const tsSets = [];
+            const tsNext = (label) => {
+                let set = tsSets.length ? tsSets[tsSets.length - 1] : null;
+                if (set === null || set.used + 2 > TS_CAP) {
+                    set = { qs: device.createQuerySet({ type: 'timestamp', count: TS_CAP }), used: 0, labels: [] };
+                    tsSets.push(set);
+                }
+                const tw = { querySet: set.qs, beginningOfPassWriteIndex: set.used, endOfPassWriteIndex: set.used + 1 };
+                set.used += 2;
+                set.labels.push(label);
+                return tw;
+            };
             let enc = null, passes = 0, ops = 0;
             let pass = null, passPipeline = null;
             const endPass = () => { if (pass !== null) { pass.end(); pass = null; passPipeline = null; } };
@@ -195,7 +214,14 @@
                     const j = jEnd;
                     if (enc === null) enc = device.createCommandEncoder();
                     const pipeline = obj(rec[i + 1], 'pipeline', i);
-                    if (single) {
+                    if (timed) {
+                        endPass();
+                        const pt = enc.beginComputePass({ timestampWrites: tsNext(pipeline.label || '(unlabeled)') });
+                        pt.setPipeline(pipeline);
+                        pt.setBindGroup(0, bindGroup);
+                        pt.dispatchWorkgroups(rec[i + 4], rec[i + 5], rec[i + 6]);
+                        pt.end();
+                    } else if (single) {
                         if (pass === null) pass = enc.beginComputePass();
                         if (pipeline !== passPipeline) { pass.setPipeline(pipeline); passPipeline = pipeline; }
                         pass.setBindGroup(0, bindGroup);
@@ -233,7 +259,56 @@
             }
             endPass();
             if (enc !== null) queue.submit([enc.finish()]);
+            if (tsSets.length) api.tsFinish(device, tsSets);
             return ops;
+        },
+
+        // Resolves a batch's timestamp query sets and reads them back in the background. Each dispatch's slot in the
+        // device's ns array is reserved NOW, in submission order, so the order matches C#'s _timedDispatches whatever
+        // order the readbacks complete in.
+        tsFinish(device, sets) {
+            const st = api.tsState(device);
+            const enc = device.createCommandEncoder();
+            const reads = [];
+            for (const set of sets) {
+                const bytes = set.used * 8;
+                const resolve = device.createBuffer({ label: 'ilgpu-ts-resolve', size: bytes, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+                const read = device.createBuffer({ label: 'ilgpu-ts-read', size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+                enc.resolveQuerySet(set.qs, 0, set.used, resolve, 0);
+                enc.copyBufferToBuffer(resolve, 0, read, 0, bytes);
+                const slot = st.ns.length;
+                for (const label of set.labels) { st.ns.push(null); st.labels.push(label); }
+                reads.push({ set, resolve, read, slot });
+            }
+            device.queue.submit([enc.finish()]);
+            for (const r of reads) {
+                st.outstanding.push(r.read.mapAsync(GPUMapMode.READ).then(() => {
+                    const t = new BigUint64Array(r.read.getMappedRange());
+                    for (let k = 0, n = r.set.labels.length; k < n; k++) {
+                        const d = t[2 * k + 1] - t[2 * k];
+                        st.ns[r.slot + k] = d >= 0n ? Number(d) : -1;   // an invalid pair (end before begin) reads -1
+                    }
+                    r.read.unmap();
+                }).catch(e => { st.error = st.error || ('timestamp readback failed: ' + e); })
+                  .finally(() => { r.read.destroy(); r.resolve.destroy(); r.set.qs.destroy(); }));
+            }
+        },
+        tsState(device) {
+            let st = api._ts.get(device);
+            if (!st) { st = { ns: [], labels: [], outstanding: [], error: null }; api._ts.set(device, st); }
+            return st;
+        },
+        // WebGPUAccelerator.DrainDispatchTimestampsAsync: waits for every outstanding readback, returns
+        // {"ns":[per-dispatch GPU ns in dispatch order],"labels":[pipeline labels],"error":...} and clears the device's state.
+        async drainTimestamps(device) {
+            const st = api.tsState(device);
+            while (st.outstanding.length) {
+                const pending = st.outstanding; st.outstanding = [];
+                await Promise.all(pending);
+            }
+            const out = JSON.stringify({ ns: st.ns, labels: st.labels, error: st.error });
+            api._ts.delete(device);
+            return out;
         },
 
         // Replays a recorded plan on the given device: one pass per dispatch (pass-per-dispatch keeps

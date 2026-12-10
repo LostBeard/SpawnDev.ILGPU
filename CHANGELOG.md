@@ -1,6 +1,18 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.70 (forks 2.4.48) - unreleased
+
+- **NEW: GPU timestamps for eager WebGPU dispatches** (`WebGPUBackend.EnableDispatchTimestamps`,
+  `WebGPUAccelerator.DrainDispatchTimestampsAsync()` -> `DispatchTimestampReport`: per dispatch kernel, group size, workgroups
+  and GPU ns, plus per-kernel count / total / mean / max). Asked by Tuvok: LTX-Video's eager VAE decode took 60+ minutes
+  GPU-bound in Chrome on an RTX 2060 and nothing could name the slow kernel (`EnableDispatchProfiling` is CPU-side;
+  `ReplayTimedAsync` needs a captured plan). Each timed dispatch gets its own compute pass with begin / end `timestampWrites`
+  in query sets of 4096, resolved at the end of its batch and mapped in the background; the batch is split when the switch
+  changes, so every batch is timed entirely or not at all. Batched path only, devices with `timestamp-query`.
+  Docs/dispatch-plan-capture-replay.md. Test `DispatchTimestamps_EagerDispatches_TimedPerKernel` (WebGPU lanes; red-checked
+  with the JS timing off: "0 timed passes but 9 timed dispatches were recorded").
+
 ## 5.4.69 (forks 2.4.48) - 2026-12-09 - PersistentShaderCache.ResetForTest public
 
 Gate (full default, b19caaa, RTX 4070, Chrome, 79 min): 10,603 cases, 9,756 passed, 0 failed, 847 skipped. Forks 2.4.48 unchanged.

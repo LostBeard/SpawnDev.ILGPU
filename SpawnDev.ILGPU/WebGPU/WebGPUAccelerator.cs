@@ -1991,7 +1991,13 @@ namespace SpawnDev.ILGPU.WebGPU
                 bool batchMode = !bgUseCache && webGpuAccel.RecordingPlan == null && batchStream.BatchingAvailable;
                 // The stream holds either a record batch or a legacy encoder, never both: switching submits the
                 // open one, so submission order stays dispatch order.
-                if (batchMode) batchStream.EnsureNoOpenEncoder();
+                if (batchMode)
+                {
+                    batchStream.EnsureNoOpenEncoder();
+                    // a batch is timed on the GPU entirely or not at all (the JS side times every dispatch of a timed
+                    // batch): when EnableDispatchTimestamps changed since the batch's dispatches, submit them first
+                    batchStream.EnsureTimingMode(WebGPUBackend.EnableDispatchTimestamps && webGpuAccel.NativeAccelerator.HasTimestampQuery);
+                }
                 else batchStream.EnsureNoBatch();
                 // The scalar bytes written into bgOwnedScalarBuffer, carried out of the packing block so the
                 // cache store below can record them on the entry (see BindGroupCacheEntry.ScalarBytes).
@@ -3168,6 +3174,13 @@ namespace SpawnDev.ILGPU.WebGPU
                 _dispatchLog.Enqueue(new DispatchRecord(
                     dispatchKernelName, dispatchWgSize, workX, workY, workZ,
                     compiledKernel.ExpectedBindingCount, wasPatched, DateTime.UtcNow));
+                if (batchMode && WebGPUBackend.EnableDispatchTimestamps && webGpuAccel.NativeAccelerator.HasTimestampQuery)
+                {
+                    // reported by the kernel's method name; the pass label the JS side times is the pipeline label, the entry
+                    // point name (GetOrCreateComputeShader), kept to check the two lists line up
+                    webGpuAccel._timedDispatches.Add((dispatchKernelName, compiledKernel.EntryPoint?.Name ?? dispatchKernelName, dispatchWgSize, workX, workY, workZ));
+                    webGpuStream.NoteTimedDispatch();
+                }
                 while (_dispatchLog.Count > MaxDispatchLogSize)
                     _dispatchLog.Dequeue();
 
@@ -3383,6 +3396,62 @@ namespace SpawnDev.ILGPU.WebGPU
         /// Call this after kernel sequences before consuming results externally.
         /// </summary>
         public void FlushPendingCommands() => ((WebGPUStream)DefaultStream).FlushPending();
+
+        // Eager dispatches timed on the GPU (WebGPUBackend.EnableDispatchTimestamps), in dispatch order: what the JS side
+        // times per pass, zipped with this at DrainDispatchTimestampsAsync. Kernel name and group size are known here only.
+        internal readonly List<(string Kernel, string Label, int GroupSize, uint X, uint Y, uint Z)> _timedDispatches = new();
+
+        /// <summary>
+        /// Submits pending work, waits for the GPU timestamps of every eager dispatch timed since the last drain
+        /// (<see cref="WebGPUBackend.EnableDispatchTimestamps"/>), and returns them per dispatch and per kernel. Clears them.
+        /// </summary>
+        public async Task<DispatchTimestampReport> DrainDispatchTimestampsAsync()
+        {
+            FlushPendingCommands();
+            var device = NativeAccelerator.NativeDevice!;
+            if (!NativeAccelerator.HasTimestampQuery)
+            {
+                _timedDispatches.Clear();
+                return new DispatchTimestampReport { Supported = false, Error = "the device lacks the timestamp-query feature" };
+            }
+            await WebGPUDispatchPlan.TryLoadHelperAsync();
+            var json = await SpawnDev.SpawnJS.SpawnJSRuntime.Instance.CallAsync<GPUDevice, string>("ilgpuWebGPUPlan.drainTimestamps", device);
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            string? error = root.TryGetProperty("error", out var e) && e.ValueKind == System.Text.Json.JsonValueKind.String ? e.GetString() : null;
+            var ns = root.GetProperty("ns");
+            var labels = root.GetProperty("labels");
+            int n = ns.GetArrayLength();
+            var meta = _timedDispatches;
+            if (n != meta.Count)
+                error = (error is null ? "" : error + "; ") + $"{n} timed passes but {meta.Count} timed dispatches were recorded";
+            var dispatches = new List<DispatchTimestamp>(Math.Min(n, meta.Count));
+            var byKernel = new Dictionary<string, (int Count, double Total, double Max)>();
+            double total = 0;
+            int k = 0;
+            foreach (var item in ns.EnumerateArray())
+            {
+                if (k >= meta.Count) break;
+                var m = meta[k];
+                double gpuNs = item.ValueKind == System.Text.Json.JsonValueKind.Number ? item.GetDouble() : -1;
+                if (gpuNs < 0) gpuNs = -1;
+                var label = labels[k].GetString();
+                if (label != null && label != m.Label && error is null)
+                    error = $"dispatch {k}: the pass label '{label}' is not the recorded kernel '{m.Label}'";
+                dispatches.Add(new DispatchTimestamp(m.Kernel, m.GroupSize, m.X, m.Y, m.Z, gpuNs));
+                if (gpuNs >= 0)
+                {
+                    total += gpuNs;
+                    byKernel.TryGetValue(m.Kernel, out var acc);
+                    byKernel[m.Kernel] = (acc.Count + 1, acc.Total + gpuNs, Math.Max(acc.Max, gpuNs));
+                }
+                k++;
+            }
+            meta.Clear();
+            var kernels = byKernel.Select(p => new KernelGpuTime(p.Key, p.Value.Count, p.Value.Total, p.Value.Max))
+                .OrderByDescending(x => x.TotalNs).ToList();
+            return new DispatchTimestampReport { Supported = true, Dispatches = dispatches, Kernels = kernels, TotalGpuNs = total, Error = error };
+        }
 
         // ── Dispatch-plan capture (the WebGPU twin of CUDA graph capture) ─────────────────────
         // Accelerator-wide slot: "a capture exists on this accelerator" (one at a time). It is NOT what
@@ -3620,8 +3689,23 @@ namespace SpawnDev.ILGPU.WebGPU
             private static double IdOf(SpawnDev.SpawnJS.SpawnJSObject obj, string what)
                 => obj.JSRef?.Id ?? throw new InvalidOperationException($"[WebGPU] {what} has no JS reference (disposed?)");
 
+            // Dispatches in the current batch, and how many of them were noted for GPU timing (WebGPUBackend.EnableDispatchTimestamps).
+            // The JS side times EVERY dispatch of a batch it is told to time, so a batch is timed only when all were noted.
+            private int _batchDispatchCount, _batchTimedCount;
+            private bool _batchTimedMode;
+            internal void NoteTimedDispatch() => _batchTimedCount++;
+
+            /// <summary>Submits the open batch when its dispatches were recorded with the other GPU-timing setting, so
+            /// every batch is timed entirely or not at all. Called before a dispatch records anything.</summary>
+            internal void EnsureTimingMode(bool timed)
+            {
+                if (_batchDispatchCount > 0 && timed != _batchTimedMode) FlushPending();
+                _batchTimedMode = timed;
+            }
+
             internal void BatchDispatch(GPUComputePipeline pipeline, GPUBindGroupLayout layout, List<GPUBindGroupEntry> entries, uint x, uint y, uint z)
             {
+                _batchDispatchCount++;
                 EnsureRecords(7 + 4 * entries.Count);
                 var r = _batchRec;
                 int i = _batchLen;
@@ -3836,6 +3920,14 @@ namespace SpawnDev.ILGPU.WebGPU
                     h[11] = WebGPUBackend.BatchSinglePass ? 1 : 0;
                     h[12] = WebGPUBackend.DiagSubmitAblation;
                     h[13] = WebGPUBackend.BatchBindGroupReuse ? 1 : 0;
+                    bool timed = _batchTimedCount > 0 && _batchTimedCount == _batchDispatchCount;
+                    if (_batchTimedCount > 0 && !timed)
+                    {
+                        // EnableDispatchTimestamps changed inside this batch: time none of it, and forget what was noted
+                        var noted = _webGpuAccelerator._timedDispatches;
+                        noted.RemoveRange(noted.Count - _batchTimedCount, _batchTimedCount);
+                    }
+                    h[14] = timed ? 1 : 0;
                     long t0 = WebGPUBackend.EnableDispatchProfiling ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                     js.Call<double, int>("ilgpuWebGPUPlan.submitHeader", AddressOf(h));
                     if (t0 != 0)
@@ -3851,6 +3943,8 @@ namespace SpawnDev.ILGPU.WebGPU
                     _batchLen = 0;
                     _batchDataLen = 0;
                     _batchHasUploads = false;
+                    _batchDispatchCount = 0;
+                    _batchTimedCount = 0;
                     _arenaUsed[0] = 0;
                     _arenaUsed[1] = 0;
                 }

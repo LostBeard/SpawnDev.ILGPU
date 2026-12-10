@@ -416,6 +416,18 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         public static bool EnableDispatchProfiling { get; set; } = false;
 
+        /// <summary>
+        /// GPU timestamps for every EAGER dispatch (outside a dispatch-plan capture / replay): each dispatch gets its own
+        /// compute pass with begin / end <c>timestampWrites</c>, resolved at the end of its batch and read back in the
+        /// background; <see cref="WebGPUAccelerator.DrainDispatchTimestampsAsync"/> returns (kernel, group size,
+        /// workgroups, GPU ns) per dispatch plus a per-kernel total. Only where the device has <c>timestamp-query</c>, and
+        /// only on the batched dispatch path (the default; not with <see cref="EnableBindGroupCaching"/>). Costs a pass per
+        /// dispatch, a query set and a readback per batch: a profiling switch, off by default. Chrome quantizes timestamps
+        /// to 100 microseconds unless it runs with <c>--enable-webgpu-developer-features</c>. (Tuvok, 2026-12-10: LTX-Video's
+        /// eager VAE decode was GPU-bound with no way to name the slow kernel.)
+        /// </summary>
+        public static bool EnableDispatchTimestamps { get; set; } = false;
+
         /// <summary>Cumulative ms spent in <c>queue.OnSubmittedWorkDone()</c> (the sync-drain GPU-wait surface) while <see cref="EnableDispatchProfiling"/> is on.</summary>
         public static double ProfileSyncWaitMs;
 

@@ -79,6 +79,34 @@ Two diagnostic helpers measure replay cost. They are for instrumentation only.
 
 - **`GetLastReplayTimings()`** (static) returns `(double EncodeMs, double SubmitMs)` for the most recent `ReplayAsync()` on the page (any plan): `EncodeMs` is the JS re-encode loop and `SubmitMs` is `enc.finish()` + `queue.submit()`. GPU execution is *not* included - it completes asynchronously after the submit (await `SynchronizeAsync()` for that). The replay hot path records these numbers JS-side unconditionally via `performance.now()`; the accessor costs two interop reads.
 
+### Timing eager dispatches (no captured plan)
+
+Code that dispatches kernels directly (a VAE decode, any one-off pipeline) has no plan to replay. For it, turn on
+`WebGPUBackend.EnableDispatchTimestamps` (5.4.70+): every eager dispatch gets its own compute pass with begin / end
+`timestampWrites`, resolved at the end of its batch and read back in the background. Drain the results:
+
+```csharp
+using SpawnDev.ILGPU.WebGPU;
+using SpawnDev.ILGPU.WebGPU.Backend;
+
+WebGPUBackend.EnableDispatchTimestamps = true;
+RunTheDecode();                                   // eager dispatches, as usual
+WebGPUBackend.EnableDispatchTimestamps = false;
+var report = await webgpuAccelerator.DrainDispatchTimestampsAsync();
+Console.WriteLine(report);                        // per kernel: count, total, mean, max ms, share of the GPU time
+foreach (var d in report.Dispatches)              // per dispatch, in order: kernel, group size, workgroups, GPU ns
+    ...;
+```
+
+- Only where the device has `timestamp-query` (`report.Supported`), and only on the batched dispatch path (the default;
+  not with `WebGPUBackend.EnableBindGroupCaching`).
+- A profiling switch: a pass per dispatch plus a query set and a readback per batch. Leave it off otherwise. Changing it
+  submits the open batch, so every batch is timed entirely or not at all.
+- The drain submits pending work and waits for the readbacks; it returns the dispatches timed since the last drain and
+  forgets them. Drain periodically in a very long run.
+- Chrome quantizes the timestamps to 100 us unless it runs with `--enable-webgpu-developer-features`, so a short
+  dispatch can read 0 there; the kernels that matter in a slow pipeline are far longer.
+
 ## The CUDA graph capture parallel
 
 The desktop equivalent lives in the forked `ILGPU.Runtime.Cuda` surface: `CudaStream.BeginCapture()` records a sequence of kernel launches into a `CudaGraph` (`EndCapture()`), which `Instantiate()`s to a `CudaGraphExec` that `Launch(stream)`s with a single `cuGraphLaunch`, collapsing per-kernel host dispatch overhead. `Accelerator.WithDefaultStream(stream)` reroutes `*StreamKernel` launches onto a capturable stream so they get captured without any per-call-site change. The proof (`SpawnDev.ILGPU.DemoConsole/CudaGraphCaptureProof.cs`) shows the same validity model as the WebGPU plan: capture records but does *not* execute, only the replays count; the captured kernel reads its per-step value (token id / KV position) from a stable-pointer device buffer whose address is fixed at capture time, and the host mutates that buffer's contents between replays. WebGPU's `PatchScalarInt` / `PatchCopyDstOffsetsAsync` fill the same per-replay-update role on the browser side.
