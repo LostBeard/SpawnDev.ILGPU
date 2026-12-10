@@ -12,6 +12,12 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   changes, so every batch is timed entirely or not at all. Batched path only, devices with `timestamp-query`.
   Docs/dispatch-plan-capture-replay.md. Test `DispatchTimestamps_EagerDispatches_TimedPerKernel` (WebGPU lanes; red-checked
   with the JS timing off: "0 timed passes but 9 timed dispatches were recorded").
+  **Drains return what is read and keep the rest** (Tuvok: a periodic drain during a 257-frame LTX decode never returned,
+  because it waited for every readback, including those of batches submitted while it waited). `DrainDispatchTimestampsAsync(
+  waitForPending)`: true (default) waits only for work submitted before the call, false returns at once; each dispatch is
+  returned once, in order. Tests `DispatchTimestamps_PartialDrains_ReturnEachDispatchOnceInOrder` and
+  `..._DrainReturnsWhileTheProducerKeepsDispatching` (red-checked with the old drain under a GPU backlog: it returned only when
+  the producer stopped). WebGPU lanes 2069/0/32.
 
 ## 5.4.69 (forks 2.4.48) - 2026-12-09 - PersistentShaderCache.ResetForTest public
 

@@ -71,5 +71,94 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             finally { WebGPUBackend.EnableDispatchTimestamps = was; }
         });
+
+        // Tuvok (2026-12-10): a periodic drain during a long eager decode never returned, because the drain waited for
+        // every readback, including those of batches submitted while it waited. A drain returns the dispatches already read
+        // (waitForPending: false returns at once) and keeps the rest; successive drains return each dispatch once, in order.
+        [TestMethod(Timeout = 120000)]
+        public async Task DispatchTimestamps_PartialDrains_ReturnEachDispatchOnceInOrder() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU only (timestamp-query)");
+            if (!webgpu.NativeAccelerator.HasTimestampQuery)
+                throw new UnsupportedTestException("this device lacks timestamp-query");
+            var heavy = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, int>(TimestampHeavyKernel);
+            var light = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>>(TimestampLightKernel);
+            using var buffer = accelerator.Allocate1D<float>(1 << 20);
+            bool was = WebGPUBackend.EnableDispatchTimestamps;
+            try
+            {
+                heavy((int)buffer.Length, buffer.View, 1);
+                light((int)buffer.Length, buffer.View);
+                await accelerator.SynchronizeAsync();
+                await webgpu.DrainDispatchTimestampsAsync();
+                WebGPUBackend.EnableDispatchTimestamps = true;
+                var order = new System.Collections.Generic.List<string>();
+                for (int r = 0; r < 3; r++)
+                {
+                    heavy((int)buffer.Length, buffer.View, 4000); order.Add(nameof(TimestampHeavyKernel));
+                    light((int)buffer.Length, buffer.View); order.Add(nameof(TimestampLightKernel));
+                    accelerator.Flush();   // one batch per round: the drains below see several readbacks
+                }
+                var first = await webgpu.DrainDispatchTimestampsAsync(waitForPending: false);   // what is read so far (often none)
+                // more dispatches submitted after the first drain: they must not be lost or returned out of order
+                heavy((int)buffer.Length, buffer.View, 4000); order.Add(nameof(TimestampHeavyKernel));
+                WebGPUBackend.EnableDispatchTimestamps = false;
+                var second = await webgpu.DrainDispatchTimestampsAsync();
+                var third = await webgpu.DrainDispatchTimestampsAsync();
+                Console.WriteLine($"[DispatchTimestamps] partial drains: {first.Dispatches.Count} + {second.Dispatches.Count} + {third.Dispatches.Count}");
+                foreach (var rep in new[] { first, second, third })
+                    if (rep.Error != null) throw new Exception("drain error: " + rep.Error);
+                var all = first.Dispatches.Concat(second.Dispatches).Concat(third.Dispatches).ToList();
+                if (all.Count != order.Count) throw new Exception($"the drains returned {all.Count} dispatches, expected {order.Count}");
+                for (int i = 0; i < all.Count; i++)
+                    if (all[i].Kernel != order[i]) throw new Exception($"dispatch {i} is {all[i].Kernel}, expected {order[i]}");
+                if (third.Dispatches.Count != 0) throw new Exception($"a drain after a waiting drain returned {third.Dispatches.Count} more");
+            }
+            finally { WebGPUBackend.EnableDispatchTimestamps = was; }
+        });
+
+        // Tuvok's exact shape: a waiting drain started while the producer KEEPS dispatching must still return (it used to
+        // chase every newly submitted readback and return only when the producer stopped).
+        [TestMethod(Timeout = 120000)]
+        public async Task DispatchTimestamps_DrainReturnsWhileTheProducerKeepsDispatching() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU only (timestamp-query)");
+            if (!webgpu.NativeAccelerator.HasTimestampQuery)
+                throw new UnsupportedTestException("this device lacks timestamp-query");
+            var heavy = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, int>(TimestampHeavyKernel);
+            using var buffer = accelerator.Allocate1D<float>(1 << 20);
+            bool was = WebGPUBackend.EnableDispatchTimestamps;
+            try
+            {
+                heavy((int)buffer.Length, buffer.View, 1);
+                await accelerator.SynchronizeAsync();
+                await webgpu.DrainDispatchTimestampsAsync();
+                WebGPUBackend.EnableDispatchTimestamps = true;
+                // each dispatch takes the GPU longer than the producer's pause, so the queue backs up as in a GPU-bound decode
+                const int iterations = 1000000;
+                heavy((int)buffer.Length, buffer.View, iterations);
+                var drain = webgpu.DrainDispatchTimestampsAsync();   // waits for what is submitted NOW
+                int rounds = 0;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < 2000)
+                {
+                    heavy((int)buffer.Length, buffer.View, iterations);
+                    accelerator.Flush();
+                    rounds++;
+                    await Task.Delay(25);
+                }
+                bool returnedWhileProducing = drain.IsCompleted;
+                WebGPUBackend.EnableDispatchTimestamps = false;
+                var firstReport = await drain;
+                var rest = await webgpu.DrainDispatchTimestampsAsync();
+                Console.WriteLine($"[DispatchTimestamps] producer rounds {rounds}; drain returned while producing: {returnedWhileProducing} ({firstReport.Dispatches.Count} dispatches), then {rest.Dispatches.Count}");
+                if (!returnedWhileProducing) throw new Exception("the drain did not return while the producer kept dispatching");
+                if (firstReport.Dispatches.Count + rest.Dispatches.Count != rounds + 1)
+                    throw new Exception($"the drains returned {firstReport.Dispatches.Count} + {rest.Dispatches.Count} dispatches, expected {rounds + 1}");
+            }
+            finally { WebGPUBackend.EnableDispatchTimestamps = was; }
+        });
     }
 }

@@ -263,9 +263,9 @@
             return ops;
         },
 
-        // Resolves a batch's timestamp query sets and reads them back in the background. Each dispatch's slot in the
-        // device's ns array is reserved NOW, in submission order, so the order matches C#'s _timedDispatches whatever
-        // order the readbacks complete in.
+        // Resolves a batch's timestamp query sets and reads them back in the background. Each dispatch's slot is reserved
+        // NOW, in submission order, so the order matches C#'s _timedDispatches whatever order the readbacks complete in.
+        // Slots are ABSOLUTE (st.base = dispatches already drained); a readback writes st.ns[slot - st.base].
         tsFinish(device, sets) {
             const st = api.tsState(device);
             const enc = device.createCommandEncoder();
@@ -276,38 +276,53 @@
                 const read = device.createBuffer({ label: 'ilgpu-ts-read', size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
                 enc.resolveQuerySet(set.qs, 0, set.used, resolve, 0);
                 enc.copyBufferToBuffer(resolve, 0, read, 0, bytes);
-                const slot = st.ns.length;
+                const slot = st.base + st.ns.length;
                 for (const label of set.labels) { st.ns.push(null); st.labels.push(label); }
                 reads.push({ set, resolve, read, slot });
             }
             device.queue.submit([enc.finish()]);
             for (const r of reads) {
-                st.outstanding.push(r.read.mapAsync(GPUMapMode.READ).then(() => {
+                const n = r.set.labels.length;
+                const p = r.read.mapAsync(GPUMapMode.READ).then(() => {
                     const t = new BigUint64Array(r.read.getMappedRange());
-                    for (let k = 0, n = r.set.labels.length; k < n; k++) {
+                    const at = r.slot - st.base;   // never drained before it is filled (a drain takes the FILLED prefix only)
+                    for (let k = 0; k < n; k++) {
                         const d = t[2 * k + 1] - t[2 * k];
-                        st.ns[r.slot + k] = d >= 0n ? Number(d) : -1;   // an invalid pair (end before begin) reads -1
+                        st.ns[at + k] = d >= 0n ? Number(d) : -1;   // an invalid pair (end before begin) reads -1
                     }
                     r.read.unmap();
-                }).catch(e => { st.error = st.error || ('timestamp readback failed: ' + e); })
-                  .finally(() => { r.read.destroy(); r.resolve.destroy(); r.set.qs.destroy(); }));
+                }).catch(e => {
+                    st.error = st.error || ('timestamp readback failed: ' + e);
+                    const at = r.slot - st.base;
+                    for (let k = 0; k < n; k++) st.ns[at + k] = -1;   // filled, so later drains move past them
+                }).finally(() => {
+                    r.read.destroy(); r.resolve.destroy(); r.set.qs.destroy();
+                    st.outstanding = st.outstanding.filter(o => o !== p);
+                });
+                st.outstanding.push(p);
             }
         },
         tsState(device) {
             let st = api._ts.get(device);
-            if (!st) { st = { ns: [], labels: [], outstanding: [], error: null }; api._ts.set(device, st); }
+            if (!st) { st = { base: 0, ns: [], labels: [], outstanding: [], error: null }; api._ts.set(device, st); }
             return st;
         },
-        // WebGPUAccelerator.DrainDispatchTimestampsAsync: waits for every outstanding readback, returns
-        // {"ns":[per-dispatch GPU ns in dispatch order],"labels":[pipeline labels],"error":...} and clears the device's state.
-        async drainTimestamps(device) {
+        // WebGPUAccelerator.DrainDispatchTimestampsAsync: returns {"ns":[...],"labels":[...],"error":...} for the dispatches
+        // whose timestamps are READ, in dispatch order (the filled prefix), and keeps the rest for the next drain.
+        // wait = true: first waits for the readbacks outstanding NOW (never for batches submitted while it waits: a
+        // producer that keeps dispatching would otherwise keep the drain waiting until it stops - Tuvok, 2026-12-10, a
+        // 257-frame LTX decode whose timed drains never returned). wait = false: returns at once.
+        async drainTimestamps(device, wait) {
             const st = api.tsState(device);
-            while (st.outstanding.length) {
-                const pending = st.outstanding; st.outstanding = [];
-                await Promise.all(pending);
-            }
-            const out = JSON.stringify({ ns: st.ns, labels: st.labels, error: st.error });
-            api._ts.delete(device);
+            const limit = st.ns.length;   // what was reserved when the drain was called
+            if (wait && st.outstanding.length) await Promise.all(st.outstanding.slice());
+            let end = 0;
+            while (end < limit && st.ns[end] !== null) end++;
+            const out = JSON.stringify({ ns: st.ns.slice(0, end), labels: st.labels.slice(0, end), error: st.error });
+            st.ns.splice(0, end);
+            st.labels.splice(0, end);
+            st.base += end;
+            st.error = null;
             return out;
         },
 

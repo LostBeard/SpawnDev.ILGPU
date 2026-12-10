@@ -3402,10 +3402,14 @@ namespace SpawnDev.ILGPU.WebGPU
         internal readonly List<(string Kernel, string Label, int GroupSize, uint X, uint Y, uint Z)> _timedDispatches = new();
 
         /// <summary>
-        /// Submits pending work, waits for the GPU timestamps of every eager dispatch timed since the last drain
-        /// (<see cref="WebGPUBackend.EnableDispatchTimestamps"/>), and returns them per dispatch and per kernel. Clears them.
+        /// Submits pending work and returns the GPU timestamps of the eager dispatches timed since the last drain
+        /// (<see cref="WebGPUBackend.EnableDispatchTimestamps"/>) whose timestamps have been read back, per dispatch (in
+        /// dispatch order) and per kernel; the rest stay for the next drain.
         /// </summary>
-        public async Task<DispatchTimestampReport> DrainDispatchTimestampsAsync()
+        /// <param name="waitForPending">True: first wait for the readbacks of everything submitted up to this call (the GPU
+        /// must reach it, which on a backlogged queue takes as long as the work ahead of it), never for work submitted while
+        /// waiting. False: return at once with what has been read (a periodic drain during a long run).</param>
+        public async Task<DispatchTimestampReport> DrainDispatchTimestampsAsync(bool waitForPending = true)
         {
             FlushPendingCommands();
             var device = NativeAccelerator.NativeDevice!;
@@ -3415,16 +3419,17 @@ namespace SpawnDev.ILGPU.WebGPU
                 return new DispatchTimestampReport { Supported = false, Error = "the device lacks the timestamp-query feature" };
             }
             await WebGPUDispatchPlan.TryLoadHelperAsync();
-            var json = await SpawnDev.SpawnJS.SpawnJSRuntime.Instance.CallAsync<GPUDevice, string>("ilgpuWebGPUPlan.drainTimestamps", device);
+            var json = await SpawnDev.SpawnJS.SpawnJSRuntime.Instance.CallAsync<GPUDevice, bool, string>("ilgpuWebGPUPlan.drainTimestamps", device, waitForPending);
             using var doc = System.Text.Json.JsonDocument.Parse(json);
             var root = doc.RootElement;
             string? error = root.TryGetProperty("error", out var e) && e.ValueKind == System.Text.Json.JsonValueKind.String ? e.GetString() : null;
             var ns = root.GetProperty("ns");
             var labels = root.GetProperty("labels");
             int n = ns.GetArrayLength();
+            // the returned passes are the oldest n timed dispatches; dispatches timed while the drain waited stay queued
             var meta = _timedDispatches;
-            if (n != meta.Count)
-                error = (error is null ? "" : error + "; ") + $"{n} timed passes but {meta.Count} timed dispatches were recorded";
+            if (n > meta.Count)
+                error = (error is null ? "" : error + "; ") + $"{n} timed passes but only {meta.Count} timed dispatches were recorded";
             var dispatches = new List<DispatchTimestamp>(Math.Min(n, meta.Count));
             var byKernel = new Dictionary<string, (int Count, double Total, double Max)>();
             double total = 0;
@@ -3447,7 +3452,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 }
                 k++;
             }
-            meta.Clear();
+            meta.RemoveRange(0, Math.Min(n, meta.Count));
             var kernels = byKernel.Select(p => new KernelGpuTime(p.Key, p.Value.Count, p.Value.Total, p.Value.Max))
                 .OrderByDescending(x => x.TotalNs).ToList();
             return new DispatchTimestampReport { Supported = true, Dispatches = dispatches, Kernels = kernels, TotalGpuNs = total, Error = error };
