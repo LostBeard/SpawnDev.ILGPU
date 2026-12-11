@@ -41,6 +41,9 @@ public sealed class ShaderPrecompileResult
     public int ArtifactsWritten { get; set; }
     /// <summary>Number of [PrecompiledKernel] methods discovered.</summary>
     public int KernelsDiscovered { get; set; }
+    /// <summary>The bundle a library embeds in its DLL (<see cref="ShaderPackagingMode.Embedded"/> / <see cref="ShaderPackagingMode.Both"/>);
+    /// null for <see cref="ShaderPackagingMode.Content"/>. Serialize with <see cref="EmbeddedShaderBundles.Serialize"/>.</summary>
+    public EmbeddedShaderBundle? Bundle { get; set; }
     /// <summary>Fatal problems (a declared kernel that did not transpile, an unknown profile, ...).</summary>
     public List<string> Errors { get; } = new();
     /// <summary>Non-fatal notes.</summary>
@@ -68,7 +71,10 @@ public static class ShaderPrecompiler
     /// Optional profile names (the <c>&lt;SpawnDevPrecompileProfiles&gt;</c> set) applied as ADDITIONAL
     /// targets to every <c>[PrecompiledKernel]</c> method, on top of its explicit attributes.
     /// </param>
-    /// <param name="packaging">Packaging mode (v1 writes content files for all modes; Embedded wiring is a follow-up).</param>
+    /// <param name="packaging">Content: the files under <paramref name="outputDir"/> (fetched with
+    /// <see cref="ShaderArtifactManifestLoader"/>). Embedded: no files; <see cref="ShaderPrecompileResult.Bundle"/>, which the
+    /// precompiler tool adds to the assembly as the <see cref="EmbeddedShaderBundles.ResourceName"/> resource
+    /// (<see cref="EmbeddedShaderBundles"/> registers it by itself at runtime). Both: both.</param>
     [RequiresUnreferencedCode("Build-time shader precompiler: it scans every type of an assembly for kernels, which trimming cannot preserve. It runs in the precompiler worker / desktop tests against an untrimmed assembly and is never part of a trimmed browser app.")]
     public static ShaderPrecompileResult Run(
         Assembly assembly,
@@ -81,7 +87,9 @@ public static class ShaderPrecompiler
 
         var result = new ShaderPrecompileResult();
         var manifest = new ShaderManifest { CodegenVersion = ShaderArtifactSerializer.CodegenVersion };
-        Directory.CreateDirectory(outputDir);
+        bool writeContent = packaging != ShaderPackagingMode.Embedded;
+        if (packaging != ShaderPackagingMode.Content) result.Bundle = new EmbeddedShaderBundle { CodegenVersion = ShaderArtifactSerializer.CodegenVersion };
+        if (writeContent) Directory.CreateDirectory(outputDir);
 
         // Dedup (kernelId, profileCacheKey) so a kernel listed both explicitly and via the global
         // set is generated once.
@@ -111,30 +119,55 @@ public static class ShaderPrecompiler
                 }
             }
 
-            foreach (var profile in targets)
+            foreach (var preset in targets)
             {
-                var profileKey = profile.ToCacheKeyString();
                 var kernelId = ShaderArtifactCache.KernelId(method);
-                if (!seen.Add(kernelId + "||" + profileKey)) continue;
+                if (!seen.Add(kernelId + "||" + preset.ToCacheKeyString())) continue;
 
-                GeneratedKernel gen;
+                GeneratedKernel baseGen;
                 try
                 {
-                    gen = ShaderCompiler.Generate(method, profile);
+                    baseGen = ShaderCompiler.Generate(method, preset);
                 }
                 catch (Exception ex)
                 {
-                    result.Errors.Add($"{KernelLabel(method)} @ {profile.Name}: generation threw: {ex.Message}");
+                    result.Errors.Add($"{KernelLabel(method)} @ {preset.Name}: generation threw: {ex.Message}");
                     continue;
                 }
-                if (gen.HasErrors)
+                if (baseGen.HasErrors)
                 {
-                    var msg = string.Join("; ", gen.Diagnostics
+                    var msg = string.Join("; ", baseGen.Diagnostics
                         .Where(d => d.Severity == GeneratedKernelDiagnosticSeverity.Error)
                         .Select(d => d.Message));
-                    result.Errors.Add($"{KernelLabel(method)} @ {profile.Name}: {msg}");
+                    result.Errors.Add($"{KernelLabel(method)} @ {preset.Name}: {msg}");
                     continue;
                 }
+
+                // Which device values does this kernel's code depend on (ProfileKeyMatch)? A value whose change leaves the
+                // generated shader byte-identical is a wildcard; the others ship one shader per value.
+                var wildcards = new List<string>();
+                var variants = new List<(CapabilityProfile Profile, GeneratedKernel? Gen)> { (preset, baseGen) };
+                var baseFingerprint = Fingerprint(baseGen);
+                foreach (var dim in ProfileKeyMatch.Dimensions(preset))
+                {
+                    bool same = true;
+                    foreach (var alt in dim.Alternatives(preset))
+                    {
+                        var g = TryGenerate(method, alt);
+                        if (g is null || Fingerprint(g) != baseFingerprint) { same = false; break; }
+                    }
+                    if (same) { foreach (var t in dim.Tokens) if (!wildcards.Contains(t)) wildcards.Add(t); continue; }
+                    if (dim.Name is "f16" or "subgroups") continue;   // the preset list decides which of these is shipped
+                    variants = variants.SelectMany(v => new[] { v }.Concat(dim.Alternatives(v.Profile).Select(a => (a, (GeneratedKernel?)null)))).ToList();
+                }
+                wildcards.Sort(StringComparer.Ordinal);
+
+                foreach (var (profile, knownGen) in variants)
+                {
+                var profileKey = profile.ToCacheKeyString();
+                if (profile != preset && !seen.Add(kernelId + "||" + profileKey)) continue;
+                var gen = knownGen ?? TryGenerate(method, profile);
+                if (gen is null) { result.Warnings.Add($"{KernelLabel(method)} @ {preset.Name}: a device variant ({profileKey}) did not generate; that device generates at runtime"); continue; }
 
                 var contentBytes = gen.Binary ?? Encoding.UTF8.GetBytes(gen.Source ?? "");
                 var hash = ShortHash(contentBytes);
@@ -142,12 +175,14 @@ public static class ShaderPrecompiler
                 var rel = $"{profile.Name}/{safe}.{hash}.{gen.FileExtension}";
                 var metaRel = $"{profile.Name}/{safe}.{hash}.meta.json";
 
-                var profileDir = Path.Combine(outputDir, profile.Name);
-                Directory.CreateDirectory(profileDir);
-                File.WriteAllBytes(Path.Combine(outputDir, rel), contentBytes);
-
                 var meta = ShaderArtifactSerializer.ToMeta(gen, kernelId, rel, hash);
-                File.WriteAllText(Path.Combine(outputDir, metaRel), ShaderArtifactSerializer.SerializeMeta(meta));
+                if (writeContent)
+                {
+                    Directory.CreateDirectory(Path.Combine(outputDir, profile.Name));
+                    File.WriteAllBytes(Path.Combine(outputDir, rel), contentBytes);
+                    File.WriteAllText(Path.Combine(outputDir, metaRel), ShaderArtifactSerializer.SerializeMeta(meta));
+                }
+                result.Bundle?.Entries.Add(new EmbeddedShaderBundleEntry { Meta = meta, Wildcards = wildcards.Count > 0 ? wildcards : null, Source = gen.Binary is null ? gen.Source : null, Binary = gen.Binary });
 
                 manifest.Entries.Add(new ShaderManifestEntry
                 {
@@ -155,11 +190,13 @@ public static class ShaderPrecompiler
                     Backend = gen.Backend.ToString(),
                     ProfileName = profile.Name,
                     ProfileCacheKey = profileKey,
+                    Wildcards = wildcards.Count > 0 ? wildcards : null,
                     MetaFile = metaRel,
                     ArtifactFile = rel,
                     ContentHash = hash,
                 });
                 result.ArtifactsWritten++;
+                }
             }
         }
 
@@ -172,9 +209,39 @@ public static class ShaderPrecompiler
             return c != 0 ? c : string.CompareOrdinal(a.Backend, b.Backend);
         });
 
-        result.ManifestPath = Path.Combine(outputDir, "manifest.json");
-        File.WriteAllText(result.ManifestPath, ShaderArtifactSerializer.SerializeManifest(manifest));
+        result.Bundle?.Entries.Sort((a, b) =>
+        {
+            int c = string.CompareOrdinal(a.Meta.KernelId, b.Meta.KernelId);
+            if (c != 0) return c;
+            c = string.CompareOrdinal(a.Meta.ProfileName, b.Meta.ProfileName);
+            return c != 0 ? c : string.CompareOrdinal(a.Meta.Backend, b.Meta.Backend);
+        });
+
+        if (writeContent)
+        {
+            result.ManifestPath = Path.Combine(outputDir, "manifest.json");
+            File.WriteAllText(result.ManifestPath, ShaderArtifactSerializer.SerializeManifest(manifest));
+        }
         return result;
+    }
+
+    static GeneratedKernel? TryGenerate(MethodInfo method, CapabilityProfile profile)
+    {
+        try
+        {
+            var g = ShaderCompiler.Generate(method, profile);
+            return g.HasErrors ? null : g;
+        }
+        catch { return null; }
+    }
+
+    // what a device would run: the shader and the metadata that rebuilds its dispatch (not which profile it was made for)
+    static string Fingerprint(GeneratedKernel g)
+    {
+        var meta = ShaderArtifactSerializer.ToMeta(g, "", "", "");
+        meta.ProfileName = "";
+        meta.ProfileCacheKey = "";
+        return (g.Source ?? Convert.ToBase64String(g.Binary ?? Array.Empty<byte>())) + "\n" + ShaderArtifactSerializer.SerializeMeta(meta);
     }
 
     [RequiresUnreferencedCode("Build-time shader precompiler: it scans every type of an assembly for kernels, which trimming cannot preserve. It runs in the precompiler worker / desktop tests against an untrimmed assembly and is never part of a trimmed browser app.")]

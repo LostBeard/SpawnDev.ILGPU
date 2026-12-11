@@ -13,8 +13,15 @@
       </PropertyGroup>
 
     After the consumer builds, this spawns SpawnDev.ILGPU.Precompiler against the just-built
-    assembly, emitting wwwroot/_shaders/{manifest.json + per-kernel sidecars} that the runtime
-    loader (SpawnDev.ILGPU.ShaderArtifactManifestLoader) consumes.
+    assembly. Packaging:
+      Content  (default) - wwwroot/_shaders/{manifest.json + per-kernel sidecars}, fetched at runtime with
+                           SpawnDev.ILGPU.ShaderArtifactManifestLoader (Configure + TryWarmAsync / WarmAllAsync).
+      Embedded           - for LIBRARIES: one resource in the built DLL itself (SpawnDev.ILGPU.PrecompiledShaders.json).
+                           SpawnDev.ILGPU registers it by itself the first time one of the DLL's kernels is looked up,
+                           so consumers configure nothing (no fetch, works in workers). Added to both the output and the
+                           intermediate (obj) assembly, so pack, ProjectReference consumers and incremental builds see it.
+                           A strong-name-signed assembly is refused (the signature would break).
+      Both               - both.
   -->
 
   <PropertyGroup>
@@ -34,12 +41,15 @@
            Text="SpawnDevPrecompileShaders is true but the precompiler tool was not found at '$(SpawnDevPrecompilerToolPath)'. Set &lt;SpawnDevPrecompilerToolPath&gt; or ensure the SpawnDev.ILGPU package's tools/ folder is restored." />
 
     <Message Importance="high"
-             Text="[SpawnDev.ILGPU] Precompiling shaders for '$(TargetFileName)' (profiles: '$(SpawnDevPrecompileProfiles)') -> $(SpawnDevPrecompileOutDir)" />
+             Text="[SpawnDev.ILGPU] Precompiling shaders for '$(TargetFileName)' (profiles: '$(SpawnDevPrecompileProfiles)', packaging: $(SpawnDevPrecompilePackaging))" />
 
     <!-- Process-isolated worker (per design): reflect the built assembly, generate per
          (kernel x profile), write sidecars + manifest. Non-zero exit (a declared kernel that
          does not transpile) fails the build - precompile errors surface here, not at runtime. -->
-    <Exec Command="dotnet &quot;$(SpawnDevPrecompilerToolPath)&quot; &quot;$(TargetPath)&quot; &quot;$(SpawnDevPrecompileOutDir)&quot; &quot;$(SpawnDevPrecompileProfiles)&quot; &quot;$(SpawnDevPrecompilePackaging)&quot;" />
+    <PropertyGroup>
+      <_SpawnDevPrecompileEmbedInto Condition="'$(SpawnDevPrecompilePackaging)' != 'Content'">$(TargetPath);@(IntermediateAssembly->'%(FullPath)')</_SpawnDevPrecompileEmbedInto>
+    </PropertyGroup>
+    <Exec Command="dotnet &quot;$(SpawnDevPrecompilerToolPath)&quot; &quot;$(TargetPath)&quot; &quot;$(SpawnDevPrecompileOutDir)&quot; &quot;$(SpawnDevPrecompileProfiles)&quot; &quot;$(SpawnDevPrecompilePackaging)&quot; &quot;$(_SpawnDevPrecompileEmbedInto)&quot;" />
   </Target>
 
 </Project>

@@ -11,6 +11,8 @@
 		<ProjectReference Include="..\SpawnDev.ILGPU\SpawnDev.ILGPU.csproj" />
 		<ProjectReference Include="..\SpawnDev.ILGPU.P2P\SpawnDev.ILGPU.P2P.csproj" />
 		<ProjectReference Include="..\ILGPU\ILGPU.csproj" />
+		<!-- a library that ships its kernels precompiled inside its DLL (PrecompiledShaders_EmbeddedLibrary_* tests) -->
+		<ProjectReference Include="..\SpawnDev.ILGPU.EmbeddedShadersTestLib\SpawnDev.ILGPU.EmbeddedShadersTestLib.csproj" />
 		<ProjectReference Include="..\ILGPU.Algorithms\ILGPU.Algorithms.csproj" />
 		<PackageReference Include="SpawnDev.UnitTesting.Browser" Version="2.7.2" />
 	</ItemGroup>

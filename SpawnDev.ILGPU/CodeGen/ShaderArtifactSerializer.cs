@@ -166,6 +166,8 @@ public sealed class ShaderManifestEntry
     public string ProfileName { get; set; } = "";
     /// <summary>Full profile cache key (matched at runtime).</summary>
     public string ProfileCacheKey { get; set; } = "";
+    /// <summary>Device values this shader does not depend on (<see cref="ProfileKeyMatch"/>); null = exact match only.</summary>
+    public List<string>? Wildcards { get; set; }
     /// <summary>Relative path to the <c>.meta.json</c> sidecar.</summary>
     public string MetaFile { get; set; } = "";
     /// <summary>Relative path to the shader source/binary file.</summary>

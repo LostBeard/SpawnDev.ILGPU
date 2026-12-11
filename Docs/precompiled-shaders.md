@@ -182,7 +182,42 @@ wwwroot/_shaders/
   {profile}/{kernelName}.{shorthash}.wasm        # Wasm module bytes
 ```
 
-The content hash in the filename gives immutable browser caching. Only the tiny `manifest.json` is consulted at startup; the heavy blobs are fetched on demand. `Embedded` packaging instead bakes blobs into the assembly (for non-browser / single-DLL distribution); `Both` does both.
+The content hash in the filename gives immutable browser caching. Only the tiny `manifest.json` is consulted at startup; the heavy blobs are fetched on demand. `Embedded` packaging puts them in the assembly itself (below, the choice for a library); `Both` does both.
+
+### Libraries: `Embedded` packaging (5.4.72)
+
+A library that ships kernels (SpawnDev.ILGPU.ML, Codecs) sets:
+
+```xml
+<PropertyGroup>
+  <SpawnDevPrecompileShaders>true</SpawnDevPrecompileShaders>
+  <SpawnDevPrecompilePackaging>Embedded</SpawnDevPrecompilePackaging>
+</PropertyGroup>
+```
+
+and marks its kernels with `[PrecompiledKernel(AcceleratorType.WebGPU, "WebGPU-Dekker-Subgroups-NativeF16")]` (or lists
+profiles in `<SpawnDevPrecompileProfiles>`). After the build, the precompiler adds ONE manifest resource,
+`SpawnDev.ILGPU.PrecompiledShaders.json` (`EmbeddedShaderBundles.ResourceName`), to the library's own DLL (output and obj, so
+pack, ProjectReference consumers and incremental builds all have it; a rebuild replaces it). Nothing else is needed, by the
+library or by the apps that use it: the first time ILGPU looks up a kernel of that DLL for a device, it reads the DLL's
+bundle once and registers the shaders matching the device (`EmbeddedShaderBundles`). No `Configure`, no fetch, no base URL,
+works in workers; each assembly carries its own, so two libraries (or a library's second kernel assembly) never collide.
+A strong-name-signed assembly is refused at build (adding a resource after signing breaks the signature); use `Content` there.
+Test: `PrecompiledShaders_EmbeddedLibrary_HitsWithNoSetup` (library `SpawnDev.ILGPU.EmbeddedShadersTestLib`).
+
+### Matching a device: wildcards
+
+A device's profile key carries values no build can know: warp width, max threads per group, the storage-buffer limit, the
+f64 emulation mode, optional WGSL features. MEASURED 2026-12-11 (RTX 4070, Chrome): the device key was
+`f64m=Ozaki|warp=32|maxtg=1024|maxsb=0|feat=shader-f16,subgroups,wgsl:packed_4x8_integer_dot_product`, and no preset key
+matched it, so with exact matching NO precompiled shader (Content or Embedded) was ever used on a real device. The
+precompiler therefore regenerates each kernel with each such value changed (`ProfileKeyMatch.Dimensions`: f64 mode, f64
+guard, packed int8 dot, max threads, warp, binding limit, f16, subgroups): a value whose change leaves the generated shader
+and its dispatch metadata byte-identical is a **wildcard** for that kernel, recorded with the artifact; a value that changes
+the code ships one shader per value (f16 and subgroups follow the preset list). At runtime a shader serves a device when
+the keys are equal with the shader's wildcards removed from both (`ProfileKeyMatch.Matches`), and it is registered under
+the device's own key. Correctness rests on the comparison, not on a list of "safe" fields: a value is ignored only for a
+kernel whose code was shown not to depend on it.
 
 ### How it runs
 
@@ -312,7 +347,7 @@ int registered = ShaderArtifactSerializer.ImportCache(await LoadAsync());
 
 ## Correctness invariants
 
-1. **Profile-keyed, profile-matched, fallback-on-miss.** An artifact is valid only for devices whose profile matches exactly (v1 uses exact profile equality). A `shader-f16` artifact is wrong on a non-f16 device, so the runtime matches profiles and falls back to runtime generation on any mismatch.
+1. **Profile-keyed, profile-matched, fallback-on-miss.** An artifact is valid only for devices whose profile matches, apart from the values the build showed its code does not depend on (its wildcards, above). A `shader-f16` artifact is wrong on a non-f16 device, so the runtime matches profiles and falls back to runtime generation on any mismatch.
 2. **Byte-identical to runtime.** Offline generation for profile P equals what the live backend emits for a device matching P. The generators read capabilities only through `CapabilityProfile` (structural guard), so this holds by construction.
 3. **Deterministic + versioned.** `(IL, profile)` produces identical bytes; artifacts carry a profile schema + codegen version, and a version mismatch is treated as a miss (never trusted).
 4. **Opt-in only.** Master `.csproj` flag off = today's exact behavior.

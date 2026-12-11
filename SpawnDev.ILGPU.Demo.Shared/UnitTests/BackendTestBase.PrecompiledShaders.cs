@@ -131,6 +131,45 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         "— cached codegen metadata (scalar packing) did not rebuild a faithful kernel.");
         });
 
+        // A LIBRARY that ships its kernels precompiled inside its own DLL (SpawnDevPrecompilePackaging=Embedded, the shape
+        // ML / Codecs use): with NO setup by the app (no manifest, no fetch, no Configure), the first load of the library's
+        // kernel registers the library's embedded shaders and HITS, then dispatches correctly. The library is
+        // SpawnDev.ILGPU.EmbeddedShadersTestLib, precompiled at build for the three WebGPU presets; this device's profile must
+        // match one of them (a preset no real device matches would make every library's embedded shaders dead weight).
+        [TestMethod]
+        public async Task PrecompiledShaders_EmbeddedLibrary_HitsWithNoSetup() =>
+            await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU-only (the library embeds WebGPU profiles).");
+            var libAssembly = typeof(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels).Assembly;
+            var bundle = EmbeddedShaderBundles.Get(libAssembly)
+                ?? throw new Exception($"{libAssembly.GetName().Name} has no readable embedded shader bundle (resource {EmbeddedShaderBundles.ResourceName}).");
+            var deviceKey = CapabilityProfiles.FromAccelerator(webgpu, webgpu.EnabledFeatures).ToCacheKeyString();
+            bool shipped = false;
+            foreach (var e in bundle.Entries) shipped |= ProfileKeyMatch.Matches(deviceKey, e.Meta.ProfileCacheKey, e.Wildcards);
+            if (!shipped)
+                throw new Exception($"no embedded shader matches this device's profile. device={deviceKey} embedded=[{string.Join(" | ", System.Linq.Enumerable.Select(bundle.Entries, e => e.Meta.ProfileName + ": " + e.Meta.ProfileCacheKey))}]");
+
+            ShaderArtifactCache.Clear();   // forgets the library's registration too, as a new page would start
+            ShaderArtifactCache.ResetStats();
+            accelerator.ClearCache(ClearCacheMode.Everything);   // re-enter Backend.Compile, where the cache is consulted
+
+            const int n = 300;
+            var src = new float[n];
+            for (int i = 0; i < n; i++) src[i] = i * 0.5f;
+            using var buf = accelerator.Allocate1D(src);
+            var k = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, float>(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels.ScaleAddThree);
+            if (ShaderArtifactCache.Hits < 1 || ShaderArtifactCache.Misses != 0)
+                throw new Exception($"the library's embedded shader was not used: hits={ShaderArtifactCache.Hits} misses={ShaderArtifactCache.Misses} (device {deviceKey})");
+            k((Index1D)n, buf.View, 2f);
+            var r = await buf.CopyToHostAsync<float>();
+            for (int i = 0; i < n; i++)
+                if (MathF.Abs(r[i] - (src[i] * 2f + 3f)) > 1e-4f)
+                    throw new Exception($"embedded-shader dispatch WRONG @{i}: {r[i]} != {src[i] * 2f + 3f}");
+            Console.WriteLine($"[ShaderExport] embedded library shader hit with no setup ({bundle.Entries.Count} shipped, device {deviceKey[..Math.Min(40, deviceKey.Length)]}...)");
+        });
+
         // The Layer-1 -> Layer-3 BRIDGE: an OFFLINE-generated artifact (what a build-time precompile +
         // manifest produces) must be HIT by the runtime load path and dispatch correctly. This proves
         // the offline ShaderCompiler.Generate output (WGSL + captured codegen metadata) is a faithful,

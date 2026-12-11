@@ -130,8 +130,8 @@ public static class ShaderArtifactManifestLoader
         if (manifest is null) return false;
 
         foreach (var e in manifest.Entries)
-            if (e.KernelId == kernelId && e.ProfileCacheKey == profileKey)
-                return await FetchAndRegisterAsync(e, manifestUrl, fetch).ConfigureAwait(false);
+            if (e.KernelId == kernelId && ProfileKeyMatch.Matches(profileKey, e.ProfileCacheKey, e.Wildcards))
+                return await FetchAndRegisterAsync(e, profileKey, manifestUrl, fetch).ConfigureAwait(false);
         return false;
     }
 
@@ -157,16 +157,16 @@ public static class ShaderArtifactManifestLoader
         int count = 0;
         foreach (var e in manifest.Entries)
         {
-            if (e.ProfileCacheKey != profileKey) continue;
+            if (!ProfileKeyMatch.Matches(profileKey, e.ProfileCacheKey, e.Wildcards)) continue;
             if (filter != null && !filter(e)) continue;
-            if (ShaderArtifactCache.ContainsKey(e.KernelId, e.ProfileCacheKey)) { count++; continue; }
-            if (await FetchAndRegisterAsync(e, manifestUrl, fetch).ConfigureAwait(false)) count++;
+            if (ShaderArtifactCache.ContainsKey(e.KernelId, profileKey)) { count++; continue; }
+            if (await FetchAndRegisterAsync(e, profileKey, manifestUrl, fetch).ConfigureAwait(false)) count++;
         }
         return count;
     }
 
     private static async Task<bool> FetchAndRegisterAsync(
-        ShaderManifestEntry entry, string manifestUrl, Func<string, Task<byte[]>> fetch)
+        ShaderManifestEntry entry, string deviceProfileKey, string manifestUrl, Func<string, Task<byte[]>> fetch)
     {
         try
         {
@@ -184,7 +184,8 @@ public static class ShaderArtifactManifestLoader
                 source = Encoding.UTF8.GetString(artifactBytes);
 
             var artifact = ShaderArtifactSerializer.ToArtifact(meta, source, binary);
-            ShaderArtifactCache.Register(entry.KernelId, entry.ProfileCacheKey, artifact);
+            // registered under the requesting device's key (an entry with wildcards serves several devices)
+            ShaderArtifactCache.Register(entry.KernelId, deviceProfileKey, artifact with { ProfileCacheKey = deviceProfileKey });
             return true;
         }
         catch

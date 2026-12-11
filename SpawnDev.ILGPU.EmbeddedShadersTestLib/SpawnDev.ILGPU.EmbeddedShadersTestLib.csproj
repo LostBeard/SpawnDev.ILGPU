@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A LIBRARY that ships its kernels precompiled INSIDE its DLL (SpawnDevPrecompilePackaging=Embedded), the shape
+       SpawnDev.ILGPU.ML / Codecs use. The Demo test PrecompiledShaders_EmbeddedLibrary_* loads its kernel on a device and
+       must hit the embedded shader without generating. The package's build/SpawnDev.ILGPU.targets is imported by hand here
+       (NuGet imports it automatically for a package consumer) and pointed at the repo's precompiler build. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTrimmable>true</IsTrimmable>
+    <SpawnDevPrecompileShaders>true</SpawnDevPrecompileShaders>
+    <SpawnDevPrecompilePackaging>Embedded</SpawnDevPrecompilePackaging>
+    <SpawnDevPrecompileProfiles>WebGPU-Dekker-Subgroups-NativeF16;WebGPU-Dekker-NativeF16;WebGPU-Dekker</SpawnDevPrecompileProfiles>
+    <SpawnDevPrecompilerToolPath>$(MSBuildThisFileDirectory)..\SpawnDev.ILGPU.Precompiler\bin\$(Configuration)\net10.0\SpawnDev.ILGPU.Precompiler.dll</SpawnDevPrecompilerToolPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SpawnDev.ILGPU\SpawnDev.ILGPU.csproj" />
+    <ProjectReference Include="..\ILGPU\ILGPU.csproj" />
+    <!-- build the precompiler first; it is a tool, not a reference -->
+    <ProjectReference Include="..\SpawnDev.ILGPU.Precompiler\SpawnDev.ILGPU.Precompiler.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <Import Project="..\SpawnDev.ILGPU\build\SpawnDev.ILGPU.targets" />
+
+</Project>

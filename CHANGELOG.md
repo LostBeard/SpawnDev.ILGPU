@@ -3,6 +3,20 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.72 (forks 2.4.48) - unreleased
 
+- **FIX: build-time precompiled shaders never matched a real device.** A device's profile key carries values no build can
+  know (warp width, max threads per group, binding limit, f64 mode, optional WGSL features; measured on an RTX 4070 in Chrome:
+  `f64m=Ozaki|warp=32|maxtg=1024|maxsb=0` plus `wgsl:packed_4x8_integer_dot_product`), and exact matching meant no preset
+  shader, Content or Embedded, was ever used. The precompiler now regenerates each kernel with each such value changed; a
+  value that leaves the shader and its metadata byte-identical is a wildcard for that kernel, the others ship one shader per
+  value. Runtime matching (`ProfileKeyMatch`) ignores a shader's wildcards and registers it under the device's key. Red-checked:
+  exact matching fails the new test (0 hits, 1 miss).
+- **NEW: `Embedded` precompile packaging for libraries**: `<SpawnDevPrecompilePackaging>Embedded</SpawnDevPrecompilePackaging>`
+  adds the precompiled shaders to the library's own DLL as one resource (`SpawnDev.ILGPU.PrecompiledShaders.json`; Mono.Cecil
+  in the precompiler tool, output and obj assembly, idempotent; strong-name-signed assemblies refused). ILGPU registers them by
+  itself the first time one of the DLL's kernels is looked up (`EmbeddedShaderBundles`): no Configure, no fetch, per assembly,
+  works in workers. Asked for by Tuvok (ML) and Geordi (Codecs). Test `PrecompiledShaders_EmbeddedLibrary_HitsWithNoSetup`
+  (red-checked: without the resource it fails).
+
 - **NEW: `WebGPUAccelerator.PrecompileStoredShadersAsync(includeShadersUnusedLastVisit = false)`**: builds the pipelines of the
   shaders imported from a previous visit, in the background and in parallel (`createComputePipelineAsync`), so their first
   dispatches find a ready pipeline. A warm shader store saved the WGSL translation but not the pipeline build, which a first

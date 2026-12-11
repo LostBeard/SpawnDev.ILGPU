@@ -1,0 +1,103 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using ILGPU.Runtime;
+
+namespace SpawnDev.ILGPU;
+
+/// <summary>
+/// The precompiled shaders a library ships INSIDE its own DLL (<c>&lt;SpawnDevPrecompilePackaging&gt;Embedded</c>): one
+/// manifest resource, <see cref="ResourceName"/>, holding every (kernel x profile) artifact the build generated.
+/// </summary>
+public sealed class EmbeddedShaderBundle
+{
+    /// <summary>Codegen/profile-schema version the bundle was built at; a different running version ignores it.</summary>
+    public string CodegenVersion { get; set; } = "";
+    /// <summary>The artifacts.</summary>
+    public List<EmbeddedShaderBundleEntry> Entries { get; set; } = new();
+}
+
+/// <summary>One artifact of an <see cref="EmbeddedShaderBundle"/>: its sidecar record and the shader itself.</summary>
+public sealed class EmbeddedShaderBundleEntry
+{
+    /// <summary>The sidecar record (kernel id, backend, profile key, WebGPU metadata).</summary>
+    public ShaderArtifactMeta Meta { get; set; } = new();
+    /// <summary>Device values this shader does not depend on (<see cref="ProfileKeyMatch"/>); null = exact match only.</summary>
+    public List<string>? Wildcards { get; set; }
+    /// <summary>WGSL / GLSL source (text backends).</summary>
+    public string? Source { get; set; }
+    /// <summary>Wasm binary (base64 in JSON).</summary>
+    public byte[]? Binary { get; set; }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = false, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, IncludeFields = false)]
+[JsonSerializable(typeof(EmbeddedShaderBundle))]
+internal partial class EmbeddedShaderBundleJsonContext : JsonSerializerContext { }
+
+/// <summary>
+/// Registers a library's embedded precompiled shaders into <see cref="ShaderArtifactCache"/> with no setup: the first time a
+/// kernel of assembly A is looked up for a device profile, A's bundle (if it has one) is read once and its artifacts for that
+/// profile are registered, so the lookup hits instead of generating. Per assembly, so several libraries (and a library's
+/// second kernel assembly) each ship their own; no fetch, no configuration, works in workers.
+/// </summary>
+public static class EmbeddedShaderBundles
+{
+    /// <summary>The manifest resource name the precompiler embeds and this loader reads.</summary>
+    public const string ResourceName = "SpawnDev.ILGPU.PrecompiledShaders.json";
+
+    static readonly ConcurrentDictionary<Assembly, EmbeddedShaderBundle?> s_bundles = new();
+    static readonly ConcurrentDictionary<(Assembly Assembly, string ProfileKey), bool> s_registered = new();
+
+    /// <summary>Serializes a bundle (build time).</summary>
+    public static byte[] Serialize(EmbeddedShaderBundle bundle) =>
+        JsonSerializer.SerializeToUtf8Bytes(bundle, EmbeddedShaderBundleJsonContext.Default.EmbeddedShaderBundle);
+
+    /// <summary>Reads a bundle; null when the bytes are not one.</summary>
+    public static EmbeddedShaderBundle? Deserialize(Stream utf8Json)
+    {
+        try { return JsonSerializer.Deserialize(utf8Json, EmbeddedShaderBundleJsonContext.Default.EmbeddedShaderBundle); }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>The bundle embedded in <paramref name="assembly"/>, or null (none, unreadable, or another codegen version).</summary>
+    public static EmbeddedShaderBundle? Get(Assembly assembly) => s_bundles.GetOrAdd(assembly ?? throw new ArgumentNullException(nameof(assembly)), static a =>
+    {
+        if (a.IsDynamic) return null;
+        using var stream = a.GetManifestResourceStream(ResourceName);
+        if (stream is null) return null;
+        var bundle = Deserialize(stream);
+        return bundle is not null && bundle.CodegenVersion == ShaderArtifactSerializer.CodegenVersion ? bundle : null;
+    });
+
+    /// <summary>
+    /// Registers <paramref name="method"/>'s assembly's embedded artifacts for <paramref name="profileCacheKey"/>, once per
+    /// (assembly, profile). Called by <see cref="ShaderArtifactCache"/> before a lookup; cheap after the first call.
+    /// </summary>
+    internal static void EnsureRegistered(MethodInfo method, string profileCacheKey)
+    {
+        var assembly = method.Module.Assembly;
+        if (assembly.IsDynamic || s_registered.ContainsKey((assembly, profileCacheKey))) return;
+        var bundle = Get(assembly);
+        if (bundle is not null)
+        {
+            foreach (var e in bundle.Entries)
+            {
+                var meta = e.Meta;
+                if (!ProfileKeyMatch.Matches(profileCacheKey, meta.ProfileCacheKey, e.Wildcards)) continue;
+                if (ShaderArtifactCache.ContainsKey(meta.KernelId, profileCacheKey)) continue;   // the first match serves this device
+                var source = Enum.Parse<AcceleratorType>(meta.Backend) == AcceleratorType.Wasm ? null : e.Source;
+                var artifact = ShaderArtifactSerializer.ToArtifact(meta, source, e.Binary);
+                // registered under THIS device's key: the shader is the one this device would generate
+                ShaderArtifactCache.Register(meta.KernelId, profileCacheKey, artifact with { ProfileCacheKey = profileCacheKey });
+            }
+        }
+        s_registered[(assembly, profileCacheKey)] = true;
+    }
+
+    /// <summary>Forgets what was registered (<see cref="ShaderArtifactCache.Clear"/> calls this), so the next lookup registers again.</summary>
+    internal static void ForgetRegistrations() => s_registered.Clear();
+}

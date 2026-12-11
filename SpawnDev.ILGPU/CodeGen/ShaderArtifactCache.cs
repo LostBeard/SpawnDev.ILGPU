@@ -152,7 +152,9 @@ public static class ShaderArtifactCache
     public static bool TryPeek(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, bool explicitIndexFirst, out ShaderArtifact artifact)
     {
         if (method is null) throw new ArgumentNullException(nameof(method));
-        var key = Key(KernelId(method), profile.ToCacheKeyString(), SpecKey(specialization, explicitIndexFirst));
+        var profileKey = profile.ToCacheKeyString();
+        EmbeddedShaderBundles.EnsureRegistered(method, profileKey);   // the kernel's own library may ship it precompiled
+        var key = Key(KernelId(method), profileKey, SpecKey(specialization, explicitIndexFirst));
         return Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact);
     }
 
@@ -347,7 +349,9 @@ public static class ShaderArtifactCache
             Interlocked.Increment(ref _misses);
             return false;
         }
-        var key = Key(KernelId(method), profile.ToCacheKeyString(), SpecKey(specialization, explicitIndexFirst));
+        var profileKey = profile.ToCacheKeyString();
+        EmbeddedShaderBundles.EnsureRegistered(method, profileKey);   // the kernel's own library may ship it precompiled
+        var key = Key(KernelId(method), profileKey, SpecKey(specialization, explicitIndexFirst));
         bool found = Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact);
         if (found) Interlocked.Increment(ref _hits);
         else
@@ -370,7 +374,11 @@ public static class ShaderArtifactCache
         Cache.ContainsKey(Key(kernelId, profileCacheKey, EmptySpecKey));
 
     /// <summary>Remove all cached artifacts.</summary>
-    public static void Clear() => Cache.Clear();
+    public static void Clear()
+    {
+        Cache.Clear();
+        EmbeddedShaderBundles.ForgetRegistrations();   // the next lookup registers a library's embedded shaders again
+    }
 
     /// <summary>Reset the hit/miss counters.</summary>
     public static void ResetStats()

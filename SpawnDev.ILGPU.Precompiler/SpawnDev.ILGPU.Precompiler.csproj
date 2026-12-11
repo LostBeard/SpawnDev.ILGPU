@@ -14,6 +14,8 @@
   <ItemGroup>
     <!-- Repo build uses the project; the packaged tool ships against the same package version. -->
     <ProjectReference Include="..\SpawnDev.ILGPU\SpawnDev.ILGPU.csproj" />
+    <!-- Embedded packaging: adds the precompiled-shader bundle to the built assembly as a resource. -->
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
   </ItemGroup>
 
 </Project>
