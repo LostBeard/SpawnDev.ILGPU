@@ -3,6 +3,7 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.70 (forks 2.4.48) - unreleased
 
+- Depends on SpawnDev.SpawnJS 3.0.14 (was 3.0.13).
 - **NEW: GPU timestamps for eager WebGPU dispatches** (`WebGPUBackend.EnableDispatchTimestamps`,
   `WebGPUAccelerator.DrainDispatchTimestampsAsync()` -> `DispatchTimestampReport`: per dispatch kernel, group size, workgroups
   and GPU ns, plus per-kernel count / total / mean / max). Asked by Tuvok: LTX-Video's eager VAE decode took 60+ minutes
