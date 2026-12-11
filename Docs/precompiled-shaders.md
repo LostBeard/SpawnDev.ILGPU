@@ -237,8 +237,11 @@ var k = accelerator.LoadStreamKernel<ArrayView<float>, ...>(MyTiledKernel, new K
 k(new KernelConfig(groups, 256), ...);
 ```
 
-The shipped shader is then the one the load asks for, `PrecompileStoredShadersAsync` builds its pipeline ahead (it registers
-the loaded libraries' embedded shaders first), and the first dispatch builds nothing.
+The shipped shader is then the one the load asks for. To build its pipeline before the first dispatch, call
+`await webgpu.PrecompileAsync(MyTiledKernel, new KernelSpecialization(256, null))` for the kernels the app is about to run
+(start several, then `Task.WhenAll`): the shipped shader is a hit, only the pipeline is built, and the first dispatch builds
+nothing. Return visits get the same from `PrecompileStoredShadersAsync()` (what the last visit used);
+`PrecompileStoredShadersAsync(includeEmbedded: true)` builds every loaded library's shipped shaders, used or not.
 
 **When a shader misses:** set `EmbeddedShaderBundles.LogMatching = true` before the first kernel load. Each library logs once
 per device how many of its embedded shaders match, and when none do, each shader's key and wildcards next to the device's
