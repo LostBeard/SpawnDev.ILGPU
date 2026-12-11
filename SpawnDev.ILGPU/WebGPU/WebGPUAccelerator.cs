@@ -84,6 +84,22 @@ namespace SpawnDev.ILGPU.WebGPU
         }
 
         /// <summary>
+        /// <see cref="PrecompileAsync(Delegate, Index3D)"/> for an explicitly grouped kernel loaded with a specialization
+        /// (<c>LoadStreamKernel(kernel, specialization)</c>): compiled through the same kernel cache under the same key as that load
+        /// (a library's embedded shader is a hit, nothing is generated), and its pipeline built in the background. The shader is
+        /// the one the load's dispatches use as is (a dispatch at the specialized group size does not rewrite it), so the first
+        /// dispatch finds the pipeline ready. Call it for the kernels the app is about to run, e.g. the nodes of a model's graph.
+        /// </summary>
+        public Task PrecompileAsync(Delegate kernel, KernelSpecialization specialization)
+        {
+            ArgumentNullException.ThrowIfNull(kernel);
+            if (LoadBoxedLaunchKernel(kernel.Method, specialization, out _) is not WebGPUKernel k) return Task.CompletedTask;
+            var compiled = k.CompiledKernel;
+            if (compiled.HasDynamicSharedMemory) return Task.CompletedTask;
+            return NativeAccelerator.PrecompileComputeShaderAsync(compiled.WGSLSource, "main", compiled.EntryPoint?.Name);
+        }
+
+        /// <summary>
         /// Builds, in the background and in parallel (<c>createComputePipelineAsync</c>), the pipelines of the shaders imported from a
         /// previous visit (<see cref="PersistentShaderCache"/>, <see cref="ShaderArtifactSerializer.ImportCache"/>) for this device, so
         /// their first dispatches find a ready pipeline. A warm shader store saves the IL-to-WGSL translation but not the pipeline
@@ -93,21 +109,27 @@ namespace SpawnDev.ILGPU.WebGPU
         /// </summary>
         /// <param name="includeShadersUnusedLastVisit">False (default): only the shaders the previous visit used. True: every
         /// stored shader, including ones the app may no longer dispatch.</param>
+        /// <param name="includeEmbedded">True: also every loaded library's embedded precompiled shaders for this device
+        /// (<see cref="EmbeddedShaderBundles"/>), used by this app or not. False (default): a library ships all its kernels, and
+        /// building them all costs a small app what it does not run (Tuvok, MobileNetV2: first visit 1.7 -> 2.8 s, return visit
+        /// 170 -> 500 ms, 16 pipelines mostly unused). For a first visit, build the kernels the app is about to run with
+        /// <see cref="PrecompileAsync(Delegate, KernelSpecialization)"/> instead; return visits get them from the store.</param>
         /// <returns>The number of pipelines requested (already cached or in progress included).</returns>
         /// <remarks>Skipped: shaders of other device profiles, shaders generated this session (built at their first dispatch),
         /// kernels with dynamic shared memory (their pipelines take dispatch-time override constants), and dispatches that patch
         /// the workgroup size of a kernel loaded without a matching <c>KernelSpecialization</c> (those request other WGSL).</remarks>
-        public async Task<int> PrecompileStoredShadersAsync(bool includeShadersUnusedLastVisit = false)
+        public async Task<int> PrecompileStoredShadersAsync(bool includeShadersUnusedLastVisit = false, bool includeEmbedded = false)
         {
             var profileKey = Backend.ProfileForThisBackend().ToCacheKeyString();
             // the libraries' embedded shaders register on a kernel's first lookup; register them now so they are built too
-            EmbeddedShaderBundles.RegisterLoaded(profileKey);
+            if (includeEmbedded) EmbeddedShaderBundles.RegisterLoaded(profileKey);
             var builds = new List<Task>();
             foreach (var (_, artifactProfile, _, artifact) in ShaderArtifactCache.Snapshot())
             {
                 if (artifact.Backend != AcceleratorType.WebGPU || artifact.Source is null) continue;
                 if (artifactProfile != profileKey) continue;   // another device
                 if (artifact.SourceAssemblies is null && !artifact.Precompiled) continue;   // generated this session: built at its first dispatch
+                if (artifact.Embedded && !includeEmbedded) continue;   // a library's whole kernel set: only on request
                 if (!includeShadersUnusedLastVisit && artifact.UnusedVisits > 0) continue;
                 if (artifact.CodegenMetadata is WebGPUBackend.WebGPUKernelMetadata meta && meta.DynamicSharedOverrides.Count > 0) continue;
                 builds.Add(NativeAccelerator.PrecompileComputeShaderAsync(artifact.Source, "main", artifact.EntryPointName));

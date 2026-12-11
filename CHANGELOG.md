@@ -15,9 +15,13 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   so it hits and its dispatches use the shipped shader as is. Without a specialization an explicitly grouped kernel compiles at
   the default group size (64) and a dispatch with another size rewrites its WGSL and builds a pipeline nobody prebuilt: SD 1.5's
   first UNet call spent ~5.5 s in nine such builds inside the GPU process (Lore's Chrome trace, RTX 2060). Also:
-  `PrecompileStoredShadersAsync` now registers the loaded libraries' embedded shaders first and builds their pipelines too
-  (they registered only on a kernel's first lookup, so their pipelines were built at first dispatch). Test
-  `PrecompiledShaders_EmbeddedGroupSize_HitsAndFirstDispatchBuildsNothing`.
+  `PrecompileStoredShadersAsync(includeEmbedded: true)` registers the loaded libraries' embedded shaders first and builds
+  their pipelines too; OPT-IN, because a library ships kernels an app may not run (Tuvok, MobileNetV2: first visit 1.7 -> 2.8 s,
+  return 170 -> 500 ms when on by default). For a first visit, `PrecompileAsync(kernel, KernelSpecialization)` (NEW) builds the
+  pipeline of exactly the kernels the app is about to run, under the specialized load's key (an embedded hit, nothing
+  generated). MEASURED (Lore, RTX 2060, SD 1.5, ML specialized loads): first UNet call 7.2-7.5 -> 2.2 s, CLIP first run
+  ~4.5 -> 0.9 s, the nine GPU-process stalls gone. Tests `PrecompiledShaders_EmbeddedGroupSize_HitsAndFirstDispatchBuildsNothing`,
+  `PrecompileAsync_Specialization_FirstDispatchUsesThePipeline` (red-checked).
 - **FIX: the app's ILGPU context cost precompiled shaders their match.** A context with floating-point contraction (ML's)
   adds `ctx:fpcontract` to the device key; a library's shaders, built with a default context, missed every kernel (ML 0 of 12;
   Codecs under SpawnGen on an RTX 2060, Lore). WGSL generation never reads contraction (only PTX/OpenCL/GLSL do), so it is

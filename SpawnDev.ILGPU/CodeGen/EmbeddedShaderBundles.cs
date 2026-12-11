@@ -145,7 +145,7 @@ public static class EmbeddedShaderBundles
                 var artifact = ShaderArtifactSerializer.ToArtifact(meta, source, e.Binary);
                 // registered under THIS device's key: the shader is the one this device would generate
                 ShaderArtifactCache.Register(meta.KernelId, profileCacheKey, specKey,
-                    artifact with { ProfileCacheKey = profileCacheKey, EntryPointName = e.EntryPointName, Precompiled = true });
+                    artifact with { ProfileCacheKey = profileCacheKey, EntryPointName = e.EntryPointName, Precompiled = true, Embedded = true });
             }
         }
         s_registered[(assembly, profileCacheKey)] = true;

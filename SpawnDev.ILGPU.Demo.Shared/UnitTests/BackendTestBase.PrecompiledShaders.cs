@@ -186,8 +186,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             accelerator.ClearCache(ClearCacheMode.Everything);
             webgpu.ClearShaderCache();
 
-            int requested = await webgpu.PrecompileStoredShadersAsync();
-            if (requested < 2) throw new Exception($"PrecompileStoredShadersAsync requested {requested} pipelines; the test library embeds 2 kernels for this device");
+            if (await webgpu.PrecompileStoredShadersAsync() != 0)
+                throw new Exception("PrecompileStoredShadersAsync() built embedded shaders by default (they are opt-in: a library ships kernels an app may not run)");
+            int requested = await webgpu.PrecompileStoredShadersAsync(includeEmbedded: true);
+            if (requested < 2) throw new Exception($"PrecompileStoredShadersAsync(includeEmbedded) requested {requested} pipelines; the test library embeds 2 kernels for this device");
             int pipelinesBefore = webgpu.CachedShaderCount;
 
             const int n = 1000, group = 128;
@@ -204,6 +206,40 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (webgpu.CachedShaderCount != pipelinesBefore)
                 throw new Exception($"the first dispatch built a pipeline ({pipelinesBefore} -> {webgpu.CachedShaderCount}): the prebuilt one was not used (workgroup-size rewrite?)");
             Console.WriteLine($"[ShaderExport] embedded group-size shader hit, prebuilt pipeline used ({requested} prebuilt)");
+        });
+
+        // The per-kernel first-visit path: PrecompileAsync(kernel, specialization) for exactly the kernels the app will run builds
+        // that one pipeline (the embedded shader, nothing generated), and the specialized load's first dispatch uses it.
+        [TestMethod]
+        public async Task PrecompileAsync_Specialization_FirstDispatchUsesThePipeline() =>
+            await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU-only (pipelines).");
+            ShaderArtifactCache.Clear();
+            ShaderArtifactCache.ResetStats();
+            accelerator.ClearCache(ClearCacheMode.Everything);
+            webgpu.ClearShaderCache();
+
+            const int n = 700, group = 128;
+            int before = webgpu.CachedShaderCount;
+            await webgpu.PrecompileAsync((Action<ArrayView<float>>)SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels.GroupedAddOne, new KernelSpecialization(group, null));
+            int built = webgpu.CachedShaderCount;
+            if (built != before + 1) throw new Exception($"PrecompileAsync(kernel, specialization) built {built - before} pipelines, want 1");
+            if (ShaderArtifactCache.Hits < 1 || ShaderArtifactCache.Misses != 0)
+                throw new Exception($"PrecompileAsync generated the kernel instead of using the embedded shader: hits={ShaderArtifactCache.Hits} misses={ShaderArtifactCache.Misses}");
+
+            var src = new float[n];
+            for (int i = 0; i < n; i++) src[i] = 2 * i;
+            using var buf = accelerator.Allocate1D(src);
+            var k = accelerator.LoadStreamKernel<ArrayView<float>>(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels.GroupedAddOne, new KernelSpecialization(group, null));
+            k(new KernelConfig((n + group - 1) / group, group), buf.View);
+            var r = await buf.CopyToHostAsync<float>();
+            for (int i = 0; i < n; i++)
+                if (r[i] != src[i] + 1f) throw new Exception($"dispatch WRONG @{i}: {r[i]} != {src[i] + 1f}");
+            if (webgpu.CachedShaderCount != built)
+                throw new Exception($"the first dispatch built a pipeline ({built} -> {webgpu.CachedShaderCount}): the precompiled one was not used");
+            Console.WriteLine("[ShaderExport] PrecompileAsync(kernel, specialization) pipeline used by the first dispatch");
         });
 
         // Offline generation honours the profile's context settings (ctx:...), and an app context a library cannot know does

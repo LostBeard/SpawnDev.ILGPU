@@ -52,6 +52,9 @@ public sealed record ShaderArtifact
     /// <summary>Shipped precompiled (an embedded bundle or a manifest), not generated this session: its pipeline may be
     /// built ahead (<see cref="WebGPU.WebGPUAccelerator.PrecompileStoredShadersAsync"/>).</summary>
     internal bool Precompiled { get; init; }
+    /// <summary>From a library's embedded bundle (<see cref="EmbeddedShaderBundles"/>): every kernel the library ships, used or
+    /// not, so its pipelines are built ahead only on request (<c>PrecompileStoredShadersAsync(includeEmbedded: true)</c>).</summary>
+    internal bool Embedded { get; init; }
 }
 
 /// <summary>
