@@ -110,6 +110,9 @@ public sealed class ShaderCacheExportEntry
     /// <summary>The assemblies the shader was generated from (name + build id): an import uses the entry only while all of
     /// them are still the same build (5.4.54).</summary>
     public List<ShaderSourceAssemblyDto>? SourceAssemblies { get; set; }
+    /// <summary>Visits in a row that ended without using the shader (0 when the exporting session used it). An export with
+    /// a max-unused-visits limit leaves out the shaders past it, so kernels an app no longer uses age out (5.4.71).</summary>
+    public int UnusedVisits { get; set; }
 }
 
 /// <summary>One assembly a shader was generated from (<see cref="SourceAssemblyStamp"/>).</summary>
@@ -291,7 +294,7 @@ public static class ShaderArtifactSerializer
     /// (their identity names a dynamic assembly, new every session) are left out: they could never hit again.
     /// </summary>
     public static string ExportCache() =>
-        JsonSerializer.Serialize(BuildExport(), ShaderCacheExportJsonContext.Default.ShaderCacheExport);
+        JsonSerializer.Serialize(BuildExport(int.MaxValue), ShaderCacheExportJsonContext.Default.ShaderCacheExport);
 
     /// <summary>
     /// <see cref="ExportCache"/> written as UTF-8 JSON straight into <paramref name="utf8Json"/> (an OPFS / file stream), without
@@ -302,7 +305,18 @@ public static class ShaderArtifactSerializer
     public static void ExportCacheTo(System.IO.Stream utf8Json)
     {
         if (utf8Json is null) throw new ArgumentNullException(nameof(utf8Json));
-        JsonSerializer.Serialize(utf8Json, BuildExport(), ShaderCacheExportJsonContext.Default.ShaderCacheExport);
+        JsonSerializer.Serialize(utf8Json, BuildExport(int.MaxValue), ShaderCacheExportJsonContext.Default.ShaderCacheExport);
+    }
+
+    /// <summary>
+    /// <see cref="ExportCacheTo(System.IO.Stream)"/>, leaving out shaders that more than <paramref name="maxUnusedVisits"/>
+    /// visits in a row ended without using (<see cref="ShaderCacheExportEntry.UnusedVisits"/>: 0 for a shader this session
+    /// used, the imported count plus one otherwise, the same however many times a session exports).
+    /// </summary>
+    public static void ExportCacheTo(System.IO.Stream utf8Json, int maxUnusedVisits)
+    {
+        if (utf8Json is null) throw new ArgumentNullException(nameof(utf8Json));
+        JsonSerializer.Serialize(utf8Json, BuildExport(maxUnusedVisits), ShaderCacheExportJsonContext.Default.ShaderCacheExport);
     }
 
     /// <summary>
@@ -313,10 +327,18 @@ public static class ShaderArtifactSerializer
     public static System.Threading.Tasks.Task ExportCacheToAsync(System.IO.Stream utf8Json, System.Threading.CancellationToken cancellationToken = default)
     {
         if (utf8Json is null) throw new ArgumentNullException(nameof(utf8Json));
-        return JsonSerializer.SerializeAsync(utf8Json, BuildExport(), ShaderCacheExportJsonContext.Default.ShaderCacheExport, cancellationToken);
+        return JsonSerializer.SerializeAsync(utf8Json, BuildExport(int.MaxValue), ShaderCacheExportJsonContext.Default.ShaderCacheExport, cancellationToken);
     }
 
-    private static ShaderCacheExport BuildExport()
+    /// <summary><see cref="ExportCacheToAsync(System.IO.Stream, System.Threading.CancellationToken)"/> with the
+    /// <see cref="ExportCacheTo(System.IO.Stream, int)"/> age limit.</summary>
+    public static System.Threading.Tasks.Task ExportCacheToAsync(System.IO.Stream utf8Json, int maxUnusedVisits, System.Threading.CancellationToken cancellationToken = default)
+    {
+        if (utf8Json is null) throw new ArgumentNullException(nameof(utf8Json));
+        return JsonSerializer.SerializeAsync(utf8Json, BuildExport(maxUnusedVisits), ShaderCacheExportJsonContext.Default.ShaderCacheExport, cancellationToken);
+    }
+
+    private static ShaderCacheExport BuildExport(int maxUnusedVisits)
     {
         var export = new ShaderCacheExport { LibraryVersion = LibraryVersion };
         foreach (var (kernelId, profileKey, specKey, artifact) in ShaderArtifactCache.Snapshot())
@@ -329,6 +351,10 @@ public static class ShaderArtifactSerializer
             var stamps = artifact.SourceAssemblies
                 ?? (artifact.SourceMethod is { } sourceMethod ? KernelSourceStamps.TryCompute(sourceMethod) : null);
             if (stamps is null) continue;
+            // a shader this session used starts over; an imported one it did not use is one visit older (from the imported
+            // count, so repeated exports within one session agree)
+            int unused = ShaderArtifactCache.WasUsedThisSession(artifact) ? 0 : artifact.UnusedVisits + 1;
+            if (unused > maxUnusedVisits) continue;
             export.Entries.Add(new ShaderCacheExportEntry
             {
                 KernelId = kernelId,
@@ -337,6 +363,7 @@ public static class ShaderArtifactSerializer
                 Source = artifact.Source,
                 WebGpu = ToDto(meta),
                 SourceAssemblies = stamps.Select(s => new ShaderSourceAssemblyDto { Name = s.Name, Mvid = s.Mvid.ToString("N") }).ToList(),
+                UnusedVisits = unused,
             });
         }
         export.Entries.Sort((a, b) => string.CompareOrdinal(a.KernelId + a.SpecKey, b.KernelId + b.SpecKey));
@@ -399,6 +426,7 @@ public static class ShaderArtifactSerializer
                 Source = e.Source,
                 CodegenMetadata = FromDto(e.WebGpu),
                 SourceAssemblies = stamps,
+                UnusedVisits = Math.Max(0, e.UnusedVisits),
             });
             count++;
         }

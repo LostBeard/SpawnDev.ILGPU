@@ -61,5 +61,63 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 PersistentShaderCache.Enabled = wasEnabled;
             }
         });
+
+        static void PersistentShaderCacheAgingKernel(Index1D i, ArrayView<int> a) => a[i] = i * 3 + 1;
+
+        // 5.4.71: the persistent store's name no longer changes with every app build (Lore: each SpawnGen deploy started every
+        // visitor cold), so kernels an app no longer has must age out instead: an exported shader carries the visits in a row
+        // that did not use it, and an export with a limit leaves out the shaders past it. Visits simulated by re-importing.
+        [TestMethod(Timeout = 120000)]
+        public async Task ShaderExport_UnusedShadersAgeOut_UsedOnesStartOver() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType != AcceleratorType.WebGPU)
+                throw new UnsupportedTestException("WebGPU only (the export holds WebGPU shaders)");
+            var method = typeof(BackendTestBase).GetMethod(nameof(PersistentShaderCacheAgingKernel), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            string kernelId = ShaderArtifactCache.KernelId(method);
+            using var buffer = accelerator.Allocate1D<int>(64);
+            async Task Use()
+            {
+                accelerator.ClearCache(ClearCacheMode.Everything);   // reach the shader store, not the accelerator's kernel cache
+                var k = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(PersistentShaderCacheAgingKernel);
+                k((int)buffer.Length, buffer.View);
+                var got = await buffer.CopyToHostAsync();
+                if (got[5] != 16) throw new Exception($"kernel result {got[5]}, want 16");
+            }
+            string Export(int max)
+            {
+                using var ms = new System.IO.MemoryStream();
+                ShaderArtifactSerializer.ExportCacheTo(ms, max);
+                return System.Text.Encoding.UTF8.GetString(ms.ToArray());
+            }
+            int UnusedOf(string json)
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                foreach (var e in doc.RootElement.GetProperty("Entries").EnumerateArray())
+                    if (e.GetProperty("KernelId").GetString() == kernelId) return e.GetProperty("UnusedVisits").GetInt32();
+                return -1;   // not exported
+            }
+            void NewVisit(string stored)
+            {
+                ShaderArtifactCache.Clear();
+                if (ShaderArtifactSerializer.ImportCache(stored) <= 0) throw new Exception("the import registered nothing");
+            }
+
+            await Use();                                   // visit 1: generated here
+            var v1 = Export(1);
+            if (UnusedOf(v1) != 0) throw new Exception($"a shader this visit generated: UnusedVisits {UnusedOf(v1)}, want 0");
+            NewVisit(v1);                                  // visit 2: imported, not used
+            var v2 = Export(1);
+            var v2Again = Export(1);
+            if (UnusedOf(v2) != 1 || UnusedOf(v2Again) != 1) throw new Exception($"one unused visit: {UnusedOf(v2)} / again {UnusedOf(v2Again)}, want 1 / 1 (a visit counts once however often it exports)");
+            NewVisit(v2);                                  // visit 3: imported, not used: past the limit of 1
+            var v3 = Export(1);
+            if (UnusedOf(v3) != -1) throw new Exception($"two unused visits with a limit of 1: still exported (UnusedVisits {UnusedOf(v3)})");
+            if (UnusedOf(Export(int.MaxValue)) != 2) throw new Exception("without a limit it must still be exported, with UnusedVisits 2");
+            NewVisit(v2);                                  // visit 3': imported and used: starts over
+            await Use();
+            var v3Used = Export(1);
+            if (UnusedOf(v3Used) != 0) throw new Exception($"an imported shader this visit used: UnusedVisits {UnusedOf(v3Used)}, want 0");
+            Console.WriteLine("[ShaderExport] aging: generated 0, unused 1, past the limit dropped, used again 0");
+        });
     }
 }

@@ -22,11 +22,14 @@ namespace SpawnDev.ILGPU;
 /// the store lacks, the store is rewritten in the background once no new shader has appeared for <see cref="ExportQuietMs"/>
 /// (<see cref="FirstExportQuietMs"/> for a page's first export: a tab may close soon after its first result). An app that enables the
 /// store after its accelerator exists calls <see cref="ImportOnceAsync"/> itself before loading kernels.</para>
-/// <para><b>Staleness.</b> The file is named by a hash of the SpawnDev.ILGPU build and the entry assembly's build id (MVID): another
-/// ILGPU build or a rebuilt app starts a fresh file, and files under other names are deleted at the next export. Inside the file every
-/// shader also records the build ids of the assemblies its kernel was generated from (the kernel's, every method in its call
-/// closure, the generic arguments', SpawnDev.ILGPU's): a kernel in a library that was updated without an app rebuild is generated
-/// again instead of loading its old shader (<see cref="ShaderArtifactCache.StaleRejected"/>). Docs/precompiled-shaders.md.</para>
+/// <para><b>Staleness.</b> The file is named by a hash of the SpawnDev.ILGPU build and the entry assembly's NAME: another ILGPU
+/// build starts a fresh file, and so does another app on the same origin (one OPFS serves every app of an origin, e.g. a GitHub
+/// Pages user site); files under other names are deleted at the next export. A new deploy of the same app keeps its store (5.4.71;
+/// the name used to include the app's build id, so every deploy started every visitor cold - Lore, SpawnGen). Inside the file every
+/// shader records the build ids of the assemblies its kernel was generated from (the kernel's, every method in its call closure,
+/// the generic arguments', SpawnDev.ILGPU's): a kernel whose code changed is generated again instead of loading its old shader
+/// (<see cref="ShaderArtifactCache.StaleRejected"/>), and a shader that <see cref="MaxUnusedVisits"/> visits in a row did not use
+/// (a kernel the app no longer has) is left out of the next export. Docs/precompiled-shaders.md.</para>
 /// <para><b>Memory.</b> The file is streamed both ways in chunks of <see cref="ChunkBytes"/>: the import parses it as it is read
 /// out of OPFS and the export writes the JSON to OPFS as it is produced, so the file is never held whole in the .NET heap (only
 /// the shader texts themselves live there, as they do for every generated kernel).</para>
@@ -79,13 +82,17 @@ public static class PersistentShaderCache
     private static int s_bytesPerKernel = 29 * 1024;
     private static string? s_key;
 
-    /// <summary>The store's file name: a hash of the SpawnDev.ILGPU build and the entry assembly's build id (see the remarks).</summary>
+    /// <summary>The store's file name: a hash of the SpawnDev.ILGPU build and the entry assembly's name (see the remarks).</summary>
     public static string Key => s_key ??= ComputeKey();
+
+    /// <summary>A stored shader that this many visits in a row ended without using is left out of the next export (a kernel the
+    /// app no longer has would otherwise stay in the store for good). Default 10.</summary>
+    public static int MaxUnusedVisits { get; set; } = 10;
 
     private static string ComputeKey()
     {
         var sb = new StringBuilder(ShaderArtifactSerializer.LibraryVersion);
-        sb.Append('|').Append(Assembly.GetEntryAssembly()?.ManifestModule.ModuleVersionId.ToString() ?? "-");
+        sb.Append('|').Append(Assembly.GetEntryAssembly()?.GetName().Name ?? "-");
         uint h = 2166136261u;
         foreach (char c in sb.ToString()) { h ^= c; h *= 16777619u; }
         return $"shaders-{h:x8}.json";
@@ -169,7 +176,7 @@ public static class PersistentShaderCache
                 try
                 {
                     var chunks = new BufferedStream(target, ChunkBytes);
-                    await ShaderArtifactSerializer.ExportCacheToAsync(chunks).ConfigureAwait(false);
+                    await ShaderArtifactSerializer.ExportCacheToAsync(chunks, MaxUnusedVisits).ConfigureAwait(false);
                     await chunks.FlushAsync().ConfigureAwait(false);
                     length = target.Length;
                     if (length > MaxBytes)

@@ -1,6 +1,18 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.71 (forks 2.4.48) - unreleased
+
+- **`PersistentShaderCache`: a new deploy keeps the store.** The store's file name included the app's build id (entry assembly
+  MVID), so every SpawnGen deploy started every visitor cold (Lore, RTX 2060: 4.8 s and 8.2 s page blocks on SD 1.5's first run
+  with no store). The name is now the ILGPU build + the app's assembly NAME: stale shaders are still rejected one by one by their
+  recorded build ids, and apps sharing an origin keep separate stores.
+- **Aging:** an exported shader carries `UnusedVisits` (0 when the exporting visit used it, the imported count + 1 otherwise, the
+  same however often a visit exports); `PersistentShaderCache.MaxUnusedVisits` (10) leaves out shaders past it, so kernels an
+  app no longer has do not stay in its store for good. New `ShaderArtifactSerializer.ExportCacheTo(stream, maxUnusedVisits)` /
+  `ExportCacheToAsync(stream, maxUnusedVisits)`; the existing overloads export everything as before. Test
+  `ShaderExport_UnusedShadersAgeOut_UsedOnesStartOver`.
+
 ## 5.4.70 (forks 2.4.48) - 2026-12-11 - GPU timestamps for eager WebGPU dispatches
 
 Gate (full default, f87ff8c, RTX 4070, Chrome, 82 min): 10,633 cases, 9,762 passed, 0 failed, 871 skipped. Forks 2.4.48 unchanged.

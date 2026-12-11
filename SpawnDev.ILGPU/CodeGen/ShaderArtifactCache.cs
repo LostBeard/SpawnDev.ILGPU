@@ -42,6 +42,9 @@ public sealed record ShaderArtifact
     /// <summary>The kernel a runtime-generated artifact came from: <see cref="ShaderArtifactSerializer.ExportCache"/> stamps
     /// the export from it.</summary>
     internal MethodBase? SourceMethod { get; init; }
+    /// <summary>For an imported artifact: the visits in a row that ended without using it, as the export recorded it
+    /// (<see cref="ShaderCacheExportEntry.UnusedVisits"/>). Ages it out of a persistent store (<see cref="PersistentShaderCache.MaxUnusedVisits"/>).</summary>
+    internal int UnusedVisits { get; init; }
 }
 
 /// <summary>
@@ -119,6 +122,13 @@ public static class ShaderArtifactCache
         Interlocked.Increment(ref _staleRejected);
         return false;
     }
+
+    /// <summary>
+    /// True when this session used <paramref name="artifact"/>: generated it (no recorded source assemblies), or looked an
+    /// imported one up and found it current (<see cref="IsCurrent"/> verifies an imported artifact on its first lookup).
+    /// </summary>
+    internal static bool WasUsedThisSession(ShaderArtifact artifact) =>
+        artifact.SourceAssemblies is null || s_verified.TryGetValue(artifact, out _);
 
     /// <summary>Records a hit served by a backend's early (pre-IR) hook.</summary>
     internal static void CountIrSkippedHit()

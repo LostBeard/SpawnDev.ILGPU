@@ -248,14 +248,14 @@ using var accelerator = await context.CreatePreferredAcceleratorAsync();   // We
   appeared for `ExportQuietMs` (3 s; the page's first export after `FirstExportQuietMs`, 250 ms, since a tab may close soon after
   its first result). The new file replaces the old one in one step (OPFS commits on close); a page closed mid-write keeps the old one.
 - **One store for the page:** every library's kernels (Codecs, ML, the app's own) go into the same file.
-- **Staleness:** the file is named by the SpawnDev.ILGPU build and the app's build id, and inside it every shader carries the build ids
-  of the assemblies it was generated from (below), so an updated library's kernels are generated again, never loaded stale.
-  `MaxBytes` (32 MB) bounds the file.
-- **A new app build starts a fresh store.** The build id is the entry assembly's MVID. With the SDK's default deterministic builds,
-  republishing the same code keeps it, but anything that changes the compiled app changes it, including a build time or a version
-  stamped into the assembly at every publish. Such an app never reuses the store across two publishes, even of the same code (the
-  first visit after each deploy generates and stores again; every later visit hits). Correct for a deployment; surprising when
-  comparing two test publishes.
+- **Staleness:** the file is named by the SpawnDev.ILGPU build and the app's assembly NAME, and inside it every shader carries the
+  build ids of the assemblies it was generated from (below), so a kernel whose code changed is generated again, never loaded stale.
+  A new deploy of the same app keeps its store (5.4.71; the name used to include the app's build id, so every deploy started every
+  visitor cold), and two apps on one origin (one OPFS, e.g. a GitHub Pages user site) keep separate stores. `MaxBytes` (32 MB)
+  bounds the file.
+- **Aging:** a stored shader that `MaxUnusedVisits` (10) visits in a row ended without using, e.g. a kernel the app no longer has,
+  is left out of the next export. Each exported shader records that count (`ShaderCacheExportEntry.UnusedVisits`: 0 when the
+  exporting visit used it); `ShaderArtifactSerializer.ExportCacheTo(stream, maxUnusedVisits)` applies a limit to a manual export too.
 - **MEASURED (Codecs, Geordi, 2026-12-09, RTX 4070, Chrome WebGPU, Dawn's disk cache cleared):** the WebP encoder's warm-up (lossy +
   libwebp alpha, 231 kernels) took 32.6 s cold and 15.0 s with the store imported; the store was 9.9 MB and imported in 183 ms; the
   encode after it was byte-identical. The remaining time is pipeline creation and first dispatches on the new device, which the
