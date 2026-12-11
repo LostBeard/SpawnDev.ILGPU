@@ -106,6 +106,16 @@ public static class ShaderPrecompiler
             if (attrs.Count == 0) continue;
             result.KernelsDiscovered++;
 
+            // A group size: generated explicitly grouped at that size and keyed as the specialized load
+            // (LoadStreamKernel(kernel, new KernelSpecialization(GroupSize))) is, so that load hits and its dispatches need no rewrite.
+            int groupSize = attrs.Select(a => a.GroupSize).FirstOrDefault(g => g > 0);
+            KernelSpecialization? spec = groupSize > 0 ? new KernelSpecialization(groupSize, null) : null;
+            bool explicitlyGrouped = groupSize > 0;
+            string? specKey = groupSize > 0
+                ? ShaderArtifactCache.SpecKey(spec!.Value, ShaderArtifactCache.IsExplicitIndexFirst(global::ILGPU.Backends.EntryPoints.EntryPointDescription.FromExplicitlyGroupedKernel(method)))
+                : null;
+            var entryPointName = global::ILGPU.Backends.EntryPoints.KernelNameAttribute.GetKernelName(method);
+
             // Explicit per-kernel targets, plus any global profiles applied to this kernel.
             var targets = new List<CapabilityProfile>();
             foreach (var attr in attrs)
@@ -127,12 +137,12 @@ public static class ShaderPrecompiler
             foreach (var preset in targets)
             {
                 var kernelId = ShaderArtifactCache.KernelId(method);
-                if (!seen.Add(kernelId + "||" + preset.ToCacheKeyString())) continue;
+                if (!seen.Add(kernelId + "||" + preset.ToCacheKeyString() + "||" + specKey)) continue;
 
                 GeneratedKernel baseGen;
                 try
                 {
-                    baseGen = ShaderCompiler.Generate(method, preset);
+                    baseGen = ShaderCompiler.Generate(method, preset, spec, explicitlyGrouped);
                 }
                 catch (Exception ex)
                 {
@@ -158,7 +168,7 @@ public static class ShaderPrecompiler
                     bool same = true;
                     foreach (var alt in dim.Alternatives(preset))
                     {
-                        var g = TryGenerate(method, alt);
+                        var g = TryGenerate(method, alt, spec, explicitlyGrouped);
                         if (g is null || Fingerprint(g) != baseFingerprint) { same = false; break; }
                     }
                     if (same) { foreach (var t in dim.Tokens) if (!wildcards.Contains(t)) wildcards.Add(t); continue; }
@@ -170,8 +180,8 @@ public static class ShaderPrecompiler
                 foreach (var (profile, knownGen) in variants)
                 {
                 var profileKey = profile.ToCacheKeyString();
-                if (profile != preset && !seen.Add(kernelId + "||" + profileKey)) continue;
-                var gen = knownGen ?? TryGenerate(method, profile);
+                if (profile != preset && !seen.Add(kernelId + "||" + profileKey + "||" + specKey)) continue;
+                var gen = knownGen ?? TryGenerate(method, profile, spec, explicitlyGrouped);
                 if (gen is null) { result.Warnings.Add($"{KernelLabel(method)} @ {preset.Name}: a device variant ({profileKey}) did not generate; that device generates at runtime"); continue; }
 
                 var contentBytes = gen.Binary ?? Encoding.UTF8.GetBytes(gen.Source ?? "");
@@ -187,7 +197,7 @@ public static class ShaderPrecompiler
                     File.WriteAllBytes(Path.Combine(outputDir, rel), contentBytes);
                     File.WriteAllText(Path.Combine(outputDir, metaRel), ShaderArtifactSerializer.SerializeMeta(meta));
                 }
-                result.Bundle?.Entries.Add(new EmbeddedShaderBundleEntry { Meta = meta, Wildcards = wildcards.Count > 0 ? wildcards : null, Source = gen.Binary is null ? gen.Source : null, Binary = gen.Binary });
+                result.Bundle?.Entries.Add(new EmbeddedShaderBundleEntry { Meta = meta, Wildcards = wildcards.Count > 0 ? wildcards : null, SpecKey = specKey, EntryPointName = entryPointName, Source = gen.Binary is null ? gen.Source : null, Binary = gen.Binary });
 
                 manifest.Entries.Add(new ShaderManifestEntry
                 {
@@ -196,6 +206,7 @@ public static class ShaderPrecompiler
                     ProfileName = profile.Name,
                     ProfileCacheKey = profileKey,
                     Wildcards = wildcards.Count > 0 ? wildcards : null,
+                    SpecKey = specKey,
                     MetaFile = metaRel,
                     ArtifactFile = rel,
                     ContentHash = hash,
@@ -230,11 +241,11 @@ public static class ShaderPrecompiler
         return result;
     }
 
-    static GeneratedKernel? TryGenerate(MethodInfo method, CapabilityProfile profile)
+    static GeneratedKernel? TryGenerate(MethodInfo method, CapabilityProfile profile, KernelSpecialization? spec, bool explicitlyGrouped)
     {
         try
         {
-            var g = ShaderCompiler.Generate(method, profile);
+            var g = ShaderCompiler.Generate(method, profile, spec, explicitlyGrouped);
             return g.HasErrors ? null : g;
         }
         catch { return null; }

@@ -10,6 +10,14 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   value that leaves the shader and its metadata byte-identical is a wildcard for that kernel, the others ship one shader per
   value. Runtime matching (`ProfileKeyMatch`) ignores a shader's wildcards and registers it under the device's key. Red-checked:
   exact matching fails the new test (0 hits, 1 miss).
+- **NEW: `[PrecompiledKernel(..., GroupSize = N)]`** for explicitly grouped kernels loaded with
+  `LoadStreamKernel(kernel, new KernelSpecialization(N))`: precompiled explicitly grouped at that size and keyed as that load,
+  so it hits and its dispatches use the shipped shader as is. Without a specialization an explicitly grouped kernel compiles at
+  the default group size (64) and a dispatch with another size rewrites its WGSL and builds a pipeline nobody prebuilt: SD 1.5's
+  first UNet call spent ~5.5 s in nine such builds inside the GPU process (Lore's Chrome trace, RTX 2060). Also:
+  `PrecompileStoredShadersAsync` now registers the loaded libraries' embedded shaders first and builds their pipelines too
+  (they registered only on a kernel's first lookup, so their pipelines were built at first dispatch). Test
+  `PrecompiledShaders_EmbeddedGroupSize_HitsAndFirstDispatchBuildsNothing`.
 - **FIX: the app's ILGPU context cost precompiled shaders their match.** A context with floating-point contraction (ML's)
   adds `ctx:fpcontract` to the device key; a library's shaders, built with a default context, missed every kernel (ML 0 of 12;
   Codecs under SpawnGen on an RTX 2060, Lore). WGSL generation never reads contraction (only PTX/OpenCL/GLSL do), so it is

@@ -28,6 +28,10 @@ public sealed class EmbeddedShaderBundleEntry
     public ShaderArtifactMeta Meta { get; set; } = new();
     /// <summary>Device values this shader does not depend on (<see cref="ProfileKeyMatch"/>); null = exact match only.</summary>
     public List<string>? Wildcards { get; set; }
+    /// <summary>The specialization key it is registered under (<see cref="PrecompiledKernelAttribute.GroupSize"/>); null = none.</summary>
+    public string? SpecKey { get; set; }
+    /// <summary>The kernel's entry point name, the label its pipeline gets.</summary>
+    public string? EntryPointName { get; set; }
     /// <summary>WGSL / GLSL source (text backends).</summary>
     public string? Source { get; set; }
     /// <summary>Wasm binary (base64 in JSON).</summary>
@@ -105,9 +109,20 @@ public static class EmbeddedShaderBundles
     /// Registers <paramref name="method"/>'s assembly's embedded artifacts for <paramref name="profileCacheKey"/>, once per
     /// (assembly, profile). Called by <see cref="ShaderArtifactCache"/> before a lookup; cheap after the first call.
     /// </summary>
-    internal static void EnsureRegistered(MethodInfo method, string profileCacheKey)
+    internal static void EnsureRegistered(MethodInfo method, string profileCacheKey) => EnsureRegistered(method.Module.Assembly, profileCacheKey);
+
+    /// <summary>
+    /// Registers the embedded shaders of every loaded assembly that matches <paramref name="profileCacheKey"/>, before any of
+    /// their kernels is looked up, so their pipelines can be built ahead (<see cref="WebGPU.WebGPUAccelerator.PrecompileStoredShadersAsync"/>).
+    /// </summary>
+    public static void RegisterLoaded(string profileCacheKey)
     {
-        var assembly = method.Module.Assembly;
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            if (!assembly.IsDynamic) EnsureRegistered(assembly, profileCacheKey);
+    }
+
+    static void EnsureRegistered(Assembly assembly, string profileCacheKey)
+    {
         if (assembly.IsDynamic || s_registered.ContainsKey((assembly, profileCacheKey))) return;
         var bundle = Get(assembly);
         if (LogMatching && bundle is not null)
@@ -124,11 +139,13 @@ public static class EmbeddedShaderBundles
             {
                 var meta = e.Meta;
                 if (!ProfileKeyMatch.Matches(profileCacheKey, meta.ProfileCacheKey, e.Wildcards)) continue;
-                if (ShaderArtifactCache.ContainsKey(meta.KernelId, profileCacheKey)) continue;   // the first match serves this device
+                var specKey = e.SpecKey ?? ShaderArtifactCache.EmptySpecKey;
+                if (ShaderArtifactCache.ContainsKey(meta.KernelId, profileCacheKey, specKey)) continue;   // the first match serves this device
                 var source = Enum.Parse<AcceleratorType>(meta.Backend) == AcceleratorType.Wasm ? null : e.Source;
                 var artifact = ShaderArtifactSerializer.ToArtifact(meta, source, e.Binary);
                 // registered under THIS device's key: the shader is the one this device would generate
-                ShaderArtifactCache.Register(meta.KernelId, profileCacheKey, artifact with { ProfileCacheKey = profileCacheKey });
+                ShaderArtifactCache.Register(meta.KernelId, profileCacheKey, specKey,
+                    artifact with { ProfileCacheKey = profileCacheKey, EntryPointName = e.EntryPointName, Precompiled = true });
             }
         }
         s_registered[(assembly, profileCacheKey)] = true;

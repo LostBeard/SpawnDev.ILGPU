@@ -185,7 +185,8 @@ public static class ShaderArtifactManifestLoader
 
             var artifact = ShaderArtifactSerializer.ToArtifact(meta, source, binary);
             // registered under the requesting device's key (an entry with wildcards serves several devices)
-            ShaderArtifactCache.Register(entry.KernelId, deviceProfileKey, artifact with { ProfileCacheKey = deviceProfileKey });
+            ShaderArtifactCache.Register(entry.KernelId, deviceProfileKey, entry.SpecKey ?? ShaderArtifactCache.EmptySpecKey,
+                artifact with { ProfileCacheKey = deviceProfileKey, Precompiled = true });
             return true;
         }
         catch

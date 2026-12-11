@@ -27,6 +27,15 @@ public sealed class PrecompiledKernelAttribute : Attribute
     /// <summary>The name of the <see cref="CapabilityProfile"/> preset to precompile against.</summary>
     public string Profile { get; }
 
+    /// <summary>
+    /// The group size the kernel is LOADED with (<c>accelerator.LoadStreamKernel(kernel, new KernelSpecialization(GroupSize))</c>),
+    /// 0 = none. An explicitly grouped kernel loaded without one compiles with a default group size and every dispatch with
+    /// another size rewrites its shader, building a pipeline nobody prebuilt (SD 1.5's first UNet call: nine 0.4-1 s GPU-process
+    /// stalls, Lore 2026-12-11). With it, the kernel is precompiled explicitly grouped at this size, under the same cache key as
+    /// that load, so the load hits and its dispatches use the shipped shader as is.
+    /// </summary>
+    public int GroupSize { get; set; }
+
     /// <summary>Declares a precompile target for this kernel.</summary>
     public PrecompiledKernelAttribute(AcceleratorType backend, string profile)
     {

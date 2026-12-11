@@ -170,6 +170,42 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Console.WriteLine($"[ShaderExport] embedded library shader hit with no setup ({bundle.Entries.Count} shipped, device {deviceKey[..Math.Min(40, deviceKey.Length)]}...)");
         });
 
+        // An explicitly grouped kernel a library precompiles at its load's group size ([PrecompiledKernel(GroupSize = 128)]),
+        // loaded with that specialization: the load hits the embedded shader, PrecompileStoredShadersAsync builds its pipeline
+        // ahead (embedded shaders included, before any lookup), and the first dispatch at that group size uses that pipeline
+        // as is (no workgroup-size rewrite, no pipeline built inside the queue). SD 1.5's nine heavy kernels were loaded
+        // without a specialization and every first dispatch rewrote and built a pipeline (Lore's trace, 2026-12-11).
+        [TestMethod]
+        public async Task PrecompiledShaders_EmbeddedGroupSize_HitsAndFirstDispatchBuildsNothing() =>
+            await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU-only (the library embeds WebGPU profiles).");
+            ShaderArtifactCache.Clear();
+            ShaderArtifactCache.ResetStats();
+            accelerator.ClearCache(ClearCacheMode.Everything);
+            webgpu.ClearShaderCache();
+
+            int requested = await webgpu.PrecompileStoredShadersAsync();
+            if (requested < 2) throw new Exception($"PrecompileStoredShadersAsync requested {requested} pipelines; the test library embeds 2 kernels for this device");
+            int pipelinesBefore = webgpu.CachedShaderCount;
+
+            const int n = 1000, group = 128;
+            var src = new float[n];
+            for (int i = 0; i < n; i++) src[i] = i;
+            using var buf = accelerator.Allocate1D(src);
+            var k = accelerator.LoadStreamKernel<ArrayView<float>>(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels.GroupedAddOne, new KernelSpecialization(group, null));
+            if (ShaderArtifactCache.Hits < 1 || ShaderArtifactCache.Misses != 0)
+                throw new Exception($"the specialized load did not use the embedded shader: hits={ShaderArtifactCache.Hits} misses={ShaderArtifactCache.Misses}");
+            k(new KernelConfig((n + group - 1) / group, group), buf.View);
+            var r = await buf.CopyToHostAsync<float>();
+            for (int i = 0; i < n; i++)
+                if (r[i] != src[i] + 1f) throw new Exception($"embedded grouped dispatch WRONG @{i}: {r[i]} != {src[i] + 1f}");
+            if (webgpu.CachedShaderCount != pipelinesBefore)
+                throw new Exception($"the first dispatch built a pipeline ({pipelinesBefore} -> {webgpu.CachedShaderCount}): the prebuilt one was not used (workgroup-size rewrite?)");
+            Console.WriteLine($"[ShaderExport] embedded group-size shader hit, prebuilt pipeline used ({requested} prebuilt)");
+        });
+
         // Offline generation honours the profile's context settings (ctx:...), and an app context a library cannot know does
         // not cost its embedded shaders their match. (1) GLSL is generated differently under floating-point contraction (the
         // product of a*m+3 is wrapped so ANGLE cannot fuse it, unless the context opts in), so generating with ctx:fpcontract

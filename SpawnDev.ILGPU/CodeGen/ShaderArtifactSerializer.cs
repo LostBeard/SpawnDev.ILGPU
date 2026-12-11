@@ -168,6 +168,8 @@ public sealed class ShaderManifestEntry
     public string ProfileCacheKey { get; set; } = "";
     /// <summary>Device values this shader does not depend on (<see cref="ProfileKeyMatch"/>); null = exact match only.</summary>
     public List<string>? Wildcards { get; set; }
+    /// <summary>The specialization key it is registered under (<see cref="PrecompiledKernelAttribute.GroupSize"/>); null = none.</summary>
+    public string? SpecKey { get; set; }
     /// <summary>Relative path to the <c>.meta.json</c> sidecar.</summary>
     public string MetaFile { get; set; } = "";
     /// <summary>Relative path to the shader source/binary file.</summary>

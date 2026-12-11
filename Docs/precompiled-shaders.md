@@ -224,6 +224,22 @@ The app's ILGPU context is one of those values: a context with floating-point co
 kernels and a library's shaders match apps with or without it. Settings that DO change the code (`math=Fast`, `opt=O1`, ...)
 are generated in with `<SpawnDevPrecompileContext>math=Fast</SpawnDevPrecompileContext>`.
 
+**Explicitly grouped kernels: declare the group size.** A kernel launched with a `KernelConfig` compiles at its load's
+group size; loaded without one it compiles at the default (64), and every dispatch with another group size rewrites the
+shader and builds a new pipeline at first use, inside the GPU queue. Load it with the size it runs at and declare the same
+size for precompilation:
+
+```csharp
+[PrecompiledKernel(AcceleratorType.WebGPU, "WebGPU-Dekker-Subgroups-NativeF16", GroupSize = 256)]
+static void MyTiledKernel(ArrayView<float> a, ...) { ... }
+
+var k = accelerator.LoadStreamKernel<ArrayView<float>, ...>(MyTiledKernel, new KernelSpecialization(256, null));
+k(new KernelConfig(groups, 256), ...);
+```
+
+The shipped shader is then the one the load asks for, `PrecompileStoredShadersAsync` builds its pipeline ahead (it registers
+the loaded libraries' embedded shaders first), and the first dispatch builds nothing.
+
 **When a shader misses:** set `EmbeddedShaderBundles.LogMatching = true` before the first kernel load. Each library logs once
 per device how many of its embedded shaders match, and when none do, each shader's key and wildcards next to the device's
 (`EmbeddedShaderBundles.Explain(assembly, deviceKey)` returns the same text).

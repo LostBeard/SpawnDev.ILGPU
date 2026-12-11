@@ -159,7 +159,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             int before = webgpu.CachedShaderCount;
             int requested = await webgpu.PrecompileStoredShadersAsync();
             int built = webgpu.CachedShaderCount;
-            if (requested != 1 || built != before + 1) throw new Exception($"PrecompileStoredShadersAsync requested {requested}, pipelines {before} -> {built}; want 1 and +1");
+            // the imported shader, plus any loaded library's embedded shaders for this device (5.4.72: registered and built too)
+            if (requested < 1 || built != before + requested) throw new Exception($"PrecompileStoredShadersAsync requested {requested}, pipelines {before} -> {built}; want >= 1 and +{requested}");
             await Run();
             if (webgpu.CachedShaderCount != built)
                 throw new Exception($"the first dispatch built another pipeline ({built} -> {webgpu.CachedShaderCount}): the precompiled one was not used");

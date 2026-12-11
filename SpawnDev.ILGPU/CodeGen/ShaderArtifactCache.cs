@@ -49,6 +49,9 @@ public sealed record ShaderArtifact
     /// built ahead of the first dispatch (<see cref="WebGPU.WebGPUAccelerator.PrecompileStoredShadersAsync"/>) carries the same
     /// label. Null for an artifact exported before 5.4.72.</summary>
     internal string? EntryPointName { get; init; }
+    /// <summary>Shipped precompiled (an embedded bundle or a manifest), not generated this session: its pipeline may be
+    /// built ahead (<see cref="WebGPU.WebGPUAccelerator.PrecompileStoredShadersAsync"/>).</summary>
+    internal bool Precompiled { get; init; }
 }
 
 /// <summary>
@@ -372,6 +375,10 @@ public static class ShaderArtifactCache
     /// </summary>
     public static bool ContainsKey(string kernelId, string profileCacheKey) =>
         Cache.ContainsKey(Key(kernelId, profileCacheKey, EmptySpecKey));
+
+    /// <summary><see cref="ContainsKey(string, string)"/> at a given specialization key (<see cref="SpecKey(in KernelSpecialization, bool)"/>).</summary>
+    public static bool ContainsKey(string kernelId, string profileCacheKey, string specKey) =>
+        Cache.ContainsKey(Key(kernelId, profileCacheKey, specKey));
 
     /// <summary>Remove all cached artifacts.</summary>
     public static void Clear()
