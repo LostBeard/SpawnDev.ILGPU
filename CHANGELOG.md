@@ -1,7 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.70 (forks 2.4.48) - unreleased
+## 5.4.70 (forks 2.4.48) - 2026-12-11 - GPU timestamps for eager WebGPU dispatches
+
+Gate (full default, f87ff8c, RTX 4070, Chrome, 82 min): 10,633 cases, 9,762 passed, 0 failed, 871 skipped. Forks 2.4.48 unchanged.
 
 - Depends on SpawnDev.SpawnJS 3.0.14 (was 3.0.13).
 - **NEW: GPU timestamps for eager WebGPU dispatches** (`WebGPUBackend.EnableDispatchTimestamps`,
