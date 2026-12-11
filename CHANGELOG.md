@@ -1,7 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.72 (forks 2.4.48) - unreleased
+## 5.4.72 (forks 2.4.48) - 2026-12-11 - libraries ship precompiled shaders; precompiled shaders match real devices; pipelines built ahead
+
+Gate (full default, 453fa76e, RTX 4070, Chrome, 84 min): 10,693 cases, 9,774 passed, 0 failed, 919 skipped. Forks 2.4.48 unchanged.
 
 - **FIX: build-time precompiled shaders never matched a real device.** A device's profile key carries values no build can
   know (warp width, max threads per group, binding limit, f64 mode, optional WGSL features; measured on an RTX 4070 in Chrome:
