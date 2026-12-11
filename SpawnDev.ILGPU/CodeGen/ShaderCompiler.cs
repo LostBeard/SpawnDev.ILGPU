@@ -141,7 +141,7 @@ public static class ShaderCompiler
         // A device-free ILGPU context is all the transpiler needs (IR + intrinsics) - but it must
         // carry the SAME intrinsic remappings as the runtime context (AllAcceleratorsAsync), or
         // the generated shader is not the one the browser runs (see RuntimeEquivalentContext).
-        using var context = RuntimeEquivalentContext(AcceleratorType.WebGPU);
+        using var context = RuntimeEquivalentContext(AcceleratorType.WebGPU, profile);
         using var backend = new WebGPUBackend(context, options, features);
         if (profile.MaxNumThreadsPerGroup > 0)
             backend.DefaultMaxWorkgroupSize = profile.MaxNumThreadsPerGroup;
@@ -192,11 +192,13 @@ public static class ShaderCompiler
     /// browser actually runs - a precompiled artifact or a debugging dump could not reproduce a
     /// runtime miscompile.
     /// </summary>
-    private static Context RuntimeEquivalentContext(AcceleratorType backend) => Context.Create(b =>
+    private static Context RuntimeEquivalentContext(AcceleratorType backend, CapabilityProfile profile) => Context.Create(b =>
     {
         b.Default().EnableAlgorithms();
         if (backend == AcceleratorType.Wasm) b.EnableWasmAlgorithms();
         else if (backend == AcceleratorType.WebGPU) b.EnableWebGPUAlgorithms();
+        // the context settings the profile's key carries (ctx:...): a runtime context with them generates different code
+        CodegenSettingsKey.ApplyContextSettings(b, profile.EnabledFeatures);
     });
 
     private static GeneratedKernel GenerateWasm(
@@ -209,7 +211,7 @@ public static class ShaderCompiler
         // negotiated adapter feature the way WebGPU does, so the binary depends only on the
         // kernel IL (worker-count and group dispatch are runtime params, not baked). No JS at
         // generate time (the JS lives in WasmAccelerator/dispatch, not WasmBackend.Compile).
-        using var context = RuntimeEquivalentContext(AcceleratorType.Wasm);
+        using var context = RuntimeEquivalentContext(AcceleratorType.Wasm, profile);
         using var backend = new WasmBackend(context, new WasmBackendOptions());
 
         // WasmBackend stashes the emitted module bytes on a static after Compile (the same
@@ -246,7 +248,7 @@ public static class ShaderCompiler
         // pure function of the kernel IL (and the profile's f64 emulation mode - Dekker vec2 vs
         // Ozaki vec4). No JS at generate time. Float64Mode used to be ignored here, so an Ozaki
         // profile silently got Dekker GLSL.
-        using var context = RuntimeEquivalentContext(AcceleratorType.WebGL);
+        using var context = RuntimeEquivalentContext(AcceleratorType.WebGL, profile);
         using var backend = new WebGLBackend(context, new WebGLBackendOptions { F64Emulation = profile.Float64Mode });
 
         var compiled = (WebGLCompiledKernel)backend.Compile(entry, spec);

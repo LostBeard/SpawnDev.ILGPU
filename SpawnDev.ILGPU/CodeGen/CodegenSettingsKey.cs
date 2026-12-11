@@ -36,4 +36,40 @@ internal static class CodegenSettingsKey
         if (p.EnableIOOperations) features.Add("ctx:io");
         if (p.ForceDebuggingOfOptimizedKernels) features.Add("ctx:forcedebug");
     }
+
+    /// <summary>
+    /// The reverse of <see cref="AddContextSettings"/>: applies a profile's <c>ctx:</c> entries to a context being built, so
+    /// offline generation (ShaderCompiler, the build-time precompiler) produces what a runtime context with those settings
+    /// produces (ML's context enables floating-point contraction, which changes the WGSL; Tuvok 2026-12-11: every ML
+    /// precompiled shader missed on `ctx:fpcontract` until the precompiler generated with it). An entry this cannot apply
+    /// throws: generating with a different context than the key claims would ship wrong shaders.
+    /// </summary>
+    public static void ApplyContextSettings(Context.Builder b, IEnumerable<string> features)
+    {
+        bool assertions = false, io = false, forceDebug = false;
+        DebugSymbolsMode? debugSymbols = null;
+        foreach (var f in features)
+        {
+            if (!f.StartsWith("ctx:", System.StringComparison.Ordinal)) continue;
+            var token = f[4..];
+            int eq = token.IndexOf('=');
+            string name = eq < 0 ? token : token[..eq], value = eq < 0 ? "" : token[(eq + 1)..];
+            switch (name)
+            {
+                case "opt": b.Optimize(System.Enum.Parse<OptimizationLevel>(value)); break;
+                case "inline": b.Inlining(System.Enum.Parse<InliningMode>(value)); break;
+                case "math": b.Math(System.Enum.Parse<MathMode>(value)); break;
+                case "fpcontract": b.EnableFloatingPointContraction(); break;
+                case "static": b.StaticFields(System.Enum.Parse<StaticFieldMode>(value)); break;
+                case "array": b.Arrays(System.Enum.Parse<ArrayMode>(value)); break;
+                case "debugsym": debugSymbols = System.Enum.Parse<DebugSymbolsMode>(value); break;
+                case "assert": assertions = true; break;
+                case "io": io = true; break;
+                case "forcedebug": forceDebug = true; break;
+                default: throw new System.NotSupportedException($"Unknown context setting '{f}' in a capability profile (known: opt=, inline=, math=, fpcontract, static=, array=, debugsym=, assert, io, forcedebug).");
+            }
+        }
+        if (assertions || io || forceDebug || debugSymbols is not null)
+            b.DebugConfig(assertions, io, debugSymbols ?? DebugSymbolsMode.Disabled, forceDebug);
+    }
 }

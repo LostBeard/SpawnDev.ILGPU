@@ -219,6 +219,15 @@ the keys are equal with the shader's wildcards removed from both (`ProfileKeyMat
 the device's own key. Correctness rests on the comparison, not on a list of "safe" fields: a value is ignored only for a
 kernel whose code was shown not to depend on it.
 
+The app's ILGPU context is one of those values: a context with floating-point contraction (SpawnDev.ILGPU.ML's) puts
+`ctx:fpcontract` in the device key. WGSL does not depend on it (only PTX, OpenCL and GLSL do), so it is a wildcard for WebGPU
+kernels and a library's shaders match apps with or without it. Settings that DO change the code (`math=Fast`, `opt=O1`, ...)
+are generated in with `<SpawnDevPrecompileContext>math=Fast</SpawnDevPrecompileContext>`.
+
+**When a shader misses:** set `EmbeddedShaderBundles.LogMatching = true` before the first kernel load. Each library logs once
+per device how many of its embedded shaders match, and when none do, each shader's key and wildcards next to the device's
+(`EmbeddedShaderBundles.Explain(assembly, deviceKey)` returns the same text).
+
 ### How it runs
 
 1. A post-build MSBuild task (gated by `SpawnDevPrecompileShaders`) spawns an isolated `dotnet` worker that loads the just-built assembly by reflection.

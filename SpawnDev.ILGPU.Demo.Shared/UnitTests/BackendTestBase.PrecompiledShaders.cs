@@ -170,6 +170,35 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Console.WriteLine($"[ShaderExport] embedded library shader hit with no setup ({bundle.Entries.Count} shipped, device {deviceKey[..Math.Min(40, deviceKey.Length)]}...)");
         });
 
+        // Offline generation honours the profile's context settings (ctx:...), and an app context a library cannot know does
+        // not cost its embedded shaders their match. (1) GLSL is generated differently under floating-point contraction (the
+        // product of a*m+3 is wrapped so ANGLE cannot fuse it, unless the context opts in), so generating with ctx:fpcontract
+        // must drop the wrap. (2) WGSL does not depend on contraction, so a WebGPU shader embedded without ctx:fpcontract
+        // must still match a device whose context enables it (SpawnGen runs Codecs' kernels on ML's contracting context:
+        // every embedded shader missed, Lore 2026-12-11).
+        [TestMethod]
+        public async Task PrecompiledShaders_ContextSettings_AppliedAndMatched() =>
+            await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("device-free checks, run once (WebGPU lane).");
+            var method = typeof(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels).GetMethod(nameof(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels.ScaleAddThree))!;
+            var plain = ShaderCompiler.Generate(method, CapabilityProfiles.WebGL2Baseline).Source ?? "";
+            var contracted = ShaderCompiler.Generate(method, ProfileKeyMatch.With(CapabilityProfiles.WebGL2Baseline, addFeatures: new[] { "ctx:fpcontract" })).Source ?? "";
+            const string wrap = "gl_VertexID >> 31";
+            if (!plain.Contains(wrap)) throw new Exception("a default context did not wrap the product: the check cannot tell the settings apart");
+            if (contracted.Contains(wrap)) throw new Exception("generating with ctx:fpcontract still wrapped the product: the profile's context settings were ignored");
+
+            var bundle = EmbeddedShaderBundles.Get(typeof(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels).Assembly)
+                ?? throw new Exception("the test library has no embedded shader bundle");
+            var deviceKey = ProfileKeyMatch.With(CapabilityProfiles.FromAccelerator(webgpu, webgpu.EnabledFeatures), addFeatures: new[] { "ctx:fpcontract" }).ToCacheKeyString();
+            bool any = false;
+            foreach (var e in bundle.Entries) any |= ProfileKeyMatch.Matches(deviceKey, e.Meta.ProfileCacheKey, e.Wildcards);
+            if (!any) throw new Exception("no embedded shader matches this device under a contracting context: " + EmbeddedShaderBundles.Explain(bundle == null ? null! : typeof(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels).Assembly, deviceKey));
+            Console.WriteLine("[ShaderExport] ctx:fpcontract applied offline (GLSL) and matched (WGSL)");
+            await Task.CompletedTask;
+        });
+
         // The Layer-1 -> Layer-3 BRIDGE: an OFFLINE-generated artifact (what a build-time precompile +
         // manifest produces) must be HIT by the runtime load path and dispatch correctly. This proves
         // the offline ShaderCompiler.Generate output (WGSL + captured codegen metadata) is a faithful,

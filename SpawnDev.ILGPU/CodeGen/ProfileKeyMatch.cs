@@ -67,6 +67,9 @@ public static class ProfileKeyMatch
             new Dimension("maxtg", new[] { "maxtg" }, b => new[] { 256, 1024 }.Where(v => v != b.MaxNumThreadsPerGroup).Select(v => With(b, maxThreads: v))),
             new Dimension("warp", new[] { "warp" }, b => new[] { 1, 32, 64 }.Where(v => v != b.WarpSize).Select(v => With(b, warp: v))),
             new Dimension("maxsb", new[] { "maxsb" }, b => new[] { 0, 8, 10 }.Where(v => v != b.MaxStorageBufferBindings).Select(v => With(b, maxBindings: v))),
+            // the APP's context, which a library cannot know (SpawnGen runs Codecs' kernels on ML's context, which enables
+            // contraction: every Codecs shader missed on ctx:fpcontract, Lore 2026-12-11 RTX 2060)
+            new Dimension("fpcontract", new[] { "feat:ctx:fpcontract" }, b => new[] { With(b, toggleFeature: "ctx:fpcontract") }),
             new Dimension("f16", new[] { "f16n", "feat:shader-f16" }, b => new[] { With(b, f16: !b.Float16Native) }),
             new Dimension("subgroups", new[] { "sg", "warp", "feat:subgroups" }, b => new[] { With(b, subgroups: !b.SubGroups) }),
         };
@@ -74,9 +77,11 @@ public static class ProfileKeyMatch
 
     /// <summary>A copy of <paramref name="b"/> with the given values changed.</summary>
     public static CapabilityProfile With(CapabilityProfile b, F64EmulationMode? f64Mode = null, string? toggleFeature = null,
-        int? maxThreads = null, int? warp = null, int? maxBindings = null, bool? f16 = null, bool? subgroups = null)
+        int? maxThreads = null, int? warp = null, int? maxBindings = null, bool? f16 = null, bool? subgroups = null,
+        IEnumerable<string>? addFeatures = null)
     {
         var features = new HashSet<string>(b.EnabledFeatures, StringComparer.Ordinal);
+        if (addFeatures is not null) features.UnionWith(addFeatures);
         if (toggleFeature is not null && !features.Remove(toggleFeature)) features.Add(toggleFeature);
         if (f16 is bool h) { if (h) features.Add("shader-f16"); else features.Remove("shader-f16"); }
         if (subgroups is bool s) { if (s) features.Add("subgroups"); else features.Remove("subgroups"); }

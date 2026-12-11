@@ -80,8 +80,13 @@ public static class ShaderPrecompiler
         Assembly assembly,
         string outputDir,
         IReadOnlyList<string>? globalProfiles = null,
-        ShaderPackagingMode packaging = ShaderPackagingMode.Content)
+        ShaderPackagingMode packaging = ShaderPackagingMode.Content,
+        IReadOnlyList<string>? contextSettings = null)
     {
+        // The consumer's ILGPU context settings (<SpawnDevPrecompileContext>, e.g. "fpcontract"): they change the generated
+        // code and are part of the device key (ctx:...), so every preset is generated and keyed with them.
+        var ctxFeatures = (contextSettings ?? Array.Empty<string>()).Select(c => c.StartsWith("ctx:", StringComparison.Ordinal) ? c : "ctx:" + c).ToArray();
+        CapabilityProfile WithContext(CapabilityProfile p) => ctxFeatures.Length == 0 ? p : ProfileKeyMatch.With(p, addFeatures: ctxFeatures);
         if (assembly is null) throw new ArgumentNullException(nameof(assembly));
         if (string.IsNullOrWhiteSpace(outputDir)) throw new ArgumentException("outputDir required", nameof(outputDir));
 
@@ -107,7 +112,7 @@ public static class ShaderPrecompiler
             {
                 var p = CapabilityProfiles.Resolve(attr.Profile);
                 if (p is null) { result.Errors.Add($"{KernelLabel(method)}: unknown profile '{attr.Profile}'"); continue; }
-                targets.Add(p);
+                targets.Add(WithContext(p));
             }
             if (globalProfiles != null)
             {
@@ -115,7 +120,7 @@ public static class ShaderPrecompiler
                 {
                     var p = CapabilityProfiles.Resolve(name);
                     if (p is null) { result.Warnings.Add($"global profile '{name}' is unknown - skipped"); continue; }
-                    targets.Add(p);
+                    targets.Add(WithContext(p));
                 }
             }
 

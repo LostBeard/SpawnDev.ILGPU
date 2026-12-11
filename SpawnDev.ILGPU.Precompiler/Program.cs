@@ -12,7 +12,10 @@ using SpawnDev.ILGPU;
 // hands it to ShaderPrecompiler.Run (the actual logic lives in the library so it is unit-
 // testable in-process; this is a thin host).
 //
-//   dotnet SpawnDev.ILGPU.Precompiler.dll <assemblyPath> <outputDir> [profiles;semicolon] [Content|Embedded|Both] [embedInto;semicolon]
+//   dotnet SpawnDev.ILGPU.Precompiler.dll <assemblyPath> <outputDir> [profiles;semicolon] [Content|Embedded|Both] [embedInto;semicolon] [context;semicolon]
+//
+// context: the consumer's ILGPU context settings, as the device key spells them without "ctx:" (fpcontract, math=Fast,
+// opt=O1, ...). They change the generated code, so the shaders are generated (and keyed) with them.
 //
 // Embedded / Both: the shaders are added to each assembly in <embedInto> (default: <assemblyPath>) as the manifest
 // resource EmbeddedShaderBundles.ResourceName, which SpawnDev.ILGPU registers by itself the first time one of the
@@ -25,7 +28,7 @@ using SpawnDev.ILGPU;
 if (args.Length < 2)
 {
     Console.Error.WriteLine(
-        "usage: SpawnDev.ILGPU.Precompiler <assemblyPath> <outputDir> [profiles;semicolon] [Content|Embedded|Both] [embedInto;semicolon]");
+        "usage: SpawnDev.ILGPU.Precompiler <assemblyPath> <outputDir> [profiles;semicolon] [Content|Embedded|Both] [embedInto;semicolon] [context;semicolon]");
     return 2;
 }
 
@@ -40,6 +43,9 @@ var packaging = args.Length > 3 && Enum.TryParse<ShaderPackagingMode>(args[3], i
 var embedInto = args.Length > 4 && !string.IsNullOrWhiteSpace(args[4])
     ? args[4].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
     : new[] { assemblyPath };
+string[]? contextSettings = args.Length > 5 && !string.IsNullOrWhiteSpace(args[5])
+    ? args[5].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    : null;
 
 if (!File.Exists(assemblyPath))
 {
@@ -87,7 +93,7 @@ try
     ShaderPrecompileResult result;
     try
     {
-        result = ShaderPrecompiler.Run(assembly, outputDir, profiles, packaging);
+        result = ShaderPrecompiler.Run(assembly, outputDir, profiles, packaging, contextSettings);
     }
     catch (Exception ex)
     {

@@ -10,6 +10,14 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   value that leaves the shader and its metadata byte-identical is a wildcard for that kernel, the others ship one shader per
   value. Runtime matching (`ProfileKeyMatch`) ignores a shader's wildcards and registers it under the device's key. Red-checked:
   exact matching fails the new test (0 hits, 1 miss).
+- **FIX: the app's ILGPU context cost precompiled shaders their match.** A context with floating-point contraction (ML's)
+  adds `ctx:fpcontract` to the device key; a library's shaders, built with a default context, missed every kernel (ML 0 of 12;
+  Codecs under SpawnGen on an RTX 2060, Lore). WGSL generation never reads contraction (only PTX/OpenCL/GLSL do), so it is
+  now one more value the precompiler varies, and a wildcard for every WebGPU kernel. The build-time generator also applies a
+  profile's `ctx:` settings to its context now (it ignored them), and `<SpawnDevPrecompileContext>` (e.g. `math=Fast`) builds
+  with settings that do change the code. Diagnostics: `EmbeddedShaderBundles.LogMatching = true` logs per library how many
+  embedded shaders match the device and, on none, each shader's key and wildcards; `EmbeddedShaderBundles.Explain(...)`.
+  Test `PrecompiledShaders_ContextSettings_AppliedAndMatched` (red-checked both halves).
 - **NEW: `Embedded` precompile packaging for libraries**: `<SpawnDevPrecompilePackaging>Embedded</SpawnDevPrecompilePackaging>`
   adds the precompiled shaders to the library's own DLL as one resource (`SpawnDev.ILGPU.PrecompiledShaders.json`; Mono.Cecil
   in the precompiler tool, output and obj assembly, idempotent; strong-name-signed assemblies refused). ILGPU registers them by

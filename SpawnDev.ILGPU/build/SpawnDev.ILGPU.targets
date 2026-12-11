@@ -22,6 +22,11 @@
                            intermediate (obj) assembly, so pack, ProjectReference consumers and incremental builds see it.
                            A strong-name-signed assembly is refused (the signature would break).
       Both               - both.
+
+    <SpawnDevPrecompileContext> (optional): the ILGPU context settings the consumer's kernels run under, as the device key
+    spells them without "ctx:" - fpcontract (EnableFloatingPointContraction), math=Fast, opt=O1, inline=..., ... They
+    change the generated code, so shaders generated without them never match such a context (SpawnDev.ILGPU.ML's context
+    enables contraction: <SpawnDevPrecompileContext>fpcontract</SpawnDevPrecompileContext>).
   -->
 
   <PropertyGroup>
@@ -49,7 +54,7 @@
     <PropertyGroup>
       <_SpawnDevPrecompileEmbedInto Condition="'$(SpawnDevPrecompilePackaging)' != 'Content'">$(TargetPath);@(IntermediateAssembly->'%(FullPath)')</_SpawnDevPrecompileEmbedInto>
     </PropertyGroup>
-    <Exec Command="dotnet &quot;$(SpawnDevPrecompilerToolPath)&quot; &quot;$(TargetPath)&quot; &quot;$(SpawnDevPrecompileOutDir)&quot; &quot;$(SpawnDevPrecompileProfiles)&quot; &quot;$(SpawnDevPrecompilePackaging)&quot; &quot;$(_SpawnDevPrecompileEmbedInto)&quot;" />
+    <Exec Command="dotnet &quot;$(SpawnDevPrecompilerToolPath)&quot; &quot;$(TargetPath)&quot; &quot;$(SpawnDevPrecompileOutDir)&quot; &quot;$(SpawnDevPrecompileProfiles)&quot; &quot;$(SpawnDevPrecompilePackaging)&quot; &quot;$(_SpawnDevPrecompileEmbedInto)&quot; &quot;$(SpawnDevPrecompileContext)&quot;" />
   </Target>
 
 </Project>

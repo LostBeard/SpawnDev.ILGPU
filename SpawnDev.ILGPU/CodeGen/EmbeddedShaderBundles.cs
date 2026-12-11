@@ -50,6 +50,34 @@ public static class EmbeddedShaderBundles
     public const string ResourceName = "SpawnDev.ILGPU.PrecompiledShaders.json";
 
     static readonly ConcurrentDictionary<Assembly, EmbeddedShaderBundle?> s_bundles = new();
+
+    /// <summary>
+    /// Diagnostics: true logs (Console), once per (assembly, device profile), the device key and how many of the assembly's
+    /// embedded shaders matched it; when none did, each shader's key and wildcards, so a miss explains itself.
+    /// </summary>
+    public static bool LogMatching { get; set; }
+
+    /// <summary>Why <paramref name="assembly"/>'s embedded shaders do or do not serve a device of <paramref name="deviceProfileKey"/>: one line per shader.</summary>
+    public static string Explain(Assembly assembly, string deviceProfileKey)
+    {
+        var bundle = Get(assembly);
+        if (bundle is null)
+            return $"{assembly.GetName().Name}: no embedded shader bundle (resource {ResourceName} missing, unreadable, or built by another codegen version than {ShaderArtifactSerializer.CodegenVersion})";
+        var sb = new System.Text.StringBuilder();
+        sb.Append(assembly.GetName().Name).Append(": device ").Append(deviceProfileKey).Append('\n');
+        foreach (var e in bundle.Entries)
+        {
+            bool match = ProfileKeyMatch.Matches(deviceProfileKey, e.Meta.ProfileCacheKey, e.Wildcards);
+            sb.Append(match ? "  MATCH " : "  miss  ").Append(e.Meta.KernelId).Append(" @ ").Append(e.Meta.ProfileName)
+              .Append(": ").Append(e.Meta.ProfileCacheKey)
+              .Append(" wildcards [").Append(string.Join(", ", e.Wildcards ?? new List<string>())).Append(']');
+            if (!match)
+                sb.Append("\n        device normalized: ").Append(ProfileKeyMatch.Normalize(deviceProfileKey, e.Wildcards))
+                  .Append("\n        shader normalized: ").Append(ProfileKeyMatch.Normalize(e.Meta.ProfileCacheKey, e.Wildcards));
+            sb.Append('\n');
+        }
+        return sb.ToString();
+    }
     static readonly ConcurrentDictionary<(Assembly Assembly, string ProfileKey), bool> s_registered = new();
 
     /// <summary>Serializes a bundle (build time).</summary>
@@ -82,6 +110,14 @@ public static class EmbeddedShaderBundles
         var assembly = method.Module.Assembly;
         if (assembly.IsDynamic || s_registered.ContainsKey((assembly, profileCacheKey))) return;
         var bundle = Get(assembly);
+        if (LogMatching && bundle is not null)
+        {
+            int matched = 0;
+            foreach (var e in bundle.Entries) if (ProfileKeyMatch.Matches(profileCacheKey, e.Meta.ProfileCacheKey, e.Wildcards)) matched++;
+            Console.WriteLine(matched > 0
+                ? $"[EmbeddedShaderBundles] {assembly.GetName().Name}: {matched} of {bundle.Entries.Count} embedded shaders match device {profileCacheKey}"
+                : "[EmbeddedShaderBundles] NONE match. " + Explain(assembly, profileCacheKey));
+        }
         if (bundle is not null)
         {
             foreach (var e in bundle.Entries)
