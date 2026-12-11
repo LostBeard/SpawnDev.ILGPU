@@ -47,8 +47,8 @@ This replaces the older ad-hoc `WGSLDumpPath` / `wasm-dump` side channels with o
 ### Declare a kernel for build-time precompilation (Layer 2)
 
 ```csharp
-[PrecompiledKernel(AcceleratorType.WebGPU, Profile = "WebGPU-Dekker-Subgroups-NativeF16")]
-[PrecompiledKernel(AcceleratorType.Wasm,   Profile = "Wasm-NativeF64-Subgroups")]
+[PrecompiledKernel(AcceleratorType.WebGPU, "WebGPU-Dekker-Subgroups-NativeF16")]
+[PrecompiledKernel(AcceleratorType.Wasm,   "Wasm-NativeF64-Subgroups")]
 static void MyKernel(Index1D i, ArrayView<float> data) { /* ... */ }
 ```
 
@@ -83,7 +83,7 @@ WebGPU presets are keyed by **capability**, not by browser (WGSL is a W3C standa
 
 Profile names are ordered by codegen impact: **f64 strategy** (highest - changes the shader *and* the result; `Dekker`/`Ozaki`/`noF64` when emulated, `NativeF64` when native), then **`Subgroups`**, then **`NativeF16`**. The absence of `NativeF16` means *emulated* f16, not "no f16" - every profile runs f16 kernels. The name is a human label only; the cache key hashes the full field set, so it never needs to encode every field (i64-native and numeric limits are intentionally not in the name). There is room to add `Ozaki`/`noF64` f64 variants when first needed.
 
-Every profile above supports f16 kernels; the column says which f16 codegen path the artifact uses. The `Profile = "..."` string on `[PrecompiledKernel]` (and the `.csproj` profile list) resolves against these names via `CapabilityProfiles.Resolve(name)`.
+Every profile above supports f16 kernels; the column says which f16 codegen path the artifact uses. The profile string on `[PrecompiledKernel]` (its second constructor argument: `[PrecompiledKernel(AcceleratorType.WebGPU, "name")]`) (and the `.csproj` profile list) resolves against these names via `CapabilityProfiles.Resolve(name)`.
 
 ### Custom and device-snapshot profiles
 
@@ -155,8 +155,8 @@ Kernel identity is the method's full signature (declaring type + name + paramete
 Method attributes say **what** to precompile:
 
 ```csharp
-[PrecompiledKernel(AcceleratorType.WebGPU, Profile = "WebGPU-Dekker-Subgroups-NativeF16")]
-[PrecompiledKernel(AcceleratorType.Wasm,   Profile = "Wasm-NativeF64-Subgroups")]
+[PrecompiledKernel(AcceleratorType.WebGPU, "WebGPU-Dekker-Subgroups-NativeF16")]
+[PrecompiledKernel(AcceleratorType.Wasm,   "Wasm-NativeF64-Subgroups")]
 static void MyKernel(Index1D i, ArrayView<float> data) { /* ... */ }
 ```
 
