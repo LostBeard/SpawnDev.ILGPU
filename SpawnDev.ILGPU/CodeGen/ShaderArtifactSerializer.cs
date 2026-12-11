@@ -113,6 +113,8 @@ public sealed class ShaderCacheExportEntry
     /// <summary>Visits in a row that ended without using the shader (0 when the exporting session used it). An export with
     /// a max-unused-visits limit leaves out the shaders past it, so kernels an app no longer uses age out (5.4.71).</summary>
     public int UnusedVisits { get; set; }
+    /// <summary>The kernel's entry point name, the pipeline's label (5.4.72; absent from older exports).</summary>
+    public string? EntryPointName { get; set; }
 }
 
 /// <summary>One assembly a shader was generated from (<see cref="SourceAssemblyStamp"/>).</summary>
@@ -364,6 +366,7 @@ public static class ShaderArtifactSerializer
                 WebGpu = ToDto(meta),
                 SourceAssemblies = stamps.Select(s => new ShaderSourceAssemblyDto { Name = s.Name, Mvid = s.Mvid.ToString("N") }).ToList(),
                 UnusedVisits = unused,
+                EntryPointName = artifact.EntryPointName,
             });
         }
         export.Entries.Sort((a, b) => string.CompareOrdinal(a.KernelId + a.SpecKey, b.KernelId + b.SpecKey));
@@ -427,6 +430,7 @@ public static class ShaderArtifactSerializer
                 CodegenMetadata = FromDto(e.WebGpu),
                 SourceAssemblies = stamps,
                 UnusedVisits = Math.Max(0, e.UnusedVisits),
+                EntryPointName = e.EntryPointName,
             });
             count++;
         }

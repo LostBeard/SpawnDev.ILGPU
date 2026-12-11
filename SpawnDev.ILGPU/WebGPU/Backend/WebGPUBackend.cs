@@ -1743,6 +1743,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     ProfileCacheKey = profile.ToCacheKeyString(),
                     Source = wk.WGSLSource,
                     SourceMethod = method,   // ExportCache stamps what the shader was generated from
+                    EntryPointName = entryPoint.Name,
                     CodegenMetadata = new WebGPUKernelMetadata
                     {
                         DynamicSharedOverrides = wk.DynamicSharedOverrides,

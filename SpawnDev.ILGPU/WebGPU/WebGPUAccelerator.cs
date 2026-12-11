@@ -84,6 +84,36 @@ namespace SpawnDev.ILGPU.WebGPU
         }
 
         /// <summary>
+        /// Builds, in the background and in parallel (<c>createComputePipelineAsync</c>), the pipelines of the shaders imported from a
+        /// previous visit (<see cref="PersistentShaderCache"/>, <see cref="ShaderArtifactSerializer.ImportCache"/>) for this device, so
+        /// their first dispatches find a ready pipeline. A warm shader store saves the IL-to-WGSL translation but not the pipeline
+        /// build, which a first dispatch otherwise does inside the GPU queue, one at a time (Tuvok / Lore, 2026-12-11: SD 1.5's first
+        /// UNet call in Chrome on an RTX 2060 waited ~5.8 s on the GPU with every shader in a warm store, growing with each new
+        /// kernel). Needs no kernel delegates: a stored shader is the WGSL its dispatch compiles.
+        /// </summary>
+        /// <param name="includeShadersUnusedLastVisit">False (default): only the shaders the previous visit used. True: every
+        /// stored shader, including ones the app may no longer dispatch.</param>
+        /// <returns>The number of pipelines requested (already cached or in progress included).</returns>
+        /// <remarks>Skipped: shaders of other device profiles, shaders generated this session (built at their first dispatch),
+        /// kernels with dynamic shared memory (their pipelines take dispatch-time override constants), and dispatches that patch
+        /// the workgroup size of a kernel loaded without a matching <c>KernelSpecialization</c> (those request other WGSL).</remarks>
+        public async Task<int> PrecompileStoredShadersAsync(bool includeShadersUnusedLastVisit = false)
+        {
+            var profileKey = Backend.ProfileForThisBackend().ToCacheKeyString();
+            var builds = new List<Task>();
+            foreach (var (_, artifactProfile, _, artifact) in ShaderArtifactCache.Snapshot())
+            {
+                if (artifact.Backend != AcceleratorType.WebGPU || artifact.Source is null) continue;
+                if (artifactProfile != profileKey || artifact.SourceAssemblies is null) continue;   // another device / this session's own
+                if (!includeShadersUnusedLastVisit && artifact.UnusedVisits > 0) continue;
+                if (artifact.CodegenMetadata is WebGPUBackend.WebGPUKernelMetadata meta && meta.DynamicSharedOverrides.Count > 0) continue;
+                builds.Add(NativeAccelerator.PrecompileComputeShaderAsync(artifact.Source, "main", artifact.EntryPointName));
+            }
+            await Task.WhenAll(builds);
+            return builds.Count;
+        }
+
+        /// <summary>
         /// <see cref="PrecompileAsync(Delegate, Index3D)"/> for an implicitly grouped kernel loaded with <c>LoadAutoGroupedStreamKernel</c>.
         /// </summary>
         public Task PrecompileAutoGroupedAsync(Delegate kernel)

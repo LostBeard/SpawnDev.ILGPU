@@ -119,5 +119,51 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (UnusedOf(v3Used) != 0) throw new Exception($"an imported shader this visit used: UnusedVisits {UnusedOf(v3Used)}, want 0");
             Console.WriteLine("[ShaderExport] aging: generated 0, unused 1, past the limit dropped, used again 0");
         });
+
+        static void PrecompileStoredKernel(Index1D i, ArrayView<int> a) => a[i] = i * 5 + 2;
+
+        // Tuvok / Lore (2026-12-11): with every shader warm in the store, SD 1.5's first UNet call still waited ~5.8 s on the GPU:
+        // the store saves the WGSL translation, not the pipeline build, which a first dispatch does inside the queue.
+        // PrecompileStoredShadersAsync builds the stored shaders' pipelines ahead (createComputePipelineAsync, in parallel), so the
+        // first dispatch finds a ready pipeline. A new visit is simulated: no pipelines, no compiled kernels, the store imported.
+        [TestMethod(Timeout = 120000)]
+        public async Task PrecompileStoredShaders_FirstDispatchFindsTheBuiltPipeline() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not SpawnDev.ILGPU.WebGPU.WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU only (pipelines)");
+            var method = typeof(BackendTestBase).GetMethod(nameof(PrecompileStoredKernel), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            string kernelId = ShaderArtifactCache.KernelId(method);
+            using var buffer = accelerator.Allocate1D<int>(64);
+            async Task Run()
+            {
+                var k = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(PrecompileStoredKernel);
+                k((int)buffer.Length, buffer.View);
+                var got = await buffer.CopyToHostAsync();
+                if (got[7] != 37) throw new Exception($"kernel result {got[7]}, want 37");
+            }
+            await Run();
+            // the store of that visit, with only this kernel (the test page has generated hundreds)
+            var node = System.Text.Json.Nodes.JsonNode.Parse(ShaderArtifactSerializer.ExportCache())!;
+            var entries = node["Entries"]!.AsArray();
+            for (int i = entries.Count - 1; i >= 0; i--)
+                if (entries[i]!["KernelId"]!.GetValue<string>() != kernelId) entries.RemoveAt(i);
+            if (entries.Count != 1) throw new Exception($"expected the kernel's one stored shader, found {entries.Count}");
+            if (string.IsNullOrEmpty(entries[0]!["EntryPointName"]?.GetValue<string>())) throw new Exception("the stored shader has no entry point name");
+            string stored = node.ToJsonString();
+
+            // the next visit on this device: no pipelines, no compiled kernels, the store imported
+            webgpu.ClearShaderCache();
+            accelerator.ClearCache(ClearCacheMode.Everything);
+            ShaderArtifactCache.Clear();
+            if (ShaderArtifactSerializer.ImportCache(stored) != 1) throw new Exception("the import did not register the stored shader");
+            int before = webgpu.CachedShaderCount;
+            int requested = await webgpu.PrecompileStoredShadersAsync();
+            int built = webgpu.CachedShaderCount;
+            if (requested != 1 || built != before + 1) throw new Exception($"PrecompileStoredShadersAsync requested {requested}, pipelines {before} -> {built}; want 1 and +1");
+            await Run();
+            if (webgpu.CachedShaderCount != built)
+                throw new Exception($"the first dispatch built another pipeline ({built} -> {webgpu.CachedShaderCount}): the precompiled one was not used");
+            Console.WriteLine("[ShaderExport] precompiled stored pipeline used by the first dispatch");
+        });
     }
 }

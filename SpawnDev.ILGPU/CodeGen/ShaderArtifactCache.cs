@@ -45,6 +45,10 @@ public sealed record ShaderArtifact
     /// <summary>For an imported artifact: the visits in a row that ended without using it, as the export recorded it
     /// (<see cref="ShaderCacheExportEntry.UnusedVisits"/>). Ages it out of a persistent store (<see cref="PersistentShaderCache.MaxUnusedVisits"/>).</summary>
     internal int UnusedVisits { get; init; }
+    /// <summary>The kernel's entry point name (<c>Kernel_...</c>), the label a dispatch gives the pipeline. Recorded so a pipeline
+    /// built ahead of the first dispatch (<see cref="WebGPU.WebGPUAccelerator.PrecompileStoredShadersAsync"/>) carries the same
+    /// label. Null for an artifact exported before 5.4.72.</summary>
+    internal string? EntryPointName { get; init; }
 }
 
 /// <summary>

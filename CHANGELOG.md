@@ -1,6 +1,17 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.72 (forks 2.4.48) - unreleased
+
+- **NEW: `WebGPUAccelerator.PrecompileStoredShadersAsync(includeShadersUnusedLastVisit = false)`**: builds the pipelines of the
+  shaders imported from a previous visit, in the background and in parallel (`createComputePipelineAsync`), so their first
+  dispatches find a ready pipeline. A warm shader store saved the WGSL translation but not the pipeline build, which a first
+  dispatch does inside the GPU queue one at a time (Tuvok / Lore: SD 1.5's first UNet call in Chrome on an RTX 2060 waited
+  ~5.8 s on the GPU with every shader warm, growing with each new kernel). No kernel delegates needed: a stored shader is the WGSL
+  its dispatch compiles. By default only shaders the previous visit used; skips other device profiles, this session's own
+  shaders and kernels with dynamic shared memory. Stored entries now carry the entry point name (`EntryPointName`) so a
+  precompiled pipeline has the dispatch's label. Test `PrecompileStoredShaders_FirstDispatchFindsTheBuiltPipeline`.
+
 ## 5.4.71 (forks 2.4.48) - 2026-12-11 - PersistentShaderCache keeps its store across deploys
 
 Gate (full default, a826289, RTX 4070, Chrome, 77 min): 10,643 cases, 9,764 passed, 0 failed, 879 skipped. Forks 2.4.48 unchanged.

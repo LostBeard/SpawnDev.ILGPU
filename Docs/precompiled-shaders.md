@@ -256,6 +256,10 @@ using var accelerator = await context.CreatePreferredAcceleratorAsync();   // We
 - **Aging:** a stored shader that `MaxUnusedVisits` (10) visits in a row ended without using, e.g. a kernel the app no longer has,
   is left out of the next export. Each exported shader records that count (`ShaderCacheExportEntry.UnusedVisits`: 0 when the
   exporting visit used it); `ShaderArtifactSerializer.ExportCacheTo(stream, maxUnusedVisits)` applies a limit to a manual export too.
+- **Pipelines too:** the store skips the IL-to-WGSL translation; the browser still builds each kernel's pipeline at its first
+  dispatch, one at a time inside the GPU queue. `await webgpuAccelerator.PrecompileStoredShadersAsync()` builds the imported
+  shaders' pipelines ahead, in parallel (by default those the previous visit used), so the first dispatches find them ready
+  (5.4.72). Call it after the accelerator exists, e.g. while a model loads.
 - **MEASURED (SpawnGen, Lore, 2026-12-11, RTX 2060, Chrome, SD 1.5 768, 5.4.71):** a first visit with a new store: worst page
   block 8,492 ms (cold); the next visit: 1,733 ms (warm); a REBUILT app (new build id): 1,751 ms, still warm. Before 5.4.71
   every rebuild was cold again.
