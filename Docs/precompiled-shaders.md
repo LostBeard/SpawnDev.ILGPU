@@ -256,6 +256,9 @@ using var accelerator = await context.CreatePreferredAcceleratorAsync();   // We
 - **Aging:** a stored shader that `MaxUnusedVisits` (10) visits in a row ended without using, e.g. a kernel the app no longer has,
   is left out of the next export. Each exported shader records that count (`ShaderCacheExportEntry.UnusedVisits`: 0 when the
   exporting visit used it); `ShaderArtifactSerializer.ExportCacheTo(stream, maxUnusedVisits)` applies a limit to a manual export too.
+- **MEASURED (SpawnGen, Lore, 2026-12-11, RTX 2060, Chrome, SD 1.5 768, 5.4.71):** a first visit with a new store: worst page
+  block 8,492 ms (cold); the next visit: 1,733 ms (warm); a REBUILT app (new build id): 1,751 ms, still warm. Before 5.4.71
+  every rebuild was cold again.
 - **MEASURED (Codecs, Geordi, 2026-12-09, RTX 4070, Chrome WebGPU, Dawn's disk cache cleared):** the WebP encoder's warm-up (lossy +
   libwebp alpha, 231 kernels) took 32.6 s cold and 15.0 s with the store imported; the store was 9.9 MB and imported in 183 ms; the
   encode after it was byte-identical. The remaining time is pipeline creation and first dispatches on the new device, which the
