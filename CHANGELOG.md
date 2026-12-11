@@ -1,7 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.71 (forks 2.4.48) - unreleased
+## 5.4.71 (forks 2.4.48) - 2026-12-11 - PersistentShaderCache keeps its store across deploys
+
+Gate (full default, a826289, RTX 4070, Chrome, 77 min): 10,643 cases, 9,764 passed, 0 failed, 879 skipped. Forks 2.4.48 unchanged.
 
 - **`PersistentShaderCache`: a new deploy keeps the store.** The store's file name included the app's build id (entry assembly
   MVID), so every SpawnGen deploy started every visitor cold (Lore, RTX 2060: 4.8 s and 8.2 s page blocks on SD 1.5's first run
