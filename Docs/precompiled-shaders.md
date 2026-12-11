@@ -260,6 +260,10 @@ using var accelerator = await context.CreatePreferredAcceleratorAsync();   // We
   dispatch, one at a time inside the GPU queue. `await webgpuAccelerator.PrecompileStoredShadersAsync()` builds the imported
   shaders' pipelines ahead, in parallel (by default those the previous visit used), so the first dispatches find them ready
   (5.4.72). Call it after the accelerator exists, e.g. while a model loads.
+  MEASURED (Chrome 159, RTX 4070, 9 heavy shaders, 2026-12-11): an async rebuild of cached pipelines on a new device takes
+  1-2 ms (cold: 286 ms one at a time, 53 ms async in parallel), but its promise resolves only once the GPU process has worked
+  through the work queued around it (95-208 ms behind a 256 MB upload). The lazy path waits behind the same upload, so
+  awaiting the precompile costs about the GPU work queued ahead of it, not compile time.
 - **MEASURED (SpawnGen, Lore, 2026-12-11, RTX 2060, Chrome, SD 1.5 768, 5.4.71):** a first visit with a new store: worst page
   block 8,492 ms (cold); the next visit: 1,733 ms (warm); a REBUILT app (new build id): 1,751 ms, still warm. Before 5.4.71
   every rebuild was cold again.
