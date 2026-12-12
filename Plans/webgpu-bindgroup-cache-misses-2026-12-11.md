@@ -1,0 +1,38 @@
+# WebGPU bind-group cache: steady-state misses (2026-12-11, open)
+
+## Observation (Lore's WebGPU call counters, via Tuvok)
+
+SD 1.5 768 UNet in Chrome, ML on ILGPU 5.4.72-local.3. Steady calls dispatch identically (1,283 setBindGroup and
+dispatches, 419 passes), but `createBindGroup` runs 715 / 119 / 912 times in calls 2-4. The cache
+(`webgpuDispatchPlan.js` submitBatch, `api.bindGroupReuse`, key = layout id + every entry's buffer id / offset / size, two
+generations of `BG_GEN_MAX` = 8192) should make that ~0 after call 2. SD's steady calls are GPU-bound (~850 ms GPU vs 266 ms
+host), so wall time there is unaffected; host-bound models may pay it.
+
+## Candidates (from the code; NOT measured yet)
+
+1. **Arena slot offsets move.** Per-dispatch scalars go into 256-byte slots of the batch's scalar arena, assigned by
+   POSITION in the batch (`WebGPUStream.TryArenaSlot`: slot k = k-th arena-using dispatch since the last submit). The slot
+   offset is part of the key, so when a call's flush points move (a readback, an arena-overflow flush, a yield that
+   flushes), every later dispatch of that batch misses. An arena regrow renews the arena's id (one full miss round).
+   Tuvok: ML's steady calls run planned (stable buffers) and its yields do not fire there, so flush points should repeat.
+2. **Buffer ids change.** A pool handing a node different buffers call to call changes keys. Tuvok: ML's planned-run pool
+   replays the same buffer per node (`PlannedReuseEligible`).
+3. **Pooled scalar buffers** (arena off, or a value larger than a 256-byte slot) come from `ReturnScalarBuffer`'s pool in
+   whatever order they were returned: different ids per call.
+
+**Deciding sample (asked of Lore):** after steady calls 3 and 4, `ilgpuWebGPUPlan.bgLastKey` / `bgMisses`, comparing a
+missed key of the same node across calls: which component differs (an arena offset, a buffer id, a pooled scalar id).
+
+## Fix options, by cause
+
+1. Arena offsets: stable slot assignment - a dispatch keeps the slot it had last time when that slot is free in this batch
+   (memo keyed by pipeline + non-arena entries); upload the arena's used RANGE instead of its prefix.
+2. / 3. Pooled scalars: same idea for the scalar pool (prefer the buffer this dispatch shape had last time).
+
+## Separate, known: coalesced view groups allocate per dispatch
+
+A kernel whose struct parameter holds several `ArrayView`s (coalesced group, `CoalesceManifest`) gets a NEW GPU buffer per
+dispatch (`Coalesce-<binding>`: allocate, gather-copy members, destroy after), so its bind group misses every call and every
+dispatch pays an allocation. No ML kernel takes such a struct (Tuvok, 2026-12-11), so it is not SD's miss source. Fix when a
+consumer shows it on a hot path: one persistent buffer per (compiled kernel, group binding), grown when a dispatch needs more
+(queue order makes reuse safe: dispatch N's gather is encoded after dispatch N-1 has been).
