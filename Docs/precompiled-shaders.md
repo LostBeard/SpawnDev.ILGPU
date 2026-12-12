@@ -345,6 +345,30 @@ using var accelerator = await context.CreatePreferredAcceleratorAsync();   // We
 - Diagnostics: `LastImported`, `LastImportBytes`, `LastImportMs`, `LastExportBytes`; `await FlushAsync()` waits for a pending export;
   `await ClearAsync()` deletes the store.
 
+## Pipelines: built ahead, and in the background
+
+A shader (WGSL) is only half of a first dispatch; the browser still builds its pipeline. Built synchronously, that happens inside
+the GPU queue at first use, one pipeline at a time. Three mechanisms keep it off the critical path:
+
+- **Built ahead from the store (5.4.71+).** `await webgpu.PrecompileStoredShadersAsync()` builds, in parallel, the pipelines of
+  the shaders the previous visit used: stored shaders, the libraries' embedded shaders the visit used (5.4.73, recorded in the
+  store as `EmbeddedUsed`), and (5.4.75) every group size a shader was dispatched at. An explicitly grouped kernel loaded without a
+  `KernelSpecialization` compiles at the default group size and a dispatch at another size rewrites its WGSL; the store records
+  those sizes (`GroupSizes`) and the warm-up replays the same rewrite, so such a kernel pays only its first-ever visit, with no
+  call-site change. `includeEmbedded: true` also builds every loaded library's embedded shaders, used or not.
+- **Built ahead for the kernels about to run.** `await webgpu.PrecompileAsync(kernel, new KernelSpecialization(256, null))` (or
+  `PrecompileAsync(kernel, groupDim)` / `PrecompileAutoGroupedAsync(kernel)`) builds exactly one kernel's pipeline; start several
+  and `Task.WhenAll` them on a first visit.
+- **Built in the background otherwise (5.4.74, on by default).** `WebGPUBackend.DeferPipelineBuilds`: a pipeline nothing built
+  ahead is built with `createComputePipelineAsync`, and the dispatch batches that use it wait in a queue while the host keeps
+  recording, so every new pipeline of a run builds in parallel. While work is queued, every queue operation on the device
+  (submits, uploads, readbacks, buffer destroys, image copies, including other code's) waits behind it, so the order the app
+  issued is the order the GPU sees; an error in a queued batch is thrown at the next `SynchronizeAsync`. MEASURED (SD 1.5, Chrome,
+  RTX 2060, a true first visit): first UNet call 7,554 -> 3,621 ms; a warm visit costs ~0.15 s when a few pipelines still go this
+  way. `DeferPipelineBuilds = false` turns it off (for bisecting). Diagnostics on `ilgpuWebGPUPlan`: `deferredPipelines`,
+  `deferredBatches`, `deferredLabels` (the kernels built this way: on a warm visit, the ones nothing prebuilt),
+  `destroysDeferred` / `destroysDeferredDone`.
+
 ## Persisting a session's shaders
 
 For an app that compiles the same kernels on every start (a browser extension's content script runs once per page; an ML app loads the same model every session), the shaders one session compiled can be saved and handed to the next. No build step involved - it captures whatever this session actually compiled, on this device.

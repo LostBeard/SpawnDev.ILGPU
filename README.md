@@ -38,7 +38,7 @@ The library ships as one NuGet package, `SpawnDev.ILGPU`. It brings along the fo
 - **Automatic backend selection.** `CreatePreferredAcceleratorAsync()` picks WebGPU, then WebGL, then Wasm in the browser, and the discrete GPU before the CPU on the desktop.
 - **Sub-word and low-precision types.** `Int8/16`, `Half`, `BFloat16`, FP8 (`Float8E4M3`, `Float8E5M2`), FP4 (`Float4E2M1`) and packed 4-bit integers (`QInt4`, `QUInt4`) are real IR primitives, with buffer access on every backend.
 - **Zero-copy browser I/O.** Write a JavaScript `TypedArray` straight into a GPU buffer, stream a `Blob` or an OPFS file into a buffer in bounded chunks, present a buffer on a `<canvas>`, or copy a `<video>` frame into a buffer, all without the bytes entering the .NET heap.
-- **WebGPU performance tools.** Batched dispatch submission, dispatch-plan capture and replay, device-memory budgeting, and shader precompilation with a persisted cache.
+- **WebGPU performance tools.** Batched dispatch submission, dispatch-plan capture and replay, device-memory budgeting, shader precompilation (build-time, embedded in a library's DLL, or a persisted per-visit cache), and pipelines built ahead or in parallel in the background instead of one at a time at first use.
 - **Trim and AOT safe.** The trim analyzer runs on every build of the libraries. Blazor WebAssembly AOT is supported when the IL is kept.
 - **No native dependencies.** The whole library is C#.
 
@@ -299,7 +299,7 @@ Self-contained console projects under [`Examples/`](Examples/README.md). Each re
 | [Wasm SIMD128](Docs/wasm-simd.md) | Auto-vectorization in the Wasm backend |
 | [Canvas rendering and image input](Docs/canvas-rendering.md) | `ICanvasRenderer` and `IExternalImageCopier` |
 | [Dispatch-plan capture and replay](Docs/dispatch-plan-capture-replay.md) | Record a WebGPU dispatch sequence once, replay it with one crossing |
-| [Precompiled shaders](Docs/precompiled-shaders.md) | Offline code generation, build-time precompilation, the runtime cache |
+| [Precompiled shaders](Docs/precompiled-shaders.md) | Offline code generation, build-time precompilation (content or embedded in a library), the persistent shader store, pipelines built ahead and in the background |
 | [Advanced patterns](Docs/advanced-patterns.md) | Device sharing, external buffers, GPU intrinsics, inline PTX on CUDA, render loops |
 | [CUDA libraries](Docs/cuda-libraries.md) | nvJPEG, cuRand, cuBLAS, cuFFT, NVML |
 | [QR codes](Docs/qr-codes.md) | GPU QR encoder, decoder and renderer |
