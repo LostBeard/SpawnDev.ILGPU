@@ -41,10 +41,17 @@ namespace SpawnDev.ILGPU.WebGPU
         /// rewritten when they differ from the compiled size. ONE implementation for dispatch and <see cref="PrecompileAsync(Delegate, Index3D)"/>:
         /// a precompiled shader is found by its exact source text.
         /// </summary>
-        private static string ResolveWorkgroupSource(WebGPUCompiledKernel compiledKernel, int x, int y, int z)
+        private static string ResolveWorkgroupSource(WebGPUCompiledKernel compiledKernel, int x, int y, int z) =>
+            ResolveWorkgroupSource(compiledKernel.WGSLSource, compiledKernel.CompiledWorkgroupSize, x, y, z, compiledKernel.EntryPoint?.Name);
+
+        /// <summary>
+        /// <see cref="ResolveWorkgroupSource(WebGPUCompiledKernel, int, int, int)"/> on a source text: the rewrite a dispatch at group
+        /// size (x, y, z) applies, which the warm-up (<see cref="PrecompileStoredShadersAsync"/>) replays for the sizes the store
+        /// recorded, so its pipeline is the one the dispatch asks for.
+        /// </summary>
+        internal static string ResolveWorkgroupSource(string wgslSource, (int X, int Y, int Z) compiled, int x, int y, int z, string? kernelName = null)
         {
-            string wgslSource = compiledKernel.WGSLSource;
-            var (cx, cy, cz) = compiledKernel.CompiledWorkgroupSize;
+            var (cx, cy, cz) = compiled;
             if (cx <= 0 || (cx == x && cy == y && cz == z)) return wgslSource;
             var wgMatch = s_workgroupSizePattern.Match(wgslSource);
             if (!wgMatch.Success) return wgslSource;
@@ -53,7 +60,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 WebGPUBackend.Log(
                     $"[WebGPU] WARNING: Runtime @workgroup_size patching: " +
                     $"compiled=({cx},{cy},{cz}), dispatch=({x},{y},{z}). " +
-                    $"Kernel: {compiledKernel.EntryPoint?.Name ?? "unknown"}. " +
+                    $"Kernel: {kernelName ?? "unknown"}. " +
                     $"Consider adding KernelSpecialization to LoadKernel.");
             }
             wgslSource = wgslSource.Replace(wgMatch.Value, $"@workgroup_size({x}, {y}, {z})");
@@ -126,15 +133,28 @@ namespace SpawnDev.ILGPU.WebGPU
             // the embedded shaders the previous visit used (recorded by the store): their bundles registered, their pipelines built
             var embeddedUsedLastVisit = EmbeddedShaderBundles.RegisterLastVisitUses(profileKey, includeShadersUnusedLastVisit);
             var builds = new List<Task>();
+            void Build(string source, IReadOnlyList<(int X, int Y, int Z)>? groupSizes, string? label)
+            {
+                builds.Add(NativeAccelerator.PrecompileComputeShaderAsync(source, "main", label));
+                if (groupSizes is null || groupSizes.Count == 0) return;
+                // the rewritten shaders the last visit dispatched (group sizes other than the compiled one)
+                var compiled = WebGPUCompiledKernel.ParseCompiledWorkgroupSize(source);
+                foreach (var (x, y, z) in groupSizes)
+                {
+                    var patched = ResolveWorkgroupSource(source, compiled, x, y, z, label);
+                    if (!ReferenceEquals(patched, source)) builds.Add(NativeAccelerator.PrecompileComputeShaderAsync(patched, "main", label));
+                }
+            }
             foreach (var (kernelId, artifactProfile, specKey, artifact) in ShaderArtifactCache.Snapshot())
             {
                 if (artifact.Backend != AcceleratorType.WebGPU || artifact.Source is null) continue;
                 if (artifactProfile != profileKey) continue;   // another device
                 if (artifact.SourceAssemblies is null && !artifact.Precompiled) continue;   // generated this session: built at its first dispatch
-                if (artifact.Embedded && !includeEmbedded && !embeddedUsedLastVisit.Contains((kernelId, specKey))) continue;   // a library's whole kernel set: what the last visit used, or all on request
+                embeddedUsedLastVisit.TryGetValue((kernelId, specKey), out var embeddedSizes);
+                if (artifact.Embedded && !includeEmbedded && !embeddedUsedLastVisit.ContainsKey((kernelId, specKey))) continue;   // a library's whole kernel set: what the last visit used, or all on request
                 if (!includeShadersUnusedLastVisit && artifact.UnusedVisits > 0) continue;
                 if (artifact.CodegenMetadata is WebGPUBackend.WebGPUKernelMetadata meta && meta.DynamicSharedOverrides.Count > 0) continue;
-                builds.Add(NativeAccelerator.PrecompileComputeShaderAsync(artifact.Source, "main", artifact.EntryPointName));
+                Build(artifact.Source, artifact.Embedded ? embeddedSizes : artifact.DispatchedGroupSizes, artifact.EntryPointName);
             }
             await Task.WhenAll(builds);
             return builds.Count;
@@ -1897,7 +1917,15 @@ namespace SpawnDev.ILGPU.WebGPU
             }
             // (a kernel loaded without a KernelSpecialization matching the dispatch's GroupDim gets its WGSL patched;
             // PrecompileAsync resolves the same source through the same helper)
-            string ResolveSource() => wasPatched ? ResolveWorkgroupSource(compiledKernel, reqX, reqY, reqZ) : compiledKernel.WGSLSource;
+            // A rewrite is recorded (ShaderArtifactCache.NoteDispatchedGroupSize): the store keeps the group sizes a shader was
+            // dispatched at, and the next visit's warm-up builds those pipelines too (Tuvok: most of ML's ~230 explicitly grouped
+            // loads have no KernelSpecialization, and each rewritten size was built in the queue at its first dispatch).
+            string ResolveSource()
+            {
+                if (!wasPatched) return compiledKernel.WGSLSource;
+                ShaderArtifactCache.NoteDispatchedGroupSize(compiledKernel.WGSLSource, reqX, reqY, reqZ);
+                return ResolveWorkgroupSource(compiledKernel, reqX, reqY, reqZ);
+            }
 
             // Resolve the compute shader. The result is a pure function of (compiled kernel, dispatch
             // config), so cache it per (kernel identity + config signature) and skip GetOrCreateComputeShader

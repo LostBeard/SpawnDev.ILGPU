@@ -110,11 +110,15 @@ public sealed class EmbeddedUseEntry
     public string SpecKey { get; set; } = "";
     /// <summary>Visits since it was last used (0 = the exporting session used it).</summary>
     public int UnusedVisits { get; set; }
+    /// <summary>Group sizes other than the compiled one it was dispatched at ([x, y, z] each): their pipelines are built ahead too.</summary>
+    public List<int[]>? GroupSizes { get; set; }
 }
 
 /// <summary>One exported artifact (WebGPU: WGSL + dispatch metadata) with its full cache key.</summary>
 public sealed class ShaderCacheExportEntry
 {
+    /// <summary>Group sizes other than the compiled one it was dispatched at ([x, y, z] each): their pipelines are built ahead too.</summary>
+    public List<int[]>? GroupSizes { get; set; }
     /// <summary>Kernel identity (<see cref="ShaderArtifactCache.KernelId"/>).</summary>
     public string KernelId { get; set; } = "";
     /// <summary>Device capability profile key.</summary>
@@ -362,6 +366,17 @@ public static class ShaderArtifactSerializer
         return JsonSerializer.SerializeAsync(utf8Json, BuildExport(maxUnusedVisits), ShaderCacheExportJsonContext.Default.ShaderCacheExport, cancellationToken);
     }
 
+    static List<int[]>? ToJsonSizes(List<(int X, int Y, int Z)>? sizes) =>
+        sizes is null ? null : sizes.Select(g => new[] { g.X, g.Y, g.Z }).ToList();
+
+    internal static List<(int X, int Y, int Z)>? FromJsonSizes(List<int[]>? sizes)
+    {
+        if (sizes is null || sizes.Count == 0) return null;
+        var list = new List<(int, int, int)>(sizes.Count);
+        foreach (var g in sizes) if (g is { Length: 3 } && g[0] > 0 && g[1] > 0 && g[2] > 0) list.Add((g[0], g[1], g[2]));
+        return list.Count == 0 ? null : list;
+    }
+
     private static ShaderCacheExport BuildExport(int maxUnusedVisits)
     {
         var export = new ShaderCacheExport { LibraryVersion = LibraryVersion };
@@ -389,6 +404,7 @@ public static class ShaderArtifactSerializer
                 SourceAssemblies = stamps.Select(s => new ShaderSourceAssemblyDto { Name = s.Name, Mvid = s.Mvid.ToString("N") }).ToList(),
                 UnusedVisits = unused,
                 EntryPointName = artifact.EntryPointName,
+                GroupSizes = ToJsonSizes(ShaderArtifactCache.DispatchedGroupSizes(artifact.Source, artifact.DispatchedGroupSizes)),
             });
         }
         export.Entries.Sort((a, b) => string.CompareOrdinal(a.KernelId + a.SpecKey, b.KernelId + b.SpecKey));
@@ -399,7 +415,9 @@ public static class ShaderArtifactSerializer
         foreach (var (kernelId, profileKey, specKey, artifact) in ShaderArtifactCache.Snapshot())
         {
             if (!artifact.Embedded || artifact.EmbeddedAssembly is null || !ShaderArtifactCache.WasEmbeddedUsed(artifact)) continue;
-            var u = new EmbeddedUseEntry { Assembly = artifact.EmbeddedAssembly, KernelId = kernelId, ProfileCacheKey = profileKey, SpecKey = specKey, UnusedVisits = 0 };
+            var lastSizes = EmbeddedShaderBundles.LastVisitGroupSizes(artifact.EmbeddedAssembly, kernelId, profileKey, specKey);
+            var u = new EmbeddedUseEntry { Assembly = artifact.EmbeddedAssembly, KernelId = kernelId, ProfileCacheKey = profileKey, SpecKey = specKey, UnusedVisits = 0,
+                GroupSizes = ToJsonSizes(ShaderArtifactCache.DispatchedGroupSizes(artifact.Source, lastSizes)) };
             uses[u.Assembly + "|" + u.KernelId + "|" + u.ProfileCacheKey + "|" + u.SpecKey] = u;
         }
         foreach (var last in EmbeddedShaderBundles.LastVisitUses)
@@ -408,7 +426,7 @@ public static class ShaderArtifactSerializer
             if (uses.ContainsKey(k)) continue;
             int unused = last.UnusedVisits + 1;
             if (unused > maxUnusedVisits) continue;
-            uses[k] = new EmbeddedUseEntry { Assembly = last.Assembly, KernelId = last.KernelId, ProfileCacheKey = last.ProfileCacheKey, SpecKey = last.SpecKey, UnusedVisits = unused };
+            uses[k] = new EmbeddedUseEntry { Assembly = last.Assembly, KernelId = last.KernelId, ProfileCacheKey = last.ProfileCacheKey, SpecKey = last.SpecKey, UnusedVisits = unused, GroupSizes = last.GroupSizes };
         }
         if (uses.Count > 0)
         {
@@ -477,6 +495,7 @@ public static class ShaderArtifactSerializer
                 SourceAssemblies = stamps,
                 UnusedVisits = Math.Max(0, e.UnusedVisits),
                 EntryPointName = e.EntryPointName,
+                DispatchedGroupSizes = FromJsonSizes(e.GroupSizes),
             });
             count++;
         }

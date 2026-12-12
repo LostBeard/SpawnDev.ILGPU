@@ -1,6 +1,17 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.75 (forks 2.4.48) - unreleased
+
+- **The store records the group sizes a shader was dispatched at, and the warm-up prebuilds those pipelines.** An explicitly
+  grouped kernel loaded without a `KernelSpecialization` compiles at the default group size; a dispatch at another size
+  rewrites its WGSL and builds that pipeline at first use (most of ML's ~230 explicitly grouped loads, Tuvok). The persistent
+  store (and the record of used embedded shaders) now keeps those sizes per shader (`GroupSizes`), and
+  `PrecompileStoredShadersAsync()` replays the same rewrite and builds them, so such a kernel pays only its first-ever visit,
+  for every consumer, with no call-site change. Test `PersistentStore_RecordsDispatchedGroupSizes_NextVisitPrebuildsThem`
+  (red-checked: without it the warm-up builds 1 pipeline of 3).
+- Diagnostics: `ilgpuWebGPUPlan.deferredLabels` names the kernels built deferred (on a warm visit, the ones nothing prebuilt).
+
 ## 5.4.74 (forks 2.4.48) - 2026-12-12 - deferred pipeline builds on by default; precompiler Ieee + dedup
 
 Gate (full default, deferral ON, 651d305d, RTX 4070, Chrome, 74 min): 10,733 cases, 9,782 passed, 0 failed, 951 skipped. Forks

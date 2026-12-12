@@ -2053,7 +2053,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public long FunctionArrayBytes =>
             _functionArrayBytes ??= WgslFunctionArrays.EstimateBytes(WGSLSource);
 
-        private static (int X, int Y, int Z) ParseCompiledWorkgroupSize(string wgsl)
+        internal static (int X, int Y, int Z) ParseCompiledWorkgroupSize(string wgsl)
         {
             var m = s_compiledWorkgroupSizePattern.Match(wgsl);
             if (!m.Success) return (0, 0, 0);

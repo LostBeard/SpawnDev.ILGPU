@@ -57,6 +57,9 @@ public sealed record ShaderArtifact
     internal bool Embedded { get; init; }
     /// <summary>The assembly whose embedded bundle this artifact came from (<see cref="Embedded"/>).</summary>
     internal string? EmbeddedAssembly { get; init; }
+    /// <summary>Group sizes other than the compiled one that a previous visit dispatched this shader at (imported from the store):
+    /// the warm-up builds their rewritten pipelines too.</summary>
+    internal IReadOnlyList<(int X, int Y, int Z)>? DispatchedGroupSizes { get; init; }
 }
 
 /// <summary>
@@ -147,6 +150,29 @@ public static class ShaderArtifactCache
     // no others (ML's heavy kernels come from its bundle since 5.4.72: unrecorded, their first dispatches built pipelines in
     // the queue again, ~5.5 s on a 2060 - Tuvok / Lore, 2026-12-11).
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderArtifact, object> s_embeddedUsed = new();
+
+    // Group sizes other than the compiled one that this session dispatched a shader at, keyed by the shader's compiled WGSL
+    // (the text a dispatch rewrites). Exported with the shader (ShaderCacheExportEntry / EmbeddedUseEntry.GroupSizes).
+    static readonly ConcurrentDictionary<string, System.Collections.Generic.HashSet<(int X, int Y, int Z)>> s_dispatchedSizes = new(StringComparer.Ordinal);
+
+    /// <summary>Records that a dispatch rewrote <paramref name="compiledSource"/> for group size (x, y, z); a new size has the
+    /// persistent store rewritten once the page settles.</summary>
+    internal static void NoteDispatchedGroupSize(string compiledSource, int x, int y, int z)
+    {
+        var set = s_dispatchedSizes.GetOrAdd(compiledSource, static _ => new());
+        bool added;
+        lock (set) added = set.Add((x, y, z));
+        if (added) PersistentShaderCache.NoteMiss();
+    }
+
+    /// <summary>The group sizes to record for a shader: this session's, plus the ones it was imported with.</summary>
+    internal static System.Collections.Generic.List<(int X, int Y, int Z)>? DispatchedGroupSizes(string? compiledSource, IReadOnlyList<(int X, int Y, int Z)>? imported)
+    {
+        var all = new System.Collections.Generic.HashSet<(int, int, int)>();
+        if (imported is not null) foreach (var g in imported) all.Add(g);
+        if (compiledSource is not null && s_dispatchedSizes.TryGetValue(compiledSource, out var set)) lock (set) all.UnionWith(set);
+        return all.Count == 0 ? null : all.OrderBy(g => g.Item1).ThenBy(g => g.Item2).ThenBy(g => g.Item3).ToList();
+    }
     internal static bool WasEmbeddedUsed(ShaderArtifact artifact) => s_embeddedUsed.TryGetValue(artifact, out _);
     static void NoteEmbeddedUse(string kernelId, string profileKey, string specKey, ShaderArtifact artifact)
     {

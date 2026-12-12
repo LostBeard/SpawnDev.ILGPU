@@ -166,5 +166,67 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 throw new Exception($"the first dispatch built another pipeline ({built} -> {webgpu.CachedShaderCount}): the precompiled one was not used");
             Console.WriteLine("[ShaderExport] precompiled stored pipeline used by the first dispatch");
         });
+
+        static void GroupSizeRecordKernel(ArrayView<float> a)
+        {
+            int i = Grid.GlobalIndex.X;
+            if (i < a.Length) a[i] = a[i] * 2f + 1f;
+        }
+
+        // An explicitly grouped kernel loaded WITHOUT a KernelSpecialization compiles at the default group size, and a dispatch
+        // at another size rewrites its WGSL: a pipeline nothing prebuilt (Tuvok: most of ML's ~230 explicitly grouped loads).
+        // The store now records the group sizes a shader was dispatched at and the next visit's warm-up builds those rewritten
+        // pipelines too. Round trip: visit 1 dispatches at 32 and 128 (compiled at 64); visit 2 must build exactly the 3
+        // pipelines (64, 32, 128) and its first dispatches at both sizes must build nothing.
+        [TestMethod(Timeout = 120000)]
+        public async Task PersistentStore_RecordsDispatchedGroupSizes_NextVisitPrebuildsThem() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not SpawnDev.ILGPU.WebGPU.WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU only (pipelines)");
+            const int n = 1000;
+            var src = new float[n];
+            for (int i = 0; i < n; i++) src[i] = i;
+            using var buf = accelerator.Allocate1D(src);
+            async Task RunBoth()
+            {
+                var k = accelerator.LoadStreamKernel<ArrayView<float>>(GroupSizeRecordKernel);
+                k(new KernelConfig((n + 31) / 32, 32), buf.View);
+                k(new KernelConfig((n + 127) / 128, 128), buf.View);
+                await accelerator.SynchronizeAsync();
+            }
+
+            // visit 1
+            ShaderArtifactCache.Clear();
+            EmbeddedShaderBundles.SetLastVisitUses(null);
+            accelerator.ClearCache(ClearCacheMode.Everything);
+            webgpu.ClearShaderCache();
+            await RunBoth();
+            string stored = ShaderArtifactSerializer.ExportCache();
+            if (!stored.Contains("\"GroupSizes\"")) throw new Exception("the store did not record the dispatched group sizes");
+
+            // visit 2
+            webgpu.ClearShaderCache();
+            accelerator.ClearCache(ClearCacheMode.Everything);
+            ShaderArtifactCache.Clear();
+            if (ShaderArtifactSerializer.ImportCache(stored) < 1) throw new Exception("the store did not import");
+            int before = webgpu.CachedShaderCount;
+            int requested = await webgpu.PrecompileStoredShadersAsync();
+            int built = webgpu.CachedShaderCount;
+            if (requested != 3 || built != before + 3)
+                throw new Exception($"the warm-up requested {requested} pipelines (built {built - before}); want 3: the compiled size and the two dispatched sizes");
+            ShaderArtifactCache.ResetStats();
+            await RunBoth();
+            if (ShaderArtifactCache.Misses != 0) throw new Exception($"the kernel was generated again (misses {ShaderArtifactCache.Misses})");
+            if (webgpu.CachedShaderCount != built)
+                throw new Exception($"a first dispatch built a pipeline ({built} -> {webgpu.CachedShaderCount}): a rewritten pipeline was not prebuilt");
+            var r = await buf.CopyToHostAsync<float>();
+            for (int i = 0; i < n; i++)
+            {
+                float want = src[i];
+                for (int k = 0; k < 4; k++) want = want * 2f + 1f;
+                if (r[i] != want) throw new Exception($"buf[{i}] = {r[i]}, want {want}");
+            }
+            Console.WriteLine("[ShaderExport] dispatched group sizes recorded; next visit prebuilt all 3 pipelines");
+        });
     }
 }

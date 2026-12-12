@@ -134,6 +134,17 @@ public static class EmbeddedShaderBundles
 
     internal static IReadOnlyList<EmbeddedUseEntry> LastVisitUses { get { lock (s_lastVisitGate) return s_lastVisit; } }
 
+    /// <summary>The group sizes the previous visit recorded for an embedded shader it used (null: none).</summary>
+    internal static List<(int X, int Y, int Z)>? LastVisitGroupSizes(string? assembly, string kernelId, string profileKey, string specKey)
+    {
+        List<EmbeddedUseEntry> uses;
+        lock (s_lastVisitGate) uses = s_lastVisit;
+        foreach (var u in uses)
+            if (u.Assembly == assembly && u.KernelId == kernelId && u.ProfileCacheKey == profileKey && u.SpecKey == specKey)
+                return ShaderArtifactSerializer.FromJsonSizes(u.GroupSizes);
+        return null;
+    }
+
     internal static bool WasUsedLastVisit(string? assembly, string kernelId, string profileKey, string specKey)
     {
         lock (s_lastVisitGate) return s_lastVisitKeys.Contains(UseKey(assembly, kernelId, profileKey, specKey));
@@ -144,9 +155,9 @@ public static class EmbeddedShaderBundles
     /// returns those uses (kernel id + spec key) for <paramref name="profileCacheKey"/>: the shaders whose pipelines
     /// <see cref="WebGPU.WebGPUAccelerator.PrecompileStoredShadersAsync"/> builds ahead.
     /// </summary>
-    internal static HashSet<(string KernelId, string SpecKey)> RegisterLastVisitUses(string profileCacheKey, bool includeUnusedLastVisit)
+    internal static Dictionary<(string KernelId, string SpecKey), List<(int X, int Y, int Z)>?> RegisterLastVisitUses(string profileCacheKey, bool includeUnusedLastVisit)
     {
-        var used = new HashSet<(string, string)>();
+        var used = new Dictionary<(string, string), List<(int X, int Y, int Z)>?>();
         List<EmbeddedUseEntry> uses;
         lock (s_lastVisitGate) uses = s_lastVisit;
         if (uses.Count == 0) return used;
@@ -158,7 +169,7 @@ public static class EmbeddedShaderBundles
             var asm = Array.Find(loaded, a => !a.IsDynamic && a.GetName().Name == u.Assembly);
             if (asm is null) continue;   // not loaded (yet): its kernels are built at their first dispatch
             EnsureRegistered(asm, profileCacheKey);
-            used.Add((u.KernelId, u.SpecKey));
+            used[(u.KernelId, u.SpecKey)] = ShaderArtifactSerializer.FromJsonSizes(u.GroupSizes);
         }
         return used;
     }
