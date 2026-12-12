@@ -1,7 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.73 (forks 2.4.48) - unreleased
+## 5.4.73 (forks 2.4.48) - 2026-12-12 - fix: embedded shaders the last visit used are prebuilt again; bind-group cache by identity
+
+Gate (full default, 0fd309cf, RTX 4070, Chrome, 74 min): 10,713 cases, 9,778 passed, 0 failed, 935 skipped. Forks 2.4.48 unchanged.
 
 - **FIX (5.4.72 regression): pipelines of embedded precompiled shaders were no longer built ahead.** A kernel served from a
   library's embedded bundle is never generated, so the persistent store never recorded it, and `PrecompileStoredShadersAsync()`
