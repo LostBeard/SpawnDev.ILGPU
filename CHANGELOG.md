@@ -3,7 +3,7 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.74 (forks 2.4.48) - unreleased
 
-- **NEW: `WebGPUBackend.DeferPipelineBuilds`** (off by default for now): a kernel pipeline that is not built yet is built in the
+- **NEW: `WebGPUBackend.DeferPipelineBuilds`** (ON by default): a kernel pipeline that is not built yet is built in the
   background (`createComputePipelineAsync`) and the dispatch batches that use it are queued until it is ready, while the host
   keeps recording; every new pipeline of a run builds in parallel instead of one at a time inside the GPU queue at its first
   use. Ordering is kept: while work is queued, every queue operation on the device (submit, writeBuffer, writeTexture,
@@ -11,7 +11,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   other code on the same device; a queued batch keeps its own references to the objects it names; an error in a queued
   batch is thrown at the next `SynchronizeAsync`. Not while capturing a dispatch plan, not for kernels with dynamic shared
   memory. Tests `DeferredPipelines_IssueOrderIsKept` (red-checked: with the queue hook off an upload lands before the queued
-  kernel), `DeferredPipelines_TimestampsStillReportEveryDispatch`.
+  kernel), `DeferredPipelines_TimestampsStillReportEveryDispatch`. MEASURED (Lore, SD 1.5, Chrome, RTX 2060, true first visit):
+  first UNet call 7,554 -> 3,621 ms, KSampler 34.5 -> 30.6 s; warm return visit unchanged. Diagnostics: `ilgpuWebGPUPlan`
+  `deferredPipelines`, `deferredBatches`, `destroysDeferred` / `destroysDeferredDone`.
 - **Precompiler: Ieee f64 mode and dedup.** The f64-mode dimension now includes `Ieee` (Codecs compiles its VP8L encoder inside
   `F64EmulationScope.Use(Ieee)`), so f64-free kernels match Ieee-scope devices and f64 kernels ship an Ieee variant. A shader
   identical to one already shipped that serves the same devices is no longer embedded twice (the test library: 6 -> 4).

@@ -297,7 +297,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// dispatch path (<see cref="EnableDispatchBatching"/>), not while a dispatch plan is being captured, and not to kernels
         /// with dynamic shared memory (their pipelines take dispatch-time constants).
         /// </summary>
-        public static bool DeferPipelineBuilds { get; set; }
+        /// <remarks>On by default since 5.4.74. MEASURED (Lore, SD 1.5 in Chrome on an RTX 2060, a true first visit: every GPU
+        /// cache and the shader store cleared): first UNet call 7,554 -> 3,621 ms, KSampler 34.5 -> 30.6 s (55 pipelines built in
+        /// the background, 473 batches queued behind them); a warm return visit unchanged (1,318 vs 1,222 ms).</remarks>
+        public static bool DeferPipelineBuilds { get; set; } = true;
 
         /// <summary>
         /// Computes 64-bit integer arithmetic in 32 bits where only its low 32 bits are read: the element index of a view

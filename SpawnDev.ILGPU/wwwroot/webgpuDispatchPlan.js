@@ -71,6 +71,8 @@
         _inChain: 0,
         deferredBatches: 0,        // batches queued behind a pipeline build (diagnostic counter)
         deferredPipelines: 0,      // pipelines created deferred (diagnostic counter)
+        destroysDeferred: 0,       // buffer destroy() calls that waited behind queued work (diagnostic counter)
+        destroysDeferredDone: 0,   // ... and that have run since: equal when none is still waiting
 
         // Starts building a pipeline asynchronously and returns [pipelineStandIn, layoutStandIn]: plain objects C# holds and
         // names in batch records. The stand-in resolves to the real pipeline (and its getBindGroupLayout(0)) when the async
@@ -202,7 +204,8 @@
                 proto.destroy = function () {
                     const t = tails();
                     if (t === null) return destroy.call(this);
-                    Promise.all(t).then(() => destroy.call(this));
+                    api.destroysDeferred++;
+                    Promise.all(t).then(() => { api.destroysDeferredDone++; destroy.call(this); });
                 };
             }
         },
