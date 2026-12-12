@@ -1,4 +1,4 @@
-# WebGPU bind-group cache: steady-state misses (2026-12-11; cause found 2026-12-12: the consumer's buffer assignment)
+# WebGPU bind-group cache: steady-state misses (2026-12-11; CLOSED 2026-12-12: by design in the consumer)
 
 ## Observation (Lore's WebGPU call counters, via Tuvok)
 
@@ -38,6 +38,12 @@ differ in the tensor bindings' BUFFER object numbers (WeakMap identity, so diffe
 the scalar arena entry (buffer #4, offset k*256) is stable. So ML hands a node different buffers between steady calls (its
 pool's free order permutes per call), and every new combination costs a createBindGroup. Not an ILGPU fix; passed to Tuvok
 (ML's planned-reuse path). The identity key (5.4.73) stays: it is correct and covers re-wrapped buffers.
+
+## Closed (Tuvok / Lore, 2026-12-12)
+
+ML's planned buffer reuse records in calls 1-3 and replays from call 4: Lore's pool counters show 0 deviations through call 11
+and steady calls of 678-696 ms. The call 3 vs 4 trace caught the switch from unplanned to planned buffers, so the misses
+were the warm-up of the plan, by design. Nothing to fix; the options below stay for a consumer whose assignment never settles.
 
 ## Fix options, by cause
 
