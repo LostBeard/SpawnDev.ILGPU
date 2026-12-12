@@ -1,4 +1,4 @@
-# WebGPU bind-group cache: steady-state misses (2026-12-11, open)
+# WebGPU bind-group cache: steady-state misses (2026-12-11; cause found 2026-12-12: the consumer's buffer assignment)
 
 ## Observation (Lore's WebGPU call counters, via Tuvok)
 
@@ -30,6 +30,14 @@ is a full 147 KB buffer, not the arena (binding 2). Inconclusive: `bgLastKey` is
 output, which may be a buffer allocated per call (4-11 createBuffer per steady call). It does not explain the 119-926 swing.
 5.4.73 keys the cache on object identity (covers re-wrapped buffers, if any) and adds `bgTrace` / `bgMissKeys` (every miss's
 key + raw ids) for the next sample: diff the miss lists of two steady calls.
+
+## Sample 2 (Lore, 5.4.73, bgTrace, calls 3 and 4): ANSWERED
+
+Call 3 logged 119 miss keys, call 4 926, all distinct, none of call 4's in call 3. Matched by layout (same kernel), the keys
+differ in the tensor bindings' BUFFER object numbers (WeakMap identity, so different GPUBuffer objects, not re-wrapped ones);
+the scalar arena entry (buffer #4, offset k*256) is stable. So ML hands a node different buffers between steady calls (its
+pool's free order permutes per call), and every new combination costs a createBindGroup. Not an ILGPU fix; passed to Tuvok
+(ML's planned-reuse path). The identity key (5.4.73) stays: it is correct and covers re-wrapped buffers.
 
 ## Fix options, by cause
 
