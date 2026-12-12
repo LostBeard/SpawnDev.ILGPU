@@ -71,6 +71,7 @@
         _inChain: 0,
         deferredBatches: 0,        // batches queued behind a pipeline build (diagnostic counter)
         deferredPipelines: 0,      // pipelines created deferred (diagnostic counter)
+        deferredLabels: [],        // their labels (the kernel entry points), up to 500
         destroysDeferred: 0,       // buffer destroy() calls that waited behind queued work (diagnostic counter)
         destroysDeferredDone: 0,   // ... and that have run since: equal when none is still waiting
 
@@ -87,6 +88,8 @@
                 pl => { if (p.pipeline === null) { p.pipeline = pl; p.layout = pl.getBindGroupLayout(0); } },
                 e => { p.error = e; });   // resolveDeferred then builds it synchronously, so the error surfaces where it does today
             api.deferredPipelines++;
+            // diagnostics: which kernels were built deferred (on a warm visit, the ones nothing prebuilt)
+            if (api.deferredLabels.length < 500) api.deferredLabels.push(p.desc.label);
             return [p, { __ilgpuDeferredLayoutOf: p }];
         },
         resolveDeferred(p) {
