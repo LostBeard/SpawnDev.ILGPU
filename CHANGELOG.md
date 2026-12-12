@@ -1,7 +1,11 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.74 (forks 2.4.48) - unreleased
+## 5.4.74 (forks 2.4.48) - 2026-12-12 - deferred pipeline builds on by default; precompiler Ieee + dedup
+
+Gate (full default, deferral ON, 651d305d, RTX 4070, Chrome, 74 min): 10,733 cases, 9,782 passed, 0 failed, 951 skipped. Forks
+2.4.48 unchanged. MEASURED with the precompiler changes (Geordi / Lore, Codecs on the 2060): all 21 WebP kernels match, including
+the Ieee-scope VP8L ones; SpawnGen's cold LTX WebP warm-up 43.7 -> 27.1 s.
 
 - **NEW: `WebGPUBackend.DeferPipelineBuilds`** (ON by default): a kernel pipeline that is not built yet is built in the
   background (`createComputePipelineAsync`) and the dispatch batches that use it are queued until it is ready, while the host
