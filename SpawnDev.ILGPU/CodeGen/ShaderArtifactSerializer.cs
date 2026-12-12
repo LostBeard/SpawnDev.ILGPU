@@ -92,6 +92,24 @@ public sealed class ShaderCacheExport
     public string LibraryVersion { get; set; } = "";
     /// <summary>The exported artifacts.</summary>
     public List<ShaderCacheExportEntry> Entries { get; set; } = new();
+    /// <summary>Libraries' embedded shaders the session used: recorded (not their code: the library ships it) so the next
+    /// visit builds their pipelines ahead (<see cref="EmbeddedShaderBundles"/>, 5.4.73).</summary>
+    public List<EmbeddedUseEntry>? EmbeddedUsed { get; set; }
+}
+
+/// <summary>An embedded shader a session used (<see cref="ShaderCacheExport.EmbeddedUsed"/>).</summary>
+public sealed class EmbeddedUseEntry
+{
+    /// <summary>The assembly whose embedded bundle holds it.</summary>
+    public string Assembly { get; set; } = "";
+    /// <summary>Kernel identity.</summary>
+    public string KernelId { get; set; } = "";
+    /// <summary>The device profile key it was used under.</summary>
+    public string ProfileCacheKey { get; set; } = "";
+    /// <summary>Its specialization key.</summary>
+    public string SpecKey { get; set; } = "";
+    /// <summary>Visits since it was last used (0 = the exporting session used it).</summary>
+    public int UnusedVisits { get; set; }
 }
 
 /// <summary>One exported artifact (WebGPU: WGSL + dispatch metadata) with its full cache key.</summary>
@@ -374,6 +392,29 @@ public static class ShaderArtifactSerializer
             });
         }
         export.Entries.Sort((a, b) => string.CompareOrdinal(a.KernelId + a.SpecKey, b.KernelId + b.SpecKey));
+
+        // embedded shaders: which this session used (0), and last visit's that it did not (one visit older, aged out like
+        // the shaders above)
+        var uses = new Dictionary<string, EmbeddedUseEntry>(StringComparer.Ordinal);
+        foreach (var (kernelId, profileKey, specKey, artifact) in ShaderArtifactCache.Snapshot())
+        {
+            if (!artifact.Embedded || artifact.EmbeddedAssembly is null || !ShaderArtifactCache.WasEmbeddedUsed(artifact)) continue;
+            var u = new EmbeddedUseEntry { Assembly = artifact.EmbeddedAssembly, KernelId = kernelId, ProfileCacheKey = profileKey, SpecKey = specKey, UnusedVisits = 0 };
+            uses[u.Assembly + "|" + u.KernelId + "|" + u.ProfileCacheKey + "|" + u.SpecKey] = u;
+        }
+        foreach (var last in EmbeddedShaderBundles.LastVisitUses)
+        {
+            var k = last.Assembly + "|" + last.KernelId + "|" + last.ProfileCacheKey + "|" + last.SpecKey;
+            if (uses.ContainsKey(k)) continue;
+            int unused = last.UnusedVisits + 1;
+            if (unused > maxUnusedVisits) continue;
+            uses[k] = new EmbeddedUseEntry { Assembly = last.Assembly, KernelId = last.KernelId, ProfileCacheKey = last.ProfileCacheKey, SpecKey = last.SpecKey, UnusedVisits = unused };
+        }
+        if (uses.Count > 0)
+        {
+            export.EmbeddedUsed = uses.Values.ToList();
+            export.EmbeddedUsed.Sort((a, b) => string.CompareOrdinal(a.Assembly + a.KernelId + a.SpecKey, b.Assembly + b.KernelId + b.SpecKey));
+        }
         return export;
     }
 
@@ -416,6 +457,7 @@ public static class ShaderArtifactSerializer
     private static int RegisterExport(ShaderCacheExport? export)
     {
         if (export is null || export.LibraryVersion != LibraryVersion) return 0;
+        EmbeddedShaderBundles.SetLastVisitUses(export.EmbeddedUsed);
         int count = 0;
         foreach (var e in export.Entries)
         {

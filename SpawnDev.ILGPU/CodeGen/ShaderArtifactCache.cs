@@ -55,6 +55,8 @@ public sealed record ShaderArtifact
     /// <summary>From a library's embedded bundle (<see cref="EmbeddedShaderBundles"/>): every kernel the library ships, used or
     /// not, so its pipelines are built ahead only on request (<c>PrecompileStoredShadersAsync(includeEmbedded: true)</c>).</summary>
     internal bool Embedded { get; init; }
+    /// <summary>The assembly whose embedded bundle this artifact came from (<see cref="Embedded"/>).</summary>
+    internal string? EmbeddedAssembly { get; init; }
 }
 
 /// <summary>
@@ -140,6 +142,21 @@ public static class ShaderArtifactCache
     internal static bool WasUsedThisSession(ShaderArtifact artifact) =>
         artifact.SourceAssemblies is null || s_verified.TryGetValue(artifact, out _);
 
+    // Embedded shaders this session looked up (a hit). They are not exported as shaders (the library ships them), but the
+    // persistent store records WHICH were used, so the next visit's PrecompileStoredShadersAsync builds their pipelines and
+    // no others (ML's heavy kernels come from its bundle since 5.4.72: unrecorded, their first dispatches built pipelines in
+    // the queue again, ~5.5 s on a 2060 - Tuvok / Lore, 2026-12-11).
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderArtifact, object> s_embeddedUsed = new();
+    internal static bool WasEmbeddedUsed(ShaderArtifact artifact) => s_embeddedUsed.TryGetValue(artifact, out _);
+    static void NoteEmbeddedUse(string kernelId, string profileKey, string specKey, ShaderArtifact artifact)
+    {
+        if (!artifact.Embedded || s_embeddedUsed.TryGetValue(artifact, out _)) return;
+        s_embeddedUsed.AddOrUpdate(artifact, true);
+        // a use the store does not have yet: have it rewritten once the page settles (a used one is recorded already)
+        if (!EmbeddedShaderBundles.WasUsedLastVisit(artifact.EmbeddedAssembly, kernelId, profileKey, specKey))
+            PersistentShaderCache.NoteMiss();
+    }
+
     /// <summary>Records a hit served by a backend's early (pre-IR) hook.</summary>
     internal static void CountIrSkippedHit()
     {
@@ -160,8 +177,12 @@ public static class ShaderArtifactCache
         if (method is null) throw new ArgumentNullException(nameof(method));
         var profileKey = profile.ToCacheKeyString();
         EmbeddedShaderBundles.EnsureRegistered(method, profileKey);   // the kernel's own library may ship it precompiled
-        var key = Key(KernelId(method), profileKey, SpecKey(specialization, explicitIndexFirst));
-        return Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact);
+        var kernelId = KernelId(method);
+        var specKey = SpecKey(specialization, explicitIndexFirst);
+        var key = Key(kernelId, profileKey, specKey);
+        bool found = Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact);
+        if (found) NoteEmbeddedUse(kernelId, profileKey, specKey, artifact);
+        return found;
     }
 
     /// <summary>
@@ -357,9 +378,11 @@ public static class ShaderArtifactCache
         }
         var profileKey = profile.ToCacheKeyString();
         EmbeddedShaderBundles.EnsureRegistered(method, profileKey);   // the kernel's own library may ship it precompiled
-        var key = Key(KernelId(method), profileKey, SpecKey(specialization, explicitIndexFirst));
+        var kernelId = KernelId(method);
+        var specKey = SpecKey(specialization, explicitIndexFirst);
+        var key = Key(kernelId, profileKey, specKey);
         bool found = Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact);
-        if (found) Interlocked.Increment(ref _hits);
+        if (found) { Interlocked.Increment(ref _hits); NoteEmbeddedUse(kernelId, profileKey, specKey, artifact); }
         else
         {
             Interlocked.Increment(ref _misses);

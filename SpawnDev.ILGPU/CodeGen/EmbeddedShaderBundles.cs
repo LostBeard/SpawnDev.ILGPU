@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -115,6 +116,53 @@ public static class EmbeddedShaderBundles
     /// Registers the embedded shaders of every loaded assembly that matches <paramref name="profileCacheKey"/>, before any of
     /// their kernels is looked up, so their pipelines can be built ahead (<see cref="WebGPU.WebGPUAccelerator.PrecompileStoredShadersAsync"/>).
     /// </summary>
+    // The embedded shaders the previous visit used (imported from the persistent store, ShaderCacheExport.EmbeddedUsed).
+    static readonly object s_lastVisitGate = new();
+    static List<EmbeddedUseEntry> s_lastVisit = new();
+    static HashSet<string> s_lastVisitKeys = new(StringComparer.Ordinal);
+    static string UseKey(string? assembly, string kernelId, string profileKey, string specKey) => assembly + "|" + kernelId + "|" + profileKey + "|" + specKey;
+
+    /// <summary>Replaces the record of the embedded shaders the previous visit used (the store's import).</summary>
+    internal static void SetLastVisitUses(List<EmbeddedUseEntry>? uses)
+    {
+        lock (s_lastVisitGate)
+        {
+            s_lastVisit = uses ?? new();
+            s_lastVisitKeys = new HashSet<string>(s_lastVisit.Select(u => UseKey(u.Assembly, u.KernelId, u.ProfileCacheKey, u.SpecKey)), StringComparer.Ordinal);
+        }
+    }
+
+    internal static IReadOnlyList<EmbeddedUseEntry> LastVisitUses { get { lock (s_lastVisitGate) return s_lastVisit; } }
+
+    internal static bool WasUsedLastVisit(string? assembly, string kernelId, string profileKey, string specKey)
+    {
+        lock (s_lastVisitGate) return s_lastVisitKeys.Contains(UseKey(assembly, kernelId, profileKey, specKey));
+    }
+
+    /// <summary>
+    /// Registers, for the device, the bundles of the loaded assemblies the previous visit used embedded shaders from, and
+    /// returns those uses (kernel id + spec key) for <paramref name="profileCacheKey"/>: the shaders whose pipelines
+    /// <see cref="WebGPU.WebGPUAccelerator.PrecompileStoredShadersAsync"/> builds ahead.
+    /// </summary>
+    internal static HashSet<(string KernelId, string SpecKey)> RegisterLastVisitUses(string profileCacheKey, bool includeUnusedLastVisit)
+    {
+        var used = new HashSet<(string, string)>();
+        List<EmbeddedUseEntry> uses;
+        lock (s_lastVisitGate) uses = s_lastVisit;
+        if (uses.Count == 0) return used;
+        var loaded = AppDomain.CurrentDomain.GetAssemblies();
+        foreach (var u in uses)
+        {
+            if (u.ProfileCacheKey != profileCacheKey) continue;
+            if (!includeUnusedLastVisit && u.UnusedVisits > 0) continue;
+            var asm = Array.Find(loaded, a => !a.IsDynamic && a.GetName().Name == u.Assembly);
+            if (asm is null) continue;   // not loaded (yet): its kernels are built at their first dispatch
+            EnsureRegistered(asm, profileCacheKey);
+            used.Add((u.KernelId, u.SpecKey));
+        }
+        return used;
+    }
+
     public static void RegisterLoaded(string profileCacheKey)
     {
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
@@ -145,7 +193,7 @@ public static class EmbeddedShaderBundles
                 var artifact = ShaderArtifactSerializer.ToArtifact(meta, source, e.Binary);
                 // registered under THIS device's key: the shader is the one this device would generate
                 ShaderArtifactCache.Register(meta.KernelId, profileCacheKey, specKey,
-                    artifact with { ProfileCacheKey = profileCacheKey, EntryPointName = e.EntryPointName, Precompiled = true, Embedded = true });
+                    artifact with { ProfileCacheKey = profileCacheKey, EntryPointName = e.EntryPointName, Precompiled = true, Embedded = true, EmbeddedAssembly = assembly.GetName().Name });
             }
         }
         s_registered[(assembly, profileCacheKey)] = true;

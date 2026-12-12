@@ -123,13 +123,15 @@ namespace SpawnDev.ILGPU.WebGPU
             var profileKey = Backend.ProfileForThisBackend().ToCacheKeyString();
             // the libraries' embedded shaders register on a kernel's first lookup; register them now so they are built too
             if (includeEmbedded) EmbeddedShaderBundles.RegisterLoaded(profileKey);
+            // the embedded shaders the previous visit used (recorded by the store): their bundles registered, their pipelines built
+            var embeddedUsedLastVisit = EmbeddedShaderBundles.RegisterLastVisitUses(profileKey, includeShadersUnusedLastVisit);
             var builds = new List<Task>();
-            foreach (var (_, artifactProfile, _, artifact) in ShaderArtifactCache.Snapshot())
+            foreach (var (kernelId, artifactProfile, specKey, artifact) in ShaderArtifactCache.Snapshot())
             {
                 if (artifact.Backend != AcceleratorType.WebGPU || artifact.Source is null) continue;
                 if (artifactProfile != profileKey) continue;   // another device
                 if (artifact.SourceAssemblies is null && !artifact.Precompiled) continue;   // generated this session: built at its first dispatch
-                if (artifact.Embedded && !includeEmbedded) continue;   // a library's whole kernel set: only on request
+                if (artifact.Embedded && !includeEmbedded && !embeddedUsedLastVisit.Contains((kernelId, specKey))) continue;   // a library's whole kernel set: what the last visit used, or all on request
                 if (!includeShadersUnusedLastVisit && artifact.UnusedVisits > 0) continue;
                 if (artifact.CodegenMetadata is WebGPUBackend.WebGPUKernelMetadata meta && meta.DynamicSharedOverrides.Count > 0) continue;
                 builds.Add(NativeAccelerator.PrecompileComputeShaderAsync(artifact.Source, "main", artifact.EntryPointName));

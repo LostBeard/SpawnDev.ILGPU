@@ -23,6 +23,14 @@ host), so wall time there is unaffected; host-bound models may pay it.
 **Deciding sample (asked of Lore):** after steady calls 3 and 4, `ilgpuWebGPUPlan.bgLastKey` / `bgMisses`, comparing a
 missed key of the same node across calls: which component differs (an arena offset, a buffer id, a pooled scalar id).
 
+## Sample 1 (Lore, 5.4.72, AOT, 2060): last miss of calls 2-6
+
+`3046,0,41888,0,147456,1,<id>,0,147456,2,10190,0,256` - only binding 1's buffer id changes (56428 -> 60961, rising). Binding 1
+is a full 147 KB buffer, not the arena (binding 2). Inconclusive: `bgLastKey` is the call's LAST miss, likely the call's final
+output, which may be a buffer allocated per call (4-11 createBuffer per steady call). It does not explain the 119-926 swing.
+5.4.73 keys the cache on object identity (covers re-wrapped buffers, if any) and adds `bgTrace` / `bgMissKeys` (every miss's
+key + raw ids) for the next sample: diff the miss lists of two steady calls.
+
 ## Fix options, by cause
 
 1. Arena offsets: stable slot assignment - a dispatch keeps the slot it had last time when that slot is free in this batch

@@ -43,6 +43,19 @@
         bgMisses: 0,
         bgDrops: 0,      // generations started (first use per device, then one per rotation)
         bgLastKey: '',   // the most recent miss's key (diagnostic)
+        // Diagnostics: set bgTrace = true and every bind-group miss appends its key (object numbers: layout, then binding,
+        // buffer, offset, size per entry) plus the record's raw SpawnJS ids to bgMissKeys (up to 20,000). Compare two steady
+        // calls' lists to see which binding differs; clear with bgMissKeys.length = 0.
+        bgTrace: false,
+        bgMissKeys: [],
+        // A stable small number per GPU object (bind-group cache keys): a WeakMap, so a collected object takes its entry along.
+        _objKeys: new WeakMap(),
+        _objKeyNext: 1,
+        _objKey(o) {
+            let k = api._objKeys.get(o);
+            if (k === undefined) { k = api._objKeyNext++; api._objKeys.set(o, k); }
+            return k;
+        },
         // ── Interop cost probes ─────────────────────────────────────────────────────────────────
         // These do NOTHING on purpose. device.createBindGroup measured 1.14 ms per call in a Kokoro
         // pass (2,117 ms of 2,128 ms of the whole bind-group phase), and "1.14 ms" has three possible
@@ -196,8 +209,11 @@
                     const j0 = i + 7, jEnd = j0 + 4 * ne;
                     let bindGroup, key;
                     if (bgCache !== null) {
-                        key = '' + rec[i + 2];
-                        for (let j = j0; j < jEnd; j++) key += ',' + rec[j];
+                        // keyed by the OBJECTS, not their SpawnJS hold ids: one GPU buffer can reach a batch under a new hold id
+                        // per call (a new .NET wrapper of the same buffer), and an id-keyed cache missed on every one (SD 1.5's
+                        // steady UNet calls: 119-926 createBindGroup per call, Lore 2026-12-11)
+                        key = '' + api._objKey(obj(rec[i + 2], 'bind group layout', i));
+                        for (let j = j0; j < jEnd; j += 4) key += ',' + rec[j] + ',' + api._objKey(obj(rec[j + 1], 'buffer', i)) + ',' + rec[j + 2] + ',' + rec[j + 3];
                         bindGroup = bgCache.cur.get(key);
                         if (bindGroup === undefined) {
                             bindGroup = bgCache.prev.get(key);
@@ -209,7 +225,11 @@
                         for (let e = 0, j = j0; e < ne; e++, j += 4)
                             entries[e] = { binding: rec[j], resource: { buffer: obj(rec[j + 1], 'buffer', i), offset: rec[j + 2], size: rec[j + 3] } };
                         bindGroup = device.createBindGroup({ layout: obj(rec[i + 2], 'bind group layout', i), entries });
-                        if (bgCache !== null) { bgCache.cur.set(key, bindGroup); api.bgMisses++; api.bgLastKey = key; }
+                        if (bgCache !== null) {
+                            bgCache.cur.set(key, bindGroup); api.bgMisses++; api.bgLastKey = key;
+                            if (api.bgTrace === true && api.bgMissKeys.length < 20000)   // diagnostics: every miss, with its record's raw ids
+                                api.bgMissKeys.push(key + '  ids:' + Array.prototype.slice.call(rec, i + 1, jEnd).join(','));
+                        }
                     } else api.bgHits++;
                     const j = jEnd;
                     if (enc === null) enc = device.createCommandEncoder();

@@ -208,6 +208,62 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Console.WriteLine($"[ShaderExport] embedded group-size shader hit, prebuilt pipeline used ({requested} prebuilt)");
         });
 
+        // 5.4.72 regression (Tuvok / Lore, 2026-12-11, RTX 2060: SD 1.5's first UNet call 0.7 -> 5.7 s): ML's heavy kernels come
+        // from its embedded bundle, were never generated, so the store never recorded them, and the warm-up skips embedded
+        // shaders by default - their first dispatches built pipelines in the queue again. The store now records the embedded
+        // shaders a visit USED, and the next visit's PrecompileStoredShadersAsync() builds exactly those. Round trip: visit 1
+        // uses ONE of the test library's two embedded kernels and exports the store; visit 2 imports it, warms up, and must
+        // build exactly one pipeline (not the unused kernel's), and the first dispatch must build nothing.
+        [TestMethod]
+        public async Task PersistentStore_RecordsUsedEmbeddedShaders_NextVisitPrebuildsThem() =>
+            await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU-only (pipelines).");
+            const int n = 512, group = 128;
+            var src = new float[n];
+            for (int i = 0; i < n; i++) src[i] = 3 * i;
+            using var buf = accelerator.Allocate1D(src);
+            async Task RunGrouped()
+            {
+                var k = accelerator.LoadStreamKernel<ArrayView<float>>(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels.GroupedAddOne, new KernelSpecialization(group, null));
+                k(new KernelConfig((n + group - 1) / group, group), buf.View);
+                await accelerator.SynchronizeAsync();
+            }
+
+            // visit 1: a clean page uses the grouped kernel (an embedded hit), then the store is written
+            ShaderArtifactCache.Clear();
+            EmbeddedShaderBundles.SetLastVisitUses(null);
+            accelerator.ClearCache(ClearCacheMode.Everything);
+            webgpu.ClearShaderCache();
+            await RunGrouped();
+            string stored = ShaderArtifactSerializer.ExportCache();
+            if (!stored.Contains("\"EmbeddedUsed\"") || !stored.Contains("GroupedAddOne"))
+                throw new Exception("the store did not record the embedded shader the visit used");
+            if (stored.Contains("ScaleAddThree"))
+                throw new Exception("the store recorded an embedded shader the visit did not use");
+
+            // visit 2: nothing built, nothing registered, the store imported
+            webgpu.ClearShaderCache();
+            accelerator.ClearCache(ClearCacheMode.Everything);
+            ShaderArtifactCache.Clear();
+            ShaderArtifactSerializer.ImportCache(stored);
+            int before = webgpu.CachedShaderCount;
+            int requested = await webgpu.PrecompileStoredShadersAsync();
+            int built = webgpu.CachedShaderCount;
+            if (requested != 1 || built != before + 1)
+                throw new Exception($"the warm-up requested {requested} pipelines (built {built - before}); want exactly the 1 embedded shader the last visit used");
+            ShaderArtifactCache.ResetStats();
+            await RunGrouped();
+            if (ShaderArtifactCache.Misses != 0) throw new Exception($"the grouped kernel was generated (misses {ShaderArtifactCache.Misses})");
+            if (webgpu.CachedShaderCount != built)
+                throw new Exception($"the first dispatch built a pipeline ({built} -> {webgpu.CachedShaderCount}): the prebuilt one was not used");
+            var r = await buf.CopyToHostAsync<float>();
+            for (int i = 0; i < n; i++)
+                if (r[i] != src[i] + 2f) throw new Exception($"buf[{i}] = {r[i]}, want {src[i] + 2f}");
+            Console.WriteLine("[ShaderExport] store recorded the used embedded shader; next visit prebuilt exactly it");
+        });
+
         // The per-kernel first-visit path: PrecompileAsync(kernel, specialization) for exactly the kernels the app will run builds
         // that one pipeline (the embedded shader, nothing generated), and the specialized load's first dispatch uses it.
         [TestMethod]

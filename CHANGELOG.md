@@ -1,6 +1,21 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.73 (forks 2.4.48) - unreleased
+
+- **FIX (5.4.72 regression): pipelines of embedded precompiled shaders were no longer built ahead.** A kernel served from a
+  library's embedded bundle is never generated, so the persistent store never recorded it, and `PrecompileStoredShadersAsync()`
+  skips embedded shaders unless asked: SD 1.5's heavy kernels (embedded since ML loads them with `GroupSize`) built their
+  pipelines at first dispatch again (RTX 2060, Chrome: first UNet call 0.7 -> 5.7 s, Lore / Tuvok). The store now records the
+  embedded shaders a visit USED (`ShaderCacheExport.EmbeddedUsed`: assembly, kernel id, profile and spec key, aged like stored
+  shaders; not their code), a first use of one triggers the store's rewrite, and the next visit's
+  `PrecompileStoredShadersAsync()` registers those bundles and builds exactly those pipelines. Test
+  `PersistentStore_RecordsUsedEmbeddedShaders_NextVisitPrebuildsThem`.
+- **Bind-group cache keyed by object identity.** The batch's bind-group cache keyed bindings by SpawnJS hold id; the same GPU
+  buffer reaching a batch under a new hold id (a new .NET wrapper of it) missed. It keys on the objects now. Test
+  `BindGroupCache_SameBufferUnderANewHoldId_Hits`. Diagnostics for steady-state misses: `ilgpuWebGPUPlan.bgTrace = true`
+  records every miss's key and raw ids in `ilgpuWebGPUPlan.bgMissKeys` (Plans/webgpu-bindgroup-cache-misses-2026-12-11.md).
+
 ## 5.4.72 (forks 2.4.48) - 2026-12-11 - libraries ship precompiled shaders; precompiled shaders match real devices; pipelines built ahead
 
 Gate (full default, 453fa76e, RTX 4070, Chrome, 84 min): 10,693 cases, 9,774 passed, 0 failed, 919 skipped. Forks 2.4.48 unchanged.
