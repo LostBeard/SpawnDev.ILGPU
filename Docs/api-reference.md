@@ -230,6 +230,13 @@ The main WebGPU accelerator — extends ILGPU's `KernelAccelerator`.
 | `ClearShaderResolveCache()` | `void` | Clears only the per-(kernel, dispatch-config) resolution cache and its hit/miss counters |
 | `ShaderResolveCacheHits` / `ShaderResolveCacheMisses` | `long` | Resolution-cache counters |
 | `ClearBindGroupCache()` | `void` | Clears the opt-in bind-group cache |
+| `DrainDispatchTimestampsAsync(waitForPending = true)` | `Task<DispatchTimestampReport>` | GPU time per eager dispatch, recorded while `WebGPUBackend.EnableDispatchTimestamps` is on: returns the dispatches read back so far, in dispatch order, and keeps the rest for the next drain. See [Timing eager dispatches](dispatch-plan-capture-replay.md#timing-eager-dispatches-no-captured-plan) |
+| `PrecompileStoredShadersAsync(includeShadersUnusedLastVisit = false, includeEmbedded = false)` | `Task<int>` | Builds, in parallel and in the background, the pipelines of the shaders the previous visit used (stored shaders, used embedded shaders, and every group size they were dispatched at). Returns the count requested. See [Precompiled Shaders](precompiled-shaders.md#pipelines-built-ahead-and-in-the-background) |
+| `PrecompileAsync(kernel, KernelSpecialization)` / `PrecompileAsync(kernel, groupDim)` / `PrecompileAutoGroupedAsync(kernel)` | `Task` | Builds one kernel's pipeline in the background ahead of its first dispatch (an embedded or stored shader is a hit; nothing generated) |
+
+`DispatchTimestampReport`: `Supported`, `Dispatches` (`DispatchTimestamp`: `Kernel`, `GroupSize`, `WorkgroupsX/Y/Z`, `GpuNs`),
+`Kernels` (`KernelGpuTime`: `Kernel`, `Count`, `TotalNs`, `MaxNs`, mean; largest total first), `TotalGpuNs`, `Error`;
+`ToString()` prints a per-kernel table (count, total, mean, max ms, share of the GPU time).
 
 ### WebGPUBuffer\<T\>
 
@@ -298,6 +305,8 @@ WGSL transpiler backend.
 |--------|------|-------------|
 | `VerboseLogging` | `static bool` | Enable/disable debug output |
 | `EnableDispatchBatching` | `static bool` | Record plain dispatches, copies, clears and small uploads and submit them with one JS crossing per submit (default `true`) |
+| `EnableDispatchTimestamps` | `static bool` | Profiling switch (default `false`): every eager dispatch gets its own pass with GPU timestamps; read them with `WebGPUAccelerator.DrainDispatchTimestampsAsync()`. Needs `timestamp-query` and the batched path |
+| `DeferPipelineBuilds` | `static bool` | A pipeline not built yet is built in the background (`createComputePipelineAsync`) and the batches that use it wait in order (default `true` since 5.4.74). See [Precompiled Shaders](precompiled-shaders.md#pipelines-built-ahead-and-in-the-background) |
 | `BatchSinglePass` / `BatchScalarArena` / `BatchBindGroupReuse` | `static bool` | Batching refinements (all default `true`): consecutive dispatches share one compute pass; per-dispatch scalars go into two per-stream arenas written once per submit; bind groups are cached by layout and entries. `BatchBindGroupCounters` reports hits/misses |
 | `EnableReflectionCaching` | `static bool` | Enable reflection metadata caching |
 | `EnableBufferPooling` | `static bool` | Pool scalar parameter buffers on the unbatched path |
@@ -457,7 +466,11 @@ Guide: [Device Memory Budget](memory-and-buffers.md#device-memory-budget-reclaim
 | `ShaderArtifactSerializer.ImportCache(json)` | Register an export from the SAME library build; returns the count registered (0 for another build) |
 | `ShaderArtifactSerializer.IsExportable(kernelId)` | Whether a kernel's identity is stable across sessions |
 | `ShaderArtifactCache.Hits` / `Misses` / `IrSkippedHits` / `Count` / `Enabled` | Runtime cache counters and kill switch |
-| `ShaderArtifactManifestLoader.Configure(url, fetch)` / `TryWarmAsync` / `WarmAllAsync` | Load build-time precompiled artifacts |
+| `ShaderArtifactManifestLoader.Configure(url, fetch)` / `TryWarmAsync` / `WarmAllAsync` | Load build-time precompiled artifacts (Content packaging) |
+| `[PrecompiledKernel(backend, profile, GroupSize = n)]` | Declares a kernel for build-time precompilation; `GroupSize` pairs with a `KernelSpecialization(n)` load |
+| `EmbeddedShaderBundles.Get(assembly)` / `Explain(assembly, deviceKey)` / `LogMatching` | A library's embedded precompiled shaders (Embedded packaging; registered by themselves on a kernel's first lookup) and matching diagnostics |
+| `ProfileKeyMatch.Matches(deviceKey, artifactKey, wildcards)` / `Normalize` | How a precompiled shader matches a device apart from the values its code does not depend on |
+| `PersistentShaderCache.Enabled` / `MaxUnusedVisits` / `FlushAsync()` / `ClearAsync()` | The automatic per-visit shader store in the browser's OPFS (WebGPU) |
 
 Guide: [Precompiled Shaders](precompiled-shaders.md).
 
