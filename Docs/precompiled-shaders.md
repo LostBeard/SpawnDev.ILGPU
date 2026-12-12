@@ -237,6 +237,12 @@ var k = accelerator.LoadStreamKernel<ArrayView<float>, ...>(MyTiledKernel, new K
 k(new KernelConfig(groups, 256), ...);
 ```
 
+**Both halves, always together:** `GroupSize` on the attribute AND the `KernelSpecialization` on the load. `GroupSize` alone
+moves the shipped shader to the specialized key while an unspecialized load asks for the plain one: every load misses and
+generates at runtime. The load's specialization alone works but generates at runtime (nothing was shipped at that size).
+Neither: the load hits, but each dispatch at a size other than the default rewrites the shader and builds an unprebuilt
+pipeline at first use.
+
 The shipped shader is then the one the load asks for. To build its pipeline before the first dispatch, call
 `await webgpu.PrecompileAsync(MyTiledKernel, new KernelSpecialization(256, null))` for the kernels the app is about to run
 (start several, then `Task.WhenAll`): the shipped shader is a hit, only the pipeline is built, and the first dispatch builds

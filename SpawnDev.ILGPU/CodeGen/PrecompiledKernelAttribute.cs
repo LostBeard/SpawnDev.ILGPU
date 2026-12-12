@@ -33,6 +33,9 @@ public sealed class PrecompiledKernelAttribute : Attribute
     /// another size rewrites its shader, building a pipeline nobody prebuilt (SD 1.5's first UNet call: nine 0.4-1 s GPU-process
     /// stalls, Lore 2026-12-11). With it, the kernel is precompiled explicitly grouped at this size, under the same cache key as
     /// that load, so the load hits and its dispatches use the shipped shader as is.
+    /// <para>Set it ONLY together with the specialized load: an unspecialized load of a kernel marked with a group size asks
+    /// for the other key and misses (generates at runtime). Without either, an unspecialized load hits the shipped shader but
+    /// a dispatch at another group size rewrites it and builds a pipeline nothing prebuilt.</para>
     /// </summary>
     public int GroupSize { get; set; }
 
