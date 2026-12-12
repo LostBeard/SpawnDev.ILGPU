@@ -21,6 +21,10 @@ namespace SpawnDev.ILGPU.WebGPU
         private GPUComputePipeline? _pipeline;
         private GPUBindGroup? _bindGroup;
         private GPUBindGroupLayout? _bindGroupLayout;
+        // Deferred build (WebGPUBackend.DeferPipelineBuilds): JS stand-ins for the pipeline and its layout, named in batch
+        // records while the pipeline builds in the background; _pipeline / _bindGroupLayout stay null until something
+        // outside the batch path needs them (the getters), which resolves the stand-in synchronously.
+        private SpawnJSObject? _deferredPipeline, _deferredLayout;
         private readonly List<WebGPUBufferBinding> _bindings = new();
         private bool _disposed;
 
@@ -161,7 +165,45 @@ namespace SpawnDev.ILGPU.WebGPU
         /// <summary>
         /// Returns the compute pipeline.
         /// </summary>
-        public GPUComputePipeline? Pipeline => _pipeline;
+        public GPUComputePipeline? Pipeline { get { ResolveDeferred(); return _pipeline; } }
+
+        /// <summary>True while the pipeline is a deferred build not resolved yet.</summary>
+        internal bool IsDeferred => _deferredPipeline is not null && _pipeline is null;
+
+        /// <summary>The object a batch record names for the pipeline: the pipeline, or its deferred stand-in.</summary>
+        internal SpawnJSObject BatchPipelineRef => (SpawnJSObject?)_pipeline ?? _deferredPipeline ?? throw new ObjectDisposedException(nameof(WebGPUComputeShader));
+
+        /// <summary>The object a batch record names for the bind group layout: the layout, or its deferred stand-in.</summary>
+        internal SpawnJSObject BatchLayoutRef => (SpawnJSObject?)_bindGroupLayout ?? _deferredLayout ?? throw new ObjectDisposedException(nameof(WebGPUComputeShader));
+
+        private void ResolveDeferred()
+        {
+            if (_deferredPipeline is null || _pipeline is not null) return;
+            _pipeline = SpawnJSRuntime.Instance.Call<SpawnJSObject, GPUComputePipeline>("ilgpuWebGPUPlan.resolveDeferred", _deferredPipeline);
+            _bindGroupLayout = SpawnJSRuntime.Instance.Call<SpawnJSObject, GPUBindGroupLayout>("ilgpuWebGPUPlan.resolveDeferredLayout", _deferredPipeline);
+        }
+
+        /// <summary>
+        /// Starts building the pipeline in the background (<c>createComputePipelineAsync</c>) and returns at once; batches that
+        /// dispatch it are queued until it is ready (<see cref="Backend.WebGPUBackend.DeferPipelineBuilds"/>).
+        /// </summary>
+        internal static WebGPUComputeShader CreateDeferred(WebGPUNativeAccelerator accelerator, string wgslSource, string entryPoint, string? label)
+        {
+            var device = accelerator.RequireDevice($"Creating compute shader '{label ?? entryPoint}'");
+            using var pair = SpawnJSRuntime.Instance.Call<GPUDevice, string, string, string, SpawnJSObjectReference>(
+                "ilgpuWebGPUPlan.createPipelineDeferred", device, wgslSource, entryPoint, label ?? entryPoint);
+            var shader = new WebGPUComputeShader(accelerator, wgslSource, entryPoint);
+            shader._deferredPipeline = pair.Get<SpawnJSObject>(0);
+            shader._deferredLayout = pair.Get<SpawnJSObject>(1);
+            return shader;
+        }
+
+        private WebGPUComputeShader(WebGPUNativeAccelerator accelerator, string wgslSource, string entryPoint)
+        {
+            Accelerator = accelerator;
+            WGSLSource = wgslSource;
+            EntryPoint = entryPoint;
+        }
 
         /// <summary>
         /// Returns the current bind group.
@@ -179,7 +221,7 @@ namespace SpawnDev.ILGPU.WebGPU
         /// <summary>
         /// Returns the cached bind group layout (fetched once at construction).
         /// </summary>
-        public GPUBindGroupLayout? BindGroupLayout => _bindGroupLayout;
+        public GPUBindGroupLayout? BindGroupLayout { get { ResolveDeferred(); return _bindGroupLayout; } }
 
         #endregion
 
@@ -316,6 +358,8 @@ namespace SpawnDev.ILGPU.WebGPU
 
             _bindGroup?.Dispose();
             _pipeline?.Dispose();
+            _deferredPipeline?.Dispose();
+            _deferredLayout?.Dispose();
             _shaderModule?.Dispose();
             _bindGroupLayout?.Dispose();
         }

@@ -56,6 +56,156 @@
             if (k === undefined) { k = api._objKeyNext++; api._objKeys.set(o, k); }
             return k;
         },
+        // ── DEFERRED PIPELINE BUILDS (WebGPUBackend.DeferPipelineBuilds) ───────────────────────────────────────────────
+        // A first-use pipeline built with createComputePipeline compiles inside the GPU process when its first command
+        // runs, one at a time with the queue waiting (SD 1.5's first UNet call: nine 0.4-1 s stalls, Lore's Chrome trace,
+        // 2026-12-11). createComputePipelineAsync compiles on worker threads, in parallel - but returns no pipeline yet. So a
+        // new pipeline is a stand-in the batch records name by id; a batch that uses one still building is QUEUED (a per-
+        // device chain) and encoded when its pipelines are ready, and the host keeps recording. ORDER: while a device has
+        // queued work, every queue operation anyone issues on it (submit, writeBuffer, writeTexture,
+        // copyExternalImageToTexture, onSubmittedWorkDone) and every buffer mapAsync / destroy waits behind that work, so
+        // what the app observes is the order it issued. The chain's own steps run with _inChain set and go straight through.
+        _gates: new WeakMap(),     // device -> { tail: Promise, jobs: number }
+        _gateSet: new Set(),       // the open gates (a buffer does not know its device: mapAsync / destroy wait on all)
+        _hooked: new WeakSet(),    // queues whose methods are wrapped
+        _inChain: 0,
+        deferredBatches: 0,        // batches queued behind a pipeline build (diagnostic counter)
+        deferredPipelines: 0,      // pipelines created deferred (diagnostic counter)
+
+        // Starts building a pipeline asynchronously and returns [pipelineStandIn, layoutStandIn]: plain objects C# holds and
+        // names in batch records. The stand-in resolves to the real pipeline (and its getBindGroupLayout(0)) when the async
+        // build completes, or on demand (resolveDeferred), which builds it synchronously exactly as the non-deferred path does.
+        createPipelineDeferred(device, code, entryPoint, label, constants) {
+            api.hookQueue(device);
+            const module = device.createShaderModule({ code });
+            const compute = { module, entryPoint };
+            if (constants) compute.constants = constants;
+            const p = { __ilgpuDeferred: true, device, desc: { layout: 'auto', compute, label: label || entryPoint }, pipeline: null, layout: null, error: null, promise: null };
+            p.promise = device.createComputePipelineAsync(p.desc).then(
+                pl => { if (p.pipeline === null) { p.pipeline = pl; p.layout = pl.getBindGroupLayout(0); } },
+                e => { p.error = e; });   // resolveDeferred then builds it synchronously, so the error surfaces where it does today
+            api.deferredPipelines++;
+            return [p, { __ilgpuDeferredLayoutOf: p }];
+        },
+        resolveDeferred(p) {
+            if (p.pipeline === null) { p.pipeline = p.device.createComputePipeline(p.desc); p.layout = p.pipeline.getBindGroupLayout(0); }
+            return p.pipeline;
+        },
+        resolveDeferredLayout(p) { api.resolveDeferred(p); return p.layout; },
+        _deferredError: null,
+        takeDeferredError() { const e = api._deferredError; api._deferredError = null; return e ?? ''; },
+        // Every object a batch's records name, by id (a plain object, indexed like spawnJSObjects).
+        _snapshotObjects(rec, n, arenaRId, arenaWId) {
+            const objs = globalThis.SpawnJSInterop.spawnJSObjects;
+            const held = Object.create(null);
+            const take = (id) => { if (id > 0 && !(id in held)) held[id] = objs[id]; };
+            take(arenaRId); take(arenaWId);
+            for (let i = 0; i < n;) {
+                const tag = rec[i];
+                if (tag === 0) {
+                    take(rec[i + 1]); take(rec[i + 2]);
+                    const ne = rec[i + 3];
+                    for (let e = 0, j = i + 7; e < ne; e++, j += 4) take(rec[j + 1]);
+                    i += 7 + 4 * ne;
+                } else if (tag === 1) { take(rec[i + 1]); take(rec[i + 3]); i += 6; }
+                else if (tag === 2) { take(rec[i + 1]); i += 4; }
+                else { take(rec[i + 1]); i += 5; }   // tags 3, 4
+            }
+            return held;
+        },
+        // The pipelines of a batch's dispatch records that are still building (null: none).
+        _pendingPipelines(rec, n) {
+            const objs = globalThis.SpawnJSInterop.spawnJSObjects;
+            let pending = null;
+            for (let i = 0; i < n;) {
+                const tag = rec[i];
+                if (tag === 0) {
+                    const o = objs[rec[i + 1]];
+                    if (o && o.__ilgpuDeferred === true && o.pipeline === null && o.error === null) (pending ??= []).push(o.promise);
+                    i += 7 + 4 * rec[i + 3];
+                } else if (tag === 1) i += 6;
+                else if (tag === 2) i += 4;
+                else i += 5;   // tags 3, 4
+            }
+            return pending;
+        },
+        // Queues `body` on the device's chain, after everything queued before it and after `waitFor` (may be null).
+        enqueue(device, waitFor, body) {
+            let g = api._gates.get(device);
+            if (!g) { g = { tail: Promise.resolve(), jobs: 0 }; api._gates.set(device, g); api._gateSet.add(g); }
+            g.jobs++;
+            g.tail = g.tail
+                .then(() => waitFor)
+                .then(() => { api._inChain++; try { body(); } finally { api._inChain--; } })
+                .catch(e => {
+                    // thrown back into .NET at the next SynchronizeAsync (WebGPUNativeAccelerator.ThrowIfGpuErrors), as the
+                    // same failure would have been thrown from Flush without deferral
+                    console.error('[SpawnDev.ILGPU] deferred WebGPU work failed:', e);
+                    const m = String((e && e.message) || e);
+                    api._deferredError = api._deferredError ? api._deferredError + ' | ' + m : m;
+                })
+                .finally(() => { if (--g.jobs === 0 && api._gates.get(device) === g) { api._gates.delete(device); api._gateSet.delete(g); } });
+            return g.tail;
+        },
+        _copyData(d) {
+            if (d instanceof ArrayBuffer) return d.slice(0);
+            if (typeof SharedArrayBuffer !== 'undefined' && d instanceof SharedArrayBuffer) return d.slice(0);
+            if (d instanceof DataView) return new DataView(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+            return d.slice();   // a typed array: same type, same length, so element offsets stay valid
+        },
+        // Wraps the device's queue (and, once, GPUBuffer.prototype) so operations issued while the device has queued work
+        // wait behind it. Unwrapped behaviour when nothing is queued: one Map lookup per call.
+        hookQueue(device) {
+            const q = device.queue;
+            if (api._hooked.has(q)) return;
+            api._hooked.add(q);
+            const gated = () => api._inChain === 0 && api._gates.has(device);
+            const submit = q.submit.bind(q), writeBuffer = q.writeBuffer.bind(q), writeTexture = q.writeTexture.bind(q);
+            const done = q.onSubmittedWorkDone.bind(q);
+            q.submit = (cbs) => { if (!gated()) return submit(cbs); api.enqueue(device, null, () => submit(cbs)); };
+            q.writeBuffer = (buffer, offset, data, dataOffset, size) => {
+                if (!gated()) return writeBuffer(buffer, offset, data, dataOffset, size);
+                const copy = api._copyData(data);
+                api.enqueue(device, null, () => writeBuffer(buffer, offset, copy, dataOffset, size));
+            };
+            q.writeTexture = (dest, data, layout, size) => {
+                if (!gated()) return writeTexture(dest, data, layout, size);
+                const copy = api._copyData(data);
+                api.enqueue(device, null, () => writeTexture(dest, copy, layout, size));
+            };
+            q.onSubmittedWorkDone = () => gated() ? api._gates.get(device).tail.then(() => done()) : done();
+            if (typeof q.copyExternalImageToTexture === 'function') {
+                const copyExt = q.copyExternalImageToTexture.bind(q);
+                // The source (a VideoFrame, an ImageBitmap) may be closed as soon as this returns, so it is copied NOW into a
+                // new texture (no ordering hazard: nothing else uses it) and that texture is copied into the destination in order.
+                q.copyExternalImageToTexture = (source, dest, size) => {
+                    if (!gated()) return copyExt(source, dest, size);
+                    const sz = Array.isArray(size) ? { width: size[0], height: size[1] ?? 1, depthOrArrayLayers: size[2] ?? 1 } : { width: size.width, height: size.height ?? 1, depthOrArrayLayers: size.depthOrArrayLayers ?? 1 };
+                    const tmp = device.createTexture({ size: sz, format: dest.texture.format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+                    copyExt(source, { texture: tmp, colorSpace: dest.colorSpace, premultipliedAlpha: dest.premultipliedAlpha }, sz);
+                    api.enqueue(device, null, () => {
+                        const enc = device.createCommandEncoder();
+                        enc.copyTextureToTexture({ texture: tmp }, { texture: dest.texture, mipLevel: dest.mipLevel ?? 0, origin: dest.origin ?? { x: 0, y: 0, z: 0 }, aspect: dest.aspect ?? 'all' }, sz);
+                        submit([enc.finish()]);
+                        tmp.destroy();
+                    });
+                };
+            }
+            if (!api._bufferHooked && typeof GPUBuffer !== 'undefined') {
+                api._bufferHooked = true;
+                const proto = GPUBuffer.prototype, mapAsync = proto.mapAsync, destroy = proto.destroy;
+                const tails = () => api._inChain === 0 && api._gateSet.size > 0 ? Array.from(api._gateSet, g => g.tail) : null;
+                proto.mapAsync = function (...a) {
+                    const t = tails();
+                    return t === null ? mapAsync.apply(this, a) : Promise.all(t).then(() => mapAsync.apply(this, a));
+                };
+                proto.destroy = function () {
+                    const t = tails();
+                    if (t === null) return destroy.call(this);
+                    Promise.all(t).then(() => destroy.call(this));
+                };
+            }
+        },
         // ── Interop cost probes ─────────────────────────────────────────────────────────────────
         // These do NOTHING on purpose. device.createBindGroup measured 1.14 ms per call in a Kokoro
         // pass (2,117 ms of 2,128 ms of the whole bind-group phase), and "1.14 ms" has three possible
@@ -148,13 +298,41 @@
         // dispatch added was a beginComputePass/end pair (and a fresh pass state) for each of ~800 dispatches a frame.
         // Returns the number of records processed.
         submitBatch(device, rec, n, data, maxPassesPerSubmit, uploadBytes, arenaRId, arenaRBytes, arenaWId, arenaWBytes) {
+            // DEFERRED PIPELINE BUILDS (createPipelineDeferred): a batch that dispatches a pipeline still building, or that
+            // comes after deferred work on this device, is queued behind it instead of encoded now. Its records and data are
+            // views of the wasm heap that C# reuses, so they are copied, and the GPU objects they name are taken now
+            // (_snapshotObjects): C# may release its holds once the batch is handed over.
+            if (api._inChain === 0) {
+                const pending = api._pendingPipelines(rec, n);
+                if (pending !== null || api._gates.has(device)) {
+                    const recCopy = rec.slice(0, n), dataCopy = data.slice();
+                    // C# may release its holds on these objects once the batch is handed over (deferred bind-group and
+                    // buffer disposals run at submit), so the batch keeps its own references, taken now
+                    const held = api._snapshotObjects(recCopy, n, arenaRId, arenaWId);
+                    const flags = { singlePass: api.singlePass, timestamps: api.timestamps, ablation: api.ablation };
+                    api.enqueue(device, pending === null ? null : Promise.all(pending), () => {
+                        const keep = { singlePass: api.singlePass, timestamps: api.timestamps, ablation: api.ablation };
+                        Object.assign(api, flags);
+                        try { api._submitBatchNow(device, recCopy, n, dataCopy, maxPassesPerSubmit, uploadBytes, arenaRId, arenaRBytes, arenaWId, arenaWBytes, held); }
+                        finally { Object.assign(api, keep); }
+                    });
+                    api.deferredBatches++;
+                    return 0;
+                }
+            }
+            return api._submitBatchNow(device, rec, n, data, maxPassesPerSubmit, uploadBytes, arenaRId, arenaRBytes, arenaWId, arenaWBytes);
+        },
+
+        _submitBatchNow(device, rec, n, data, maxPassesPerSubmit, uploadBytes, arenaRId, arenaRBytes, arenaWId, arenaWBytes, held) {
             const ablation = api.ablation | 0;
             if (ablation === 3) return 0;
-            const objs = globalThis.SpawnJSInterop.spawnJSObjects;
+            const objs = held ?? globalThis.SpawnJSInterop.spawnJSObjects;   // a deferred batch resolves ids from its snapshot
             const obj = (id, what, at) => {
                 const o = objs[id];
                 if (o === undefined || o === null)
                     throw new Error(`ilgpuWebGPUPlan.submitBatch: ${what} (SpawnJS id ${id}) at record ${at} is not held - it was disposed while a dispatch still referenced it`);
+                if (o.__ilgpuDeferred === true) return api.resolveDeferred(o);
+                if (o.__ilgpuDeferredLayoutOf !== undefined) return api.resolveDeferredLayout(o.__ilgpuDeferredLayoutOf);
                 return o;
             };
             const cap = (maxPassesPerSubmit > 0) ? (maxPassesPerSubmit | 0) : 0x7fffffff;
@@ -511,7 +689,7 @@
     // Register - but never downgrade. A second copy of this module (another URL, an old cached file) must not
     // replace a newer one already in use: the library looks up ilgpuWebGPUPlan.submitBatch on every flush.
     // Bump HELPER_VERSION whenever the api's surface changes.
-    const HELPER_VERSION = 6;   // 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches)
+    const HELPER_VERSION = 7;   // 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds
     api.version = HELPER_VERSION;
     const existing = globalThis.ilgpuWebGPUPlan;
     if (!existing || !(existing.version >= HELPER_VERSION)) globalThis.ilgpuWebGPUPlan = api;

@@ -61,7 +61,8 @@ public static class ProfileKeyMatch
         const string pdot = WebGPU.Backend.WebGPUBackend.PackedInt8DotLanguageFeature;
         return new[]
         {
-            new Dimension("f64m", new[] { "f64m" }, b => new[] { F64EmulationMode.Dekker, F64EmulationMode.Ozaki }.Where(m => m != b.Float64Mode).Select(m => With(b, f64Mode: m))),
+            // Ieee too: an app compiles kernels inside F64EmulationScope.Use(Ieee) (Codecs' libwebp-exact VP8L encoder, Geordi)
+            new Dimension("f64m", new[] { "f64m" }, b => new[] { F64EmulationMode.Dekker, F64EmulationMode.Ozaki, F64EmulationMode.Ieee }.Where(m => m != b.Float64Mode).Select(m => With(b, f64Mode: m))),
             new Dimension("f64guard", new[] { "feat:" + guard }, b => new[] { With(b, toggleFeature: guard) }),
             new Dimension("packeddot", new[] { "feat:" + pdot }, b => new[] { With(b, toggleFeature: pdot) }),
             new Dimension("maxtg", new[] { "maxtg" }, b => new[] { 256, 1024 }.Where(v => v != b.MaxNumThreadsPerGroup).Select(v => With(b, maxThreads: v))),

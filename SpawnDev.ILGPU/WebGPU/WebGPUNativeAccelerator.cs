@@ -436,6 +436,14 @@ namespace SpawnDev.ILGPU.WebGPU
             if (IsDeviceLost)
                 throw new InvalidOperationException("WebGPU device has been lost and cannot accept commands.");
 
+            // a batch queued behind a pipeline build (WebGPUBackend.DeferPipelineBuilds) fails in the background: its error
+            // is kept in JS and surfaces here, where the same failure would otherwise have been thrown from Flush
+            if (WebGPUBackend.DeferPipelineBuilds && WebGPUDispatchPlan.DeferAvailable)
+            {
+                var deferred = SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Call<string>("ilgpuWebGPUPlan.takeDeferredError");
+                if (!string.IsNullOrEmpty(deferred)) _pendingGpuErrors.Add("[deferred batch] " + deferred);
+            }
+
             if (_pendingGpuErrors.Count == 0)
                 return;
 
@@ -588,6 +596,18 @@ namespace SpawnDev.ILGPU.WebGPU
             string entryPoint = "main",
             Dictionary<string, object>? overrideConstants = null,
             string? label = null)
+            => GetOrCreateComputeShader(wgslSource, entryPoint, overrideConstants, label, deferBuild: false);
+
+        /// <summary>
+        /// <see cref="GetOrCreateComputeShader(string, string, Dictionary{string, object}?, string?)"/>; with <paramref name="deferBuild"/>
+        /// a NEW shader's pipeline is built in the background (<see cref="Backend.WebGPUBackend.DeferPipelineBuilds"/>).
+        /// </summary>
+        internal WebGPUComputeShader GetOrCreateComputeShader(
+            string wgslSource,
+            string entryPoint,
+            Dictionary<string, object>? overrideConstants,
+            string? label,
+            bool deferBuild)
         {
             if (!WebGPUBackend.EnableShaderCaching)
                 return CreateComputeShader(wgslSource, entryPoint, overrideConstants, label);
@@ -616,7 +636,9 @@ namespace SpawnDev.ILGPU.WebGPU
             }
 
             if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log("[WebGPU] Creating and caching new shader");
-            var shader = CreateComputeShader(wgslSource, entryPoint, overrideConstants, label);
+            var shader = deferBuild && constantsKey.Length == 0 && WebGPUDispatchPlan.DeferAvailable
+                ? WebGPUComputeShader.CreateDeferred(this, wgslSource, entryPoint, label)
+                : CreateComputeShader(wgslSource, entryPoint, overrideConstants, label);
             var node = _shaderLru.AddFirst(new ShaderCacheEntry { Key = cacheKey, Shader = shader });
             _shaderCache[cacheKey] = node;
             TrimShaderCache();

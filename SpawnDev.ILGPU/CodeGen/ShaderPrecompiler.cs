@@ -97,7 +97,9 @@ public static class ShaderPrecompiler
         if (writeContent) Directory.CreateDirectory(outputDir);
 
         // Dedup (kernelId, profileCacheKey) so a kernel listed both explicitly and via the global
-        // set is generated once.
+        // set is generated once. `shipped` drops a shader identical to one already shipped that serves the same devices
+        // (a kernel that does not depend on f16 / subgroups generates the same code for every preset).
+        var shipped = new HashSet<string>(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var method in EnumerateKernelMethods(assembly))
@@ -183,6 +185,7 @@ public static class ShaderPrecompiler
                 if (profile != preset && !seen.Add(kernelId + "||" + profileKey + "||" + specKey)) continue;
                 var gen = knownGen ?? TryGenerate(method, profile, spec, explicitlyGrouped);
                 if (gen is null) { result.Warnings.Add($"{KernelLabel(method)} @ {preset.Name}: a device variant ({profileKey}) did not generate; that device generates at runtime"); continue; }
+                if (!shipped.Add(kernelId + "||" + specKey + "||" + ProfileKeyMatch.Normalize(profileKey, wildcards) + "||" + Fingerprint(gen))) continue;
 
                 var contentBytes = gen.Binary ?? Encoding.UTF8.GetBytes(gen.Source ?? "");
                 var hash = ShortHash(contentBytes);

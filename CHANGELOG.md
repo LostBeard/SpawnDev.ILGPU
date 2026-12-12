@@ -1,6 +1,21 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.74 (forks 2.4.48) - unreleased
+
+- **NEW: `WebGPUBackend.DeferPipelineBuilds`** (off by default for now): a kernel pipeline that is not built yet is built in the
+  background (`createComputePipelineAsync`) and the dispatch batches that use it are queued until it is ready, while the host
+  keeps recording; every new pipeline of a run builds in parallel instead of one at a time inside the GPU queue at its first
+  use. Ordering is kept: while work is queued, every queue operation on the device (submit, writeBuffer, writeTexture,
+  copyExternalImageToTexture, onSubmittedWorkDone) and every buffer mapAsync / destroy waits behind it, including those of
+  other code on the same device; a queued batch keeps its own references to the objects it names; an error in a queued
+  batch is thrown at the next `SynchronizeAsync`. Not while capturing a dispatch plan, not for kernels with dynamic shared
+  memory. Tests `DeferredPipelines_IssueOrderIsKept` (red-checked: with the queue hook off an upload lands before the queued
+  kernel), `DeferredPipelines_TimestampsStillReportEveryDispatch`.
+- **Precompiler: Ieee f64 mode and dedup.** The f64-mode dimension now includes `Ieee` (Codecs compiles its VP8L encoder inside
+  `F64EmulationScope.Use(Ieee)`), so f64-free kernels match Ieee-scope devices and f64 kernels ship an Ieee variant. A shader
+  identical to one already shipped that serves the same devices is no longer embedded twice (the test library: 6 -> 4).
+
 ## 5.4.73 (forks 2.4.48) - 2026-12-12 - fix: embedded shaders the last visit used are prebuilt again; bind-group cache by identity
 
 Gate (full default, 0fd309cf, RTX 4070, Chrome, 74 min): 10,713 cases, 9,778 passed, 0 failed, 935 skipped. Forks 2.4.48 unchanged.

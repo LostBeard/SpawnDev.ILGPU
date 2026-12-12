@@ -315,6 +315,9 @@ public sealed class WebGPUDispatchPlan : IDisposable
     /// <summary>True once wwwroot/webgpuDispatchPlan.js is loaded (it defines <c>globalThis.ilgpuWebGPUPlan</c>).</summary>
     internal static bool HelperLoaded { get; private set; }
 
+    /// <summary>True when the loaded helper can build pipelines deferred (<see cref="Backend.WebGPUBackend.DeferPipelineBuilds"/>).</summary>
+    internal static bool DeferAvailable { get; private set; }
+
     /// <summary>
     /// Loads the helper script if it can be. Called at accelerator creation so the plain-dispatch record batch
     /// (<see cref="Backend.WebGPUBackend.EnableDispatchBatching"/>) is available from the first dispatch; a host
@@ -331,6 +334,7 @@ public sealed class WebGPUDispatchPlan : IDisposable
             // only submitBatch, whose signature it no longer uses.
             using var plan = SpawnJSRuntime.Instance.GlobalThis?.JSRef?.Get<SpawnJSObjectReference?>("ilgpuWebGPUPlan");
             HelperLoaded = plan?.Has("submitHeader") == true;
+            DeferAvailable = plan?.Has("createPipelineDeferred") == true;
         }
         catch (Exception ex)
         {

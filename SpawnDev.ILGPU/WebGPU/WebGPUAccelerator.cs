@@ -1917,7 +1917,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 else
                 {
                     shader = nativeAccel.GetOrCreateComputeShader(ResolveSource(), "main", overrideConstants,
-                        compiledKernel.EntryPoint?.Name);
+                        compiledKernel.EntryPoint?.Name, deferBuild: WebGPUBackend.DeferPipelineBuilds && webGpuAccel.RecordingPlan == null);
                     resolvedForKernel[resolveKey] = shader;
                     webGpuAccel._shaderResolveCacheMisses++;
                 }
@@ -1925,7 +1925,7 @@ namespace SpawnDev.ILGPU.WebGPU
             else
             {
                 shader = nativeAccel.GetOrCreateComputeShader(ResolveSource(), "main", overrideConstants,
-                    compiledKernel.EntryPoint?.Name);
+                    compiledKernel.EntryPoint?.Name, deferBuild: WebGPUBackend.DeferPipelineBuilds && webGpuAccel.RecordingPlan == null);
             }
             var device = nativeAccel.NativeDevice!;
             if (_prof) { _profTsShader = System.Diagnostics.Stopwatch.GetTimestamp(); _profA1 = GC.GetAllocatedBytesForCurrentThread(); } // end shader-resolve phase
@@ -3198,7 +3198,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 var webGpuStream = batchStream;
                 if (batchMode)
                 {
-                    webGpuStream.BatchDispatch(shader.Pipeline!, shader.BindGroupLayout!, entries, workX, workY, workZ);
+                    webGpuStream.BatchDispatch(shader.BatchPipelineRef, shader.BatchLayoutRef, entries, workX, workY, workZ);
                 }
                 else
                 {
@@ -3765,7 +3765,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 _batchTimedMode = timed;
             }
 
-            internal void BatchDispatch(GPUComputePipeline pipeline, GPUBindGroupLayout layout, List<GPUBindGroupEntry> entries, uint x, uint y, uint z)
+            internal void BatchDispatch(SpawnDev.SpawnJS.SpawnJSObject pipeline, SpawnDev.SpawnJS.SpawnJSObject layout, List<GPUBindGroupEntry> entries, uint x, uint y, uint z)
             {
                 _batchDispatchCount++;
                 EnsureRecords(7 + 4 * entries.Count);

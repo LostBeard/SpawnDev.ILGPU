@@ -288,6 +288,18 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public static bool EnableDispatchBatching { get; set; } = true;
 
         /// <summary>
+        /// True: a kernel's pipeline that is not built yet is built in the background (<c>createComputePipelineAsync</c>) and the
+        /// dispatch batches that use it are queued until it is ready, while the host keeps recording; every new pipeline of a run
+        /// builds in parallel. False: a new pipeline is built synchronously, which the browser does inside the GPU queue, one
+        /// at a time, at its first use (SD 1.5's first UNet call: nine 0.4-1 s stalls, Lore's Chrome trace 2026-12-11).
+        /// Ordering is kept: while queued work is pending, every queue operation on the device (submit, writeBuffer, readbacks,
+        /// buffer destroy, ...) waits behind it, including those issued by other code on the same device. Applies to the batched
+        /// dispatch path (<see cref="EnableDispatchBatching"/>), not while a dispatch plan is being captured, and not to kernels
+        /// with dynamic shared memory (their pipelines take dispatch-time constants).
+        /// </summary>
+        public static bool DeferPipelineBuilds { get; set; }
+
+        /// <summary>
         /// Computes 64-bit integer arithmetic in 32 bits where only its low 32 bits are read: the element index of a view
         /// access, the offset of a sub-view, a conversion to a 32-bit or narrower integer
         /// (<see cref="global::ILGPU.IR.Transformations.NarrowLowWordArithmetic"/>). Results are identical (the low word
