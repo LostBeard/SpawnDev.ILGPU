@@ -1383,7 +1383,22 @@ namespace PlaywrightMultiTest
                 }
             }
 
-            if (blazor?.Page != null)
+            // PMT_REMOTE=browserstack with more than one session: every browser test class is a lane of its own, spread over
+            // BrowserStack browsers that run in parallel (Wasm too: on remote machines it starves nothing here). Phase B skips.
+            bool remoteSharded = false;
+            if (blazor?.Page != null && BrowserStackRemote.Enabled && BrowserStackRemote.Sessions > 1)
+            {
+                var groups = blazor.Tests.Where(t => t.TestTypeName != null && !IsDeviceExclusive(t))
+                    .GroupBy(t => t.TestTypeName!).OrderByDescending(g => g.Count()).ToList();
+                int n = Math.Min(BrowserStackRemote.Sessions, Math.Max(1, groups.Count));
+                var bins = Enumerable.Range(0, n).Select(_ => new List<ProjectTest>()).ToList();
+                foreach (var g in groups) bins.OrderBy(b => b.Count).First().AddRange(g);
+                for (int i = 0; i < n; i++)
+                    LogStatus($"Phase A BrowserStack session {i}: {bins[i].Count} tests ({string.Join(", ", bins[i].Select(t => t.TestTypeName).Distinct())})");
+                phaseA.Add(RunRemoteShardsAsync(blazor, bins));
+                remoteSharded = true;
+            }
+            else if (blazor?.Page != null)
             {
                 var nonWasm = blazor.Tests.Where(t => t.TestTypeName != null && !IsWasm(t) && !IsDeviceExclusive(t)).ToList();
                 LogStatus($"Phase A browser non-Wasm lane: {nonWasm.Count} tests (sequential on shared page)");
@@ -1396,7 +1411,7 @@ namespace PlaywrightMultiTest
             LogStatus("Starting Phase B (Wasm, isolated)...");
 
             // ── Phase B: Wasm lane alone (no other CPU-heavy lane running) ──────────
-            if (blazor?.Page != null)
+            if (blazor?.Page != null && !remoteSharded)
             {
                 // Recycle the page before Phase B: Phase A just ran ~4000 sequential
                 // WebGPU/WebGL dispatches (shader compiles, GPU buffers, JS closures) on this
@@ -1441,6 +1456,7 @@ namespace PlaywrightMultiTest
                     try { if (blazor.Page != null) await blazor.Page.CloseAsync().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false); } catch { }
                     try { if (blazor.BrowserContext != null) await blazor.BrowserContext.CloseAsync().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false); } catch { }
                     try { if (blazor.Browser != null) await blazor.Browser.CloseAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false); } catch { }
+                    await CloseRemoteShardsAsync().ConfigureAwait(false);
                     BrowserStackRemote.Stop();
                     await Task.Delay(3000).ConfigureAwait(false);   // the GPU process exits and its memory returns to the device
                     LogStatus("Browser closed for Phase C (its GPU process held device memory).");
@@ -1563,6 +1579,77 @@ namespace PlaywrightMultiTest
             catch (Exception ex) { return "(no evidence saved: " + ex.Message + ")"; }
         }
 
+        readonly List<TestableBlazorWasm> _remoteShards = new();
+
+        /// <summary>Runs <paramref name="bins"/>[0] on the main page and every other bin on a BrowserStack browser of its own,
+        /// all at once. A shard that cannot open fails its tests with the reason instead of stopping the run.</summary>
+        private async Task RunRemoteShardsAsync(TestableBlazorWasm blazor, List<List<ProjectTest>> bins)
+        {
+            var runs = new List<Task> { RunLaneSequentialAsync(bins[0], blazor) };
+            for (int i = 1; i < bins.Count; i++)
+            {
+                var bin = bins[i];
+                int index = i;
+                runs.Add(Task.Run(async () =>
+                {
+                    TestableBlazorWasm shard;
+                    try { shard = await OpenRemoteShardAsync(blazor, index).ConfigureAwait(false); }
+                    catch (Exception ex)
+                    {
+                        LogStatus($"BrowserStack session {index} did not open: {ex.Message}");
+                        foreach (var t in bin)
+                            _outcomes[t.Name] = new ScheduledOutcome("Fail", $"Test {t.Name} failed with error: BrowserStack session {index} did not open: {ex.Message}", 0);
+                        return;
+                    }
+                    await RunLaneSequentialAsync(bin, shard).ConfigureAwait(false);
+                }));
+            }
+            await Task.WhenAll(runs).ConfigureAwait(false);
+        }
+
+        private async Task<TestableBlazorWasm> OpenRemoteShardAsync(TestableBlazorWasm main, int index)
+        {
+            var (browser, context) = await BrowserStackRemote.OpenSessionAsync(main.Playwright, LogStatus, $"session {index}").ConfigureAwait(false);
+            var shard = new TestableBlazorWasm
+            {
+                ProjectDetails = main.ProjectDetails,
+                Playwright = main.Playwright,
+                Server = main.Server,
+                TestPage = main.TestPage,
+                Browser = browser,
+                BrowserContext = context,
+            };
+            lock (_remoteShards) _remoteShards.Add(shard);
+            // the reports and errors of this session's pages go to the same browser_console.log, labeled
+            var consoleLog = Path.Combine(main.ProjectDetails.Directory, "..", "PlaywrightMultiTest", "WGSLDumps", "browser_console.log");
+            void Hook(IPage page)
+            {
+                page.Console += (_, msg) =>
+                {
+                    if (msg.Type == "error" || msg.Text.Contains("[report]") || ConsoleAll)
+                        try { lock (_remoteShards) File.AppendAllText(consoleLog, $"[bs{index}][{msg.Type}] {msg.Text}\n---END_MSG---\n"); } catch { }
+                };
+            }
+            context.Page += (_, p) => { try { Hook(p); } catch { } };
+            shard.Page = await context.NewPageAsync().ConfigureAwait(false);
+            var url = new Uri(new Uri("https://localhost:5451/"), main.TestPage).ToString();
+            await shard.Page.GotoAsync(url, new() { Timeout = 180000 }).ConfigureAwait(false);
+            await shard.Page.WaitForSelectorAsync("table.unit-test-ready", new() { Timeout = 180000 }).ConfigureAwait(false);
+            LogStatus($"BrowserStack session {index}: test page ready");
+            return shard;
+        }
+
+        private async Task CloseRemoteShardsAsync()
+        {
+            List<TestableBlazorWasm> shards;
+            lock (_remoteShards) { shards = _remoteShards.ToList(); _remoteShards.Clear(); }
+            foreach (var s in shards)
+            {
+                try { if (s.BrowserContext != null) await s.BrowserContext.CloseAsync().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false); } catch { }
+                try { if (s.Browser != null) await s.Browser.CloseAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false); } catch { }
+            }
+        }
+
         internal async Task RecyclePageAsync(TestableBlazorWasm blazor)
         {
             try
@@ -1635,6 +1722,7 @@ namespace PlaywrightMultiTest
                     try { if (blazorProj.Page != null) await blazorProj.Page.CloseAsync().ConfigureAwait(false); } catch { }
                     try { if (blazorProj.BrowserContext != null) await blazorProj.BrowserContext.CloseAsync().ConfigureAwait(false); } catch { }
                     try { if (blazorProj.Browser != null) await blazorProj.Browser.CloseAsync().ConfigureAwait(false); } catch { }
+                    await CloseRemoteShardsAsync().ConfigureAwait(false);
                     BrowserStackRemote.Stop();
                     try { blazorProj.Playwright?.Dispose(); } catch { }
                     try { if (blazorProj.Server != null) await blazorProj.Server.Stop().ConfigureAwait(false); } catch { }

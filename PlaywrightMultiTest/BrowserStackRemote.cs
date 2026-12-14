@@ -19,6 +19,12 @@ namespace PlaywrightMultiTest;
 internal static class BrowserStackRemote
 {
     static Process? _local;
+    static string? _user, _key, _localId;
+
+    /// <summary>PMT_BS_SESSIONS: how many BrowserStack browsers run the browser lanes in parallel, one test class per lane
+    /// spread over them (default 4 of the plan's 5 parallels, leaving one for the rest of the team; 1 = one session).</summary>
+    public static int Sessions =>
+        int.TryParse(Env("PMT_BS_SESSIONS"), out var n) && n > 0 ? Math.Min(n, 5) : 4;
 
     public static bool Enabled =>
         string.Equals(Environment.GetEnvironmentVariable("PMT_REMOTE"), "browserstack", StringComparison.OrdinalIgnoreCase);
@@ -30,10 +36,19 @@ internal static class BrowserStackRemote
     /// server's self-signed certificate.</summary>
     public static async Task<(IBrowser Browser, IBrowserContext Context)> ConnectAsync(IPlaywright playwright, Action<string> log)
     {
-        string user = Env("BROWSERSTACK_USERNAME") ?? throw new InvalidOperationException("PMT_REMOTE=browserstack needs BROWSERSTACK_USERNAME");
-        string key = Env("BROWSERSTACK_ACCESS_KEY") ?? throw new InvalidOperationException("PMT_REMOTE=browserstack needs BROWSERSTACK_ACCESS_KEY");
-        string localId = "pmt-" + Guid.NewGuid().ToString("N")[..12];
-        await StartLocalAsync(key, localId, log).ConfigureAwait(false);
+        _user = Env("BROWSERSTACK_USERNAME") ?? throw new InvalidOperationException("PMT_REMOTE=browserstack needs BROWSERSTACK_USERNAME");
+        _key = Env("BROWSERSTACK_ACCESS_KEY") ?? throw new InvalidOperationException("PMT_REMOTE=browserstack needs BROWSERSTACK_ACCESS_KEY");
+        _localId = "pmt-" + Guid.NewGuid().ToString("N")[..12];
+        await StartLocalAsync(_key, _localId, log).ConfigureAwait(false);
+        return await OpenSessionAsync(playwright, log, "main").ConfigureAwait(false);
+    }
+
+    /// <summary>One more BrowserStack browser through the tunnel <see cref="ConnectAsync"/> started (a lane of its own).</summary>
+    public static async Task<(IBrowser Browser, IBrowserContext Context)> OpenSessionAsync(IPlaywright playwright, Action<string> log, string label)
+    {
+        if (_user == null || _key == null || _localId == null)
+            throw new InvalidOperationException("BrowserStackRemote.ConnectAsync has not run");
+        string user = _user, key = _key, localId = _localId;
 
         var caps = new Dictionary<string, object?>
         {
@@ -41,7 +56,7 @@ internal static class BrowserStackRemote
             ["browser_version"] = "latest",
             ["os"] = "OS X",
             ["os_version"] = "Golden Gate",
-            ["name"] = "SpawnDev.ILGPU PlaywrightMultiTest",
+            ["name"] = "SpawnDev.ILGPU PlaywrightMultiTest " + label,
             ["build"] = "PMT " + DateTime.Now.ToString("yyyy-MM-dd"),
             ["browserstack.idleTimeout"] = "300",
         };
@@ -58,10 +73,10 @@ internal static class BrowserStackRemote
         caps["client.playwrightVersion"] = $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
 
         string endpoint = "wss://cdp.browserstack.com/playwright?caps=" + Uri.EscapeDataString(JsonSerializer.Serialize(caps));
-        log($"BrowserStack: connecting ({where}, Playwright {caps["client.playwrightVersion"]})...");
+        log($"BrowserStack [{label}]: connecting ({where}, Playwright {caps["client.playwrightVersion"]})...");
         var browser = await playwright.Chromium.ConnectAsync(endpoint, new BrowserTypeConnectOptions { Timeout = 180000 }).ConfigureAwait(false);
         var context = await browser.NewContextAsync(new BrowserNewContextOptions { IgnoreHTTPSErrors = true }).ConfigureAwait(false);
-        log($"BrowserStack: connected ({browser.Version}).");
+        log($"BrowserStack [{label}]: connected ({browser.Version}).");
         return (browser, context);
     }
 
