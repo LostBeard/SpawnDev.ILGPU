@@ -346,6 +346,32 @@ PMT_LANES=WebGPUTests PMT_FILTER=RadixSort dotnet test PlaywrightMultiTest/Playw
 
 The suite has about 900 shared test methods. Each one runs on every backend lane, and a lane skips the tests its backend cannot run. The 5.4.6 sweep ran 6,287 test cases: 5,793 passed, 494 were skipped as backend capability gates (for example shared memory on WebGL) and none failed. The demo's `/tests` page runs the same suite in a browser: `dotnet run --project SpawnDev.ILGPU.Demo`.
 
+## Tested with BrowserStack
+
+<a href="https://www.browserstack.com" target="_blank">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://bstackprod.kinsta.cloud/wp-content/themes/browserstack/img/brand-v2/bstack-logo-global.svg">
+    <img src="https://bstackprod.kinsta.cloud/wp-content/themes/browserstack/img/brand-v2/logo-on-light.svg" width="220" alt="BrowserStack">
+  </picture>
+</a>
+
+[BrowserStack](https://www.browserstack.com) supports this project through its open-source program, and it gives us hardware we do not own. The browser backends run on whatever GPU, driver and shader compiler a visitor has, and a bug that only one of them shows stays invisible until someone runs the suite there.
+
+On real Apple Silicon Macs (WebGPU and WebGL on Metal), BrowserStack found two classes of problems none of our machines could show:
+
+- WebGPU kernels with `Half` arithmetic did not compile on Metal, which runs `Half` emulated: fixed in 5.4.75 (`AlgorithmHalfScanAndReduce_WebGPUEmulatedF16`).
+- Metal's shader compiler regroups float arithmetic, which costs accuracy in range reduction and in emulated doubles: being fixed next, tested on the same Macs.
+
+Its Macs and real Android phones also helped pin an NVIDIA Direct3D 11 driver bug on NVIDIA's side: they added Apple (Metal) and PowerVR (Vulkan) results to our own AMD and Intel ones, and the same shader is wrong only on NVIDIA's driver ([repro](https://github.com/LostBeard/webgl-d3d11-tf-miscompile)).
+
+PlaywrightMultiTest can run the browser lanes on a BrowserStack browser instead of a local one: set `PMT_REMOTE=browserstack` (with `BROWSERSTACK_USERNAME` / `BROWSERSTACK_ACCESS_KEY` in the environment). The default is the latest macOS and Chrome; `PMT_BS_CAPS` picks another OS or browser, and BrowserStack Local tunnels the remote browser to the locally served test app.
+
+```bash
+PMT_REMOTE=browserstack PMT_LANES=WebGPUTests PMT_FILTER=MathFunctions_All dotnet test PlaywrightMultiTest/PlaywrightMultiTest.csproj
+```
+
+Thank you, BrowserStack.
+
 ## In development: P2P distributed compute
 
 `AcceleratorType.P2P` ([SpawnDev.ILGPU.P2P](SpawnDev.ILGPU.P2P)) is an experimental backend that would distribute kernels across connected devices through [SpawnDev.WebTorrent](https://github.com/LostBeard/SpawnDev.WebTorrent). It is on hold while the core backends take priority, it is not published to NuGet, and it is not ready for use.
