@@ -492,7 +492,7 @@ whose own instructions are approximations: CUDA without the toolkit's LibDevice,
 |---------|-------------------------|-------|
 | CUDA, OpenCL, CPU, Velocity, Wasm | 1-3 | LibDevice when loaded, else `IntrinsicMath.Accurate` |
 | WebGPU | 1-5 | accurate functions in WGSL, sin / cos with exact range reduction |
-| WebGL | 1-4, pow up to ~150 | pow is `exp2(y * log2 |x|)` with an accurate log2: about `|y log2 x|` ulp (a workaround for an NVIDIA D3D11 driver bug, see below) |
+| WebGL | 1-4, pow up to ~150 | pow is exp2(y log2 abs(x)) with an accurate log2: about abs(y log2 x) ulp (a workaround for an NVIDIA D3D11 driver bug, see below) |
 
 Where the accurate versions cost too much, choose per call or per context:
 
