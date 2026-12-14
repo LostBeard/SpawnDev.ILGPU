@@ -59,10 +59,14 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             bool realF16, realSubgroups;
             using (var fresh = (SpawnDev.ILGPU.WebGPU.WebGPUAccelerator)await wgpuDevice.CreateAcceleratorAsync(context))
             {
-                realF16 = fresh.NativeAccelerator.HasShaderF16;
+                // Native f16 is what the kernels get: shader-f16 enabled AND its results rounded. A device whose f16 does not
+                // round (Apple Metal: the startup probe sets NativeF16Unrounded) still enables shader-f16 but runs Half
+                // emulated, and selection says "not native" (BrowserStack Mac 2026-12-14: the old comparison with the
+                // enabled feature failed there).
+                realF16 = fresh.Backend.HasShaderF16;
                 realSubgroups = fresh.NativeAccelerator.HasSubgroups;
+                Console.WriteLine($"[Requirements] WebGPU adapter: shader-f16 enabled={fresh.NativeAccelerator.HasShaderF16} native f16 used={realF16} (unrounded={fresh.Backend.NativeF16Unrounded}) subgroups={realSubgroups}");
             }
-            Console.WriteLine($"[Requirements] WebGPU adapter: shader-f16={realF16} subgroups={realSubgroups}");
 
             // A second accelerator on the SAME device. A GPUAdapter creates one device; until 2026-10-13 the second
             // accelerator re-used the consumed adapter and threw "adapter is consumed".
@@ -76,7 +80,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     if (got[i] != i * 7) throw new Exception($"second accelerator on one WebGPU device: [{i}] = {got[i]}, expected {i * 7}");
             }
             if (wgpuDevice.Satisfies(f16Native) != realF16)
-                throw new Exception($"WebGPU Satisfies(RequiresFloat16Native)={wgpuDevice.Satisfies(f16Native)} but the accelerator got shader-f16={realF16}");
+                throw new Exception($"WebGPU Satisfies(RequiresFloat16Native)={wgpuDevice.Satisfies(f16Native)} but the accelerator's kernels use native f16={realF16}");
             if (wgpuDevice.Satisfies(subgroups) != realSubgroups)
                 throw new Exception($"WebGPU Satisfies(RequiresSubGroups)={wgpuDevice.Satisfies(subgroups)} but the accelerator got subgroups={realSubgroups}");
 

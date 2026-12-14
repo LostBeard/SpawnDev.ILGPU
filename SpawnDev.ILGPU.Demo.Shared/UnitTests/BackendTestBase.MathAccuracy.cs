@@ -26,6 +26,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         /// <summary>The float limit for function <paramref name="f"/> (index into AccuracyNames) on this lane.</summary>
         protected virtual int AccuracyFloatLimit(int f) => AccuracyMaxUlpFloat[f];
 
+        /// <summary>False for a function this lane only reports (its max error is printed, never failed), as a documented
+        /// workaround: WebGL's GLSL-native exp / tanh / sinh / cosh / asin / acos / atan (WebGLTests).</summary>
+        protected virtual bool AccuracyChecked(int f) => true;
+
         public static void MathAccuracyFloatKernel(Index1D i, ArrayView<float> x, ArrayView<float> y, ArrayView<float> o)
         {
             float v = x[i], w = y[i];
@@ -134,6 +138,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         if (LibmSubnormal(e) && g == 0) { fail = false; ulp = 0; }
                         else if (!failZ && (fail || ulpZ < ulp)) { fail = false; ulp = ulpZ; }
                     }
+                    if (!AccuracyChecked(f)) fail = false;
                     if (!fail && ulp > maxUlp) { maxUlp = ulp; worstX = x; worst = f >= 13 ? $" at (x={x:R}, y={w:R}): {g:R} vs {e:R}" : ""; }
                     if (fail && bad++ == 0)
                         first = f >= 13 ? $"{AccuracyNames[f]}(x={x:R}, y={w:R}) = {g:R}, expected {e:R} ({ulp} ulp)" : $"{AccuracyNames[f]}({x:R}) = {g:R}, expected {e:R} ({ulp} ulp)";
@@ -214,6 +219,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         ulp = d < 0 ? -d : d;
                         fail = ulp > AccuracyMaxUlpDouble[f];
                     }
+                    if (!AccuracyChecked(f)) fail = false;
                     if (!fail && ulp > maxUlp) { maxUlp = ulp; worstX = x; worst = f >= 13 ? $" at (x={x:R}, y={w:R}): {g:R} vs {e:R}" : ""; }
                     if (fail && bad++ == 0)
                         first = f >= 13 ? $"{AccuracyNames[f]}(x={x:R}, y={w:R}) = {g:R}, expected {e:R} ({ulp} ulp)" : $"{AccuracyNames[f]}({x:R}) = {g:R}, expected {e:R} ({ulp} ulp)";

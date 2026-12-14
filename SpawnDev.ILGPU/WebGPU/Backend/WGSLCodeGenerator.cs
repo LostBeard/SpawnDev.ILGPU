@@ -1102,8 +1102,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         protected void GenerateCodeFor(Value value)
         {
+            int start = Builder.Length;
             GenerateCodeForCore(value);
-            RoundLowPrecisionResult(value);
+            RoundLowPrecisionResult(value, start);
         }
 
         /// <summary>
@@ -1125,7 +1126,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// type, in place: the managed operators round each result ((T)((float)a op (float)b)), and without this the
         /// value stayed f32-exact until a store (LowPrecisionArithmetic_HalfAndBFloat16_RoundEachResult).
         /// </summary>
-        private void RoundLowPrecisionResult(Value value)
+        private void RoundLowPrecisionResult(Value value, int emittedFrom)
         {
             if (value is not (ArithmeticValue or MethodCall))
                 return;
@@ -1141,6 +1142,24 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 default: _kernelReferencesFP8Helpers = true; break;
             }
             var target = Load(value);
+            // A value the generator declared as a WGSL `let` (not hoisted to a var) cannot be assigned: round inside its
+            // declaration instead. "cannot assign to 'let v_50'" on Apple Metal, where Half runs emulated
+            // (AlgorithmHalfScanAndReduce_WebGPUEmulatedF16, BrowserStack Mac 2026-12-14).
+            if (emittedFrom <= Builder.Length)
+            {
+                string emitted = Builder.ToString(emittedFrom, Builder.Length - emittedFrom);
+                var declaration = System.Text.RegularExpressions.Regex.Match(emitted,
+                    @"\blet\s+" + System.Text.RegularExpressions.Regex.Escape(target.ToString()) + @"\s*(?::[^=;]+)?=\s*([^;]+);",
+                    System.Text.RegularExpressions.RegexOptions.RightToLeft);
+                if (declaration.Success)
+                {
+                    var expression = declaration.Groups[1];
+                    string rounded = string.Format(System.Globalization.CultureInfo.InvariantCulture, roundTrip, expression.Value.Trim());
+                    Builder.Remove(emittedFrom + expression.Index, expression.Length);
+                    Builder.Insert(emittedFrom + expression.Index, rounded);
+                    return;
+                }
+            }
             AppendLine($"{target} = {string.Format(System.Globalization.CultureInfo.InvariantCulture, roundTrip, target)};");
         }
 

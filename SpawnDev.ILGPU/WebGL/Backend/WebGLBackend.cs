@@ -149,17 +149,15 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             RegisterRedirect(typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4U8Packed))!,
                 typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4U8PackedSoftware))!);
             RegisterSoftFusedMultiplyAdd();
-            // accurate exp / tanh / sinh / cosh / asin / acos / atan (BrowserAccurateMath) unless MathMode.Fast: BEFORE the
-            // provider snapshot.
-            // WORKAROUND: pow and atan2 are not the C# accurate versions on WebGL. NVIDIA's Direct3D 11 driver (Chrome's and
-            // Firefox's default WebGL path on Windows) miscompiles the accurate atan2 when the same shader also computes a log,
-            // with interleaved transform feedback: ANGLE's HLSL for it is byte-identical, the result is 0 / NaN / Infinity;
-            // AMD, Intel and WARP are right. Repro: https://github.com/LostBeard/webgl-d3d11-tf-miscompile, filed as NVIDIA
-            // bug 7244104 and https://issues.chromium.org/issues/596544067 (TJ, 2026-12-14: option A). Instead the GLSL
-            // code generator calls _f32_pow / _f32_atan2 (GLSLEmulationLibrary.F32PowAtan2Functions): .NET's special cases,
-            // atan2 1 ulp (musl's, in GLSL), pow exp2(y log2 |x|) within ~|y log2 x| ulp (at most ~150).
-            if (Context.Properties.MathMode < global::ILGPU.MathMode.Fast)
-                BrowserAccurateMath.Register(GetIntrinsicManager(Context), m => new WebGLIntrinsic(m, IntrinsicImplementationMode.Redirect), inverseAndHyperbolic: true, powAndAtan2: false);
+            // WORKAROUND: no C# accurate math (BrowserAccurateMath) on WebGL. NVIDIA's Direct3D 11 driver (Chrome's and
+            // Firefox's default WebGL path on Windows) miscompiles shaders that hold those functions next to the log helpers,
+            // with interleaved transform feedback: the accurate atan2 returned 0 / NaN / Infinity (its HLSL byte-identical to a
+            // shader that is right; AMD, Intel and WARP are right; https://github.com/LostBeard/webgl-d3d11-tf-miscompile,
+            // NVIDIA bug 7244104, https://issues.chromium.org/issues/596544067), and with the accurate exp a softmax
+            // cross-entropy's log returned NaN (SoftmaxCrossEntropy_LoopExpThenLog_MatchesHost; SpawnDev.ILGPU.ML training,
+            // Tuvok 2026-12-14). So exp / tanh / sinh / cosh / asin / acos / atan stay GLSL's own on WebGL, as in 5.4.74
+            // (TJ, 2026-12-14: option A); pow and atan2 are GLSL helpers (_f32_pow / _f32_atan2, F32PowAtan2Functions), which
+            // pass next to the log helpers. Accurate GLSL versions of the others: 5.4.76, tested against that softmax shape.
             InitIntrinsicProvider();
             RegisterMathIntrinsics();
 

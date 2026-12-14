@@ -7,12 +7,12 @@ using System.Runtime.CompilerServices;
 namespace SpawnDev.ILGPU
 {
     /// <summary>
-    /// The browser backends' math functions where the shader's own are not accurate enough (measured by
-    /// BackendTestBase.MathAccuracy on Chrome / D3D, 2026-12-13): IR redirects to <see cref="IntrinsicMath.Accurate"/>,
-    /// registered before the intrinsic provider is built, unless MathMode.Fast. WebGPU: tanh was 114 ulp off, exp 53 ulp
-    /// near the overflow and flushed results the subnormals hold, pow 13 ulp, atan2 wrong for subnormal arguments. WebGL
-    /// additionally asin / acos / atan (hundreds of ulp; asin(0) = 6.8e-5), sinh / tanh near 0 and cosh.
-    /// The emulated f64 versions evaluate in f32, the documented contract of F64EmulationMode.
+    /// WebGPU's math functions where WGSL's own are not accurate enough (measured by BackendTestBase.MathAccuracy on
+    /// Chrome / D3D, 2026-12-13): IR redirects to <see cref="IntrinsicMath.Accurate"/>, registered before the intrinsic
+    /// provider is built, unless MathMode.Fast. tanh was 114 ulp off, exp 53 ulp near the overflow and flushed results the
+    /// subnormals hold, pow 13 ulp, atan2 wrong for subnormal arguments. The emulated f64 versions evaluate in f32, the
+    /// documented contract of F64EmulationMode. Not WebGL: NVIDIA's D3D11 driver miscompiles these next to the log helpers
+    /// (WebGLBackend), so WebGL has GLSL helpers for pow / atan2 and GLSL's own for the rest.
     /// </summary>
     public static class BrowserAccurateMath
     {
@@ -26,26 +26,6 @@ namespace SpawnDev.ILGPU
         /// <summary>tanh, as a function.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static float Tanh(float x) => IntrinsicMath.Accurate.Tanh(x);
-
-        /// <summary>sinh, as a function.</summary>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static float Sinh(float x) => IntrinsicMath.Accurate.Sinh(x);
-
-        /// <summary>cosh, as a function.</summary>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static float Cosh(float x) => IntrinsicMath.Accurate.Cosh(x);
-
-        /// <summary>asin, as a function.</summary>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static float Asin(float x) => IntrinsicMath.Accurate.Asin(x);
-
-        /// <summary>acos, as a function.</summary>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static float Acos(float x) => IntrinsicMath.Accurate.Acos(x);
-
-        /// <summary>atan, as a function.</summary>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static float Atan(float x) => IntrinsicMath.Accurate.Atan(x);
 
         /// <summary>pow, as a function: the FMA-free version (fma is an integer routine on these backends).</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -61,21 +41,6 @@ namespace SpawnDev.ILGPU
         /// <summary>tanh of an emulated double, in f32.</summary>
         public static double Tanh(double x) => Tanh((float)x);
 
-        /// <summary>sinh of an emulated double, in f32.</summary>
-        public static double Sinh(double x) => Sinh((float)x);
-
-        /// <summary>cosh of an emulated double, in f32.</summary>
-        public static double Cosh(double x) => Cosh((float)x);
-
-        /// <summary>asin of an emulated double, in f32.</summary>
-        public static double Asin(double x) => Asin((float)x);
-
-        /// <summary>acos of an emulated double, in f32.</summary>
-        public static double Acos(double x) => Acos((float)x);
-
-        /// <summary>atan of an emulated double, in f32.</summary>
-        public static double Atan(double x) => Atan((float)x);
-
         /// <summary>pow of emulated doubles, in f32.</summary>
         public static double Pow(double x, double y) => Pow((float)x, (float)y);
 
@@ -88,9 +53,7 @@ namespace SpawnDev.ILGPU
         /// </summary>
         internal static void Register(
             IntrinsicImplementationManager manager,
-            System.Func<System.Reflection.MethodInfo, IntrinsicImplementation> factory,
-            bool inverseAndHyperbolic,
-            bool powAndAtan2 = true)
+            System.Func<System.Reflection.MethodInfo, IntrinsicImplementation> factory)
         {
             void Unary(UnaryArithmeticKind kind, System.Func<float, float> f32, System.Func<double, double> f64)
             {
@@ -104,19 +67,8 @@ namespace SpawnDev.ILGPU
             }
             Unary(UnaryArithmeticKind.ExpF, Exp, Exp);
             Unary(UnaryArithmeticKind.TanhF, Tanh, Tanh);
-            if (powAndAtan2)
-            {
-                Binary(BinaryArithmeticKind.PowF, Pow, Pow);
-                Binary(BinaryArithmeticKind.Atan2F, Atan2, Atan2);
-            }
-            if (inverseAndHyperbolic)
-            {
-                Unary(UnaryArithmeticKind.SinhF, Sinh, Sinh);
-                Unary(UnaryArithmeticKind.CoshF, Cosh, Cosh);
-                Unary(UnaryArithmeticKind.AsinF, Asin, Asin);
-                Unary(UnaryArithmeticKind.AcosF, Acos, Acos);
-                Unary(UnaryArithmeticKind.AtanF, Atan, Atan);
-            }
+            Binary(BinaryArithmeticKind.PowF, Pow, Pow);
+            Binary(BinaryArithmeticKind.Atan2F, Atan2, Atan2);
         }
     }
 }

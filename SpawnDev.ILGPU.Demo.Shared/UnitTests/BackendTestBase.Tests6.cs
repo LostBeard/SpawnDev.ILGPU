@@ -748,7 +748,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         /// Uses a smaller group size to keep sums within Half's exact integer range.
         /// </summary>
         [TestMethod]
-        public async Task AlgorithmExclusiveScanHalfTest() => await RunTest(async accelerator =>
+        public async Task AlgorithmExclusiveScanHalfTest() => await RunTest(AlgorithmExclusiveScanHalfRun);
+
+        private static async Task AlgorithmExclusiveScanHalfRun(Accelerator accelerator)
         {
             if (!accelerator.Capabilities.Float16)
                 throw new UnsupportedTestException("Float16 not supported on this device");
@@ -772,13 +774,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (MathF.Abs((float)result[i] - expected) > 0.1f)
                     throw new Exception($"ExclusiveScanHalf failed at {i}. Expected {expected}, got {(float)result[i]}");
             }
-        });
+        }
 
         /// <summary>
         /// Test InclusiveScan with Half type — verifies AddHalf operation.
         /// </summary>
         [TestMethod]
-        public async Task AlgorithmInclusiveScanHalfTest() => await RunTest(async accelerator =>
+        public async Task AlgorithmInclusiveScanHalfTest() => await RunTest(AlgorithmInclusiveScanHalfRun);
+
+        private static async Task AlgorithmInclusiveScanHalfRun(Accelerator accelerator)
         {
             if (!accelerator.Capabilities.Float16)
                 throw new UnsupportedTestException("Float16 not supported on this device");
@@ -802,13 +806,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (MathF.Abs((float)result[i] - expected) > 0.1f)
                     throw new Exception($"InclusiveScanHalf failed at {i}. Expected {expected}, got {(float)result[i]}");
             }
-        });
+        }
 
         /// <summary>
         /// Test AllReduce with Half type — verifies AddHalf operation.
         /// </summary>
         [TestMethod]
-        public async Task AlgorithmAllReduceHalfTest() => await RunTest(async accelerator =>
+        public async Task AlgorithmAllReduceHalfTest() => await RunTest(AlgorithmAllReduceHalfRun);
+
+        private static async Task AlgorithmAllReduceHalfRun(Accelerator accelerator)
         {
             if (!accelerator.Capabilities.Float16)
                 throw new UnsupportedTestException("Float16 not supported on this device");
@@ -832,7 +838,45 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (MathF.Abs((float)result[i] - expectedSum) > 1.0f)
                     throw new Exception($"AllReduceHalf failed at {i}. Expected {expectedSum}, got {(float)result[i]}");
             }
-        });
+        }
+
+        /// <summary>
+        /// The three Half group algorithms on WebGPU's EMULATED f16 path, the one a device whose native f16 does not round
+        /// takes (Apple Metal: the startup probe sets NativeF16Unrounded; BrowserStack Mac, 2026-12-14). Each emulated Half
+        /// result is rounded in place, which a value declared as a WGSL `let` cannot take: "cannot assign to 'let v_50'"
+        /// (`v_50 = _f16_to_f32(_f32_to_f16(v_50))`), so all three kernels failed to compile there. A machine with native
+        /// f16 never compiled this path. Own accelerator, created after the switch (see
+        /// <see cref="Half_HalfToFloat_ExactAllPatterns_WebGPUEmulatedF16"/>).
+        /// </summary>
+        [TestMethod]
+        public async Task AlgorithmHalfScanAndReduce_WebGPUEmulatedF16()
+        {
+            var before = SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.ForceEmulatedF16;
+            SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.ForceEmulatedF16 = true;
+            try
+            {
+                var (context, accelerator) = await CreateAcceleratorAsync();
+                try
+                {
+                    if (accelerator is not SpawnDev.ILGPU.WebGPU.WebGPUAccelerator webGpu)
+                        throw new UnsupportedTestException("WebGPU's emulated f16 path only");
+                    if (webGpu.Backend.HasShaderF16)
+                        throw new Exception("ForceEmulatedF16 did not take: the backend still reports native shader-f16");
+                    await AlgorithmExclusiveScanHalfRun(accelerator);
+                    await AlgorithmInclusiveScanHalfRun(accelerator);
+                    await AlgorithmAllReduceHalfRun(accelerator);
+                }
+                finally
+                {
+                    accelerator.Dispose();
+                    context.Dispose();
+                }
+            }
+            finally
+            {
+                SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.ForceEmulatedF16 = before;
+            }
+        }
 
         /// <summary>
         /// Test ExclusiveScan with varying values (not just 1s).

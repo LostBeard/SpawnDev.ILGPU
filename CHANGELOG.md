@@ -22,19 +22,30 @@ tests that every gate on the development machine (toolkit installed, 12 threads)
   every lane) found: sin / cos / tan of large arguments 0 / 1 (`sin(1e30)`), 65 ulp at 12998 (the Cody-Waite pieces' products
   were inexact), tanh 114 ulp, exp 53 ulp near overflow, pow up to 13 ulp; WebGL asin / acos / atan hundreds of ulp, sinh / tanh
   near 0. Now: five exact pieces of pi/2 and a u32-only Payne-Hanek past 102943 in the WGSL / GLSL sincos; exp / tanh / pow /
-  atan2 (WebGL also asin / acos / atan / sinh / cosh) redirected to `BrowserAccurateMath` (not inlined: one copy per shader).
+  atan2 redirected to `BrowserAccurateMath` on WebGPU (not inlined: one copy per shader; WebGL: see the workaround below).
   WebGPU's pow is `IntrinsicMath.Accurate.PowWithoutFma` (exact products by Dekker splitting; WGSL's fma is emulated on
   64-bit integers): 0.30 -> 0.06 ns per call on an RTX 4070, still 1 ulp on the host and at most 5 on WebGPU.
   `SoftFma` is no longer inlined (WGSL of a pow kernel 573K -> 93K chars). GLSL `IsNaN` / `IsInf` are bit tests and assign
   a bool target directly (an int-to-bool assignment did not compile).
-- **WORKAROUND (WebGL pow / atan2).** NVIDIA's Direct3D 11 driver (Chrome's and Firefox's WebGL path on Windows)
-  miscompiles the accurate atan2 when the same shader also computes a log, with interleaved transform feedback (ANGLE's
-  HLSL is the same for both shaders; AMD, Intel and WARP are right; https://github.com/LostBeard/webgl-d3d11-tf-miscompile,
-  NVIDIA bug 7244104, https://issues.chromium.org/issues/596544067). WebGL instead calls GLSL helpers `_f32_pow` /
+- **WORKAROUND (WebGL math).** NVIDIA's Direct3D 11 driver (Chrome's and Firefox's WebGL path on Windows)
+  miscompiles shaders that hold the C# accurate functions next to the log helpers, with interleaved transform feedback:
+  the accurate atan2 returned 0 / NaN / Infinity (ANGLE's HLSL is the same as a shader that is right; AMD, Intel and WARP
+  are right; https://github.com/LostBeard/webgl-d3d11-tf-miscompile, NVIDIA bug 7244104,
+  https://issues.chromium.org/issues/596544067), and with the accurate exp a softmax cross-entropy's log returned NaN
+  (SpawnDev.ILGPU.ML training on 5.4.75-local.2, Tuvok; test `SoftmaxCrossEntropy_LoopExpThenLog_MatchesHost`). So on
+  WebGL exp / tanh / sinh / cosh / asin / acos / atan stay GLSL's own, as in 5.4.74 (poor on D3D: asin(0) = 6.8e-5,
+  sinh(1e-7) = 1.19e-7; the accuracy test reports them there; accurate GLSL versions are next), and pow / atan2 are GLSL
+  helpers `_f32_pow` /
   `_f32_atan2`: .NET's special cases (GLSL's own gave pi/4 for atan2 of a NaN, and on 5.4.74 WebGPU and WebGL gave
   `pow(-1, 2.5)` = 1, not NaN: about half of ML's PowScalar inputs were off, Tuvok), atan2 musl's on a correctly rounded quotient (1 ulp; GLSL's atan was ~3e-5 off on D3D),
   pow `exp2(y * log2|x|)` with the accurate log2 (within about |y log2 x| ulp, 108 measured; GLSL's pow lost every digit for
   a base near 1 and a huge exponent). Emulated doubles use them too; `MathMode.Fast` keeps the bare GLSL functions.
+- **FIX: WebGPU kernels with Half arithmetic on the emulated path did not compile** ("cannot assign to 'let v_50'"): each
+  emulated Half result is rounded in place, which a WGSL `let` cannot take; it is now rounded inside the declaration. The
+  emulated path is the one a device whose native f16 does not round takes, Apple Metal among them (BrowserStack Mac, TJ:
+  the Half group scan / reduce kernels failed there); a machine with native f16 never compiled it. Test
+  `AlgorithmHalfScanAndReduce_WebGPUEmulatedF16`. `AcceleratorRequirements_Browser_*` compares "native f16" with what the
+  kernels use (shader-f16 enabled and rounded), not with the enabled feature.
 - **NEW: `IntrinsicMath.Fast.Exp(float)`**, the hardware exp chosen per call (exp2 of x log2 e) for kernels that
   normalize it away (softmax, attention): within 4 + 1.25 |x| ulp on every backend (test `FastExp_WithinBound`), while
   `MathF.Exp` stays accurate. Accurate-default cost on an RTX 4070 per call: exp 0.015 ns (WebGPU), 0.001 (CUDA).

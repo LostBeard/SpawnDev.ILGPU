@@ -492,7 +492,7 @@ whose own instructions are approximations: CUDA without the toolkit's LibDevice,
 |---------|-------------------------|-------|
 | CUDA, OpenCL, CPU, Velocity, Wasm | 1-3 | LibDevice when loaded, else `IntrinsicMath.Accurate` |
 | WebGPU | 1-5 | accurate functions in WGSL, sin / cos with exact range reduction |
-| WebGL | 1-4, pow up to ~150 | pow is exp2(y log2 abs(x)) with an accurate log2: about abs(y log2 x) ulp (a workaround for an NVIDIA D3D11 driver bug, see below) |
+| WebGL | sin / cos / tan / log* 1-5, atan2 1, pow up to ~150; exp / tanh / sinh / cosh / asin / acos / atan GLSL-native (poor on D3D) | a workaround for an NVIDIA D3D11 driver bug, see below |
 
 Where the accurate versions cost too much, choose per call or per context:
 
@@ -502,9 +502,11 @@ Where the accurate versions cost too much, choose per call or per context:
 - **`MathMode.Fast`** (context builder): every math function uses the backend's own instructions (approximate on
   WebGPU, WebGL and driver-only CUDA). `MathCost_Report` prints ns per call for both modes on each lane.
 
-WebGL keeps pow and atan2 out of the shared C# implementations because NVIDIA's Direct3D 11 driver miscompiles the
-accurate atan2 next to a log (https://github.com/LostBeard/webgl-d3d11-tf-miscompile, NVIDIA bug 7244104,
-crbug 596544067); WebGL computes them with GLSL helpers that follow .NET's special cases (atan2 1 ulp).
+WebGL does not use the shared C# implementations: NVIDIA's Direct3D 11 driver miscompiles shaders that hold them next
+to the log helpers (https://github.com/LostBeard/webgl-d3d11-tf-miscompile, NVIDIA bug 7244104, crbug 596544067; a
+softmax cross-entropy returned NaN). pow and atan2 are GLSL helpers that follow .NET's special cases (atan2 1 ulp);
+exp / tanh / sinh / cosh / asin / acos / atan are GLSL's own, which on D3D are poor (asin(0) = 6.8e-5) until accurate
+GLSL versions replace them.
 
 ### Previously Unsupported Functions (Now Auto-Redirected)
 
