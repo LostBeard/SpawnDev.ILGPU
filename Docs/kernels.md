@@ -482,6 +482,30 @@ ILGPU maps standard .NET math to GPU-native operations:
 | `MathF.Atan2(y, x)` | `atan2(y, x)` | ✅ All backends |
 | `x % y` (`float` / `double`) | exact remainder | ✅ All backends. Bit-exact to .NET (IEEE fmod: the truncated remainder, no rounding) since 5.3.1; WebGPU, WebGL, Wasm and CUDA route it to `FloatRemainder.Rem`, a shift-subtract division on integer operations. (Emulated f64 on WebGPU/WebGL keeps its own `f64_rem`.) |
 
+### Accuracy (5.4.75+)
+
+By default `MathF` / `Math` functions give the host's results within a few ulp on every backend, including those
+whose own instructions are approximations: CUDA without the toolkit's LibDevice, WebGPU and WebGL. Tests
+`MathFunctions_All_Float_MatchHost` / `_Double_MatchHost` check 15 functions against the host on every lane.
+
+| Backend | float, measured max ulp | Notes |
+|---------|-------------------------|-------|
+| CUDA, OpenCL, CPU, Velocity, Wasm | 1-3 | LibDevice when loaded, else `IntrinsicMath.Accurate` |
+| WebGPU | 1-5 | accurate functions in WGSL, sin / cos with exact range reduction |
+| WebGL | 1-4, pow up to ~150 | pow is `exp2(y * log2 |x|)` with an accurate log2: about `|y log2 x|` ulp (a workaround for an NVIDIA D3D11 driver bug, see below) |
+
+Where the accurate versions cost too much, choose per call or per context:
+
+- **`IntrinsicMath.Fast.Exp(float x)`**: the hardware exp (`exp2(x * log2 e)`), within `4 + 1.25 |x|` ulp on every
+  backend (test `FastExp_WithinBound`). For values that are normalized away, such as softmax and attention scores; in
+  SpawnDev.ILGPU.ML's attention it is 2.6-2.8x faster on WebGPU than the accurate `MathF.Exp`.
+- **`MathMode.Fast`** (context builder): every math function uses the backend's own instructions (approximate on
+  WebGPU, WebGL and driver-only CUDA). `MathCost_Report` prints ns per call for both modes on each lane.
+
+WebGL keeps pow and atan2 out of the shared C# implementations because NVIDIA's Direct3D 11 driver miscompiles the
+accurate atan2 next to a log (https://github.com/LostBeard/webgl-d3d11-tf-miscompile, NVIDIA bug 7244104,
+crbug 596544067); WebGL computes them with GLSL helpers that follow .NET's special cases (atan2 1 ulp).
+
 ### Previously Unsupported Functions (Now Auto-Redirected)
 
 These .NET methods contain internal `throw` statements, but all browser backends now include **throw-free redirects** that handle them automatically:
