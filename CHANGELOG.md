@@ -1,10 +1,14 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.75 (forks 2.4.49) - unreleased
+## 5.4.75 (forks 2.4.49) - 2026-12-14
 
 The first gate on a machine with the NVIDIA driver but not the CUDA toolkit (NV1080: i7-4770 4C/8T, RTX 2060) failed 26
 tests that every gate on the development machine (toolkit installed, 12 threads) passed. All four causes are fixed here.
+
+Gates: development machine (RTX 4070, CUDA toolkit) 10809 / 0 / 1057; NV1080 (driver only) 10799 / 11 / 1078, the 11 all
+time limits under the gate's full CPU load (10 VelocityScalar2 radix sorts, one WebGL test; each passes alone: 84 s, 3 s);
+SpawnDev.ILGPU.ML full gate on the release candidate 8440 / 1 / 825 (the 1 a new test's own limit).
 
 - **FIX (correctness): accurate math on CUDA without the toolkit's LibDevice** (most CUDA machines). The PTX backend emitted
   `lg2.approx` / `sin.approx` / `cos.approx` with no range reduction (`Log2(0.99999994f)` 23,947,836 ulp off, `sin(-1994.874f)`
@@ -49,9 +53,10 @@ tests that every gate on the development machine (toolkit installed, 12 threads)
 - **NEW: `IntrinsicMath.Fast.Exp(float)`**, the hardware exp chosen per call (exp2 of x log2 e) for kernels that
   normalize it away (softmax, attention): within 4 + 1.25 |x| ulp on every backend (test `FastExp_WithinBound`), while
   `MathF.Exp` stays accurate. Accurate-default cost on an RTX 4070 per call: exp 0.015 ns (WebGPU), 0.001 (CUDA).
-- **FIX: Velocity group barrier under CPU contention.** A waiting warp spun, then yielded forever; with four CPU-lane test
-  processes on 4 cores, VelocityScalar2 radix sorts that take 41 s alone were killed at 1200 s. It now blocks after a bounded
-  spin and is woken by the releasing warp. RadixSortAscending1_4M on 12 threads: 32.2 -> 21 s alone, 171.6 -> 141.9 s with four.
+- **Velocity group barrier under CPU contention (improved, not solved).** A waiting warp spun, then yielded forever; it now
+  blocks after a bounded spin and is woken by the releasing warp. RadixSortAscending1_4M on 12 threads: 32.2 -> 21 s alone,
+  171.6 -> 141.9 s with four concurrent. On a 4-core / 8-thread machine running four CPU-lane test processes at once
+  (NV1080, the gate) the VelocityScalar2 radix sorts still pass the 1200 s test limit, as in 5.4.74: open.
 - Tests: `MathCost_Report` (ns per call of 13 functions per lane; browser lanes also with `MathMode.Fast`); the accuracy
   report names the worst input of pow / atan2 and measures a flushed subnormal against the flushed reference.
 - Tests / harness: CuRand tests skip without the toolkit's `curand64_*.dll` (as nvJPEG); PMT runs desktop test processes at
