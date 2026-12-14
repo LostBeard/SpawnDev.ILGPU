@@ -80,11 +80,13 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         }
 
         /// <summary>
-        /// MathF.Pow / Atan2 on WebGL with .NET's results for every special case, GLSL's own pow / atan for the rest.
-        /// WORKAROUND: the accurate C# versions (BrowserAccurateMath) are miscompiled by Chrome's ANGLE on Direct3D 11 next
-        /// to a log (https://github.com/LostBeard/webgl-d3d11-tf-miscompile), so the ordinary case stays native; GLSL leaves
-        /// the special cases undefined and D3D got them wrong (pow of a negative base with a fractional exponent was finite,
-        /// not NaN; atan2 of a NaN was pi/4; 2026-12-14). Emitted when called; MathMode.Fast keeps the bare native calls.
+        /// MathF.Pow / Atan2 on WebGL: .NET's results for every special case; atan2 musl's (atan of a correctly rounded
+        /// quotient, 1 ulp), pow exp2(y _f32_log2 |x|) (within about |y log2 x| ulp).
+        /// WORKAROUND: the accurate C# versions (BrowserAccurateMath) are miscompiled by NVIDIA's Direct3D 11 driver next to a
+        /// log (https://github.com/LostBeard/webgl-d3d11-tf-miscompile; NVIDIA bug 7244104, crbug 596544067). GLSL's own pow /
+        /// atan were no alternative: their special cases are undefined and D3D got them wrong (pow(-1, 2.5) was 1, not NaN;
+        /// atan2 of a NaN was pi/4), GLSL's atan was ~3e-5 off and its pow lost every digit for a base near 1 and a huge
+        /// exponent (2026-12-14). Emitted when called; MathMode.Fast keeps the bare native calls.
         /// </summary>
         public const string F32PowAtan2Functions = @"
 // pow / atan2 with .NET's special cases: see GLSLEmulationLibrary.F32PowAtan2Functions

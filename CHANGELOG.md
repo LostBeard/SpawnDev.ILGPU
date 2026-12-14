@@ -27,11 +27,12 @@ tests that every gate on the development machine (toolkit installed, 12 threads)
   64-bit integers): 0.30 -> 0.06 ns per call on an RTX 4070, still 1 ulp on the host and at most 5 on WebGPU.
   `SoftFma` is no longer inlined (WGSL of a pow kernel 573K -> 93K chars). GLSL `IsNaN` / `IsInf` are bit tests and assign
   a bool target directly (an int-to-bool assignment did not compile).
-- **WORKAROUND (WebGL pow / atan2).** Chrome's ANGLE on Direct3D 11 miscompiles the accurate atan2 when the same shader
-  also computes a log, with interleaved transform feedback (ANGLE's HLSL is the same for both shaders, WARP is right, the
-  NVIDIA D3D11 driver is wrong; https://github.com/LostBeard/webgl-d3d11-tf-miscompile). WebGL instead calls GLSL helpers
-  `_f32_pow` / `_f32_atan2`: .NET's special cases (GLSL's own gave pi/4 for atan2 of a NaN, a finite pow of a negative base
-  with a fractional exponent), atan2 musl's on a correctly rounded quotient (1 ulp; GLSL's atan was ~3e-5 off on D3D),
+- **WORKAROUND (WebGL pow / atan2).** NVIDIA's Direct3D 11 driver (Chrome's and Firefox's WebGL path on Windows)
+  miscompiles the accurate atan2 when the same shader also computes a log, with interleaved transform feedback (ANGLE's
+  HLSL is the same for both shaders; AMD, Intel and WARP are right; https://github.com/LostBeard/webgl-d3d11-tf-miscompile,
+  NVIDIA bug 7244104, https://issues.chromium.org/issues/596544067). WebGL instead calls GLSL helpers `_f32_pow` /
+  `_f32_atan2`: .NET's special cases (GLSL's own gave pi/4 for atan2 of a NaN, and on 5.4.74 WebGPU and WebGL gave
+  `pow(-1, 2.5)` = 1, not NaN: about half of ML's PowScalar inputs were off, Tuvok), atan2 musl's on a correctly rounded quotient (1 ulp; GLSL's atan was ~3e-5 off on D3D),
   pow `exp2(y * log2|x|)` with the accurate log2 (within about |y log2 x| ulp, 108 measured; GLSL's pow lost every digit for
   a base near 1 and a huge exponent). Emulated doubles use them too; `MathMode.Fast` keeps the bare GLSL functions.
 - **NEW: `IntrinsicMath.Fast.Exp(float)`**, the hardware exp chosen per call (exp2 of x log2 e) for kernels that
