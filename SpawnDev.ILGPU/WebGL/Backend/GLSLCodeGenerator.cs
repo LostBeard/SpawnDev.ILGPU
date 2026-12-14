@@ -2260,13 +2260,22 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 //   - non-integer exponent (mathematically undefined for negative base):
                 //     return pow(abs(x), y), at least finite — caller's choice of input
                 //     was already invalid.
+                // Unless MathMode.Fast: _f32_pow, .NET's special cases (a negative base with a fractional exponent is NaN,
+                // NaN / infinity / zero rules) around GLSL pow (GLSLEmulationLibrary.F32PowAtan2Functions).
+                if (CorrectlyRoundedF32 && target.Type == "float")
+                {
+                    AppendLine($"{target} = _f32_pow({left}, {right});");
+                    return;
+                }
                 AppendLine($"{target} = ({left} >= 0.0 ? pow({left}, {right}) : pow(abs({left}), {right}) * (mod({right}, 2.0) >= 1.0 ? -1.0 : 1.0));");
                 return;
             }
 
             if (value.Kind == BinaryArithmeticKind.Atan2F)
             {
-                AppendLine($"{target} = atan({left}, {right});");
+                // Unless MathMode.Fast: _f32_atan2, .NET's special cases around GLSL atan(y, x) (GLSL leaves x == 0 and the
+                // infinities undefined; D3D gave pi/4 for a NaN)
+                AppendLine(CorrectlyRoundedF32 && target.Type == "float" ? $"{target} = _f32_atan2({left}, {right});" : $"{target} = atan({left}, {right});");
                 return;
             }
 

@@ -1897,6 +1897,130 @@ namespace ILGPU
                 return negate ? -result : result;
             }
 
+            // FMA-free float-float, for targets whose fused multiply-add is emulated (WebGPU: WGSL fma() may round the
+            // product, so MathF.FusedMultiplyAdd compiles to an integer routine on emulated 64-bit integers; Pow with it
+            // cost ~0.3 ns a call, ~20x the other accurate functions, 2026-12-14). Products are exact by Dekker /
+            // Veltkamp splitting instead, which needs the operations evaluated in order (WebGPU keeps it:
+            // FloatConstantChains). The values split here stay far below the 4097 x overflow (see PowWithoutFma).
+
+            /// <summary>a = hi + lo with hi holding the top 12 significant bits (Veltkamp).</summary>
+            private static void Split(float a, out float hi, out float lo)
+            {
+                float c = 4097.0f * a;
+                hi = c - (c - a);
+                lo = a - hi;
+            }
+
+            /// <summary>a b = p + e exactly, without a fused multiply-add (Dekker).</summary>
+            private static void TwoProdWithoutFma(float a, float b, out float p, out float e)
+            {
+                p = a * b;
+                Split(a, out float ah, out float al);
+                Split(b, out float bh, out float bl);
+                e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+            }
+
+            private static void MulWithoutFma(float ah, float al, float bh, float bl, out float h, out float l)
+            {
+                TwoProdWithoutFma(ah, bh, out float p, out float e);
+                e += ah * bl + al * bh;
+                h = p + e;
+                l = e - (h - p);
+            }
+
+            /// <summary><see cref="Log2Extended(float, out float, out float)"/> without fused multiply-adds.</summary>
+            private static void Log2ExtendedWithoutFma(float x, out float hi, out float lo)
+            {
+                uint ix = Interop.FloatAsInt(x);
+                int k = 0;
+                if (ix < 0x00800000u)
+                {
+                    k = -25;
+                    ix = Interop.FloatAsInt(x * 33554432.0f);
+                }
+                ix += 0x3f800000u - 0x3f3504f3u;
+                k += (int)(ix >> 23) - 0x7f;
+                ix = (ix & 0x007fffffu) + 0x3f3504f3u;
+                float m = Interop.IntAsFloat(ix);
+
+                float num = m - 1.0f;
+                TwoSum(m, 1.0f, out float dh, out float dl);
+                float sh = num / dh;
+                TwoProdWithoutFma(sh, dh, out float sp, out float se);
+                float sl = (((num - sp) - se) - sh * dl) / dh;
+
+                TwoProdWithoutFma(sh, sh, out float th, out float te);
+                float tl = te + 2.0f * sh * sl;
+                float q = th * (0.2f + th * (0.14285715f + th * (0.11111111f + th * (0.09090909f + th * (0.07692308f + th * 0.06666667f)))));
+                Add(0.3333333432674408f, -9.934107758624577e-09f, q, 0.0f, out float ih, out float il);
+                MulWithoutFma(th, tl, ih, il, out float wh, out float wl);
+                MulWithoutFma(sh, sl, wh, wl, out float swh, out float swl);
+                Add(sh, sl, swh, swl, out float ah, out float al);
+                MulWithoutFma(2.885390043258667f, 3.851926067000022e-08f, ah, al, out float lh, out float ll);
+                Add(k, 0.0f, lh, ll, out hi, out lo);
+            }
+
+            /// <summary>
+            /// <see cref="Pow(float, float)"/> without fused multiply-adds (the same results within the same bound): for
+            /// backends whose fma is emulated. The only large operand ever split is y, and only once |y log2 |x|| &lt;= 1024
+            /// (else the result is decided before) and |x| != 1, which bounds |y| by 1024 / log2(1 + 2^-23) ~ 6e9, far
+            /// below the 4097 y overflow.
+            /// </summary>
+            public static float PowWithoutFma(float x, float y)
+            {
+                if (y == 0.0f || x == 1.0f)
+                    return 1.0f;
+                if (float.IsNaN(x) || float.IsNaN(y))
+                    return float.NaN;
+                float ay = Math.Abs(y);
+                bool yInt = ay >= 16777216.0f || MathF.Truncate(y) == y;
+                bool yOdd = yInt && ay < 16777216.0f && ((int)y & 1) != 0;
+                float ax = Math.Abs(x);
+                if (float.IsInfinity(y))
+                {
+                    if (ax == 1.0f)
+                        return 1.0f;
+                    return (ax < 1.0f) == (y < 0) ? float.PositiveInfinity : 0.0f;
+                }
+                bool negate = x < 0 && yOdd;
+                if (x == 0.0f || float.IsInfinity(x))
+                {
+                    bool big = (x == 0.0f) == (y < 0);
+                    float r = big ? float.PositiveInfinity : 0.0f;
+                    return (float.IsNegative(x) && yOdd) ? -r : r;
+                }
+                if (x < 0 && !yInt)
+                    return float.NaN;
+                if (ax == 1.0f)
+                    return negate ? -1.0f : 1.0f;              // x = -1: log2 |x| = 0 would let a huge y reach the split
+                Log2ExtendedWithoutFma(ax, out float lh, out float ll);
+                float p0 = lh * y;
+                float ph, pl;
+                if (Math.Abs(p0) > 1024.0f)
+                {
+                    ph = p0;
+                    pl = 0.0f;
+                }
+                else
+                {
+                    MulWithoutFma(lh, ll, y, 0.0f, out ph, out pl);
+                }
+                float result;
+                if (ph > 128.0f)
+                    result = float.PositiveInfinity;
+                else if (ph < -151.0f)
+                    result = 0.0f;
+                else
+                {
+                    float n = MathF.Round(ph);
+                    float f = (ph - n) + pl;
+                    MulWithoutFma(f, 0.0f, 0.6931471824645996f, -1.9046542121259336e-09f, out float gh, out float gl);
+                    float e = Exp(gh);
+                    result = ScaleB(e + e * gl, (int)n);
+                }
+                return negate ? -result : result;
+            }
+
             /// <summary>
             /// 2 raised to <paramref name="x"/>: <see cref="Pow(double, double)"/> with base 2,
             /// whose log2 is exactly 1, so the result is exp2 of x itself.

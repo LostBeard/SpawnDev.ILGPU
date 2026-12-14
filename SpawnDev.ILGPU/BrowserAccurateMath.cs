@@ -47,9 +47,9 @@ namespace SpawnDev.ILGPU
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static float Atan(float x) => IntrinsicMath.Accurate.Atan(x);
 
-        /// <summary>pow, as a function.</summary>
+        /// <summary>pow, as a function: the FMA-free version (fma is an integer routine on these backends).</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public static float Pow(float x, float y) => IntrinsicMath.Accurate.Pow(x, y);
+        public static float Pow(float x, float y) => IntrinsicMath.Accurate.PowWithoutFma(x, y);
 
         /// <summary>atan2, as a function.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -89,7 +89,8 @@ namespace SpawnDev.ILGPU
         internal static void Register(
             IntrinsicImplementationManager manager,
             System.Func<System.Reflection.MethodInfo, IntrinsicImplementation> factory,
-            bool inverseAndHyperbolic)
+            bool inverseAndHyperbolic,
+            bool powAndAtan2 = true)
         {
             void Unary(UnaryArithmeticKind kind, System.Func<float, float> f32, System.Func<double, double> f64)
             {
@@ -103,8 +104,11 @@ namespace SpawnDev.ILGPU
             }
             Unary(UnaryArithmeticKind.ExpF, Exp, Exp);
             Unary(UnaryArithmeticKind.TanhF, Tanh, Tanh);
-            Binary(BinaryArithmeticKind.PowF, Pow, Pow);
-            Binary(BinaryArithmeticKind.Atan2F, Atan2, Atan2);
+            if (powAndAtan2)
+            {
+                Binary(BinaryArithmeticKind.PowF, Pow, Pow);
+                Binary(BinaryArithmeticKind.Atan2F, Atan2, Atan2);
+            }
             if (inverseAndHyperbolic)
             {
                 Unary(UnaryArithmeticKind.SinhF, Sinh, Sinh);

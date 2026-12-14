@@ -23,13 +23,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         const int AccuracyFunctions = 15;
 
-        // One function each: the generated shader's size per function (kernel-dump), for the cost a real kernel pays.
-        public static void MathSizeTanhKernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Tanh(x[i]);
-        public static void MathSizeExpKernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Exp(x[i]);
-        public static void MathSizeSinKernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Sin(x[i]);
-        public static void MathSizePowKernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Pow(x[i], 1.5f);
-        public static void MathSizeAtan2Kernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Atan2(x[i], 0.5f);
-        public static void MathSizeAsinKernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Asin(x[i]);
+        /// <summary>The float limit for function <paramref name="f"/> (index into AccuracyNames) on this lane.</summary>
+        protected virtual int AccuracyFloatLimit(int f) => AccuracyMaxUlpFloat[f];
 
         public static void MathAccuracyFloatKernel(Index1D i, ArrayView<float> x, ArrayView<float> y, ArrayView<float> o)
         {
@@ -124,24 +119,27 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var failures = new List<string>();
             for (int f = 0; f < AccuracyFunctions; f++)
             {
-                long maxUlp = 0; float worstX = 0; int bad = 0; string first = "";
+                long maxUlp = 0; float worstX = 0; string worst = ""; int bad = 0; string first = "";
                 for (int i = 0; i < n; i++)
                 {
                     float x = xs[i], w = ys[i], g = got[(long)f * n + i];
                     float e = (float)AccuracyReference(f, x, w);
-                    var (fail, ulp) = LibmCompare(g, e, AccuracyMaxUlpFloat[f]);
-                    if (fail && flush && (LibmSubnormal(x) || LibmSubnormal(w) || LibmSubnormal(e)))
+                    var (fail, ulp) = LibmCompare(g, e, AccuracyFloatLimit(f));
+                    if (flush && (LibmSubnormal(x) || LibmSubnormal(w) || LibmSubnormal(e)))
                     {
-                        // a flushed subnormal input acts as a signed zero, a subnormal result may come back as zero
+                        // a flushed subnormal input acts as a signed zero, a subnormal result may come back as zero: measured
+                        // against that reference (also when within the limit anyway, so the report shows the real error)
                         float ez = (float)AccuracyReference(f, LibmSubnormal(x) ? (x < 0 ? -0.0 : 0.0) : x, LibmSubnormal(w) ? (w < 0 ? -0.0 : 0.0) : w);
-                        if (!LibmCompare(g, ez, AccuracyMaxUlpFloat[f]).Fail || (LibmSubnormal(e) && g == 0)) { fail = false; ulp = 0; }
+                        var (failZ, ulpZ) = LibmCompare(g, ez, AccuracyFloatLimit(f));
+                        if (LibmSubnormal(e) && g == 0) { fail = false; ulp = 0; }
+                        else if (!failZ && (fail || ulpZ < ulp)) { fail = false; ulp = ulpZ; }
                     }
-                    if (!fail && ulp > maxUlp) { maxUlp = ulp; worstX = x; }
+                    if (!fail && ulp > maxUlp) { maxUlp = ulp; worstX = x; worst = f >= 13 ? $" at (x={x:R}, y={w:R}): {g:R} vs {e:R}" : ""; }
                     if (fail && bad++ == 0)
                         first = f >= 13 ? $"{AccuracyNames[f]}(x={x:R}, y={w:R}) = {g:R}, expected {e:R} ({ulp} ulp)" : $"{AccuracyNames[f]}({x:R}) = {g:R}, expected {e:R} ({ulp} ulp)";
                 }
-                report.Add($"{AccuracyNames[f]} {maxUlp}");
-                if (bad > 0) failures.Add($"{AccuracyNames[f]} (limit {AccuracyMaxUlpFloat[f]} ulp): {bad} of {n} wrong, first {first}");
+                report.Add($"{AccuracyNames[f]} {maxUlp}{worst}");
+                if (bad > 0) failures.Add($"{AccuracyNames[f]} (limit {AccuracyFloatLimit(f)} ulp): {bad} of {n} wrong, first {first}");
             }
             Console.WriteLine($"[report] {accelerator.AcceleratorType} float, max ulp over {n} inputs: {string.Join(", ", report)}");
             if (failures.Count > 0)
@@ -192,7 +190,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var failures = new List<string>();
             for (int f = 0; f < AccuracyFunctions; f++)
             {
-                long maxUlp = 0; double worstX = 0; int bad = 0; string first = "";
+                long maxUlp = 0; double worstX = 0; string worst = ""; int bad = 0; string first = "";
                 for (int i = 0; i < n; i++)
                 {
                     double x = xs[i], w = ys[i], g = got[(long)f * n + i], e = AccuracyReference(f, x, w);
@@ -201,10 +199,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     if (emulated)
                     {
                         // documented contract: transcendental functions are evaluated in f32: compare at float precision
-                        (fail, ulp) = LibmCompare((float)g, (float)e, AccuracyMaxUlpFloat[f]);
-                        if (fail && !LibmCompare((float)g, (float)AccuracyReference(f, (float)x, (float)w), AccuracyMaxUlpFloat[f]).Fail) { fail = false; ulp = 0; }
+                        (fail, ulp) = LibmCompare((float)g, (float)e, AccuracyFloatLimit(f));
+                        // of the arguments rounded to f32 (also when within the limit anyway, so the report shows the real error)
+                        var (failF, ulpF) = LibmCompare((float)g, (float)AccuracyReference(f, (float)x, (float)w), AccuracyFloatLimit(f));
+                        if (!failF && (fail || ulpF < ulp)) { fail = false; ulp = ulpF; }
                         // ... with f32's exponent range: a result below f32's normal range may come back as zero
-                        if (fail && (float)g == 0 && (LibmSubnormal((float)e) || (float)e == 0)) { fail = false; ulp = 0; }
+                        if ((float)g == 0 && (LibmSubnormal((float)e) || (float)e == 0)) { fail = false; ulp = 0; }
                     }
                     else if (double.IsNaN(e) || double.IsInfinity(e) || double.IsNaN(g) || double.IsInfinity(g))
                         fail = BitConverter.DoubleToInt64Bits(g) != BitConverter.DoubleToInt64Bits(e) && !(double.IsNaN(g) && double.IsNaN(e));
@@ -214,12 +214,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         ulp = d < 0 ? -d : d;
                         fail = ulp > AccuracyMaxUlpDouble[f];
                     }
-                    if (!fail && ulp > maxUlp) { maxUlp = ulp; worstX = x; }
+                    if (!fail && ulp > maxUlp) { maxUlp = ulp; worstX = x; worst = f >= 13 ? $" at (x={x:R}, y={w:R}): {g:R} vs {e:R}" : ""; }
                     if (fail && bad++ == 0)
                         first = f >= 13 ? $"{AccuracyNames[f]}(x={x:R}, y={w:R}) = {g:R}, expected {e:R} ({ulp} ulp)" : $"{AccuracyNames[f]}({x:R}) = {g:R}, expected {e:R} ({ulp} ulp)";
                 }
-                report.Add($"{AccuracyNames[f]} {maxUlp}");
-                if (bad > 0) failures.Add($"{AccuracyNames[f]} (limit {(emulated ? AccuracyMaxUlpFloat[f] + " float" : AccuracyMaxUlpDouble[f].ToString())} ulp): {bad} of {n} wrong, first {first}");
+                report.Add($"{AccuracyNames[f]} {maxUlp}{worst}");
+                if (bad > 0) failures.Add($"{AccuracyNames[f]} (limit {(emulated ? AccuracyFloatLimit(f) + " float" : AccuracyMaxUlpDouble[f].ToString())} ulp): {bad} of {n} wrong, first {first}");
             }
             Console.WriteLine($"[report] {accelerator.AcceleratorType} double{(emulated ? " (emulated, float-precision compare)" : "")}, max ulp over {n} inputs: {string.Join(", ", report)}");
             if (failures.Count > 0)

@@ -1,0 +1,99 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using ILGPU;
+using ILGPU.Runtime;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
+{
+    // What each math function costs, so an accuracy fix is weighed against its price (TJ, 2026-12-13: the accurate
+    // IntrinsicMath.Accurate / BrowserAccurateMath replacements had only been sized, not timed). Per function: 262,144
+    // threads, each a dependent chain of MathCostIterations calls over a realistic argument range (the argument moves with
+    // the loop index and the previous result, so nothing hoists), minus the same loop with a multiply (the loop's own
+    // cost). ns per call as a [report] line. The browser tests add MathMode.Fast (the backend's own functions):
+    // WebGPUTests / WebGLTests.MathCost_DefaultAndFastMath_Report.
+    public abstract partial class BackendTestBase
+    {
+        public const int MathCostThreads = 262144;
+        public const int MathCostIterations = 256;
+
+        /// <summary>
+        /// Iterations per thread: 4096 on the GPU backends (256 left WebGPU below its ~3 ms wait overhead: most
+        /// functions read 0, 2026-12-14), 256 on the CPU-run ones (Velocity, Wasm: ~15 s a lane already).
+        /// </summary>
+        public static int MathCostIterationsFor(Accelerator acc) =>
+            acc.AcceleratorType is AcceleratorType.Cuda or AcceleratorType.OpenCL or AcceleratorType.WebGPU or AcceleratorType.WebGL ? 4096 : MathCostIterations;
+
+        // arg(v, k) = base + span * ((k & 7) / 8) + 1e-3 * v: a fixed range per function, dependent on the last result
+        public static void MathCostBaseKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = (0.5f + (k & 7) * 0.125f + 1e-3f * v) * 0.999f; io[i] = v; }
+        public static void MathCostExpKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Exp(-4f + (k & 7) * 1.0f + 1e-3f * v); io[i] = v; }
+        public static void MathCostTanhKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Tanh(-2f + (k & 7) * 0.5f + 1e-3f * v); io[i] = v; }
+        public static void MathCostSinhKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Sinh(-2f + (k & 7) * 0.5f + 1e-3f * v); io[i] = v; }
+        public static void MathCostCoshKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Cosh(-2f + (k & 7) * 0.5f + 1e-3f * v); io[i] = v; }
+        public static void MathCostAsinKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Asin(-0.9f + (k & 7) * 0.25f + 1e-3f * v); io[i] = v; }
+        public static void MathCostAcosKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Acos(-0.9f + (k & 7) * 0.25f + 1e-3f * v); io[i] = v; }
+        public static void MathCostAtanKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Atan(-4f + (k & 7) * 1.1f + 1e-3f * v); io[i] = v; }
+        public static void MathCostAtan2Kernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Atan2(-4f + (k & 7) * 1.1f + 1e-3f * v, 1.3f); io[i] = v; }
+        public static void MathCostPowKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Pow(1.1f + (k & 7) * 0.4f + 1e-3f * v, 2.5f); io[i] = v; }
+        public static void MathCostSinKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Sin(0.3f + (k & 7) * 250f + 1e-3f * v); io[i] = v; }
+        public static void MathCostCosKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Cos(0.3f + (k & 7) * 250f + 1e-3f * v); io[i] = v; }
+        public static void MathCostLogKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Log(0.2f + (k & 7) * 0.7f + 1e-3f * v); io[i] = v; }
+        public static void MathCostLog2Kernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Log2(0.2f + (k & 7) * 0.7f + 1e-3f * v); io[i] = v; }
+
+        static readonly (string Name, Action<Index1D, ArrayView<float>, int> Kernel)[] MathCostKernels =
+        {
+            ("exp", MathCostExpKernel), ("tanh", MathCostTanhKernel), ("sinh", MathCostSinhKernel), ("cosh", MathCostCoshKernel),
+            ("asin", MathCostAsinKernel), ("acos", MathCostAcosKernel), ("atan", MathCostAtanKernel), ("atan2", MathCostAtan2Kernel),
+            ("pow", MathCostPowKernel), ("sin", MathCostSinKernel), ("cos", MathCostCosKernel), ("log", MathCostLogKernel), ("log2", MathCostLog2Kernel),
+        };
+
+        /// <summary>ns per call of each function (the loop's own cost subtracted; best of 3 after a warm-up).</summary>
+        public static async Task<List<(string Name, double Ns)>> MathCostAsync(Accelerator acc)
+        {
+            var input = new float[MathCostThreads];
+            var rng = new Random(11);
+            for (int t = 0; t < input.Length; t++) input[t] = (float)rng.NextDouble();
+            using var io = acc.Allocate1D<float>(MathCostThreads);
+            int iterations = MathCostIterationsFor(acc);
+            async Task<double> Time(Action<Index1D, ArrayView<float>, int> method)
+            {
+                var k = acc.LoadAutoGroupedStreamKernel(method);
+                double best = double.MaxValue;
+                for (int r = 0; r < 4; r++)
+                {
+                    io.View.CopyFromCPU(input);
+                    await acc.SynchronizeAsync();
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    k((Index1D)MathCostThreads, io.View, iterations);
+                    await acc.SynchronizeAsync();
+                    sw.Stop();
+                    if (r > 0) best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+                }
+                return best * 1e6 / ((double)MathCostThreads * iterations);
+            }
+            double loop = await Time(MathCostBaseKernel);
+            var result = new List<(string, double)>();
+            foreach (var (name, kernel) in MathCostKernels)
+                result.Add((name, Math.Max(0, await Time(kernel) - loop)));
+            return result;
+        }
+
+        /// <summary>One report line: "exp 0.0123, tanh ...".</summary>
+        public static string MathCostLine(List<(string Name, double Ns)> costs)
+        {
+            var parts = new List<string>();
+            foreach (var (name, ns) in costs) parts.Add($"{name} {ns.ToString("F4", System.Globalization.CultureInfo.InvariantCulture)}");
+            return string.Join(", ", parts);
+        }
+
+        [TestMethod(Timeout = 600000)]
+        public async Task MathCost_Report() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.CPU)
+                throw new UnsupportedTestException("CPU accelerator: the debugging backend runs one OS thread per GPU thread; the probe is for the compiled backends");
+            var costs = await MathCostAsync(accelerator);
+            Console.WriteLine($"[report] {accelerator.AcceleratorType} ({BackendName}) math cost, ns per call ({MathCostThreads} threads x {MathCostIterationsFor(accelerator)}): {MathCostLine(costs)}");
+        });
+    }
+}

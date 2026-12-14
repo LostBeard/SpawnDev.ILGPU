@@ -48,6 +48,25 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
 
         #region WebGPU-Specific Tests
 
+        [TestMethod(Timeout = 600000)]
+        public async Task MathCost_DefaultAndFastMath_Report()
+        {
+            // MathMode.Default = the accurate functions (sincos library, BrowserAccurateMath redirects); Fast = WGSL's own
+            foreach (var mode in new[] { MathMode.Default, MathMode.Fast })
+            {
+                var builder = Context.Create().Math(mode).EnableAlgorithms();
+                builder.EnableWebGPUAlgorithms();
+                await builder.WebGPU();
+                using var context = builder.ToContext();
+                var devices = context.GetWebGPUDevices();
+                if (devices.Count == 0)
+                    throw new UnsupportedTestException("No WebGPU devices found");
+                using var accelerator = await devices[0].CreateAcceleratorAsync(context, new WebGPUBackendOptions());
+                var costs = await MathCostAsync(accelerator);
+                Console.WriteLine($"[report] WebGPU math cost, MathMode.{mode}, ns per call ({MathCostThreads} threads x {MathCostIterationsFor(accelerator)}): {MathCostLine(costs)}");
+            }
+        }
+
         /// <summary>
         /// The cost of the correctly rounded f32 division (WGSLEmulationLibrary.F32CorrectlyRoundedFunctions, 5.4.32)
         /// against WGSL's own `/` (MathMode.Fast), same kernels as BackendTestBase.DivisionCost_CorrectlyRounded_Report:

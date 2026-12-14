@@ -1,7 +1,49 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.75 (forks 2.4.48) - unreleased
+## 5.4.75 (forks 2.4.49) - unreleased
+
+The first gate on a machine with the NVIDIA driver but not the CUDA toolkit (NV1080: i7-4770 4C/8T, RTX 2060) failed 26
+tests that every gate on the development machine (toolkit installed, 12 threads) passed. All four causes are fixed here.
+
+- **FIX (correctness): accurate math on CUDA without the toolkit's LibDevice** (most CUDA machines). The PTX backend emitted
+  `lg2.approx` / `sin.approx` / `cos.approx` with no range reduction (`Log2(0.99999994f)` 23,947,836 ulp off, `sin(-1994.874f)`
+  2.7e-4 off), and with ILGPU.Algorithms most functions went to CORDIC loops (`Math.Log2(1.0)` = -5.4e-16; a kernel calling
+  15 math functions did not finish compiling in 20 minutes). New `IntrinsicMath.Accurate`: float and double sin / cos / tan
+  (Cody-Waite plus Payne-Hanek over a 2/pi table computed with exact integers), log / log2 / log10, exp / expm1 / exp2,
+  sinh / cosh / tanh, asin / acos / atan / atan2, pow; plain arithmetic, no arrays, no loops. Every float input and 16M
+  double samples checked on the host: 1-4 ulp. Registered for PTX when LibDevice is not loaded; Algorithms' `PTXMath`
+  delegates to it. New test lane `CudaNoLibDeviceTests`: the whole shared suite with LibDevice off (1066 pass).
+- **FIX (correctness, all backends): the IR builder regrouped float constant chains.** `(x op c1) op c2` became
+  `x op (c1 op c2)` for floats too: `y * 2f * 2^127` compiled to `y * inf`, `v + 2^24 + 1` to `v + 16777217`; float
+  `x + 0` became `x` (wrong for -0) and `0 - x` became `-x` (wrong for +0). Now only integers, pointers and float min / max
+  regroup. Test `FloatConstantChains_AreNotRegrouped` (float and double; red-checked).
+- **FIX (correctness): WebGPU / WebGL math.** New test `MathFunctions_All_*_MatchHost` (15 functions, float and double,
+  every lane) found: sin / cos / tan of large arguments 0 / 1 (`sin(1e30)`), 65 ulp at 12998 (the Cody-Waite pieces' products
+  were inexact), tanh 114 ulp, exp 53 ulp near overflow, pow up to 13 ulp; WebGL asin / acos / atan hundreds of ulp, sinh / tanh
+  near 0. Now: five exact pieces of pi/2 and a u32-only Payne-Hanek past 102943 in the WGSL / GLSL sincos; exp / tanh / pow /
+  atan2 (WebGL also asin / acos / atan / sinh / cosh) redirected to `BrowserAccurateMath` (not inlined: one copy per shader).
+  WebGPU's pow is `IntrinsicMath.Accurate.PowWithoutFma` (exact products by Dekker splitting; WGSL's fma is emulated on
+  64-bit integers): 0.30 -> 0.06 ns per call on an RTX 4070, still 1 ulp on the host and at most 5 on WebGPU.
+  `SoftFma` is no longer inlined (WGSL of a pow kernel 573K -> 93K chars). GLSL `IsNaN` / `IsInf` are bit tests and assign
+  a bool target directly (an int-to-bool assignment did not compile).
+- **WORKAROUND (WebGL pow / atan2).** Chrome's ANGLE on Direct3D 11 miscompiles the accurate atan2 when the same shader
+  also computes a log, with interleaved transform feedback (ANGLE's HLSL is the same for both shaders, WARP is right, the
+  NVIDIA D3D11 driver is wrong; https://github.com/LostBeard/webgl-d3d11-tf-miscompile). WebGL instead calls GLSL helpers
+  `_f32_pow` / `_f32_atan2`: .NET's special cases (GLSL's own gave pi/4 for atan2 of a NaN, a finite pow of a negative base
+  with a fractional exponent), atan2 musl's on a correctly rounded quotient (1 ulp; GLSL's atan was ~3e-5 off on D3D),
+  pow `exp2(y * log2|x|)` with the accurate log2 (within about |y log2 x| ulp, 108 measured; GLSL's pow lost every digit for
+  a base near 1 and a huge exponent). Emulated doubles use them too; `MathMode.Fast` keeps the bare GLSL functions.
+- **NEW: `IntrinsicMath.Fast.Exp(float)`**, the hardware exp chosen per call (exp2 of x log2 e) for kernels that
+  normalize it away (softmax, attention): within 4 + 1.25 |x| ulp on every backend (test `FastExp_WithinBound`), while
+  `MathF.Exp` stays accurate. Accurate-default cost on an RTX 4070 per call: exp 0.015 ns (WebGPU), 0.001 (CUDA).
+- **FIX: Velocity group barrier under CPU contention.** A waiting warp spun, then yielded forever; with four CPU-lane test
+  processes on 4 cores, VelocityScalar2 radix sorts that take 41 s alone were killed at 1200 s. It now blocks after a bounded
+  spin and is woken by the releasing warp. RadixSortAscending1_4M on 12 threads: 32.2 -> 21 s alone, 171.6 -> 141.9 s with four.
+- Tests: `MathCost_Report` (ns per call of 13 functions per lane; browser lanes also with `MathMode.Fast`); the accuracy
+  report names the worst input of pow / atan2 and measures a flushed subnormal against the flushed reference.
+- Tests / harness: CuRand tests skip without the toolkit's `curand64_*.dll` (as nvJPEG); PMT runs desktop test processes at
+  BelowNormal and no longer loses a result line printed late under load (SpawnDev.UnitTesting 2.5.9).
 
 - **The store records the group sizes a shader was dispatched at, and the warm-up prebuilds those pipelines.** An explicitly
   grouped kernel loaded without a `KernelSpecialization` compiles at the default group size; a dispatch at another size

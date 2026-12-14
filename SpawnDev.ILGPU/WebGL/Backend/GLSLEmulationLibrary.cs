@@ -47,6 +47,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             "float _f32_log(float x);",
             "float _f32_log2(float x);",
             "float _f32_log10(float x);",
+            "float _f32_pow(float x, float y);",
+            "float _f32_atan2(float y, float x);",
+            "float _f32_atan_core(float z);",
         };
 
         /// <summary>
@@ -67,10 +70,100 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             bool log = Calls("_f32_log") || Calls("_f32_log2") || Calls("_f32_log10");
             bool used = log || Calls("_f32_div_rn") || Calls("_f32_sqrt_rn");
             bool trig = Calls("_f32_sin") || Calls("_f32_cos") || Calls("_f32_tan");
-            // GLSL declares before use: the log functions call _f32_div_rn, so they come after it
+            bool powAtan2 = Calls("_f32_pow") || Calls("_f32_atan2");
+            // _f32_pow calls _f32_log2, _f32_atan2 calls _f32_div_rn
+            log |= powAtan2;
+            used |= powAtan2;
+            // GLSL declares before use: the log functions call _f32_div_rn, so they come after it, and pow / atan2 last
             return glsl.Replace(F32CorrectlyRoundedPlaceholder,
-                (used ? F32CorrectlyRoundedFunctions : "") + (trig ? F32TrigFunctions : "") + (log ? F32LogFunctions : ""));
+                (used ? F32CorrectlyRoundedFunctions : "") + (trig ? F32TrigFunctions : "") + (log ? F32LogFunctions : "") + (powAtan2 ? F32PowAtan2Functions : ""));
         }
+
+        /// <summary>
+        /// MathF.Pow / Atan2 on WebGL with .NET's results for every special case, GLSL's own pow / atan for the rest.
+        /// WORKAROUND: the accurate C# versions (BrowserAccurateMath) are miscompiled by Chrome's ANGLE on Direct3D 11 next
+        /// to a log (https://github.com/LostBeard/webgl-d3d11-tf-miscompile), so the ordinary case stays native; GLSL leaves
+        /// the special cases undefined and D3D got them wrong (pow of a negative base with a fractional exponent was finite,
+        /// not NaN; atan2 of a NaN was pi/4; 2026-12-14). Emitted when called; MathMode.Fast keeps the bare native calls.
+        /// </summary>
+        public const string F32PowAtan2Functions = @"
+// pow / atan2 with .NET's special cases: see GLSLEmulationLibrary.F32PowAtan2Functions
+float _f32_pow(float x, float y) {
+    uint ux = floatBitsToUint(x);
+    uint uy = floatBitsToUint(y);
+    if (y == 0.0 || x == 1.0) { return 1.0; }
+    if ((ux & 0x7FFFFFFFu) > 0x7F800000u || (uy & 0x7FFFFFFFu) > 0x7F800000u) { return uintBitsToFloat(0x7FC00000u); }
+    float ay = abs(y);
+    float ax = abs(x);
+    bool yInt = ay >= 16777216.0 || trunc(y) == y;
+    bool yOdd = yInt && ay < 16777216.0 && (int(y) & 1) != 0;
+    bool xNeg = (ux >> 31u) != 0u;
+    if ((uy & 0x7FFFFFFFu) == 0x7F800000u) {
+        if (ax == 1.0) { return 1.0; }
+        return ((ax < 1.0) == (y < 0.0)) ? uintBitsToFloat(0x7F800000u) : 0.0;
+    }
+    if (x == 0.0 || (ux & 0x7FFFFFFFu) == 0x7F800000u) {
+        bool big = (x == 0.0) == (y < 0.0);
+        uint r = big ? 0x7F800000u : 0u;
+        return uintBitsToFloat((xNeg && yOdd) ? (r | 0x80000000u) : r);
+    }
+    if (xNeg && !yInt) { return uintBitsToFloat(0x7FC00000u); }
+    // GLSL pow is exp2(y log2 x) with the GPU's coarse log2 (D3D: an absolute error ~2^-22, so pow(0.99999994, 1e8) was
+    // off by a factor of millions); the accurate log2 bounds the error by the rounding of y log2 |x| (~|y log2 x| / 2 ulp)
+    // plus exp2's own
+    float m = exp2(y * _f32_log2(ax));
+    return (xNeg && yOdd) ? -m : m;
+}
+// atan of z >= 0 (musl atanf, divisions correctly rounded): GLSL's one-argument atan was off by ~3e-5 relative on D3D
+// (atan(0.409) 381 ulp, 2026-12-14)
+float _f32_atan_core(float z) {
+    uint iz = floatBitsToUint(z);
+    if (iz >= 0x4C800000u) { return 1.57079637; }
+    int id = -1;
+    float x = z;
+    if (iz < 0x3EE00000u) {
+        if (iz < 0x39800000u) { return z; }
+    } else if (iz < 0x3F980000u) {
+        if (iz < 0x3F300000u) { id = 0; x = _f32_div_rn(2.0 * z - 1.0, 2.0 + z); }
+        else { id = 1; x = _f32_div_rn(z - 1.0, z + 1.0); }
+    } else if (iz < 0x401C0000u) { id = 2; x = _f32_div_rn(z - 1.5, 1.0 + 1.5 * z); }
+    else { id = 3; x = _f32_div_rn(-1.0, z); }
+    float zz = x * x;
+    float w = zz * zz;
+    float s1 = zz * (3.3333328366e-01 + w * (1.4253635705e-01 + w * 6.1687607318e-02));
+    float s2 = w * (-1.9999158382e-01 + w * -1.0648017377e-01);
+    if (id < 0) { return x - x * (s1 + s2); }
+    float hi = id == 0 ? 4.6364760399e-01 : id == 1 ? 7.8539812565e-01 : id == 2 ? 9.8279368877e-01 : 1.5707962513e+00;
+    float lo = id == 0 ? 5.0121582440e-09 : id == 1 ? 3.7748947079e-08 : id == 2 ? 3.4473217170e-08 : 7.5497894159e-08;
+    return hi - ((x * (s1 + s2) - lo) - x);
+}
+float _f32_atan2(float y, float x) {
+    uint ux = floatBitsToUint(x);
+    uint uy = floatBitsToUint(y);
+    if ((ux & 0x7FFFFFFFu) > 0x7F800000u || (uy & 0x7FFFFFFFu) > 0x7F800000u) { return uintBitsToFloat(0x7FC00000u); }
+    bool yNeg = (uy >> 31u) != 0u;
+    bool xNeg = (ux >> 31u) != 0u;
+    if (y == 0.0) { return xNeg ? (yNeg ? -3.14159274 : 3.14159274) : y; }
+    if (x == 0.0) { return yNeg ? -1.57079637 : 1.57079637; }
+    bool xInf = (ux & 0x7FFFFFFFu) == 0x7F800000u;
+    bool yInf = (uy & 0x7FFFFFFFu) == 0x7F800000u;
+    if (xInf) {
+        if (yInf) { return xNeg ? (yNeg ? -2.35619449 : 2.35619449) : (yNeg ? -0.785398185 : 0.785398185); }
+        return xNeg ? (yNeg ? -3.14159274 : 3.14159274) : uintBitsToFloat(yNeg ? 0x80000000u : 0u);
+    }
+    if (yInf) { return yNeg ? -1.57079637 : 1.57079637; }
+    // musl atan2f: its quadrants around atan(|y / x|) with a correctly rounded quotient (GLSL atan(y, x) is the coarse
+    // native atan, and flushed y / x to 0 for a huge x)
+    uint ix = ux & 0x7FFFFFFFu;
+    uint iy = uy & 0x7FFFFFFFu;
+    if (iy > ix && iy - ix > (26u << 23)) { return yNeg ? -1.57079637 : 1.57079637; }
+    float z = (xNeg && ix > iy && ix - iy > (26u << 23)) ? 0.0 : _f32_atan_core(_f32_div_rn(abs(y), abs(x)));
+    const float piLo = -8.7422776573e-08;
+    if (!xNeg) { return yNeg ? -z : z; }
+    return yNeg ? (z - piLo) - 3.14159274 : 3.14159274 - (z - piLo);
+}
+";
+
 
         /// <summary>
         /// MathF.Log / Log2 / Log10 to about 1 ulp: the native log / log2 have an absolute error near 1 (GLSL ES allows
@@ -988,14 +1081,15 @@ vec2 f64_rem(vec2 a, vec2 b) {
     return f64_sub(a, f64_mul(b, f64_trunc(f64_div(a, b))));
 }
 
+// pow / atan2 through f32 with .NET's special cases (F32PowAtan2Functions, defined after this library)
+float _f32_pow(float x, float y);
+float _f32_atan2(float y, float x);
 vec2 f64_pow(vec2 a, vec2 b) {
-    float x = f64_to_f32(a);
-    float y = f64_to_f32(b);
-    return f64_from_f32(pow(abs(x), y) * ((x < 0.0 && mod(abs(y), 2.0) >= 1.0) ? -1.0 : 1.0));
+    return f64_from_f32(_f32_pow(f64_to_f32(a), f64_to_f32(b)));
 }
 
 vec2 f64_atan2(vec2 a, vec2 b) {
-    return f64_from_f32(atan(f64_to_f32(a), f64_to_f32(b)));
+    return f64_from_f32(_f32_atan2(f64_to_f32(a), f64_to_f32(b)));
 }
 
 // Math.FusedMultiplyAdd: multiply, then add, in the emulated precision (two roundings; exact only in the Ieee family).
@@ -1827,12 +1921,10 @@ uint f64_to_u32(emu_f64i v) {
 }
 
 // Pow / Atan2 through f32, as in the other families.
-emu_f64i f64_pow(emu_f64i a, emu_f64i b) {
-    float x = f64_to_f32(a);
-    float y = f64_to_f32(b);
-    return f64_from_f32(pow(abs(x), y) * ((x < 0.0 && mod(abs(y), 2.0) >= 1.0) ? -1.0 : 1.0));
-}
-emu_f64i f64_atan2(emu_f64i a, emu_f64i b) { return f64_from_f32(atan(f64_to_f32(a), f64_to_f32(b))); }
+float _f32_pow(float x, float y);
+float _f32_atan2(float y, float x);
+emu_f64i f64_pow(emu_f64i a, emu_f64i b) { return f64_from_f32(_f32_pow(f64_to_f32(a), f64_to_f32(b))); }
+emu_f64i f64_atan2(emu_f64i a, emu_f64i b) { return f64_from_f32(_f32_atan2(f64_to_f32(a), f64_to_f32(b))); }
 ";
 
         #endregion
@@ -2234,14 +2326,14 @@ vec4 f64_rem(vec4 a, vec4 b) {
     return f64_sub(a, f64_mul(b, f64_trunc(f64_div(a, b))));
 }
 
+float _f32_pow(float x, float y);
+float _f32_atan2(float y, float x);
 vec4 f64_pow(vec4 a, vec4 b) {
-    float x = f64_to_f32(a);
-    float y = f64_to_f32(b);
-    return f64_from_f32(pow(abs(x), y) * ((x < 0.0 && mod(abs(y), 2.0) >= 1.0) ? -1.0 : 1.0));
+    return f64_from_f32(_f32_pow(f64_to_f32(a), f64_to_f32(b)));
 }
 
 vec4 f64_atan2(vec4 a, vec4 b) {
-    return f64_from_f32(atan(f64_to_f32(a), f64_to_f32(b)));
+    return f64_from_f32(_f32_atan2(f64_to_f32(a), f64_to_f32(b)));
 }
 
 // Math.FusedMultiplyAdd: multiply, then add, in the emulated precision (two roundings; exact only in the Ieee family).

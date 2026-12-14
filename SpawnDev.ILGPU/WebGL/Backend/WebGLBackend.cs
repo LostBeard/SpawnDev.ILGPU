@@ -149,10 +149,16 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             RegisterRedirect(typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4U8Packed))!,
                 typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4U8PackedSoftware))!);
             RegisterSoftFusedMultiplyAdd();
-            // accurate exp / tanh / pow / atan2 / sinh / cosh / asin / acos / atan (BrowserAccurateMath) unless MathMode.Fast:
-            // BEFORE the provider snapshot
+            // accurate exp / tanh / sinh / cosh / asin / acos / atan (BrowserAccurateMath) unless MathMode.Fast: BEFORE the
+            // provider snapshot.
+            // WORKAROUND: pow and atan2 are not the C# accurate versions on WebGL. Chrome's ANGLE on Direct3D 11 (the Windows
+            // default) miscompiles the accurate atan2 when the same shader also computes a log, with interleaved transform
+            // feedback: a byte-identical function returns 0 / NaN / Infinity (right on ANGLE's OpenGL backend). Standalone
+            // repro: https://github.com/LostBeard/webgl-d3d11-tf-miscompile (TJ, 2026-12-14: option A). Instead the GLSL
+            // code generator calls _f32_pow / _f32_atan2 (GLSLEmulationLibrary.F32PowAtan2Functions): .NET's special cases,
+            // atan2 1 ulp (musl's, in GLSL), pow exp2(y log2 |x|) within ~|y log2 x| ulp (at most ~150).
             if (Context.Properties.MathMode < global::ILGPU.MathMode.Fast)
-                BrowserAccurateMath.Register(GetIntrinsicManager(Context), m => new WebGLIntrinsic(m, IntrinsicImplementationMode.Redirect), inverseAndHyperbolic: true);
+                BrowserAccurateMath.Register(GetIntrinsicManager(Context), m => new WebGLIntrinsic(m, IntrinsicImplementationMode.Redirect), inverseAndHyperbolic: true, powAndAtan2: false);
             InitIntrinsicProvider();
             RegisterMathIntrinsics();
 

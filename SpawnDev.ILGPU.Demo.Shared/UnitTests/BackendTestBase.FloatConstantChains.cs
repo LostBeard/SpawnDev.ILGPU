@@ -39,6 +39,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task FloatConstantChains_AreNotRegrouped() => await RunTest(async accelerator =>
         {
+            // WORKAROUND: WebGL's shader compiler regroups float adds and folds x + 0 / 0 - x itself (GLSL ES 3.0 allows it
+            // and has no `precise`); Chrome's ANGLE on Direct3D 11 did (v + 2^24 + 1 -> v + 16777217) after ILGPU's IR kept
+            // the order. The IR fix is shared by every backend and checked on the others. See
+            // https://github.com/LostBeard/webgl-d3d11-tf-miscompile (same toolchain) - TJ, 2026-12-14.
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
+                throw new UnsupportedTestException("WebGL: the GLSL compiler may regroup float arithmetic (GLSL ES 3.0 has no `precise`)");
             float[] xs = { 0.977f, 1.0f, 3.0f, 0.7f, -0.0f, 0.0f, 1.5f, -2.5f };
             int n = xs.Length;
             using var dX = accelerator.Allocate1D(xs);

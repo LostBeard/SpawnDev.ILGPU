@@ -4347,13 +4347,22 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 // DistilBERT LayerNorm `(x - mean)^pow_const_2.0` per Data's
                 // 2026-05-04 first-divergent capture). For x >= 0, native pow.
                 // For x < 0, pow(abs(x), y) with sign correction for odd integer y.
+                // Unless MathMode.Fast: _f32_pow (.NET's special cases around GLSL pow; GLSLEmulationLibrary.F32PowAtan2Functions)
+                if (CorrectlyRoundedF32 && TypeGenerator[value.Type] == "float")
+                {
+                    AppendLine($"{prefix}{target} = _f32_pow({left}, {right});");
+                    return;
+                }
                 AppendLine($"{prefix}{target} = ({left} >= 0.0 ? pow({left}, {right}) : pow(abs({left}), {right}) * (mod({right}, 2.0) >= 1.0 ? -1.0 : 1.0));");
                 return;
             }
 
             if (value.Kind == BinaryArithmeticKind.Atan2F)
             {
-                AppendLine($"{prefix}{target} = atan({left}, {right});");
+                // Unless MathMode.Fast: _f32_atan2 (.NET's special cases around GLSL atan(y, x))
+                AppendLine(CorrectlyRoundedF32 && TypeGenerator[value.Type] == "float"
+                    ? $"{prefix}{target} = _f32_atan2({left}, {right});"
+                    : $"{prefix}{target} = atan({left}, {right});");
                 return;
             }
 

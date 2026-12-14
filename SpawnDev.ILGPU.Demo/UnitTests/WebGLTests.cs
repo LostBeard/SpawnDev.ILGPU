@@ -19,6 +19,12 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
         public WebGLTests(IPortableCrypto crypto, SpawnDev.WebTorrent.WebTorrentClient webTorrentClient) : base(crypto, webTorrentClient) { }
         protected override string BackendName => "WebGL";
 
+        // WORKAROUND: pow on WebGL is exp2(y _f32_log2 |x|) with GLSL's exp2 (GLSLEmulationLibrary.F32PowAtan2Functions;
+        // Chrome's ANGLE on Direct3D 11 miscompiled the accurate float-float pow / atan2 next to a log,
+        // https://github.com/LostBeard/webgl-d3d11-tf-miscompile), so its error is the rounding of y log2 |x|: about
+        // |y log2 x| ulp, at most ~150 for a finite result (measured 108 at 1.1e33, 2026-12-14). Atan2 keeps the default.
+        protected override int AccuracyFloatLimit(int f) => f == 13 ? 160 : base.AccuracyFloatLimit(f);
+
         protected override async Task<(Context context, Accelerator accelerator)> CreateAcceleratorAsync()
         {
             var builder = Context.Create().EnableAlgorithms(); // as production AllAcceleratorsAsync does
@@ -29,6 +35,24 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
                 throw new UnsupportedTestException("No WebGL2 devices found");
             var accelerator = devices[0].CreateAccelerator(context);
             return (context, accelerator);
+        }
+
+        [TestMethod(Timeout = 600000)]
+        public async Task MathCost_DefaultAndFastMath_Report()
+        {
+            // MathMode.Default = the accurate functions (sincos library, BrowserAccurateMath redirects); Fast = GLSL's own
+            foreach (var mode in new[] { MathMode.Default, MathMode.Fast })
+            {
+                var builder = Context.Create().Math(mode).EnableAlgorithms();
+                await builder.WebGL();
+                using var context = builder.ToContext();
+                var devices = context.GetWebGLDevices();
+                if (devices.Count == 0)
+                    throw new UnsupportedTestException("No WebGL2 devices found");
+                using var accelerator = devices[0].CreateAccelerator(context);
+                var costs = await MathCostAsync(accelerator);
+                Console.WriteLine($"[report] WebGL math cost, MathMode.{mode}, ns per call ({MathCostThreads} threads x {MathCostIterationsFor(accelerator)}): {MathCostLine(costs)}");
+            }
         }
 
         protected override async Task<(Context context, Accelerator accelerator)> CreateEmulatedAcceleratorAsync()
