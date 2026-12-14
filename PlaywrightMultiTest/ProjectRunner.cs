@@ -586,7 +586,11 @@ namespace PlaywrightMultiTest
                             // replaced was within reach of the VelocityScalar2 radix sorts: 94-445 s on a quiet lane, at or
                             // over 600 s when the cpu lane's other heavy tests overlapped them (two 5.4.9 sweeps, 2026-10-27).
                             var desktopTimeoutMs = (int.TryParse(Environment.GetEnvironmentVariable("PMT_DESKTOP_TEST_TIMEOUT_SEC"), out var desktopSec) && desktopSec > 0 ? desktopSec : 1200) * 1000;
-                            var result = await ProcessRunner.Run(publishedBinary, rowTest.Name, timeout: desktopTimeoutMs).ConfigureAwait(false);
+                            // BelowNormal: a desktop test process (the CPU accelerator spreads over every core) still takes every idle
+                            // cycle, but no longer starves the browser lane running beside it in Phase A. On NV1080 (i7-4770, 4C/8T)
+                            // four of them left the browser lane's Playwright driver 6-12 s stalls between 0.5 s tests (5.4.75 gate,
+                            // measured by Lore over CDP, 2026-12-13).
+                            var result = await ProcessRunner.Run(publishedBinary, rowTest.Name, timeout: desktopTimeoutMs, priority: System.Diagnostics.ProcessPriorityClass.BelowNormal).ConfigureAwait(false);
                             var resultLines = result.Text.Split(new[] { '\n', '\r' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
                             // A test's measurements ("[report] ..." lines, e.g. BranchCost_ByFunctionSize_Report) reach the
                             // run log; the browser lanes' reach browser_console.log through the console hook.
@@ -1317,7 +1321,7 @@ namespace PlaywrightMultiTest
 
         private static string DesktopLaneOf(string? typeName) => (typeName ?? "") switch
         {
-            "CudaTests" or "CuRandTests" or "NvJpegTests" => "cuda",
+            "CudaTests" or "CudaNoLibDeviceTests" or "CuRandTests" or "NvJpegTests" => "cuda",
             "OpenCLTests" => "opencl",
             _ => "cpu", // CPUTests + capability/logic test classes (fast, CPU-bound)
         };

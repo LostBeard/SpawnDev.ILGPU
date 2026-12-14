@@ -143,6 +143,16 @@ namespace ILGPU.IR.Construction
         /// <param name="kind">The operation kind.</param>
         /// <param name="flags">Operation flags.</param>
         /// <returns>A node that represents the arithmetic operation.</returns>
+        /// <summary>
+        /// True if regrouping two operations of this kind on values of this type gives the
+        /// same result: integer and pointer arithmetic (wrapping) and float min / max; not
+        /// float add, sub, mul or div, which round at each step.
+        /// </summary>
+        private static bool ReassociatesExactly(Value value, BinaryArithmeticKind kind) =>
+            !ILGPU.Util.TypeExtensions.IsFloat(value.BasicValueType) ||
+            kind == BinaryArithmeticKind.Min ||
+            kind == BinaryArithmeticKind.Max;
+
         public ValueReference CreateArithmetic(
             Location location,
             Value left,
@@ -177,7 +187,12 @@ namespace ILGPU.IR.Construction
                     return simplified;
                 }
 
-                if (left is BinaryArithmeticValue leftBinary &&
+                // (x op c1) op c2 -> x op (c1 op c2) only where op associates exactly: integers (wrapping),
+                // and float Min / Max. Float add, sub and mul round at each step, so regrouping changes the
+                // result, and a constant product can overflow where the original did not: y * 2.0f * 2^127
+                // became y * inf (IntrinsicMath.Accurate.Expm1 on CUDA, 2026-12-13).
+                if (ReassociatesExactly(left, kind) &&
+                    left is BinaryArithmeticValue leftBinary &&
                     leftBinary.Kind == kind &&
                     leftBinary.Right.Resolve() is PrimitiveValue nestedRightValue &&
                     (simplified = BinaryArithmeticSimplify_RHS(
@@ -216,7 +231,8 @@ namespace ILGPU.IR.Construction
                     return simplified;
                 }
 
-                if (right is BinaryArithmeticValue rightBinary &&
+                if (ReassociatesExactly(right, kind) &&
+                    right is BinaryArithmeticValue rightBinary &&
                     rightBinary.Kind == kind &&
                     rightBinary.Left.Resolve() is PrimitiveValue nestedLeftValue &&
                     (simplified = BinaryArithmeticSimplify_LHS(

@@ -2555,6 +2555,26 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 }
             }
 
+            // The same for f32: a bool target takes the bool expression itself. `v = (isnan(x) ? 1 : 0)` into a bool
+            // variable did not compile ("cannot convert from 'int' to 'bool'"; float.IsNaN in IntrinsicMath.Accurate.Atan2,
+            // 2026-12-13).
+            if (target.Type == "bool")
+            {
+                string? f32Bool = value.Kind switch
+                {
+                    // bit tests: the D3D compiler behind ANGLE may fold isnan(x) / x != x away
+                    UnaryArithmeticKind.IsNaNF => $"((floatBitsToUint({operand}) & 0x7FFFFFFFu) > 0x7F800000u)",
+                    UnaryArithmeticKind.IsInfF => $"((floatBitsToUint({operand}) & 0x7FFFFFFFu) == 0x7F800000u)",
+                    UnaryArithmeticKind.IsFinF => $"((floatBitsToUint({operand}) & 0x7F800000u) != 0x7F800000u)",
+                    _ => null
+                };
+                if (f32Bool != null)
+                {
+                    AppendLine($"{target} = {f32Bool};");
+                    return;
+                }
+            }
+
             string result = value.Kind switch
             {
                 UnaryArithmeticKind.Neg => $"-{operand}",
@@ -2578,9 +2598,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 UnaryArithmeticKind.RcpF => $"1.0 / {operand}",
                 UnaryArithmeticKind.FloorF => $"floor({OpaqueFloat(operand.ToString())})",
                 UnaryArithmeticKind.CeilingF => $"ceil({OpaqueFloat(operand.ToString())})",
-                UnaryArithmeticKind.IsNaNF => $"(isnan({operand}) ? 1 : 0)",
-                UnaryArithmeticKind.IsInfF => $"(isinf({operand}) ? 1 : 0)",
-                UnaryArithmeticKind.IsFinF => $"((!isnan({operand}) && !isinf({operand})) ? 1 : 0)",
+                UnaryArithmeticKind.IsNaNF => $"(((floatBitsToUint({operand}) & 0x7FFFFFFFu) > 0x7F800000u) ? 1 : 0)",
+                UnaryArithmeticKind.IsInfF => $"(((floatBitsToUint({operand}) & 0x7FFFFFFFu) == 0x7F800000u) ? 1 : 0)",
+                UnaryArithmeticKind.IsFinF => $"(((floatBitsToUint({operand}) & 0x7F800000u) != 0x7F800000u) ? 1 : 0)",
                 UnaryArithmeticKind.Log10F => AccurateLog10(value, operand, $"(log({operand}) / log(10.0))"),
                 // PopC: Hamming weight via Kernighan's algorithm — not available in all WebGL2 vertex shader implementations
                 UnaryArithmeticKind.PopC => EmitPopC(target, operand),

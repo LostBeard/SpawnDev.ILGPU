@@ -43,7 +43,10 @@ namespace SpawnDev.ILGPU
         /// float fused multiply-add with integer arithmetic only, for backends whose double is not IEEE (WebGL,
         /// WebGPU emulate f64) and whose shader compilers may contract float math: the 48-bit product is exact in
         /// one 64-bit word, the addend is aligned with a sticky bit, and the sum is rounded once to nearest-even.
+        /// Not inlined: WebGPU emulates its 64-bit integers, and a kernel with ten multiply-adds carried ten copies
+        /// (MathF.Pow through IntrinsicMath.Accurate: 573K chars of WGSL, 2026-12-13); as a function it is emitted once.
         /// </summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static float FusedMultiplyAddF32Integer(float x, float y, float z)
         {
             uint bx = (uint)BitConverter.SingleToInt32Bits(x);

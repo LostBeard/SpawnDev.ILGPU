@@ -845,6 +845,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             RegisterExactRemainder();
             RegisterPackedDot();
             RegisterSoftFusedMultiplyAdd();
+            // accurate exp / tanh / pow / atan2 (BrowserAccurateMath) unless MathMode.Fast: BEFORE the provider snapshot
+            if (Context.Properties.MathMode < global::ILGPU.MathMode.Fast)
+                BrowserAccurateMath.Register(GetIntrinsicManager(Context), m => new WebGPUIntrinsic(m, IntrinsicImplementationMode.Redirect), inverseAndHyperbolic: false);
             InitIntrinsicProvider();
             RegisterMathIntrinsics();
 

@@ -157,21 +157,80 @@ namespace ILGPU.Backends.PTX
         }
 
         /// <summary>
-        /// Registers <see cref="PTXAccurateMath"/> for when LibDevice is NOT loaded (with
-        /// it, LibDevice's own functions apply). Without this, a float exp on a machine
-        /// without the CUDA toolkit needed ILGPU.Algorithms, which computed it to 63.8 ulp.
+        /// Registers <see cref="PTXAccurateMath"/> and <see cref="IntrinsicMath.Accurate"/>
+        /// for when LibDevice is NOT loaded (with it, LibDevice's own functions apply).
+        /// Without them a machine with the NVIDIA driver but not the CUDA toolkit got
+        /// lg2.approx / sin.approx / cos.approx (no range reduction: Log2(0.99999994f)
+        /// 23,947,836 ulp off, sin(-1994.874f) 2.7e-4 off), and with ILGPU.Algorithms the
+        /// CORDIC loops (double Log2(1) = -5.4e-16; a kernel calling every function did not
+        /// finish compiling in 20 minutes). ILGPU 5.4.75 gate, NV1080, 2026-12-13.
         /// </summary>
         /// <param name="manager">The target implementation manager.</param>
-        private static void RegisterAccurateMath(IntrinsicImplementationManager manager) =>
-            manager.RegisterUnaryArithmetic(
-                UnaryArithmeticKind.ExpF,
-                BasicValueType.Float32,
+        private static void RegisterAccurateMath(IntrinsicImplementationManager manager)
+        {
+            RegisterAccurate(manager, UnaryArithmeticKind.ExpF, typeof(PTXAccurateMath), nameof(PTXAccurateMath.Exp), typeof(float));
+            RegisterAccurate(manager, UnaryArithmeticKind.ExpF, typeof(IntrinsicMath.Accurate), nameof(IntrinsicMath.Accurate.Exp), typeof(double));
+            RegisterAccurate(manager, UnaryArithmeticKind.Exp2F, typeof(IntrinsicMath.Accurate), nameof(IntrinsicMath.Accurate.Exp2), typeof(double));
+            var accurate = typeof(IntrinsicMath.Accurate);
+            foreach (var type in new[] { typeof(float), typeof(double) })
+            {
+                RegisterAccurate(manager, UnaryArithmeticKind.LogF, accurate, nameof(IntrinsicMath.Accurate.Log), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.Log2F, accurate, nameof(IntrinsicMath.Accurate.Log2), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.Log10F, accurate, nameof(IntrinsicMath.Accurate.Log10), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.SinF, accurate, nameof(IntrinsicMath.Accurate.Sin), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.CosF, accurate, nameof(IntrinsicMath.Accurate.Cos), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.TanF, accurate, nameof(IntrinsicMath.Accurate.Tan), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.AsinF, accurate, nameof(IntrinsicMath.Accurate.Asin), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.AcosF, accurate, nameof(IntrinsicMath.Accurate.Acos), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.AtanF, accurate, nameof(IntrinsicMath.Accurate.Atan), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.SinhF, accurate, nameof(IntrinsicMath.Accurate.Sinh), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.CoshF, accurate, nameof(IntrinsicMath.Accurate.Cosh), type);
+                RegisterAccurate(manager, UnaryArithmeticKind.TanhF, accurate, nameof(IntrinsicMath.Accurate.Tanh), type);
+                RegisterAccurateBinary(manager, BinaryArithmeticKind.PowF, nameof(IntrinsicMath.Accurate.Pow), type);
+                RegisterAccurateBinary(manager, BinaryArithmeticKind.Atan2F, nameof(IntrinsicMath.Accurate.Atan2), type);
+            }
+        }
+
+        /// <summary>
+        /// Registers one accurate two-argument implementation for when LibDevice is not loaded.
+        /// </summary>
+        private static void RegisterAccurateBinary(
+            IntrinsicImplementationManager manager,
+            BinaryArithmeticKind kind,
+            string name,
+            Type valueType) =>
+            manager.RegisterBinaryArithmetic(
+                kind,
+                valueType == typeof(float) ? BasicValueType.Float32 : BasicValueType.Float64,
                 new PTXIntrinsic(
-                    typeof(PTXAccurateMath).GetMethod(
-                        nameof(PTXAccurateMath.Exp),
+                    typeof(IntrinsicMath.Accurate).GetMethod(
+                        name,
                         BindingFlags.Public | BindingFlags.Static,
                         null,
-                        new[] { typeof(float) },
+                        new[] { valueType, valueType },
+                        null).ThrowIfNull(),
+                    IntrinsicImplementationMode.Redirect,
+                    libDeviceRequired: false));
+
+        /// <summary>
+        /// Registers one accurate implementation for when LibDevice is not loaded.
+        /// </summary>
+        private static void RegisterAccurate(
+            IntrinsicImplementationManager manager,
+            UnaryArithmeticKind kind,
+            [DynamicallyAccessedMembers(TrimmingAnnotations.PublicMethods)]
+            Type type,
+            string name,
+            Type valueType) =>
+            manager.RegisterUnaryArithmetic(
+                kind,
+                valueType == typeof(float) ? BasicValueType.Float32 : BasicValueType.Float64,
+                new PTXIntrinsic(
+                    type.GetMethod(
+                        name,
+                        BindingFlags.Public | BindingFlags.Static,
+                        null,
+                        new[] { valueType },
                         null).ThrowIfNull(),
                     IntrinsicImplementationMode.Redirect,
                     libDeviceRequired: false));

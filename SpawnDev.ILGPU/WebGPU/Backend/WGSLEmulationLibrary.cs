@@ -153,16 +153,103 @@ fn _f32_log10(x: f32) -> f32 {
         /// the native sin / cos (D3D, so Chrome on Windows) reduce no argument and were 2.7e-4 off at |x| = 2000 (3.6e-7 in
         /// [-pi, pi]; SpawnDev.ILGPU.ML's rope tables, Tuvok 2026-11-15). Cody-Waite reduction to the nearest multiple of
         /// pi / 2 in three parts (k * 1.5703125 exact for |k| &lt; 2^16), Cephes' sinf / cosf polynomials on [-pi/4, pi/4],
-        /// the quadrant of k. Past |x| = 102943 (|k| = 2^16) the native functions (no Payne-Hanek). Emitted when called
-        /// (see the correctly rounded placeholder); MathMode.Fast keeps the native ones.
+        /// the quadrant of k. Past |x| = 102943 (|k| = 2^16), Payne-Hanek: x times the bits of 2/pi that matter, in 32-bit
+        /// integers only (16-bit limbs; WGSL has no 64-bit integers). The native functions returned 0 / 1 there (sin(1e30)
+        /// was 0, BackendTestBase.MathAccuracy, 2026-12-13); the same u32 algorithm checked on the host against every float
+        /// above 102943 was within 2 ulp. Emitted when called (see the correctly rounded placeholder); MathMode.Fast keeps
+        /// the native ones.
         /// </summary>
         public const string F32TrigFunctions = @"
+// 32 bits of 2/pi from bit position p (1-based; positions below 1 read zeros)
+fn _f32_2opi_word(i: i32) -> u32 {
+    switch i {
+        case 0: { return 0xA2F9836Eu; }
+        case 1: { return 0x4E441529u; }
+        case 2: { return 0xFC2757D1u; }
+        case 3: { return 0xF534DDC0u; }
+        case 4: { return 0xDB629599u; }
+        case 5: { return 0x3C439041u; }
+        case 6: { return 0xFE5163ABu; }
+        case 7: { return 0xDEBBC561u; }
+        case 8: { return 0xB7246E3Au; }
+        default: { return 0u; }
+    }
+}
+fn _f32_2opi_bits(position: i32) -> u32 {
+    let p = position - 1;
+    let word = select(-((-p + 31) >> 5u), p >> 5u, p >= 0);
+    let shift = u32(p - word * 32);
+    let a = select(0u, _f32_2opi_word(word), word >= 0);
+    let b = select(0u, _f32_2opi_word(word + 1), word + 1 >= 0);
+    if (shift == 0u) { return a; }
+    return (a << shift) | (b >> (32u - shift));
+}
+// Payne-Hanek for |x| > 102943 (finite): (r, quadrant) with x = r + q pi/2. 32-bit integers only (16-bit limbs).
+fn _f32_rem_pio2_large(x: f32) -> vec2<f32> {
+    let bits = bitcast<u32>(x);
+    let e = i32((bits >> 23u) & 0xffu) - 150;
+    let m = (bits & 0x7fffffu) | 0x800000u;
+    let start = e - 1;
+    let w0 = _f32_2opi_bits(start);
+    let w1 = _f32_2opi_bits(start + 32);
+    let w2 = _f32_2opi_bits(start + 64);
+    let b0 = w2 & 0xffffu; let b1 = w2 >> 16u; let b2 = w1 & 0xffffu; let b3 = w1 >> 16u; let b4 = w0 & 0xffffu; let b5 = w0 >> 16u;
+    let ml = m & 0xffffu; let mh = m >> 16u;
+    var t = ml * b0; var c = t >> 16u;
+    var p0 = ml * b1; var p1 = mh * b0;
+    t = (p0 & 0xffffu) + (p1 & 0xffffu) + c; let r1 = t & 0xffffu; c = (t >> 16u) + (p0 >> 16u) + (p1 >> 16u);
+    p0 = ml * b2; p1 = mh * b1;
+    t = (p0 & 0xffffu) + (p1 & 0xffffu) + (c & 0xffffu); let r2 = t & 0xffffu; c = (t >> 16u) + (c >> 16u) + (p0 >> 16u) + (p1 >> 16u);
+    p0 = ml * b3; p1 = mh * b2;
+    t = (p0 & 0xffffu) + (p1 & 0xffffu) + (c & 0xffffu); let r3 = t & 0xffffu; c = (t >> 16u) + (c >> 16u) + (p0 >> 16u) + (p1 >> 16u);
+    p0 = ml * b4; p1 = mh * b3;
+    t = (p0 & 0xffffu) + (p1 & 0xffffu) + (c & 0xffffu); let r4 = t & 0xffffu; c = (t >> 16u) + (c >> 16u) + (p0 >> 16u) + (p1 >> 16u);
+    p0 = ml * b5; p1 = mh * b4;
+    t = (p0 & 0xffffu) + (p1 & 0xffffu) + (c & 0xffffu); let r5 = t & 0xffffu;
+    var q = i32((r5 >> 14u) & 3u);
+    var hi = ((r5 & 0x3fffu) << 18u) | (r4 << 2u) | (r3 >> 14u);
+    var lo = ((r3 & 0x3fffu) << 18u) | (r2 << 2u) | (r1 >> 14u);
+    let neg = (hi >> 31u) != 0u;
+    if (neg) {
+        q = (q + 1) & 3;
+        lo = ~lo + 1u;
+        hi = ~hi + select(0u, 1u, lo == 0u);
+    }
+    let fh = f32(hi);
+    let rem = f32(bitcast<i32>(hi - u32(fh)));
+    let fl = rem * 4294967296.0 + f32(lo);
+    let s = fh * 2.3283064365386963e-10;
+    var r = s * 1.5707963705062866 + (s * -4.371138828673793e-08 + (fl * 5.421010862427522e-20) * 1.5707963705062866);
+    if (neg) { r = -r; }
+    if ((bits >> 31u) != 0u) { r = -r; q = (-q) & 3; }
+    return vec2<f32>(r, f32(q));
+}
+// (sin x, cos x) for |x| > 102943 (Payne-Hanek); NaN for NaN and the infinities
+fn _f32_sincos_large(x: f32) -> vec2<f32> {
+    if ((bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u) { return vec2<f32>(_f32_qnan(), _f32_qnan()); }
+    let rq = _f32_rem_pio2_large(x);
+    let r = rq.x;
+    let r2 = r * r;
+    let s = r + r * r2 * (-1.6666654611e-1 + r2 * (8.3321608736e-3 + r2 * -1.9515295891e-4));
+    let c = 1.0 - 0.5 * r2 + r2 * r2 * (4.166664568298827e-2 + r2 * (-1.388731625493765e-3 + r2 * 2.443315711809948e-5));
+    let q = i32(rq.y) & 3;
+    var sc = vec2<f32>(s, c);
+    sc = select(sc, vec2<f32>(c, -s), q == 1);
+    sc = select(sc, vec2<f32>(-s, -c), q == 2);
+    sc = select(sc, vec2<f32>(-c, s), q == 3);
+    return sc;
+}
 // (sin x, cos x): see WGSLEmulationLibrary.F32TrigFunctions
 fn _f32_sincos(x: f32) -> vec2<f32> {
+    if (abs(x) > 102943.0) { return _f32_sincos_large(x); }
     let k = round(x * 0.636619772367581343);
+    // pi/2 in four 8-bit pieces (k * piece exact for |k| < 2^16, fused or not) and a float remainder: the old three
+    // pieces' second and third products were inexact, 65 ulp at cos(12998.305) (every float <= 102943: 3 ulp now)
     var r = x - k * 1.5703125;
-    r = r - k * 4.837512969970703125e-4;
-    r = r - k * 7.54978995489188216e-8;
+    r = r - k * 0.0004825592041015625;
+    r = r - k * 1.2665987014770508e-06;
+    r = r - k * 9.89530235528946e-10;
+    r = r - k * 2.5633440682570896e-12;
     r = select(r, x, k == 0.0); // keeps -0
     let r2 = r * r;
     let s = r + r * r2 * (-1.6666654611e-1 + r2 * (8.3321608736e-3 + r2 * -1.9515295891e-4));
@@ -172,7 +259,7 @@ fn _f32_sincos(x: f32) -> vec2<f32> {
     sc = select(sc, vec2<f32>(c, -s), q == 1);
     sc = select(sc, vec2<f32>(-s, -c), q == 2);
     sc = select(sc, vec2<f32>(-c, s), q == 3);
-    return select(sc, vec2<f32>(sin(x), cos(x)), abs(x) > 102943.0);
+    return sc;
 }
 fn _f32_sin(x: f32) -> f32 { return _f32_sincos(x).x; }
 fn _f32_cos(x: f32) -> f32 { return _f32_sincos(x).y; }

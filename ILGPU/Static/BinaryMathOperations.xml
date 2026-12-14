@@ -4,8 +4,9 @@
         <Summary>The + operation.</Summary>
         <Flags>IntsAndFloatsAndPointers</Flags>
         <Op>{Value0} + {Value1}</Op>
+        <!-- x + 0 -> x is not true of a float -0 (-0 + 0 = +0) -->
         <Rewriter>
-            <Source>{Value1}.IsZero</Source>
+            <Source>{Value1}.IsZero &amp;&amp; !{Value1}.BasicValueType.IsFloat()</Source>
             <Target>{Value0}</Target>
         </Rewriter>
         <Rewriter Mode="CombineNestedRightConstant">
@@ -17,8 +18,9 @@
         <Summary>The - operation.</Summary>
         <Flags>IntsAndFloats</Flags>
         <Op>{Value0} - {Value1}</Op>
+        <!-- 0 - x -> -x is not true of a float +0 (0 - 0 = +0, -(+0) = -0) -->
         <Rewriter>
-            <Source>{Value0}.IsZero</Source>
+            <Source>{Value0}.IsZero &amp;&amp; !{Value0}.BasicValueType.IsFloat()</Source>
             <Target>
                 CreateArithmetic(
                     {Location},

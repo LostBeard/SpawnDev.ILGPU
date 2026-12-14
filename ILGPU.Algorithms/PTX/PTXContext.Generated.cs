@@ -60,6 +60,10 @@ namespace ILGPU.Algorithms.PTX
                 GetMathIntrinsic("Log10", typeof(System.Double)));
             manager.RegisterUnaryArithmetic(
                 UnaryArithmeticKind.Log2F,
+                BasicValueType.Float32,
+                GetMathIntrinsic("Log2", typeof(System.Single)));
+            manager.RegisterUnaryArithmetic(
+                UnaryArithmeticKind.Log2F,
                 BasicValueType.Float64,
                 GetMathIntrinsic("Log2", typeof(System.Double)));
             manager.RegisterUnaryArithmetic(
@@ -84,6 +88,10 @@ namespace ILGPU.Algorithms.PTX
                 GetMathIntrinsic("Rsqrt", typeof(System.Double)));
             manager.RegisterUnaryArithmetic(
                 UnaryArithmeticKind.SinF,
+                BasicValueType.Float32,
+                GetMathIntrinsic("Sin", typeof(System.Single)));
+            manager.RegisterUnaryArithmetic(
+                UnaryArithmeticKind.SinF,
                 BasicValueType.Float64,
                 GetMathIntrinsic("Sin", typeof(System.Double)));
             manager.RegisterUnaryArithmetic(
@@ -102,6 +110,10 @@ namespace ILGPU.Algorithms.PTX
                 UnaryArithmeticKind.SinhF,
                 BasicValueType.Float64,
                 GetMathIntrinsic("Sinh", typeof(System.Double)));
+            manager.RegisterUnaryArithmetic(
+                UnaryArithmeticKind.CosF,
+                BasicValueType.Float32,
+                GetMathIntrinsic("Cos", typeof(System.Single)));
             manager.RegisterUnaryArithmetic(
                 UnaryArithmeticKind.CosF,
                 BasicValueType.Float64,
@@ -138,6 +150,10 @@ namespace ILGPU.Algorithms.PTX
                 UnaryArithmeticKind.AtanF,
                 BasicValueType.Float64,
                 GetMathIntrinsic("Atan", typeof(System.Double)));
+            manager.RegisterUnaryArithmetic(
+                UnaryArithmeticKind.TanhF,
+                BasicValueType.Float32,
+                GetMathIntrinsic("Tanh", typeof(System.Single)));
             manager.RegisterUnaryArithmetic(
                 UnaryArithmeticKind.TanhF,
                 BasicValueType.Float64,
@@ -233,29 +249,9 @@ namespace ILGPU.Algorithms.PTX
                 BasicValueType.Float64,
                 MathCodeGeneratorIntrinsic);
             manager.RegisterUnaryArithmetic(
-                UnaryArithmeticKind.SinF,
-                BasicValueType.Float32,
-                MathCodeGeneratorIntrinsic);
-            manager.RegisterUnaryArithmetic(
-                UnaryArithmeticKind.CosF,
-                BasicValueType.Float32,
-                MathCodeGeneratorIntrinsic);
-            manager.RegisterUnaryArithmetic(
                 UnaryArithmeticKind.Exp2F,
                 BasicValueType.Float32,
                 MathCodeGeneratorIntrinsic);
-            manager.RegisterUnaryArithmetic(
-                UnaryArithmeticKind.Log2F,
-                BasicValueType.Float32,
-                MathCodeGeneratorIntrinsic);
-            manager.RegisterUnaryArithmetic(
-                UnaryArithmeticKind.TanhF,
-                BasicValueType.Float32,
-                GetMathIntrinsic("Tanh", typeof(System.Single)));
-            manager.RegisterUnaryArithmetic(
-                UnaryArithmeticKind.TanhF,
-                BasicValueType.Float32,
-                GetMathCodeGeneratorIntrinsic(CudaArchitecture.SM_75));
 
             RegisterXMathRedirect(
                 manager,

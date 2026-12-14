@@ -145,23 +145,103 @@ float _f32_log10(float x) {
         /// the native sin / cos (D3D, so Chrome on Windows) reduce no argument and were 2.7e-4 off at |x| = 2000 (3.6e-7 in
         /// [-pi, pi]; SpawnDev.ILGPU.ML's rope tables, Tuvok 2026-11-15). Cody-Waite reduction to the nearest multiple of
         /// pi / 2 in three parts (k * 1.5703125 exact for |k| &lt; 2^16), Cephes' sinf / cosf polynomials on [-pi/4, pi/4],
-        /// the quadrant of k. Past |x| = 102943 (|k| = 2^16) the native functions (no Payne-Hanek). Emitted when called
-        /// (see the correctly rounded placeholder); MathMode.Fast keeps the native ones.
+        /// the quadrant of k. Past |x| = 102943 (|k| = 2^16), Payne-Hanek in 32-bit integers (16-bit limbs; GLSL ES 3.0
+        /// has no 64-bit integers or umulExtended), the same algorithm as WGSLEmulationLibrary.F32TrigFunctions (checked on
+        /// the host against every float above 102943: within 2 ulp). The native functions returned 0 / 1 there (sin(1e30),
+        /// 2026-12-13). Emitted when called (see the correctly rounded placeholder); MathMode.Fast keeps the native ones.
         /// </summary>
         public const string F32TrigFunctions = @"
+// 32 bits of 2/pi from bit position p (1-based; positions below 1 read zeros)
+uint _f32_2opi_word(int i) {
+    switch (i) {
+        case 0: return 0xA2F9836Eu;
+        case 1: return 0x4E441529u;
+        case 2: return 0xFC2757D1u;
+        case 3: return 0xF534DDC0u;
+        case 4: return 0xDB629599u;
+        case 5: return 0x3C439041u;
+        case 6: return 0xFE5163ABu;
+        case 7: return 0xDEBBC561u;
+        case 8: return 0xB7246E3Au;
+        default: return 0u;
+    }
+}
+uint _f32_2opi_bits(int position) {
+    int p = position - 1;
+    int word = p >= 0 ? (p >> 5) : -((-p + 31) >> 5);
+    uint shift = uint(p - word * 32);
+    uint a = word >= 0 ? _f32_2opi_word(word) : 0u;
+    uint b = word + 1 >= 0 ? _f32_2opi_word(word + 1) : 0u;
+    return shift == 0u ? a : ((a << shift) | (b >> (32u - shift)));
+}
+// Payne-Hanek for |x| > 102943 (finite): (r, quadrant) with x = r + q pi/2. 32-bit integers only (16-bit limbs).
+vec2 _f32_rem_pio2_large(float x) {
+    uint bits = floatBitsToUint(x);
+    int e = int((bits >> 23u) & 0xffu) - 150;
+    uint m = (bits & 0x7fffffu) | 0x800000u;
+    int start = e - 1;
+    uint w0 = _f32_2opi_bits(start);
+    uint w1 = _f32_2opi_bits(start + 32);
+    uint w2 = _f32_2opi_bits(start + 64);
+    uint b0 = w2 & 0xffffu; uint b1 = w2 >> 16u; uint b2 = w1 & 0xffffu; uint b3 = w1 >> 16u; uint b4 = w0 & 0xffffu; uint b5 = w0 >> 16u;
+    uint ml = m & 0xffffu; uint mh = m >> 16u;
+    uint t = ml * b0; uint c = t >> 16u;
+    uint p0 = ml * b1; uint p1 = mh * b0;
+    t = (p0 & 0xffffu) + (p1 & 0xffffu) + c; uint r1 = t & 0xffffu; c = (t >> 16u) + (p0 >> 16u) + (p1 >> 16u);
+    p0 = ml * b2; p1 = mh * b1;
+    t = (p0 & 0xffffu) + (p1 & 0xffffu) + (c & 0xffffu); uint r2 = t & 0xffffu; c = (t >> 16u) + (c >> 16u) + (p0 >> 16u) + (p1 >> 16u);
+    p0 = ml * b3; p1 = mh * b2;
+    t = (p0 & 0xffffu) + (p1 & 0xffffu) + (c & 0xffffu); uint r3 = t & 0xffffu; c = (t >> 16u) + (c >> 16u) + (p0 >> 16u) + (p1 >> 16u);
+    p0 = ml * b4; p1 = mh * b3;
+    t = (p0 & 0xffffu) + (p1 & 0xffffu) + (c & 0xffffu); uint r4 = t & 0xffffu; c = (t >> 16u) + (c >> 16u) + (p0 >> 16u) + (p1 >> 16u);
+    p0 = ml * b5; p1 = mh * b4;
+    t = (p0 & 0xffffu) + (p1 & 0xffffu) + (c & 0xffffu); uint r5 = t & 0xffffu;
+    int q = int((r5 >> 14u) & 3u);
+    uint hi = ((r5 & 0x3fffu) << 18u) | (r4 << 2u) | (r3 >> 14u);
+    uint lo = ((r3 & 0x3fffu) << 18u) | (r2 << 2u) | (r1 >> 14u);
+    bool neg = (hi >> 31u) != 0u;
+    if (neg) {
+        q = (q + 1) & 3;
+        lo = ~lo + 1u;
+        hi = ~hi + (lo == 0u ? 1u : 0u);
+    }
+    float fh = float(hi);
+    float rem = float(int(hi - uint(fh)));
+    float fl = rem * 4294967296.0 + float(lo);
+    float s = fh * 2.3283064365386963e-10;
+    float r = s * 1.5707963705062866 + (s * -4.371138828673793e-08 + (fl * 5.421010862427522e-20) * 1.5707963705062866);
+    if (neg) { r = -r; }
+    if ((bits >> 31u) != 0u) { r = -r; q = (-q) & 3; }
+    return vec2(r, float(q));
+}
+// (sin x, cos x) for |x| > 102943 (Payne-Hanek); NaN for NaN and the infinities
+vec2 _f32_sincos_large(float x) {
+    if ((floatBitsToUint(x) & 0x7f800000u) == 0x7f800000u) { return vec2(uintBitsToFloat(0x7FC00000u)); }
+    vec2 rq = _f32_rem_pio2_large(x);
+    float r = rq.x;
+    float r2 = r * r;
+    float s = r + r * r2 * (-1.6666654611e-1 + r2 * (8.3321608736e-3 + r2 * -1.9515295891e-4));
+    float c = 1.0 - 0.5 * r2 + r2 * r2 * (4.166664568298827e-2 + r2 * (-1.388731625493765e-3 + r2 * 2.443315711809948e-5));
+    int q = int(rq.y) & 3;
+    return q == 0 ? vec2(s, c) : q == 1 ? vec2(c, -s) : q == 2 ? vec2(-s, -c) : vec2(-c, s);
+}
 // (sin x, cos x): see GLSLEmulationLibrary.F32TrigFunctions
 vec2 _f32_sincos(float x) {
+    if (abs(x) > 102943.0) { return _f32_sincos_large(x); }
     float k = roundEven(x * 0.636619772367581343);
+    // pi/2 in four 8-bit pieces (k * piece exact for |k| < 2^16) and a float remainder (see the WGSL version)
     float r = x - k * 1.5703125;
-    r = r - k * 4.837512969970703125e-4;
-    r = r - k * 7.54978995489188216e-8;
+    r = r - k * 0.0004825592041015625;
+    r = r - k * 1.2665987014770508e-06;
+    r = r - k * 9.89530235528946e-10;
+    r = r - k * 2.5633440682570896e-12;
     r = (k == 0.0) ? x : r; // keeps -0
     float r2 = r * r;
     float s = r + r * r2 * (-1.6666654611e-1 + r2 * (8.3321608736e-3 + r2 * -1.9515295891e-4));
     float c = 1.0 - 0.5 * r2 + r2 * r2 * (4.166664568298827e-2 + r2 * (-1.388731625493765e-3 + r2 * 2.443315711809948e-5));
     int q = int(k) & 3;
     vec2 sc = q == 0 ? vec2(s, c) : q == 1 ? vec2(c, -s) : q == 2 ? vec2(-s, -c) : vec2(-c, s);
-    return abs(x) > 102943.0 ? vec2(sin(x), cos(x)) : sc;
+    return sc;
 }
 float _f32_sin(float x) { return _f32_sincos(x).x; }
 float _f32_cos(float x) { return _f32_sincos(x).y; }

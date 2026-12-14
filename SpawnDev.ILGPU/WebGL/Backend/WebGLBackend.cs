@@ -149,6 +149,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             RegisterRedirect(typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4U8Packed))!,
                 typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4U8PackedSoftware))!);
             RegisterSoftFusedMultiplyAdd();
+            // accurate exp / tanh / pow / atan2 / sinh / cosh / asin / acos / atan (BrowserAccurateMath) unless MathMode.Fast:
+            // BEFORE the provider snapshot
+            if (Context.Properties.MathMode < global::ILGPU.MathMode.Fast)
+                BrowserAccurateMath.Register(GetIntrinsicManager(Context), m => new WebGLIntrinsic(m, IntrinsicImplementationMode.Redirect), inverseAndHyperbolic: true);
             InitIntrinsicProvider();
             RegisterMathIntrinsics();
 

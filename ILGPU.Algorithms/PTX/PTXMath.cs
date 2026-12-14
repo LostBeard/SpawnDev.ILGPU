@@ -186,152 +186,120 @@ namespace ILGPU.Algorithms.PTX
         /// <summary cref="XMath.Sin(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Sin(double value) =>
-            XMath.Cordic.Sin(value);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Sin(value);
 
         /// <summary cref="XMath.Sin(float)" />
         public static float Sin(float value) =>
-            throw new NotImplementedException();
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Sin(value);
 
         /// <summary cref="XMath.Sinh(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Sinh(double value) =>
-            0.5 * (Exp(value) - Exp(-value));
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Sinh(value);
 
         /// <summary cref="XMath.Sinh(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Sinh(float value) =>
-            0.5f * (Exp(value) - Exp(-value));
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Sinh(value);
 
         /// <summary cref="XMath.Asin(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static double Asin(double value)
-        {
-            if (XMath.IsNaN(value) ||
-                value < -1.0 ||
-                value > 1.0)
-            {
-                return double.NaN;
-            }
-
-            if (value == 1.0)
-                return XMath.PIHalfD;
-            else if (value == -1.0)
-                return -XMath.PIHalfD;
-
-            double arg = value * Rsqrt(1.0 - value * value);
-            return Atan(arg);
-        }
+        public static double Asin(double value) =>
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Asin(value);
 
         /// <summary cref="XMath.Asin(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float Asin(float value)
-        {
-            if (XMath.IsNaN(value) ||
-                value < -1.0f ||
-                value > 1.0f)
-            {
-                return float.NaN;
-            }
-
-            if (value == 1.0f)
-                return XMath.PIHalf;
-            else if (value == -1.0f)
-                return -XMath.PIHalf;
-
-            float arg = value * Rsqrt(1.0f - value * value);
-            return Atan(arg);
-        }
+        public static float Asin(float value) =>
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Asin(value);
 
         /// <summary cref="XMath.Cos(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Cos(double value) =>
-            XMath.Cordic.Cos(value);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Cos(value);
 
         /// <summary cref="XMath.Cos(float)" />
         public static float Cos(float value) =>
-            throw new NotImplementedException();
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Cos(value);
 
         /// <summary cref="XMath.Cosh(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Cosh(double value) =>
-            0.5 * (Exp(value) + Exp(-value));
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Cosh(value);
 
         /// <summary cref="XMath.Cosh(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Cosh(float value) =>
-            0.5f * (Exp(value) + Exp(-value));
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Cosh(value);
 
         /// <summary cref="XMath.Acos(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Acos(double value) =>
-            XMath.PIHalfD - Asin(value);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Acos(value);
 
         /// <summary cref="XMath.Acos(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Acos(float value) =>
-            XMath.PIHalf - Asin(value);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Acos(value);
 
         /// <summary cref="XMath.Tan(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Tan(double value) =>
-            XMath.Cordic.Tan(value);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Tan(value);
 
         /// <summary cref="XMath.Tan(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Tan(float value) =>
-            XMath.Cordic.Tan(value);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Tan(value);
 
         /// <summary cref="XMath.Tanh(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static double Tanh(double value)
-        {
-            if (XMath.IsNaN(value))
-                return value;
-            else if (value == double.PositiveInfinity)
-                return 1.0;
-            else if (value == double.NegativeInfinity)
-                return -1.0;
-
-            var exp = Exp(2.0 * value);
-            var denominator = XMath.Rcp(exp + 1.0);
-            return (exp - 1.0) * denominator;
-        }
+        public static double Tanh(double value) =>
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Tanh(value);
 
         /// <summary cref="XMath.Tanh(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float Tanh(float value)
-        {
-            if (XMath.IsNaN(value))
-                return value;
-            else if (value == float.PositiveInfinity)
-                return 1.0f;
-            else if (value == float.NegativeInfinity)
-                return -1.0f;
-
-            var exp = Exp(2.0f * value);
-            var denominator = XMath.Rcp(exp + 1.0f);
-            return (exp - 1.0f) * denominator;
-        }
+        public static float Tanh(float value) =>
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Tanh(value);
 
         /// <summary cref="XMath.Atan(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Atan(double value) =>
-            XMath.Cordic.Atan(value);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Atan(value);
 
         /// <summary cref="XMath.Atan(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Atan(float value) =>
-            XMath.Cordic.Atan(value);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Atan(value);
 
         /// <summary cref="XMath.Atan2(double, double)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Atan2(double y, double x) =>
-            XMath.Cordic.Atan2(y, x);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Atan2(y, x);
 
         /// <summary cref="XMath.Atan2(float, float)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Atan2(float y, float x) =>
-            XMath.Cordic.Atan2(y, x);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Atan2(y, x);
 
         #endregion
 
@@ -392,219 +360,15 @@ namespace ILGPU.Algorithms.PTX
 
         /// <summary cref="XMath.Pow(double, double)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static double Pow(double @base, double exp)
-        {
-            if (exp == 0.0)
-            {
-                // Rule #2
-                // Ignoring Rule #1
-                return 1.0;
-            }
-            else if (@base == 1.0)
-            {
-                // Rule #14 but ignoring second part about y = NaN
-                // Ignoring Rule #1
-                return 1.0;
-            }
-            else if (XMath.IsNaN(@base) || XMath.IsNaN(exp))
-            {
-                // Rule #1
-                return double.NaN;
-            }
-            else if (@base == double.NegativeInfinity)
-            {
-                if (exp < 0.0)
-                {
-                    // Rule #3
-                    return 0.0;
-                }
-                else if (IsOddInteger(exp))
-                {
-                    // Rule #4
-                    return double.NegativeInfinity;
-                }
-                else
-                {
-                    // Rule #5
-                    return double.PositiveInfinity;
-                }
-            }
-            else if (@base < 0.0 && !IsInteger(exp) && !XMath.IsInfinity(exp))
-            {
-                // Rule #6
-                return double.NaN;
-            }
-            else if (@base == -1.0 && XMath.IsInfinity(exp))
-            {
-                // Rule #7
-                return 1.0;
-            }
-            else if (-1.0 < @base && @base < 1.0 && exp == double.NegativeInfinity)
-            {
-                // Rule #8
-                return double.PositiveInfinity;
-            }
-            else if (-1.0 < @base && @base < 1.0 && exp == double.PositiveInfinity)
-            {
-                // Rule #9
-                return 0.0;
-            }
-            else if ((@base < -1.0 || @base > 1.0) && exp == double.NegativeInfinity)
-            {
-                // Rule #10
-                return 0.0;
-            }
-            else if ((@base < -1.0 || @base > 1.0) && exp == double.PositiveInfinity)
-            {
-                // Rule #11
-                return double.PositiveInfinity;
-            }
-            else if (@base == 0.0)
-            {
-                if (exp < 0.0)
-                {
-                    // Rule #12
-                    return double.PositiveInfinity;
-                }
-                else
-                {
-                    // Rule #13
-                    // NB: exp == 0.0 already handled by Rule #2
-                    return 0.0;
-                }
-            }
-            else if (@base == double.PositiveInfinity)
-            {
-                if (exp < 0.0)
-                {
-                    // Rule #15
-                    return 0.0;
-                }
-                else
-                {
-                    // Rule #16
-                    // NB: exp == 0.0 already handled by Rule #2
-                    return double.PositiveInfinity;
-                }
-            }
-
-            if (@base < 0.0)
-            {
-                // 'exp' is an integer, due to Rule #6.
-                var sign = IsOddInteger(exp) ? -1.0 : 1.0;
-                return sign * Exp(exp * Log(XMath.Abs(@base)));
-            }
-
-            return Exp(exp * Log(@base));
-        }
+        public static double Pow(double @base, double exp) =>
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Pow(@base, exp);
 
         /// <summary cref="XMath.Pow(float, float)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float Pow(float @base, float exp)
-        {
-            if (exp == 0.0f)
-            {
-                // Rule #2
-                // Ignoring Rule #1
-                return 1.0f;
-            }
-            else if (@base == 1.0f)
-            {
-                // Rule #14 but ignoring second part about y = NaN
-                // Ignoring Rule #1
-                return 1.0f;
-            }
-            else if (XMath.IsNaN(@base) || XMath.IsNaN(exp))
-            {
-                // Rule #1
-                return float.NaN;
-            }
-            else if (@base == float.NegativeInfinity)
-            {
-                if (exp < 0.0f)
-                {
-                    // Rule #3
-                    return 0.0f;
-                }
-                else if (IsOddInteger(exp))
-                {
-                    // Rule #4
-                    return float.NegativeInfinity;
-                }
-                else
-                {
-                    // Rule #5
-                    return float.PositiveInfinity;
-                }
-            }
-            else if (@base < 0.0f && !IsInteger(exp) && !XMath.IsInfinity(exp))
-            {
-                // Rule #6
-                return float.NaN;
-            }
-            else if (@base == -1.0f && XMath.IsInfinity(exp))
-            {
-                // Rule #7
-                return 1.0f;
-            }
-            else if (-1.0f < @base && @base < 1.0f && exp == float.NegativeInfinity)
-            {
-                // Rule #8
-                return float.PositiveInfinity;
-            }
-            else if (-1.0f < @base && @base < 1.0f && exp == float.PositiveInfinity)
-            {
-                // Rule #9
-                return 0.0f;
-            }
-            else if ((@base < -1.0f || @base > 1.0f) && exp == float.NegativeInfinity)
-            {
-                // Rule #10
-                return 0.0f;
-            }
-            else if ((@base < -1.0f || @base > 1.0f) && exp == float.PositiveInfinity)
-            {
-                // Rule #11
-                return float.PositiveInfinity;
-            }
-            else if (@base == 0.0f)
-            {
-                if (exp < 0.0f)
-                {
-                    // Rule #12
-                    return float.PositiveInfinity;
-                }
-                else
-                {
-                    // Rule #13
-                    // NB: exp == 0.0 already handled by Rule #2
-                    return 0.0f;
-                }
-            }
-            else if (@base == float.PositiveInfinity)
-            {
-                if (exp < 0.0f)
-                {
-                    // Rule #15
-                    return 0.0f;
-                }
-                else
-                {
-                    // Rule #16
-                    // NB: exp == 0.0 already handled by Rule #2
-                    return float.PositiveInfinity;
-                }
-            }
-
-            if (@base < 0.0)
-            {
-                // 'exp' is an integer, due to Rule #6.
-                var sign = IsOddInteger(exp) ? -1.0f : 1.0f;
-                return sign * Exp(exp * Log(XMath.Abs(@base)));
-            }
-
-            return Exp(exp * Log(@base));
-        }
+        public static float Pow(float @base, float exp) =>
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Pow(@base, exp);
 
         /// <summary>
         /// Tests if a floating point value is an integer
@@ -657,7 +421,8 @@ namespace ILGPU.Algorithms.PTX
         /// <summary cref="XMath.Exp(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Exp(double value) =>
-            XMath.Cordic.Exp(value);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Exp(value);
 
         /// <summary cref="XMath.Exp(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -672,7 +437,8 @@ namespace ILGPU.Algorithms.PTX
         /// <summary cref="XMath.Exp2(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Exp2(double value) =>
-            Exp(value * XMath.OneOverLog2ED);
+            // Exp(value / log2 e) rounded the product first, so the error grew with |value|
+            IntrinsicMath.Accurate.Exp2(value);
 
         /// <summary cref="XMath.Exp2(float)" />
         public static float Exp2(float value) =>
@@ -759,32 +525,38 @@ namespace ILGPU.Algorithms.PTX
         /// <summary cref="XMath.Log(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Log(double value) =>
-            XMath.Cordic.Log(value);
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Log(value);
 
         /// <summary cref="XMath.Log(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Log(float value) =>
-            XMath.Log2(value) * XMath.OneOverLog2E;
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Log(value);
 
         /// <summary cref="XMath.Log10(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Log10(double value) =>
-            Log(value) * XMath.OneOverLn10D;
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Log10(value);
 
         /// <summary cref="XMath.Log10(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Log10(float value) =>
-            XMath.Log(value) * XMath.OneOverLn10;
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Log10(value);
 
         /// <summary cref="XMath.Log2(double)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double Log2(double value) =>
-            Log(value) * XMath.OneOverLn2D;
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Log2(value);
 
         /// <summary cref="XMath.Log2(float)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Log2(float value) =>
-            throw new NotImplementedException();
+            // without LibDevice: the accurate implementation (IntrinsicMath.Accurate), as the core PTX backend registers it
+            IntrinsicMath.Accurate.Log2(value);
 
         #endregion
 

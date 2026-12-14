@@ -31,14 +31,12 @@ var hardwareMathFunctions =
         ( UnaryMathFunctions[20],   null ), // Sqrt
         ( UnaryMathFunctions[21],   null ), // Sqrt
 
-        ( UnaryMathFunctions[24],   null ), // Sin
-        ( UnaryMathFunctions[30],   null ), // Cos
-
+        // Exp2 keeps ex2.approx (2 ulp, the CUDA guide's exp2f bound). Sin, Cos, Log2 and Tanh are NOT hardware
+        // intrinsics any more: sin.approx / cos.approx reduce no argument (2.7e-4 off at 1994), lg2.approx is 24 million
+        // ulp off near 1 and tanh.approx 114 ulp; they go through PTXMath (IntrinsicMath.Accurate) like the rest.
+        // Registered here they overrode the core PTX backend's accurate ones whenever Algorithms was enabled (ILGPU
+        // 5.4.75 gate on a driver-only machine, 2026-12-13).
         ( UnaryMathFunctions[16],   null ), // Exp2
-
-        ( UnaryMathFunctions[8],    null ), // Log2
-
-        ( UnaryMathFunctions[40],   "SM_75" ),  // TanH
     };
 // Floor and Ceiling are left to the core PTX backend: cvt.rmi / cvt.rpi are the exact IEEE result in one instruction
 // (the XMath.RoundingModes versions were several, and differed from the LibDevice path in code but not in value).

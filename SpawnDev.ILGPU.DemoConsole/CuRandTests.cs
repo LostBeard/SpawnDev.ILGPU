@@ -25,6 +25,14 @@ public class CuRandTests : IDisposable
             _context = null;
             throw new UnsupportedTestException("No CUDA devices found");
         }
+        // cuRAND ships with the CUDA Toolkit, not the driver: a machine with only the driver has no curand64_*.dll
+        // (NV1080, ILGPU 5.4.75 gate: 10 DllNotFoundException failures). A missing host library is a skip, as for nvJPEG.
+        if (!ILGPU.Runtime.Cuda.API.CuRandAPI.IsAvailable)
+        {
+            _context.Dispose();
+            _context = null;
+            throw new UnsupportedTestException("cuRAND library not found - install the CUDA Toolkit");
+        }
         _accelerator = (CudaAccelerator)cudaDevices[0].CreateAccelerator(_context);
         await Task.CompletedTask;
     }

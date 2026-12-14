@@ -1340,7 +1340,7 @@ namespace ILGPU.IR.Construction
             switch (kind)
             {
                 case BinaryArithmeticKind.Sub:
-                    if (left.IsZero)
+                    if (left.IsZero && !left.BasicValueType.IsFloat())
                         return CreateArithmetic(location,right,UnaryArithmeticKind.Neg,flags);
                     break;
                 case BinaryArithmeticKind.Div:
@@ -1383,7 +1383,7 @@ namespace ILGPU.IR.Construction
             switch (kind)
             {
                 case BinaryArithmeticKind.Add:
-                    if (right.IsZero)
+                    if (right.IsZero && !right.BasicValueType.IsFloat())
                         return left;
                     break;
                 case BinaryArithmeticKind.Sub:

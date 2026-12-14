@@ -26,6 +26,9 @@ try
     // Offline PTX of BackendTestBase.NestedLoopDoWhileKernel (no CUDA device used): `ptx-dump [O0|O1|O2] [out.ptx]`.
     if (args.Length > 0 && args[0] == "launcher-il-dump")
         return await LauncherIlDump.Run(args);
+    // IntrinsicMath.Accurate on CUDA without LibDevice vs the host, with the PTX written out: `accurate-math-probe [outDir]`.
+    if (args.Length > 0 && args[0] == "accurate-math-probe")
+        return await AccurateMathProbe.Run(args);
     if (args.Length > 0 && args[0] == "ptx-dump")
         return await PtxDump.Run(args);
     // NVVM / libdevice probe (CPU only): `nvvm-probe`.
@@ -253,6 +256,7 @@ try
         typeof(VelocityVector256Tests),   // Velocity with 256-bit vectors (eight lanes per warp): the device AllAccelerators picks where AVX2 runs it (5.4.23, VelocityContextExtensions.PreferredDeviceType)
         // typeof(VelocityVector512Tests),   // Velocity with 512-bit vectors (sixteen lanes per warp)
         typeof(CudaTests),
+        typeof(CudaNoLibDeviceTests),   // the same suite on CUDA without the toolkit's LibDevice (driver-only machines; NV1080 gate 2026-12-13)
         typeof(OpenCLTests),
         typeof(AcceleratorRequirementsTests),
         typeof(CuRandTests),

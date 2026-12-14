@@ -1,0 +1,229 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using ILGPU;
+using ILGPU.Runtime;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
+{
+    // Every common Math / MathF function against the host, float and double. The ILGPU 5.4.75 gate on a machine with the NVIDIA
+    // driver but not the CUDA toolkit (NV1080, 2026-12-13) failed log2 / sin / cos: without the toolkit's LibDevice the PTX
+    // backend emitted lg2.approx / sin.approx / cos.approx (Log2(0.99999994f) 23,947,836 ulp off, sin(-1994.874f) 2.7e-4 off)
+    // and double Log2(1) came back -5.4e-16. The tests that caught it covered only some functions; this one covers them all,
+    // on every backend, so an approximation anywhere shows up as its function's name and worst input.
+    public abstract partial class BackendTestBase
+    {
+        static readonly string[] AccuracyNames = { "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Sinh", "Cosh", "Tanh", "Exp", "Log", "Log2", "Log10", "Pow", "Atan2" };
+
+        // Largest error allowed, in ulp of the result: the CUDA C Programming Guide's maximum for the function (its accurate,
+        // non fast-math versions) plus 1 for the reference (a double result rounded to float, or the host's own double error).
+        static readonly int[] AccuracyMaxUlpFloat = { 3, 3, 5, 3, 3, 3, 4, 3, 3, 3, 2, 2, 3, 5, 4 };
+        static readonly int[] AccuracyMaxUlpDouble = { 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4 };
+
+        const int AccuracyFunctions = 15;
+
+        // One function each: the generated shader's size per function (kernel-dump), for the cost a real kernel pays.
+        public static void MathSizeTanhKernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Tanh(x[i]);
+        public static void MathSizeExpKernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Exp(x[i]);
+        public static void MathSizeSinKernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Sin(x[i]);
+        public static void MathSizePowKernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Pow(x[i], 1.5f);
+        public static void MathSizeAtan2Kernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Atan2(x[i], 0.5f);
+        public static void MathSizeAsinKernel(Index1D i, ArrayView<float> x) => x[i] = MathF.Asin(x[i]);
+
+        public static void MathAccuracyFloatKernel(Index1D i, ArrayView<float> x, ArrayView<float> y, ArrayView<float> o)
+        {
+            float v = x[i], w = y[i];
+            int n = x.IntLength;
+            o[i] = MathF.Sin(v);
+            o[n + i] = MathF.Cos(v);
+            o[2 * n + i] = MathF.Tan(v);
+            o[3 * n + i] = MathF.Asin(v);
+            o[4 * n + i] = MathF.Acos(v);
+            o[5 * n + i] = MathF.Atan(v);
+            o[6 * n + i] = MathF.Sinh(v);
+            o[7 * n + i] = MathF.Cosh(v);
+            o[8 * n + i] = MathF.Tanh(v);
+            o[9 * n + i] = MathF.Exp(v);
+            o[10 * n + i] = MathF.Log(v);
+            o[11 * n + i] = MathF.Log2(v);
+            o[12 * n + i] = MathF.Log10(v);
+            o[13 * n + i] = MathF.Pow(w, v);
+            o[14 * n + i] = MathF.Atan2(w, v);
+        }
+
+        public static void MathAccuracyDoubleKernel(Index1D i, ArrayView<double> x, ArrayView<double> y, ArrayView<double> o)
+        {
+            double v = x[i], w = y[i];
+            int n = x.IntLength;
+            o[i] = Math.Sin(v);
+            o[n + i] = Math.Cos(v);
+            o[2 * n + i] = Math.Tan(v);
+            o[3 * n + i] = Math.Asin(v);
+            o[4 * n + i] = Math.Acos(v);
+            o[5 * n + i] = Math.Atan(v);
+            o[6 * n + i] = Math.Sinh(v);
+            o[7 * n + i] = Math.Cosh(v);
+            o[8 * n + i] = Math.Tanh(v);
+            o[9 * n + i] = Math.Exp(v);
+            o[10 * n + i] = Math.Log(v);
+            o[11 * n + i] = Math.Log2(v);
+            o[12 * n + i] = Math.Log10(v);
+            o[13 * n + i] = Math.Pow(w, v);
+            o[14 * n + i] = Math.Atan2(w, v);
+        }
+
+        static double AccuracyReference(int f, double v, double w) => f switch
+        {
+            0 => Math.Sin(v),
+            1 => Math.Cos(v),
+            2 => Math.Tan(v),
+            3 => Math.Asin(v),
+            4 => Math.Acos(v),
+            5 => Math.Atan(v),
+            6 => Math.Sinh(v),
+            7 => Math.Cosh(v),
+            8 => Math.Tanh(v),
+            9 => Math.Exp(v),
+            10 => Math.Log(v),
+            11 => Math.Log2(v),
+            12 => Math.Log10(v),
+            13 => Math.Pow(w, v), // the kernels compute Pow(y, x): y is a random float or a base of 0.01 to 100
+            _ => Math.Atan2(w, v),
+        };
+
+        [TestMethod(Timeout = 120000)]
+        public async Task MathFunctions_All_Float_MatchHost() => await RunTest(async accelerator =>
+        {
+            var xs = new List<float>
+            {
+                0f, -0f, 1f, -1f, 2f, -2f, 0.5f, -0.5f, 0.99999994f, 1.0000001f, 10f, 100f, 1e-7f, -1e-7f, 1e-30f, 1e30f, -1e30f,
+                float.MaxValue, float.MinValue, float.Epsilon, float.PositiveInfinity, float.NegativeInfinity, float.NaN,
+                3.14159274f, 1.57079637f, -1994.874f, 1968.3124f, 88.7f, -103.9f, 0.70710677f,
+            };
+            // every 16384th bit pattern: both signs, every exponent, subnormals and NaN payloads
+            for (ulong u = 0; u < 0x1_0000_0000UL; u += 16384)
+                xs.Add(BitConverter.Int32BitsToSingle((int)(uint)(u + (u >> 14) % 16381)));
+            // the arguments real kernels use most: |x| up to a few thousand (rotary angles, softmax, gelu)
+            var rnd = new Random(20261213);
+            for (int k = 0; k < 65536; k++)
+                xs.Add((float)((rnd.NextDouble() * 2 - 1) * Math.Pow(10, rnd.NextDouble() * 4 - 1)));
+            int n = xs.Count;
+            // the second argument: Atan2's y and Pow's base, alternately any float and a base of 0.01 to 100
+            var ys = new float[n];
+            for (int k = 0; k < n; k++)
+                ys[k] = k % 2 == 0 ? BitConverter.Int32BitsToSingle(rnd.Next()) * (rnd.Next(2) == 0 ? 1 : -1) : (float)Math.Pow(10, rnd.NextDouble() * 4 - 2);
+            bool flush = LibmMayFlushSubnormals(accelerator);
+            using var dX = accelerator.Allocate1D(xs.ToArray());
+            using var dY = accelerator.Allocate1D(ys);
+            using var dO = accelerator.Allocate1D<float>((long)n * AccuracyFunctions);
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(MathAccuracyFloatKernel);
+            kernel(n, dX.View, dY.View, dO.View);
+            var got = await dO.CopyToHostAsync<float>();
+            var report = new List<string>();
+            var failures = new List<string>();
+            for (int f = 0; f < AccuracyFunctions; f++)
+            {
+                long maxUlp = 0; float worstX = 0; int bad = 0; string first = "";
+                for (int i = 0; i < n; i++)
+                {
+                    float x = xs[i], w = ys[i], g = got[(long)f * n + i];
+                    float e = (float)AccuracyReference(f, x, w);
+                    var (fail, ulp) = LibmCompare(g, e, AccuracyMaxUlpFloat[f]);
+                    if (fail && flush && (LibmSubnormal(x) || LibmSubnormal(w) || LibmSubnormal(e)))
+                    {
+                        // a flushed subnormal input acts as a signed zero, a subnormal result may come back as zero
+                        float ez = (float)AccuracyReference(f, LibmSubnormal(x) ? (x < 0 ? -0.0 : 0.0) : x, LibmSubnormal(w) ? (w < 0 ? -0.0 : 0.0) : w);
+                        if (!LibmCompare(g, ez, AccuracyMaxUlpFloat[f]).Fail || (LibmSubnormal(e) && g == 0)) { fail = false; ulp = 0; }
+                    }
+                    if (!fail && ulp > maxUlp) { maxUlp = ulp; worstX = x; }
+                    if (fail && bad++ == 0)
+                        first = f >= 13 ? $"{AccuracyNames[f]}(x={x:R}, y={w:R}) = {g:R}, expected {e:R} ({ulp} ulp)" : $"{AccuracyNames[f]}({x:R}) = {g:R}, expected {e:R} ({ulp} ulp)";
+                }
+                report.Add($"{AccuracyNames[f]} {maxUlp}");
+                if (bad > 0) failures.Add($"{AccuracyNames[f]} (limit {AccuracyMaxUlpFloat[f]} ulp): {bad} of {n} wrong, first {first}");
+            }
+            Console.WriteLine($"[report] {accelerator.AcceleratorType} float, max ulp over {n} inputs: {string.Join(", ", report)}");
+            if (failures.Count > 0)
+                throw new Exception($"{accelerator.AcceleratorType} ({accelerator.Name}): {string.Join("; ", failures)}");
+        });
+
+        [TestMethod(Timeout = 120000)]
+        public async Task MathFunctions_All_Double_MatchHost() => await RunTest(async accelerator =>
+        {
+            bool emulated = LibmEmulatedDouble(accelerator);
+            var rnd = new Random(20261214);
+            var xs = new List<double>
+            {
+                0.0, -0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 0.9999999999999999, 1.0000000000000002, 10.0, 100.0, 1e-7, -1e-7,
+                3.141592653589793, 1.5707963267948966, -1994.874, 1968.3124, 700.0, -740.0, 0.7071067811865476,
+                double.PositiveInfinity, double.NegativeInfinity, double.NaN,
+            };
+            if (!emulated)
+                xs.AddRange(new[] { 1e-300, 1e300, -1e300, double.MaxValue, double.MinValue, double.Epsilon });
+            int target = 131072;
+            while (xs.Count < target / 2)
+            {
+                if (emulated)
+                    xs.Add((rnd.Next(2) == 0 ? 1 : -1) * Math.Pow(2, rnd.NextDouble() * 200 - 100));
+                else
+                    xs.Add(BitConverter.Int64BitsToDouble(rnd.NextInt64() ^ ((long)rnd.Next(2) << 63)));
+            }
+            while (xs.Count < target)
+                xs.Add((rnd.NextDouble() * 2 - 1) * Math.Pow(10, rnd.NextDouble() * 4 - 1));
+            if (emulated)
+            {
+                // F64EmulationMode: Dekker holds about 48 significant bits
+                for (int j = 0; j < xs.Count; j++)
+                    if (double.IsFinite(xs[j]))
+                        xs[j] = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(xs[j]) & ~0x1FL);
+            }
+            int n = xs.Count;
+            var ys = new double[n];
+            for (int k = 0; k < n; k++)
+                ys[k] = k % 2 == 0 && !emulated ? BitConverter.Int64BitsToDouble(rnd.NextInt64() ^ ((long)rnd.Next(2) << 63)) : Math.Pow(10, rnd.NextDouble() * 4 - 2);
+            using var dX = accelerator.Allocate1D(xs.ToArray());
+            using var dY = accelerator.Allocate1D(ys);
+            using var dO = accelerator.Allocate1D<double>((long)n * AccuracyFunctions);
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<double>, ArrayView<double>, ArrayView<double>>(MathAccuracyDoubleKernel);
+            kernel(n, dX.View, dY.View, dO.View);
+            var got = await dO.CopyToHostAsync<double>();
+            var report = new List<string>();
+            var failures = new List<string>();
+            for (int f = 0; f < AccuracyFunctions; f++)
+            {
+                long maxUlp = 0; double worstX = 0; int bad = 0; string first = "";
+                for (int i = 0; i < n; i++)
+                {
+                    double x = xs[i], w = ys[i], g = got[(long)f * n + i], e = AccuracyReference(f, x, w);
+                    bool fail;
+                    long ulp = 0;
+                    if (emulated)
+                    {
+                        // documented contract: transcendental functions are evaluated in f32: compare at float precision
+                        (fail, ulp) = LibmCompare((float)g, (float)e, AccuracyMaxUlpFloat[f]);
+                        if (fail && !LibmCompare((float)g, (float)AccuracyReference(f, (float)x, (float)w), AccuracyMaxUlpFloat[f]).Fail) { fail = false; ulp = 0; }
+                        // ... with f32's exponent range: a result below f32's normal range may come back as zero
+                        if (fail && (float)g == 0 && (LibmSubnormal((float)e) || (float)e == 0)) { fail = false; ulp = 0; }
+                    }
+                    else if (double.IsNaN(e) || double.IsInfinity(e) || double.IsNaN(g) || double.IsInfinity(g))
+                        fail = BitConverter.DoubleToInt64Bits(g) != BitConverter.DoubleToInt64Bits(e) && !(double.IsNaN(g) && double.IsNaN(e));
+                    else
+                    {
+                        long d = LibmOrdered(g) - LibmOrdered(e);
+                        ulp = d < 0 ? -d : d;
+                        fail = ulp > AccuracyMaxUlpDouble[f];
+                    }
+                    if (!fail && ulp > maxUlp) { maxUlp = ulp; worstX = x; }
+                    if (fail && bad++ == 0)
+                        first = f >= 13 ? $"{AccuracyNames[f]}(x={x:R}, y={w:R}) = {g:R}, expected {e:R} ({ulp} ulp)" : $"{AccuracyNames[f]}({x:R}) = {g:R}, expected {e:R} ({ulp} ulp)";
+                }
+                report.Add($"{AccuracyNames[f]} {maxUlp}");
+                if (bad > 0) failures.Add($"{AccuracyNames[f]} (limit {(emulated ? AccuracyMaxUlpFloat[f] + " float" : AccuracyMaxUlpDouble[f].ToString())} ulp): {bad} of {n} wrong, first {first}");
+            }
+            Console.WriteLine($"[report] {accelerator.AcceleratorType} double{(emulated ? " (emulated, float-precision compare)" : "")}, max ulp over {n} inputs: {string.Join(", ", report)}");
+            if (failures.Count > 0)
+                throw new Exception($"{accelerator.AcceleratorType} ({accelerator.Name}): {string.Join("; ", failures)}");
+        });
+    }
+}
