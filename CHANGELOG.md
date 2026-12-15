@@ -19,6 +19,12 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   not a constructor". New `WasmILGPUDevice.IsSupported` / `UnsupportedReason`: the device is not registered there
   (backend selection skips Wasm, as WebGPU without an adapter), `WasmAccelerator.Create` throws a
   `NotSupportedException` naming the COOP / COEP headers, and the demo's benchmarks and Wasm tests show that reason.
+- **FIX (robustness, WebGPU): an abandoned buffer no longer breaks the next submit.** A pending batch record names the
+  buffers it uses by their JS id. A buffer dropped without `Dispose` right after a small upload (a failed model load
+  on an Apple Mac: SpawnGen / ML 5.8.73, found by Lore and Tuvok) could be finalized before the batch was submitted,
+  and the next unrelated submit then failed "upload target ... is not held". Each record now holds every object it
+  names until the batch is submitted. Test `AbandonedBufferWithPendingUpload_NextSubmitStillWorks` (red without the
+  fix on both WebGPU lanes; finalizers in browser .NET run only after a return to the event loop, so the test yields).
 - **FIX (correctness, WebGL on Apple Metal): 64-bit integer loops.** Apple's Metal shader compiler (through ANGLE)
   miscompiled a loop carrying emulated 64-bit (`uvec2`) accumulators: each iteration also added the previous counter
   (`NoInliningCompressShapedLoopBitExactTest`; reproduced in a bare WebGL2 page on an Apple M4 and M6, where ANGLE's

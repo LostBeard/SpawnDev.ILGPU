@@ -3776,8 +3776,18 @@ namespace SpawnDev.ILGPU.WebGPU
                 GrowPinned(ref _batchRec, _batchLen + count);
             }
 
-            private static double IdOf(SpawnDev.SpawnJS.SpawnJSObject obj, string what)
-                => obj.JSRef?.Id ?? throw new InvalidOperationException($"[WebGPU] {what} has no JS reference (disposed?)");
+            // Every object a record names, held until the batch is submitted. A record names it by SpawnJS id only, so an
+            // ABANDONED buffer (never disposed) could be finalized before the submit: its wrapper's finalizer released the
+            // id, and the next unrelated submit failed "upload target ... is not held" (a failed model load on an Apple
+            // Mac, SpawnGen / ML 5.8.73, Tuvok 2026-12-15). Disposal already submits first (WebGPUMemoryBuffer).
+            private readonly List<SpawnDev.SpawnJS.SpawnJSObject> _batchRoots = new();
+
+            private double IdOf(SpawnDev.SpawnJS.SpawnJSObject obj, string what)
+            {
+                double id = obj.JSRef?.Id ?? throw new InvalidOperationException($"[WebGPU] {what} has no JS reference (disposed?)");
+                _batchRoots.Add(obj);
+                return id;
+            }
 
             // Dispatches in the current batch, and how many of them were noted for GPU timing (WebGPUBackend.EnableDispatchTimestamps).
             // The JS side times EVERY dispatch of a batch it is told to time, so a batch is timed only when all were noted.
@@ -4031,6 +4041,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     // Never resubmit a batch, even one that threw part-way: its records name resources that the
                     // cleanup below is about to release.
                     _batchLen = 0;
+                    _batchRoots.Clear();
                     _batchDataLen = 0;
                     _batchHasUploads = false;
                     _batchDispatchCount = 0;
