@@ -3,7 +3,9 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.77 (forks 2.4.50) - 2026-12-15
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10836 / 0 / 1085; BrowserStack Macs (Apple M4 / M6, Chrome 159) math set (float and
+double MathFunctions on WebGPU and WebGL) 19 / 0, full browser suite 3991 / 30 / 353 (5.4.75: 3752 / 50 / 560; the 30 are
+open Mac items, the two that repeat fail the same on 5.4.76).
 
 - **FIX (accuracy, WebGPU on Apple Metal and other compilers that regroup float math).** WGSL lets a device's compiler
   reassociate and fuse float operations (spec 15.7.5), and Apple's Metal does: it cancelled the error terms the accurate
