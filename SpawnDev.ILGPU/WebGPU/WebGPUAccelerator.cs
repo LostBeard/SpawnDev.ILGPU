@@ -352,26 +352,6 @@ namespace SpawnDev.ILGPU.WebGPU
         /// </summary>
         public bool IsNvidiaAdapter => _isNvidiaAdapter ??= DetectNvidiaAdapter();
 
-        /// <summary>True when the GPU behind this accelerator is Apple's (adapter vendor "apple"): gates
-        /// <see cref="WebGPUBackend.ScalarBackedVec4Shared"/>.</summary>
-        public bool IsAppleAdapter => (AdapterVendor() ?? "").Contains("apple", StringComparison.OrdinalIgnoreCase);
-
-        private string? AdapterVendor()
-        {
-            string? vendor = null;
-            try
-            {
-                using var info = NativeAccelerator?.NativeDevice?.AdapterInfo;
-                vendor = info?.Vendor;
-            }
-            catch { }
-            if (string.IsNullOrWhiteSpace(vendor) && Device is WebGPUILGPUDevice ilgpuDevice)
-            {
-                try { vendor = ilgpuDevice.NativeDevice?.Vendor; } catch { }
-            }
-            return vendor;
-        }
-
         private bool DetectNvidiaAdapter()
         {
             string? vendor = null;
@@ -1048,7 +1028,6 @@ namespace SpawnDev.ILGPU.WebGPU
             // explicit ClearShaderCache), so no cache can hand back a released pipeline.
             accelerator.NativeAccelerator.ShaderEvicting += accelerator.OnShaderEvicting;
             accelerator.Backend = new WebGPUBackend(context, options ?? WebGPUBackendOptions.Default, accelerator.NativeAccelerator.EnabledFeatures);
-            accelerator.Backend.ScalarBackedVec4Shared = WebGPUBackend.ForceScalarBackedVec4Shared || accelerator.IsAppleAdapter;
             accelerator.Backend.DefaultMaxWorkgroupSize = accelerator.MaxNumThreadsPerGroup;
             accelerator.Backend.DeviceWarpSize = accelerator.WarpSize;
             if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU-Init] DefaultMaxWorkgroupSize set to {accelerator.Backend.DefaultMaxWorkgroupSize} (MaxNumThreadsPerGroup={accelerator.MaxNumThreadsPerGroup})");
@@ -1135,7 +1114,6 @@ namespace SpawnDev.ILGPU.WebGPU
             // explicit ClearShaderCache), so no cache can hand back a released pipeline.
             accelerator.NativeAccelerator.ShaderEvicting += accelerator.OnShaderEvicting;
             accelerator.Backend = new WebGPUBackend(context, options ?? WebGPUBackendOptions.Default, accelerator.NativeAccelerator.EnabledFeatures);
-            accelerator.Backend.ScalarBackedVec4Shared = WebGPUBackend.ForceScalarBackedVec4Shared || accelerator.IsAppleAdapter;
             accelerator.Backend.DefaultMaxWorkgroupSize = accelerator.MaxNumThreadsPerGroup;
             accelerator.Backend.DeviceWarpSize = accelerator.WarpSize;
             accelerator.Init(accelerator.Backend);

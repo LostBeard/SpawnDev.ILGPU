@@ -99,6 +99,26 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 output[outBase + 256 + c * 64 + t] = a[(c * 64 + t * 3) & 255];
         }
 
+        // (d) a shared float array written ONLY as whole 16-byte elements (each invocation writes its own element), read both
+        // as 16-byte elements and as floats: no lane is written, so the WGSL keeps array<vec4<f32>> (one 16-byte workgroup
+        // access) - WebGPUBackend.ScalarBackedVec4Shared scalar-backs only arrays that get single-lane stores.
+        static void VecSharedWholeWritesKernel(ArrayView<float> input, ArrayView<float> output)
+        {
+            var a = SharedMemory.Allocate<float>(256);
+            var a4 = a.Cast<VecSharedF4>().AsAligned16();
+            int t = Group.IdxX;
+            int inBase = Grid.IdxX * 256, outBase = Grid.IdxX * 512;
+            a4[t] = new VecSharedF4 { X = input[inBase + 4 * t], Y = input[inBase + 4 * t + 1], Z = input[inBase + 4 * t + 2], W = input[inBase + 4 * t + 3] };
+            Group.Barrier();
+            var v = a4[(t * 5) & 63];
+            output[outBase + 4 * t + 0] = v.X;
+            output[outBase + 4 * t + 1] = v.Y;
+            output[outBase + 4 * t + 2] = v.Z;
+            output[outBase + 4 * t + 3] = v.W;
+            for (int c = 0; c < 4; c++)
+                output[outBase + 256 + c * 64 + t] = a[(c * 64 + t * 3) & 255];
+        }
+
         static float VecSharedInput(int i) => ((i * 37) % 101) * 0.25f - 12.5f;
 
         static async Task<float[]> RunVecSharedKernel(Accelerator accelerator, Action<ArrayView<float>, ArrayView<float>> kernelMethod, int groups)
@@ -160,55 +180,72 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
 
         /// <summary>
-        /// The Apple Metal path (WebGPUBackend.ScalarBackedVec4Shared), forced on any GPU: the shared arrays the VecShared
-        /// kernels view as 16-byte elements are declared as scalar arrays (no <c>array&lt;vec4&lt;...&gt;&gt;</c> in their WGSL), and
-        /// the kernels still give the host's results. Apple's Metal turns a conditional or run-time chosen lane store into a
-        /// workgroup vec4 into a read-modify-write of the whole vector, so threads writing different lanes of one element lose
-        /// each other's writes (VecShared_* read zeros on an Apple M6, Chrome 159; raw-WGSL probe: dynamic index, switch and
-        /// if chain all lost lanes; BrowserStack 2026-12-14). Own accelerator, created after the switch.
+        /// The WGSL of the VecShared kernels declares no workgroup <c>array&lt;vec4&lt;...&gt;&gt;</c>: their shared arrays get lane
+        /// writes from different invocations, and WGSL 8.5.1.3 lets a write to one component of a vector access the whole
+        /// vector, so lanes of one workgroup vec4 written by different invocations are a data race. Apple's Metal does that
+        /// (a lane store is a read-modify-write of the vector: the VecShared_* tests read zeros on an Apple M6, Chrome 159;
+        /// BrowserStack 2026-12-14); WebGPUBackend.ScalarBackedVec4Shared declares such arrays as scalar arrays. On the GPUs
+        /// here the race does not show, so this text check is what keeps it out.
+        /// </summary>
+        /// <summary>
+        /// A shared array written only as whole 16-byte elements keeps array&lt;vec4&gt; (no lane is written, so no WGSL data
+        /// race) and gives the host's results.
         /// </summary>
         [TestMethod]
-        public async Task VecShared_ScalarBackedPath_NoVec4WorkgroupAndMatchesHost()
+        public async Task VecShared_WholeElementWrites_KeepVec4AndMatchHost() => await RunTest(async accelerator =>
         {
-            var before = SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.ForceScalarBackedVec4Shared;
-            SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.ForceScalarBackedVec4Shared = true;
-            try
-            {
-                var (context, accelerator) = await CreateAcceleratorAsync();
-                try
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
+                throw new UnsupportedTestException("WebGL has no shared memory or barriers.");
+            const int groups = 4;
+            var got = await RunVecSharedKernel(accelerator, VecSharedWholeWritesKernel, groups);
+            for (int g = 0; g < groups; g++)
+                for (int t = 0; t < 64; t++)
                 {
-                    if (accelerator is not SpawnDev.ILGPU.WebGPU.WebGPUAccelerator webgpu)
-                        throw new UnsupportedTestException("WebGPU's Apple Metal path only");
-                    if (!webgpu.Backend.ScalarBackedVec4Shared)
-                        throw new Exception("ForceScalarBackedVec4Shared did not take");
-                    var flags = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static;
-                    var bad = new System.Collections.Generic.List<string>();
-                    foreach (var name in new[] { nameof(VecSharedFieldWritesKernel), nameof(VecSharedCastKernel), nameof(VecSharedSubViewCastKernel), nameof(VecSharedGemmVecKernel) })
+                    int e = (t * 5) & 63;
+                    for (int k = 0; k < 4; k++)
                     {
-                        var method = typeof(BackendTestBase).GetMethod(name, flags)!;
-                        var wgsl = ((SpawnDev.ILGPU.WebGPU.Backend.WebGPUCompiledKernel)webgpu.Backend.Compile(
-                            EntryPointDescription.FromExplicitlyGroupedKernel(method), KernelSpecialization.Empty)).WGSLSource;
-                        var m = System.Text.RegularExpressions.Regex.Match(wgsl, @"var<workgroup>[^;\n]*array<vec4<");
-                        if (m.Success) bad.Add($"{name}: '{m.Value}'");
+                        float expected = VecSharedInput(g * 256 + 4 * e + k);
+                        if (got[g * 512 + 4 * t + k] != expected)
+                            throw new Exception($"VecSharedWholeWrites: [{g * 512 + 4 * t + k}] expected {expected}, got {got[g * 512 + 4 * t + k]}");
                     }
-                    if (bad.Count > 0)
-                        throw new Exception("vec4 workgroup arrays on the scalar-backed (Apple Metal) path: " + string.Join("; ", bad));
-                    await VecSharedFieldWritesRun(accelerator);
-                    await VecSharedCastRun(accelerator);
-                    await VecSharedSubViewCastRun(accelerator);
-                    await VecSharedGemmRun(accelerator);
+                    for (int c = 0; c < 4; c++)
+                    {
+                        float expected = VecSharedInput(g * 256 + ((c * 64 + t * 3) & 255));
+                        if (got[g * 512 + 256 + c * 64 + t] != expected)
+                            throw new Exception($"VecSharedWholeWrites scalar read: [{g * 512 + 256 + c * 64 + t}] expected {expected}, got {got[g * 512 + 256 + c * 64 + t]}");
+                    }
                 }
-                finally
-                {
-                    accelerator.Dispose();
-                    context.Dispose();
-                }
-            }
-            finally
+            if (accelerator is SpawnDev.ILGPU.WebGPU.WebGPUAccelerator webgpu)
             {
-                SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.ForceScalarBackedVec4Shared = before;
+                var method = typeof(BackendTestBase).GetMethod(nameof(VecSharedWholeWritesKernel), BindingFlags.NonPublic | BindingFlags.Static)!;
+                var wgsl = ((SpawnDev.ILGPU.WebGPU.Backend.WebGPUCompiledKernel)webgpu.Backend.Compile(
+                    EntryPointDescription.FromExplicitlyGroupedKernel(method), KernelSpecialization.Empty)).WGSLSource;
+                if (!System.Text.RegularExpressions.Regex.IsMatch(wgsl, @"var<workgroup>[^;\n]*array<vec4<"))
+                    throw new Exception("a shared array written only as whole 16-byte elements lost its array<vec4> (its 16-byte workgroup accesses)");
             }
-        }
+        });
+
+        [TestMethod]
+        public async Task VecShared_Wgsl_NoVec4WorkgroupArrays() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not SpawnDev.ILGPU.WebGPU.WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU's WGSL only");
+            if (!webgpu.Backend.ScalarBackedVec4Shared)
+                throw new Exception("WebGPUBackend.ScalarBackedVec4Shared is off by default");
+            var flags = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static;
+            var bad = new System.Collections.Generic.List<string>();
+            foreach (var name in new[] { nameof(VecSharedFieldWritesKernel), nameof(VecSharedCastKernel), nameof(VecSharedSubViewCastKernel), nameof(VecSharedGemmVecKernel) })
+            {
+                var method = typeof(BackendTestBase).GetMethod(name, flags)!;
+                var wgsl = ((SpawnDev.ILGPU.WebGPU.Backend.WebGPUCompiledKernel)webgpu.Backend.Compile(
+                    EntryPointDescription.FromExplicitlyGroupedKernel(method), KernelSpecialization.Empty)).WGSLSource;
+                var m = System.Text.RegularExpressions.Regex.Match(wgsl, @"var<workgroup>[^;\n]*array<vec4<");
+                if (m.Success) bad.Add($"{name}: '{m.Value}'");
+            }
+            if (bad.Count > 0)
+                throw new Exception("workgroup vec4 arrays with lane writes (a WGSL data race; lost writes on Apple Metal): " + string.Join("; ", bad));
+            await Task.CompletedTask;
+        });
 
 
         [TestMethod]

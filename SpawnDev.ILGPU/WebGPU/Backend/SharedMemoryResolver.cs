@@ -210,19 +210,19 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // Viewed both as scalars and as 16-byte 4-lane elements (WGSLTypeGenerator.MarkVec4SharedAlloca): one
                 // vec4 per 4 scalars, so the 4-lane element is a single 16-byte access.
                 // On the scalar-backed path a shared array of a 16-byte struct the type generator made a WGSL vec4 (an AsAligned16
-                // view of the type does) is scalar-backed too: its field writes from different threads are lane stores into a
-                // workgroup vec4 (VecShared_StructArrayFieldWrites on Apple Metal).
+                // view of the type does) is scalar-backed too: its field writes from different invocations are lane writes of one
+                // workgroup vec4, a data race in WGSL (VecShared_StructArrayFieldWrites lost them on Apple Metal).
                 string lane = "";
-                bool vec4Element = scalarBackedVec4 && alloca.ElementType is not PrimitiveType
+                bool vec4Element = scalarBackedVec4 && typeGenerator.IsLaneWrittenSharedAlloca(alloca.Alloca) && alloca.ElementType is not PrimitiveType
                     && wgslType.StartsWith("vec4<", StringComparison.Ordinal) && wgslType.EndsWith(">", StringComparison.Ordinal);
                 if (vec4Element)
                     lane = wgslType.Substring(5, wgslType.Length - 6);
                 if (vec4Element || TryGetVec4Lane(alloca.Alloca, typeGenerator, out lane))
                 {
                     Vec4PackedVars[name] = lane;
-                    if (scalarBackedVec4)
+                    if (scalarBackedVec4 && typeGenerator.IsLaneWrittenSharedAlloca(alloca.Alloca))
                     {
-                        // WORKAROUND (Apple Metal, WebGPUBackend.ScalarBackedVec4Shared): one scalar per lane
+                        // WebGPUBackend.ScalarBackedVec4Shared (WGSL 8.5.1.3: a lane write may write the whole vec4): one scalar per lane
                         ScalarBackedVars.Add(name);
                         if (alloca.ElementType is not PrimitiveType)
                             entryCount *= 4;

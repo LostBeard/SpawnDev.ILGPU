@@ -1,4 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
 // ---------------------------------------------------------------------------------------
 //                                 SpawnDev.ILGPU.WebGPU
 //                        Copyright (c) 2024 SpawnDev Project
@@ -702,23 +702,20 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>The f64 mode (and whether its error terms are guarded) is part of the compiled-kernel cache key: the same
         /// method compiled in two modes is two kernels.</summary>
         public override int KernelCacheVariant => (int)F64Mode | (GuardF64ErrorTerms ? 0x100 : 0) | (NativeF16Unrounded ? 0x200 : 0)
-            | (ScalarBackedVec4Shared ? 0x400 : 0);
+            | (ScalarBackedVec4Shared ? 0 : 0x400);
 
         /// <summary>
-        /// WORKAROUND (Apple Metal): a shared array viewed both as 32-bit scalars and as 16-byte 4-lane elements is declared
-        /// as a SCALAR array (its 16-byte elements read and written lane by lane) instead of <c>array&lt;vec4&lt;S&gt;&gt;</c>.
-        /// Apple's Metal compiler turns a conditional or run-time chosen lane store into a workgroup vec4
-        /// (<c>s[i &gt;&gt; 2u][i &amp; 3] = v</c>, also as a switch or an if chain of constant lanes) into a read-modify-write
-        /// of the whole vector, so threads writing different lanes of one element lose each other's writes (Apple M6, Chrome
-        /// 159: 64-191 of 256 values lost; VecShared_* tests zero; SpawnDev.ILGPU.ML's 128x128 linear and flash attention
-        /// wrong, so DA3 depth uncorrelated; BrowserStack, 2026-12-14). Set by the accelerator for an Apple adapter (or
-        /// <see cref="ForceScalarBackedVec4Shared"/>); part of the compiled-kernel cache key.
+        /// A shared array viewed both as 32-bit scalars and as 16-byte 4-lane elements, or holding a 16-byte struct the WGSL
+        /// types as a vec4, is declared as a SCALAR array and its 16-byte elements are read and written lane by lane.
+        /// WGSL 8.5.1.3: "A write access to a component of a vector may access all of the memory locations associated with
+        /// that vector", so lanes of one workgroup vec4 written by different invocations are a data race. Apple's Metal does
+        /// exactly that (a lane store is a read-modify-write of the vector: an Apple M6 lost 64-191 of 256 values; the
+        /// VecShared_* tests read zeros; SpawnDev.ILGPU.ML's 128x128 linear and flash attention were wrong; BrowserStack
+        /// 2026-12-14), and any implementation may. True by default (the spec's rule holds on every device); part of the
+        /// compiled-kernel cache key. False brings back the vec4 declaration (one 16-byte workgroup access), correct only
+        /// when no two invocations write lanes of one element.
         /// </summary>
-        public bool ScalarBackedVec4Shared { get; set; }
-
-        /// <summary>Test switch: every accelerator created while true uses <see cref="ScalarBackedVec4Shared"/>, so the
-        /// Apple path runs on any GPU.</summary>
-        public static bool ForceScalarBackedVec4Shared { get; set; }
+        public bool ScalarBackedVec4Shared { get; set; } = true;
 
         /// <summary>
         /// True: this device's native f16 results are not rounded to f16 (<see cref="WebGPUBackendOptions.NativeF16"/>; with
@@ -775,10 +772,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// error-free transforms). Only the guarded state adds it, so an unguarded profile is the one 5.4.55 produced.
         /// </summary>
         public const string F64GuardedFeature = "wgsl:f64-guarded";
-
-        /// <summary>The profile / artifact-cache feature of <see cref="ScalarBackedVec4Shared"/> (Apple Metal): its kernels'
-        /// shared arrays are declared differently, so they must never match the vec4 shaders of other devices.</summary>
-        public const string ScalarBackedVec4SharedFeature = "wgsl:scalar-shared-vec4";
 
         /// <summary>
         /// Test-only switch. While <c>true</c>, kernels compiled from then on do not use the
@@ -1430,6 +1423,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 foreach (var entry in block)
                 {
+                    if (entry.Value is global::ILGPU.IR.Values.Store store)
+                    {
+                        ScanSharedLaneStore(store, typeGenerator);
+                        continue;
+                    }
                     if (entry.Value is global::ILGPU.IR.Values.ViewCast viewCast)
                     {
                         ScanVec4SharedViewCast(viewCast, typeGenerator);
@@ -1465,6 +1463,56 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// load to the driver's vectorizer, which needs to prove the 16-byte alignment the declaration states here.
         /// Any other view cast is left to the generator, which rejects it by name (no silent reinterpretation).
         /// </summary>
+        /// <summary>
+        /// Marks the shared allocation a store writes ONE 32-bit lane of (a scalar store, or a store to a field of a struct
+        /// element): WebGPUBackend.ScalarBackedVec4Shared declares such an array as a scalar array when it is also viewed as
+        /// 16-byte elements, since lanes of one workgroup vec4 written by different invocations race (WGSL 8.5.1.3). An array
+        /// written only as whole 16-byte elements keeps <c>array&lt;vec4&gt;</c> and its single 16-byte accesses.
+        /// </summary>
+        private static void ScanSharedLaneStore(global::ILGPU.IR.Values.Store store, WGSLTypeGenerator typeGenerator)
+        {
+            var address = store.Target.Resolve();
+            bool lane = store.Value.Type is global::ILGPU.IR.Types.PrimitiveType;
+            for (int guard = 0; guard < 64 && address != null; guard++)
+            {
+                switch (address)
+                {
+                    case global::ILGPU.IR.Values.LoadFieldAddress fieldAddress:
+                        lane = true;   // one field of a struct element
+                        address = fieldAddress.Source.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.LoadElementAddress element:
+                        address = element.Source.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.ViewCast cast:
+                        address = cast.Value.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.AsAligned aligned:
+                        address = aligned.Source.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.AddressSpaceCast spaceCast:
+                        address = spaceCast.Value.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.SubViewValue subView:
+                        address = subView.Source.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.NewView newView:
+                        address = newView.Pointer.Resolve();
+                        continue;
+                    case global::ILGPU.IR.Values.Alloca alloca when alloca.AddressSpace == global::ILGPU.IR.MemoryAddressSpace.Shared:
+                        if (lane)
+                            typeGenerator.MarkLaneWrittenSharedAlloca(alloca);
+                        return;
+                    default:
+                        // a shared view or pointer of unknown origin (a helper's parameter, a phi): stay on the safe side
+                        if (lane && address.Type is global::ILGPU.IR.Types.AddressSpaceType space
+                            && space.AddressSpace == global::ILGPU.IR.MemoryAddressSpace.Shared)
+                            typeGenerator.MarkUntracedSharedLaneStore();
+                        return;
+                }
+            }
+        }
+
         private static void ScanVec4SharedViewCast(
             global::ILGPU.IR.Values.ViewCast viewCast,
             WGSLTypeGenerator typeGenerator)
@@ -1667,7 +1715,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (HasSubgroups) features.Add("subgroups");
             if (HasPackedInt8Dot) features.Add(PackedInt8DotLanguageFeature);
             if (GuardF64ErrorTerms) features.Add(F64GuardedFeature);
-            if (ScalarBackedVec4Shared) features.Add(ScalarBackedVec4SharedFeature);
             CodegenSettingsKey.AddContextSettings(Context, features);
             return new CapabilityProfile
             {

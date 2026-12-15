@@ -216,8 +216,6 @@ public static class CapabilityProfiles
             if (wgpu.Backend.HasPackedInt8Dot) effectiveFeatures.Add(WebGPUBackend.PackedInt8DotLanguageFeature);
             // guarded Dekker / Ozaki error-free transforms (WebGPUBackend.GuardF64ErrorTerms on) are different code
             if (wgpu.Backend.GuardF64ErrorTerms) effectiveFeatures.Add(WebGPUBackend.F64GuardedFeature);
-            // scalar-backed vec4 shared arrays (Apple Metal workaround, WebGPUBackend.ScalarBackedVec4Shared) are different code
-            if (wgpu.Backend.ScalarBackedVec4Shared) effectiveFeatures.Add(WebGPUBackend.ScalarBackedVec4SharedFeature);
         }
         else
         {

@@ -3,16 +3,16 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.76 (forks 2.4.49) - unreleased
 
-- **FIX (correctness, Apple Metal): shared arrays viewed as 16-byte elements lost writes.** Apple's Metal compiler turns a
-  conditional or run-time chosen lane store into a workgroup vec4 (`s[i >> 2u][i & 3] = v`, also as a switch or an if
-  chain of constant lanes) into a read-modify-write of the whole vector, so threads writing different lanes of one element
-  lost each other's writes (an Apple M6 in Chrome 159 on BrowserStack: 64-191 of 256 values lost in a raw-WGSL probe; the
-  VecShared_* tests read zeros; SpawnDev.ILGPU.ML's 128x128 linear and flash attention were wrong, so Depth Anything 3's
-  depth was uncorrelated with the reference). On an Apple adapter, a shared array that is viewed both as 32-bit scalars and
-  as 16-byte elements, or that holds a 16-byte struct the WGSL types as a vec4, is now declared as a scalar array and its
-  16-byte elements are read and written lane by lane (`WebGPUBackend.ScalarBackedVec4Shared`; other GPUs keep the 16-byte
-  accesses, which are correct there). Tests: `VecShared_ScalarBackedPath_NoVec4WorkgroupAndMatchesHost` (the Apple path
-  forced on any GPU; red-checked); the VecShared tests pass on the BrowserStack Mac.
+- **FIX (correctness, WebGPU): a data race in shared arrays viewed as 16-byte elements.** WGSL 8.5.1.3: "A write access
+  to a component of a vector may access all of the memory locations associated with that vector", so lanes of one
+  workgroup `vec4` written by different invocations race. ILGPU declared a shared array viewed both as 32-bit scalars and
+  as 16-byte elements (or holding a 16-byte struct the WGSL types as a vec4) as `array<vec4<S>>` and wrote single lanes
+  into it. Apple's Metal does what the spec allows (a lane store is a read-modify-write of the vector): an Apple M6 in
+  Chrome 159 on BrowserStack lost 64-191 of 256 values in a raw-WGSL probe, the VecShared_* tests read zeros, and
+  SpawnDev.ILGPU.ML's 128x128 linear and flash attention were wrong, so Depth Anything 3's depth was uncorrelated with the
+  reference. Such arrays are now declared as scalar arrays and their 16-byte elements are read and written lane by lane, on
+  every device (`WebGPUBackend.ScalarBackedVec4Shared`, true by default). Test `VecShared_Wgsl_NoVec4WorkgroupArrays`
+  (red-checked); the VecShared tests pass on the BrowserStack Mac.
 - Tests / tooling: PlaywrightMultiTest runs the browser lanes on BrowserStack Automate (`PMT_REMOTE=browserstack`,
   `PMT_BS_SESSIONS`, `PMT_BS_CAPS`; one page evaluation per test with a keepalive), which found the bug above.
 
