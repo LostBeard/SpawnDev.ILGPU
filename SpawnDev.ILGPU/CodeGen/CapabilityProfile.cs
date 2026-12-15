@@ -34,7 +34,12 @@ public sealed record CapabilityProfile
     /// The current profile schema version. Bump when the generators add a capability
     /// branch (a new field here). Old artifacts keyed at a lower version are ignored.
     /// </summary>
-    public const int CurrentSchemaVersion = 1;
+    /// <remarks>2 (5.4.76): the WGSL of a kernel that stores single lanes into a shared array viewed as 16-byte elements
+    /// changed meaning (scalar-backed: lanes of one workgroup vec4 written by different invocations are a data race, WGSL
+    /// 8.5.1.3). Embedded shader bundles are matched on this version only, so a library built with an older SpawnDev.ILGPU
+    /// would otherwise serve its old vec4 shaders under the new one; at 2 they are stale and those kernels compile at
+    /// run time until the library is rebuilt.</remarks>
+    public const int CurrentSchemaVersion = 2;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's

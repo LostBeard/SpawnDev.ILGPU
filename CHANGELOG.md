@@ -12,7 +12,13 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   SpawnDev.ILGPU.ML's 128x128 linear and flash attention were wrong, so Depth Anything 3's depth was uncorrelated with the
   reference. Such arrays are now declared as scalar arrays and their 16-byte elements are read and written lane by lane, on
   every device (`WebGPUBackend.ScalarBackedVec4Shared`, true by default). Test `VecShared_Wgsl_NoVec4WorkgroupArrays`
-  (red-checked); the VecShared tests pass on the BrowserStack Mac.
+  (red-checked); the VecShared tests pass on the BrowserStack Mac. An array written only as whole 16-byte elements keeps
+  `array<vec4>` and its single 16-byte accesses (`VecShared_WholeElementWrites_KeepVec4AndMatchHost`). Cost where a kernel
+  writes single lanes: SpawnDev.ILGPU.ML on an RTX 4070 (WebGPU) D40 attention +19 %, a 4096x2048->8192 linear +15 %
+  (ML restages those tiles to whole-float4 writes, which keep vec4).
+- **Codegen schema version 2** (`CapabilityProfile.CurrentSchemaVersion`): embedded shader bundles are matched on it alone,
+  so a library built with an older SpawnDev.ILGPU would have served its old vec4 shaders (the race above) under 5.4.76.
+  Bundles built before 5.4.76 are now stale: those kernels compile at run time until the library is rebuilt.
 - Tests / tooling: PlaywrightMultiTest runs the browser lanes on BrowserStack Automate (`PMT_REMOTE=browserstack`,
   `PMT_BS_SESSIONS`, `PMT_BS_CAPS`; one page evaluation per test with a keepalive), which found the bug above.
 
