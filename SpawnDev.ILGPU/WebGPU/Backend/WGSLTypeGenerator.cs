@@ -232,28 +232,40 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             finally { readerWriterLock.ExitWriteLock(); }
         }
 
-        private readonly HashSet<global::ILGPU.IR.Values.Alloca> laneWrittenSharedAllocas = new();
+        private readonly Dictionary<global::ILGPU.IR.Values.Alloca, string> laneWrittenSharedAllocas = new();
 
         /// <summary>Marks <paramref name="alloca"/> as a shared allocation the kernel stores single 32-bit lanes into (a scalar
         /// store, or a field store into a 16-byte element): such an array cannot be a workgroup vec4 array (WGSL 8.5.1.3,
         /// WebGPUBackend.ScalarBackedVec4Shared).</summary>
-        public void MarkLaneWrittenSharedAlloca(global::ILGPU.IR.Values.Alloca alloca)
+        public void MarkLaneWrittenSharedAlloca(global::ILGPU.IR.Values.Alloca alloca, string why)
         {
             readerWriterLock.EnterWriteLock();
-            try { laneWrittenSharedAllocas.Add(alloca); }
+            try { laneWrittenSharedAllocas.TryAdd(alloca, why); }
             finally { readerWriterLock.ExitWriteLock(); }
         }
+
+        /// <summary>Why <paramref name="alloca"/> counts as lane written (the first lane store the scan found), for the WGSL
+        /// comment on its declaration.</summary>
+        public string LaneWriteReason(global::ILGPU.IR.Values.Alloca alloca) =>
+            laneWrittenSharedAllocas.TryGetValue(alloca, out var why) ? why
+            : untracedSharedLaneStore ? untracedReason : "";
+
+        private string untracedReason = "";
 
         /// <summary>True when the kernel stores single lanes into <paramref name="alloca"/> (see <see cref="MarkLaneWrittenSharedAlloca"/>),
         /// or into shared memory the scan could not trace to its allocation (then every allocation counts).</summary>
         public bool IsLaneWrittenSharedAlloca(global::ILGPU.IR.Values.Alloca alloca) =>
-            untracedSharedLaneStore || laneWrittenSharedAllocas.Contains(alloca);
+            untracedSharedLaneStore || laneWrittenSharedAllocas.ContainsKey(alloca);
 
         private volatile bool untracedSharedLaneStore;
 
         /// <summary>A single-lane store into shared memory whose allocation the scan cannot see (a view passed to a helper
         /// function, a phi of views): every shared allocation of the kernel is then treated as lane written.</summary>
-        public void MarkUntracedSharedLaneStore() => untracedSharedLaneStore = true;
+        public void MarkUntracedSharedLaneStore(string why)
+        {
+            if (!untracedSharedLaneStore) untracedReason = why;
+            untracedSharedLaneStore = true;
+        }
 
         /// <summary>The vec4-packed shared allocations and their lane scalar (see <see cref="MarkVec4SharedAlloca"/>).</summary>
         public IReadOnlyDictionary<global::ILGPU.IR.Values.Alloca, string> Vec4SharedAllocas => vec4SharedAllocas;

@@ -241,6 +241,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     EntryPointDescription.FromExplicitlyGroupedKernel(method), KernelSpecialization.Empty)).WGSLSource;
                 var m = System.Text.RegularExpressions.Regex.Match(wgsl, @"var<workgroup>[^;\n]*array<vec4<");
                 if (m.Success) bad.Add($"{name}: '{m.Value}'");
+                // the report on the declaration (which array lost its 16-byte accesses, and why) for kernel authors
+                if (!System.Text.RegularExpressions.Regex.IsMatch(wgsl, @"var<workgroup>[^\n]*// scalar-backed \(WGSL 8\.5\.1\.3[^\n]*(field|scalar) store in "))
+                    bad.Add($"{name}: no scalar-backed report on its shared declaration");
             }
             if (bad.Count > 0)
                 throw new Exception("workgroup vec4 arrays with lane writes (a WGSL data race; lost writes on Apple Metal): " + string.Join("; ", bad));

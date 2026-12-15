@@ -236,6 +236,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     }
                 }
                 var declaration = $"var<workgroup> {name} : array<{wgslType}, {entryCount}>;";
+                // the report a kernel author needs to restage a tile (Tuvok): which shared array lost its 16-byte accesses, and why
+                if (ScalarBackedVars.Contains(name))
+                    declaration += $" // scalar-backed (WGSL 8.5.1.3: lanes of one vec4 written by different invocations race): {typeGenerator.LaneWriteReason(alloca.Alloca)}";
                 _entries[alloca.Alloca] = (name, declaration);
                 sharedIdx++;
             }

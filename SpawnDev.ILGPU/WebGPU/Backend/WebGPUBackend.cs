@@ -1473,12 +1473,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         {
             var address = store.Target.Resolve();
             bool lane = store.Value.Type is global::ILGPU.IR.Types.PrimitiveType;
+            string kind = lane ? "a scalar store" : "a field store";
             for (int guard = 0; guard < 64 && address != null; guard++)
             {
                 switch (address)
                 {
                     case global::ILGPU.IR.Values.LoadFieldAddress fieldAddress:
                         lane = true;   // one field of a struct element
+                        kind = "a field store";
                         address = fieldAddress.Source.Resolve();
                         continue;
                     case global::ILGPU.IR.Values.LoadElementAddress element:
@@ -1501,13 +1503,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         continue;
                     case global::ILGPU.IR.Values.Alloca alloca when alloca.AddressSpace == global::ILGPU.IR.MemoryAddressSpace.Shared:
                         if (lane)
-                            typeGenerator.MarkLaneWrittenSharedAlloca(alloca);
+                            typeGenerator.MarkLaneWrittenSharedAlloca(alloca, $"{kind} in {store.Method.Name}");
                         return;
                     default:
                         // a shared view or pointer of unknown origin (a helper's parameter, a phi): stay on the safe side
                         if (lane && address.Type is global::ILGPU.IR.Types.AddressSpaceType space
                             && space.AddressSpace == global::ILGPU.IR.MemoryAddressSpace.Shared)
-                            typeGenerator.MarkUntracedSharedLaneStore();
+                            typeGenerator.MarkUntracedSharedLaneStore($"{kind} in {store.Method.Name} into shared memory of unknown origin ({address.GetType().Name})");
                         return;
                 }
             }
