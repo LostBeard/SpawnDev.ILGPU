@@ -19,6 +19,14 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   not a constructor". New `WasmILGPUDevice.IsSupported` / `UnsupportedReason`: the device is not registered there
   (backend selection skips Wasm, as WebGPU without an adapter), `WasmAccelerator.Create` throws a
   `NotSupportedException` naming the COOP / COEP headers, and the demo's benchmarks and Wasm tests show that reason.
+- **FIX (correctness, WebGL on Apple Metal): 64-bit integer loops.** Apple's Metal shader compiler (through ANGLE)
+  miscompiled a loop carrying emulated 64-bit (`uvec2`) accumulators: each iteration also added the previous counter
+  (`NoInliningCompressShapedLoopBitExactTest`; reproduced in a bare WebGL2 page on an Apple M4 and M6, where ANGLE's
+  translated Metal source was faithful, so the bug is in Apple's compiler; several hand-written loops of the same shape
+  were right). Integer vector values carried across a loop's back edge now go through an OR with the opaque zero, which
+  fixed it. Scalar counters are left alone: guarding them too hid them from the loop analysis. BrowserStack Mac WebGL
+  lane: 2 failures left of 18 this morning (`Loop_RunsPast100000Iterations` returns zeros there without the guard too,
+  and the next test's compile then fails); local WebGL lane unchanged (861 / 0, 42 s).
 - WebGL: a lost context, or a shader compile that fails with no log, now says so (with the source) instead of
   "Vertex shader compile error: ". On ANGLE over Apple's Metal a draw the GPU aborted for running too long left later
   compiles failing silently (`Tests23_InstanceNormShape_24Iterations`, now 64 x 64 instead of 256 x 256: the test

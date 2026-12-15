@@ -1731,10 +1731,19 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             }
             var stage = PhiParallelCopy.SourcesToStage(targets, sourceNames);
             var read = new string[copies.Count];
+            // A loop's back edge: its integer loop-carried values go through an opaque zero (gl_VertexID >> 31). Apple's Metal
+            // shader compiler (through ANGLE) miscompiled a loop of uvec2 accumulators: each iteration also added the previous
+            // counter (NoInliningCompressShapedLoopBitExactTest, BrowserStack Apple M4 / M6, 2026-12-15; the translated MSL was
+            // faithful, and opaque accumulators fixed it). Integer VECTORS only (the emulated 64-bit values): guarding scalar int
+            // counters too hid them from the compiler's loop analysis, and a 250000-iteration loop then ran past Apple's GPU
+            // time limit (Loop_RunsPast100000Iterations_KernelAndNoInliningHelper). One OR per carried vector per iteration.
+            bool backEdge = _activeLoopHeaders.Contains(targetBlock);
             for (int i = 0; i < copies.Count; i++)
             {
                 var target = copies[i].Target;
                 read[i] = CastIfNeeded(sources[i], target.Type);
+                if (backEdge)
+                    read[i] = OpaqueLoopCarried(read[i], target.Type);
                 if (stage != null && stage[i])
                 {
                     // Staged at the TARGET's type, so the assignment below needs no cast.
@@ -1751,6 +1760,17 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         }
 
         private int _phiCopyTempCounter;
+
+        /// <summary>
+        /// <paramref name="expression"/> ORed with a zero the compiler cannot see, for an integer vector GLSL type (ivecN,
+        /// uvecN: the emulated 64-bit values); any other type unchanged. See <see cref="PushPhiValues"/>.
+        /// </summary>
+        protected static string OpaqueLoopCarried(string expression, string type) => type switch
+        {
+            "ivec2" or "ivec3" or "ivec4" => $"({expression} | {type}(gl_VertexID >> 31))",
+            "uvec2" or "uvec3" or "uvec4" => $"({expression} | {type}(uint(gl_VertexID >> 31)))",
+            _ => expression,
+        };
 
         /// <summary>
         /// Called after each phi copy so a derived generator can carry per-variable metadata
