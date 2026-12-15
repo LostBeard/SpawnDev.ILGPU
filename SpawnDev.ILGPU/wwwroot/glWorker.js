@@ -466,6 +466,10 @@ function getOrCompileProgram(programId, source, varyingNames) {
 }
 
 function compileProgram(programId, source, varyingNames) {
+    // A lost context makes getShaderParameter(COMPILE_STATUS) return null and the info log empty, which read as
+    // "Vertex shader compile error: " with no reason (an Apple M4 / M6 after a long dispatch, 2026-12-15): say what it is.
+    if (gl.isContextLost())
+        throw new Error('WebGL: the context is lost (an earlier dispatch reset the GPU or the driver crashed); program ' + programId + ' was not compiled.');
     const cached = programCache[programId];
     if (cached && !cached.disposed) {
         gl.deleteProgram(cached.program);
@@ -478,8 +482,17 @@ function compileProgram(programId, source, varyingNames) {
     gl.shaderSource(vs, source);
     gl.compileShader(vs);
     if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+        const lost = gl.isContextLost();
         const log = gl.getShaderInfoLog(vs);
         gl.deleteShader(vs);
+        if (lost)
+            throw new Error('WebGL: the context was lost while program ' + programId + ' compiled (GPU reset or driver crash).');
+        // No log: on ANGLE over Apple's Metal this followed a dispatch the GPU aborted for running too long (32 threads
+        // looping 131072 times each); the same source compiled in a fresh context (2026-12-15). Say so, with the source.
+        if (!log)
+            throw new Error('Vertex shader compile error with no log from the driver. A compile that fails without a log usually follows '
+                + 'an earlier dispatch the GPU aborted (each thread ran too long; Apple GPUs stop a draw after a few seconds) or a driver reset. '
+                + 'Program ' + programId + ' source (' + source.length + ' chars):\n' + source);
         throw new Error('Vertex shader compile error: ' + log);
     }
 
