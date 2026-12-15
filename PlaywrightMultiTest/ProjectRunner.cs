@@ -271,6 +271,11 @@ namespace PlaywrightMultiTest
                     var publishMaxSeconds = int.TryParse(Environment.GetEnvironmentVariable("PMT_PUBLISH_TIMEOUT_SEC"), out var publishTimeoutSec) && publishTimeoutSec > 0
                         ? publishTimeoutSec
                         : 0;
+                    // Each publish writes fingerprinted _framework files (and their .br / .gz) under new names and never removes the
+                    // old ones: the ILGPU Demo's publish folder had grown to 6.9 GB / 4418 .wasm files, and Codecs' to 62 GB, which
+                    // filled D: (Geordi, 2026-12-15). Start every publish from an empty folder.
+                    try { if (Directory.Exists(project.PublishPath)) Directory.Delete(project.PublishPath, recursive: true); }
+                    catch (Exception ex) { LogStatus($"Could not clear {project.PublishPath} before publishing: {ex.Message}"); }
                     LogStatus($"Publishing {project.Name}...{(string.IsNullOrWhiteSpace(extraPublishArgs) ? "" : $" [PMT_PUBLISH_ARGS {extraPublishArgs}]")}");
                     var pubResult = await RunDotnetAsync($"publish \"{project.CsprojPath}\" -c Release -p:BuildInParallel=false -maxcpucount:1 {extraPublishArgs}", project.Directory, publishMaxSeconds, quietAllowed: isAotPublish).ConfigureAwait(false);
                     LogStatus($"Publish {project.Name}: exit={pubResult}");
