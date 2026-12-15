@@ -145,8 +145,10 @@ float _f32_atan2(float y, float x) {
     if ((ux & 0x7FFFFFFFu) > 0x7F800000u || (uy & 0x7FFFFFFFu) > 0x7F800000u) { return uintBitsToFloat(0x7FC00000u); }
     bool yNeg = (uy >> 31u) != 0u;
     bool xNeg = (ux >> 31u) != 0u;
-    if (y == 0.0) { return xNeg ? (yNeg ? -3.14159274 : 3.14159274) : y; }
-    if (x == 0.0) { return yNeg ? -1.57079637 : 1.57079637; }
+    // zeros by their bits: a GPU that flushes subnormals compared a subnormal y equal to 0 and returned y itself
+    // (atan2(3.9e-39, 9.8e-39) = 3.9e-39 on an Apple M4, 2026-12-15); _f32_div_rn below reads bits, so subnormals divide right
+    if ((uy & 0x7FFFFFFFu) == 0u) { return xNeg ? (yNeg ? -3.14159274 : 3.14159274) : y; }
+    if ((ux & 0x7FFFFFFFu) == 0u) { return yNeg ? -1.57079637 : 1.57079637; }
     bool xInf = (ux & 0x7FFFFFFFu) == 0x7F800000u;
     bool yInf = (uy & 0x7FFFFFFFu) == 0x7F800000u;
     if (xInf) {
@@ -159,7 +161,7 @@ float _f32_atan2(float y, float x) {
     uint ix = ux & 0x7FFFFFFFu;
     uint iy = uy & 0x7FFFFFFFu;
     if (iy > ix && iy - ix > (26u << 23)) { return yNeg ? -1.57079637 : 1.57079637; }
-    float z = (xNeg && ix > iy && ix - iy > (26u << 23)) ? 0.0 : _f32_atan_core(_f32_div_rn(abs(y), abs(x)));
+    float z = (xNeg && ix > iy && ix - iy > (26u << 23)) ? 0.0 : _f32_atan_core(_f32_div_rn(uintBitsToFloat(iy), uintBitsToFloat(ix)));
     const float piLo = -8.7422776573e-08;
     if (!xNeg) { return yNeg ? -z : z; }
     return yNeg ? (z - piLo) - 3.14159274 : 3.14159274 - (z - piLo);
@@ -325,10 +327,12 @@ vec2 _f32_sincos(float x) {
     if (abs(x) > 102943.0) { return _f32_sincos_large(x); }
     float k = roundEven(x * 0.636619772367581343);
     // pi/2 in four 8-bit pieces (k * piece exact for |k| < 2^16) and a float remainder (see the WGSL version)
-    float r = x - k * 1.5703125;
-    r = r - k * 0.0004825592041015625;
-    r = r - k * 1.2665987014770508e-06;
-    r = r - k * 9.89530235528946e-10;
+    // each step through an opaque zero (gl_VertexID >> 31): a compiler that reassociates folded the pieces back into one
+    // product (Apple's Metal via ANGLE: cos(100) 24 ulp, 5.6e-5 at 2000; Apple M6, 2026-12-15)
+    float r = uintBitsToFloat(floatBitsToUint(x - k * 1.5703125) | uint(gl_VertexID >> 31));
+    r = uintBitsToFloat(floatBitsToUint(r - k * 0.0004825592041015625) | uint(gl_VertexID >> 31));
+    r = uintBitsToFloat(floatBitsToUint(r - k * 1.2665987014770508e-06) | uint(gl_VertexID >> 31));
+    r = uintBitsToFloat(floatBitsToUint(r - k * 9.89530235528946e-10) | uint(gl_VertexID >> 31));
     r = r - k * 2.5633440682570896e-12;
     r = (k == 0.0) ? x : r; // keeps -0
     float r2 = r * r;

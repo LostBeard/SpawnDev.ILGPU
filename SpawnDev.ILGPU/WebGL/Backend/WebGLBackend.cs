@@ -148,6 +148,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4I8PackedSoftware))!);
             RegisterRedirect(typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4U8Packed))!,
                 typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4U8PackedSoftware))!);
+            // IntrinsicMath.Accurate.Keep: the identity (this backend's compiler does not reassociate float math)
+            RegisterRedirect(typeof(global::ILGPU.IntrinsicMath.Accurate).GetMethod(nameof(global::ILGPU.IntrinsicMath.Accurate.Keep))!,
+                typeof(global::ILGPU.IntrinsicMath.Accurate).GetMethod(nameof(global::ILGPU.IntrinsicMath.Accurate.KeepIdentity))!);
             RegisterSoftFusedMultiplyAdd();
             // WORKAROUND: no C# accurate math (BrowserAccurateMath) on WebGL. NVIDIA's Direct3D 11 driver (Chrome's and
             // Firefox's default WebGL path on Windows) miscompiles shaders that hold those functions next to the log helpers,

@@ -508,6 +508,17 @@ softmax cross-entropy returned NaN). pow and atan2 are GLSL helpers that follow 
 exp / tanh / sinh / cosh / asin / acos / atan are GLSL's own, which on D3D are poor (asin(0) = 6.8e-5) until accurate
 GLSL versions replace them.
 
+**Shader compilers that regroup float math (5.4.77+).** WGSL lets a device's compiler reassociate and fuse float
+operations (spec 15.7.5); Apple's Metal does, so do Mesa's drivers. The accurate functions are built from error-free
+transforms (TwoSum, two-product, Cody-Waite range reduction) whose error terms such a compiler cancels: on an Apple M6
+cos(100) was 24 ulp off, sinh(88.7) NaN, pow 13 ulp. When ILGPU's probe finds such a device (`WebGPUBackend.GuardF64ErrorTerms`,
+the same probe as the emulated doubles'), every rounded value of those transforms goes through
+`IntrinsicMath.Accurate.Keep(x)`, which returns x as computed: WGSL XORs it with a zero the compiler cannot see. Elsewhere
+`Keep` is the identity and costs nothing. Kernels with their own error-free transforms (compensated sums, double-float
+arithmetic) can call `IntrinsicMath.Accurate.Keep` on each rounded sum or product the same way. Plain arithmetic is not
+guarded: on such a device `a * b + c` may be fused and `v * 2 * 2^127` regrouped, as WGSL allows
+(`FloatContraction_*` / `FloatConstantChains_*` skip there).
+
 ### Previously Unsupported Functions (Now Auto-Redirected)
 
 These .NET methods contain internal `throw` statements, but all browser backends now include **throw-free redirects** that handle them automatically:

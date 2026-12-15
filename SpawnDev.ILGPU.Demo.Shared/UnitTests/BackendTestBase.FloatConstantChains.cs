@@ -45,6 +45,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             // https://github.com/LostBeard/webgl-d3d11-tf-miscompile (same toolchain) - TJ, 2026-12-14.
             if (accelerator.AcceleratorType == AcceleratorType.WebGL)
                 throw new UnsupportedTestException("WebGL: the GLSL compiler may regroup float arithmetic (GLSL ES 3.0 has no `precise`)");
+            // WGSL lets the device's compiler regroup and fuse float arithmetic (spec 15.7.5): Apple's Metal does, which
+            // ILGPU's probe finds (it then guards its own error-free transforms). ILGPU's order is checked on every other device.
+            if (accelerator is SpawnDev.ILGPU.WebGPU.WebGPUAccelerator wgpu && wgpu.Backend.GuardF64ErrorTerms)
+                throw new UnsupportedTestException("WebGPU: this device's shader compiler regroups float arithmetic (WGSL allows it; ILGPU's probe found it). IntrinsicMath.Accurate.Keep keeps a value as computed");
             float[] xs = { 0.977f, 1.0f, 3.0f, 0.7f, -0.0f, 0.0f, 1.5f, -2.5f };
             int n = xs.Length;
             using var dX = accelerator.Allocate1D(xs);

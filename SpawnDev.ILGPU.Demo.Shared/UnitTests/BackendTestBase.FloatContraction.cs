@@ -123,6 +123,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task FloatContraction_PlainMulAdd_RoundsEachOperationLikeDotNet() => await RunTest(async accelerator =>
         {
+            // WGSL lets the device's compiler regroup and fuse float arithmetic (spec 15.7.5): Apple's Metal does, which
+            // ILGPU's probe finds (it then guards its own error-free transforms). ILGPU's order is checked on every other device.
+            if (accelerator is SpawnDev.ILGPU.WebGPU.WebGPUAccelerator wgpu && wgpu.Backend.GuardF64ErrorTerms)
+                throw new UnsupportedTestException("WebGPU: this device's shader compiler regroups float arithmetic (WGSL allows it; ILGPU's probe found it). IntrinsicMath.Accurate.Keep keeps a value as computed");
             var (a, b, c) = ContractionInputsF32(31);
             using (var ab = accelerator.Allocate1D(a))
             using (var bb = accelerator.Allocate1D(b))

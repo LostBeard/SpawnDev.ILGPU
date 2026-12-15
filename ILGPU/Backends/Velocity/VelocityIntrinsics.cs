@@ -45,6 +45,9 @@ namespace ILGPU.Backends.Velocity
             IntrinsicMath.RegisterPackedDotSoftware(
                 manager,
                 target => new VelocityIntrinsic(target, IntrinsicImplementationMode.Redirect));
+            IntrinsicMath.Accurate.RegisterKeepIdentity(
+                manager,
+                target => new VelocityIntrinsic(target, IntrinsicImplementationMode.Redirect));
         }
 
         #endregion

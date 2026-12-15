@@ -502,6 +502,9 @@ namespace ILGPU.Backends.PTX
                     typeof(IntrinsicMath).GetMethod(
                         nameof(IntrinsicMath.Dot4U8PackedSoftware)).ThrowIfNull(),
                     IntrinsicImplementationMode.Redirect));
+            IntrinsicMath.Accurate.RegisterKeepIdentity(
+                manager,
+                target => new PTXIntrinsic(target, IntrinsicImplementationMode.Redirect));
             manager.RegisterMethod(
                 typeof(IntrinsicMath).GetMethod(nameof(IntrinsicMath.Dot4I8Packed))
                     .ThrowIfNull(),

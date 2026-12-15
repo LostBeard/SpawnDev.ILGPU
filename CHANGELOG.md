@@ -1,6 +1,27 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.77 (forks 2.4.50) - 2026-12-15
+
+Gates: GATES_PENDING
+
+- **FIX (accuracy, WebGPU on Apple Metal and other compilers that regroup float math).** WGSL lets a device's compiler
+  reassociate and fuse float operations (spec 15.7.5), and Apple's Metal does: it cancelled the error terms the accurate
+  math is built from. On an Apple M6 (Chrome 159, BrowserStack) `MathF.Cos(100)` was 24 ulp off and |x| near 2000 5.6e-5,
+  `Sinh(88.7)` NaN, `Cosh(88.7)` 53 ulp, `Pow` up to 14 ulp. Where ILGPU's probe finds such a compiler
+  (`WebGPUBackend.GuardF64ErrorTerms`), the sin / cos range reduction and every rounded value of the error-free transforms
+  (TwoSum, the Veltkamp split, two-product, the double-float add and multiply, the two-step scalings near overflow) go
+  through an XOR with a zero the compiler cannot see. New public `IntrinsicMath.Accurate.Keep(float)`: that guard on such a
+  device, the identity everywhere else (CUDA, OpenCL, Velocity, Wasm, WebGL redirect it). WebGPU `MathF.Sinh` / `Cosh` now
+  use the accurate versions (WGSL's own: sinh(1e-7) = 1.19e-7 on Metal). On the BrowserStack Mac the float and double
+  `MathFunctions_*` tests pass on WebGPU (before: sin / cos / tan / sinh / cosh / pow failed); new test
+  `MathFunctions_Float_ReassociationGuardOn_MatchHost` runs the float set with the guard forced on, and checks the WGSL holds it.
+- **FIX (accuracy, WebGL on Apple Metal).** The GLSL sin / cos range reduction keeps each step (cos(100) 24 ulp on an
+  Apple M6), and atan2 tests zeros by their bits: a GPU that flushes subnormals compared a subnormal y equal to 0 and
+  returned y (`atan2(3.9e-39, 9.8e-39)` = 3.9e-39 on an Apple M4).
+- Tests: `FloatContraction_PlainMulAdd_*` and `FloatConstantChains_AreNotRegrouped` skip on a WebGPU device whose compiler
+  regroups float math (the probe), as on WebGL: WGSL allows it there, and ILGPU's own order is checked on every other device.
+
 ## 5.4.76 (forks 2.4.49) - 2026-12-15
 
 Gates: development machine (RTX 4070) 10834 / 0 / 1076; BrowserStack Mac (Apple M6, Chrome 159) VecShared 14 / 0;

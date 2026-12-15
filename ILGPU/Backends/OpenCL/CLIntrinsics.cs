@@ -58,6 +58,9 @@ namespace ILGPU.Backends.OpenCL
             IntrinsicMath.RegisterPackedDotSoftware(
                 manager,
                 target => new CLIntrinsic(target, IntrinsicImplementationMode.Redirect));
+            IntrinsicMath.Accurate.RegisterKeepIdentity(
+                manager,
+                target => new CLIntrinsic(target, IntrinsicImplementationMode.Redirect));
 
             // Atomics
             manager.RegisterGenericAtomic(

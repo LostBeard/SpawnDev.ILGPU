@@ -1691,7 +1691,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         protected bool CorrectlyRoundedF32 => Backend.Context.Properties.MathMode < MathMode.Fast;
 
         /// <summary>The f32 sin / cos / tan to emit: the accurate one (EmulationLibrary.F32TrigFunctions) unless MathMode.Fast.</summary>
-        protected string TrigFunction(string name) => CorrectlyRoundedF32 ? "_f32_" + name : name;
+        protected string TrigFunction(string name)
+        {
+            if (!CorrectlyRoundedF32)
+                return name;
+            // the sincos range reduction reads the opaque zero on a compiler that reassociates (WGSLEmulationLibrary._f32_cwq)
+            if (name is "sin" or "cos" or "tan" && Backend.GuardF64ErrorTerms)
+                System.Threading.Interlocked.Exchange(ref _baseArgs.OpaqueZero[0], 1);
+            return "_f32_" + name;
+        }
 
         /// <summary>sin / cos / tan of a value: accurate for an f32 (not for f16 or a vector) unless MathMode.Fast.</summary>
         protected string AccurateTrig(UnaryArithmeticValue value, string name, object operand) =>
@@ -5041,6 +5049,25 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// with each byte sign-extended by mask and xor. WGSL i32 arithmetic wraps, like dp4a and the managed body.
         /// The IR has no unsigned types, so every operand is bitcast to the type the builtin takes.
         /// </summary>
+        /// <summary>
+        /// IntrinsicMath.Accurate.Keep: <c>_f32_cwq(x)</c>, an XOR with the opaque zero on a device whose compiler reassociates
+        /// (WebGPUBackend.GuardF64ErrorTerms; the slot is requested here), the identity elsewhere.
+        /// </summary>
+        public static void GenerateKeep(WebGPUBackend backend, WGSLCodeGenerator codeGenerator, Value value)
+        {
+            if (value is not MethodCall methodCall) return;
+            var target = codeGenerator.LoadIntrinsicValue(value);
+            var x = codeGenerator.LoadIntrinsicValue(methodCall[0].Resolve());
+            codeGenerator.Declare(target);
+            if (backend.GuardF64ErrorTerms)
+            {
+                System.Threading.Interlocked.Exchange(ref codeGenerator._baseArgs.OpaqueZero[0], 1);
+                codeGenerator.AppendLine($"{target} = _f32_cwq({x});");
+            }
+            else
+                codeGenerator.AppendLine($"{target} = {x};");
+        }
+
         public static void GenerateDot4I8Packed(WebGPUBackend backend, WGSLCodeGenerator codeGenerator, Value value)
         {
             if (value is not MethodCall methodCall) return;

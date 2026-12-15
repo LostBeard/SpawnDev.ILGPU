@@ -278,14 +278,14 @@ namespace ILGPU
             {
                 if (k > 127)
                 {
-                    y *= 1.7014118346046923e+38f;              // 2^127
+                    y = Keep(y * 1.7014118346046923e+38f);     // 2^127 (kept: a reassociating compiler would fold the two scales)
                     k -= 127;
                     if (k > 127)
                         k = 127;
                 }
                 else if (k < -126)
                 {
-                    y *= 1.9721522630525295e-31f;              // 2^-102 (2^-126 2^24: y stays normal)
+                    y = Keep(y * 1.9721522630525295e-31f);     // 2^-102 (2^-126 2^24: y stays normal; kept, as above)
                     k += 102;
                     if (k < -126)
                         k = -126;
@@ -421,7 +421,8 @@ namespace ILGPU
                 if (k < 0 || k > 56)
                 {
                     float y = x - e + 1.0f;
-                    y = k == 128 ? y * 2.0f * 1.7014118346046923e+38f : y * twopk;
+                    // kept: y * 2 * 2^127 regrouped is y * inf (Apple's Metal: sinh(88.7) NaN, 2026-12-15)
+                    y = k == 128 ? Keep(y * 2.0f) * 1.7014118346046923e+38f : y * twopk;
                     return y - 1.0f;
                 }
                 float uf = Interop.IntAsFloat((uint)(0x7f - k) << 23);
@@ -438,7 +439,7 @@ namespace ILGPU
             {
                 const float kln2 = 162.88958740234375f;            // 0x4322e3bc
                 float scale = Interop.IntAsFloat((uint)(0x7f + 235 / 2) << 23);
-                return Exp(x - kln2) * (sign * scale) * scale;
+                return Keep(Exp(x - kln2) * (sign * scale)) * scale;
             }
 
             /// <summary>The hyperbolic sine of <paramref name="x"/> (musl sinhf).</summary>
@@ -1722,9 +1723,11 @@ namespace ILGPU
 
             private static void TwoSum(float a, float b, out float s, out float e)
             {
-                s = a + b;
-                float bb = s - a;
-                e = (a - (s - bb)) + (b - bb);
+                s = Keep(a + b);
+                float bb = Keep(s - a);
+                // every partial kept: Apple's Metal regrouped (a - x1) + x2 + t, the caller's next low part t, into
+                // (a + t) - x1 + x2, where a + t rounds t away (pow 6 to 14 ulp on an Apple M6, 2026-12-15)
+                e = Keep(Keep(a - Keep(s - bb)) + Keep(b - bb));
             }
 
             private static void TwoSum(double a, double b, out double s, out double e)
@@ -1753,9 +1756,9 @@ namespace ILGPU
             private static void Add(float ah, float al, float bh, float bl, out float h, out float l)
             {
                 TwoSum(ah, bh, out float s, out float e);
-                e += al + bl;
-                h = s + e;
-                l = e - (h - s);
+                e = Keep(e + (al + bl));                       // kept: Apple's Metal dropped the added low parts
+                h = Keep(s + e);
+                l = e - Keep(h - s);
             }
 
             private static void Add(double ah, double al, double bh, double bl, out double h, out double l)
@@ -1903,29 +1906,52 @@ namespace ILGPU
             // Veltkamp splitting instead, which needs the operations evaluated in order (WebGPU keeps it:
             // FloatConstantChains). The values split here stay far below the 4097 x overflow (see PowWithoutFma).
 
+            /// <summary>
+            /// <paramref name="x"/> unchanged, kept as computed: an error-free transform's rounded sum or product goes through
+            /// it so a compiler allowed to reassociate (WGSL 15.7.5; Apple's Metal does) cannot cancel the error term it is
+            /// part of (s = a + b; s - a folded to b). The identity on every backend but WebGPU, which emits an XOR with an
+            /// opaque zero on a device its probe found reassociating (WebGPUBackend.GuardF64ErrorTerms). An intrinsic: a plain
+            /// method was inlined before a backend could see it, so every other backend redirects it to
+            /// <see cref="KeepIdentity(float)"/> (<see cref="RegisterKeepIdentity"/>).
+            /// </summary>
+            [global::ILGPU.IR.Intrinsics.IntrinsicImplementation]
+            public static float Keep(float x) => x;
+
+            /// <summary><see cref="Keep(float)"/> on a backend whose compiler does not reassociate: <paramref name="x"/>.</summary>
+            [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+            public static float KeepIdentity(float x) => x;
+
+            /// <summary>Registers the redirect of <see cref="Keep(float)"/> to <see cref="KeepIdentity(float)"/>.</summary>
+            internal static void RegisterKeepIdentity(
+                global::ILGPU.IR.Intrinsics.IntrinsicImplementationManager manager,
+                System.Func<System.Reflection.MethodInfo, global::ILGPU.IR.Intrinsics.IntrinsicImplementation> createRedirect) =>
+                manager.RegisterMethod(
+                    typeof(Accurate).GetMethod(nameof(Keep))!,
+                    createRedirect(typeof(Accurate).GetMethod(nameof(KeepIdentity))!));
+
             /// <summary>a = hi + lo with hi holding the top 12 significant bits (Veltkamp).</summary>
             private static void Split(float a, out float hi, out float lo)
             {
-                float c = 4097.0f * a;
-                hi = c - (c - a);
+                float c = Keep(4097.0f * a);
+                hi = Keep(c - Keep(c - a));                    // kept: a - (c - t) regrouped as (a - c) + t is not exact
                 lo = a - hi;
             }
 
             /// <summary>a b = p + e exactly, without a fused multiply-add (Dekker).</summary>
             private static void TwoProdWithoutFma(float a, float b, out float p, out float e)
             {
-                p = a * b;
+                p = Keep(a * b);
                 Split(a, out float ah, out float al);
                 Split(b, out float bh, out float bl);
-                e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+                e = Keep(Keep(Keep(Keep(ah * bh - p) + ah * bl) + al * bh) + al * bl);
             }
 
             private static void MulWithoutFma(float ah, float al, float bh, float bl, out float h, out float l)
             {
                 TwoProdWithoutFma(ah, bh, out float p, out float e);
-                e += ah * bl + al * bh;
-                h = p + e;
-                l = e - (h - p);
+                e = Keep(e + (ah * bl + al * bh));             // kept, as in Add
+                h = Keep(p + e);
+                l = e - Keep(h - p);
             }
 
             /// <summary><see cref="Log2Extended(float, out float, out float)"/> without fused multiply-adds.</summary>
@@ -1947,7 +1973,7 @@ namespace ILGPU
                 TwoSum(m, 1.0f, out float dh, out float dl);
                 float sh = num / dh;
                 TwoProdWithoutFma(sh, dh, out float sp, out float se);
-                float sl = (((num - sp) - se) - sh * dl) / dh;
+                float sl = ((Keep(num - sp) - se) - sh * dl) / dh;
 
                 TwoProdWithoutFma(sh, sh, out float th, out float te);
                 float tl = te + 2.0f * sh * sl;
@@ -2013,7 +2039,7 @@ namespace ILGPU
                 else
                 {
                     float n = MathF.Round(ph);
-                    float f = (ph - n) + pl;
+                    float f = Keep(ph - n) + pl;
                     MulWithoutFma(f, 0.0f, 0.6931471824645996f, -1.9046542121259336e-09f, out float gh, out float gl);
                     float e = Exp(gh);
                     result = ScaleB(e + e * gl, (int)n);

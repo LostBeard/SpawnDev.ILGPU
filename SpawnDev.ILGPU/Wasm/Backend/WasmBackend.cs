@@ -308,6 +308,9 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4I8PackedSoftware))!);
             RegisterRedirect(typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4U8Packed))!,
                 typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4U8PackedSoftware))!);
+            // IntrinsicMath.Accurate.Keep: the identity (this backend's compiler does not reassociate float math)
+            RegisterRedirect(typeof(global::ILGPU.IntrinsicMath.Accurate).GetMethod(nameof(global::ILGPU.IntrinsicMath.Accurate.Keep))!,
+                typeof(global::ILGPU.IntrinsicMath.Accurate).GetMethod(nameof(global::ILGPU.IntrinsicMath.Accurate.KeepIdentity))!);
             InitIntrinsicProvider();
             RegisterMathIntrinsics();
             RegisterScanIntrinsics();

@@ -10,7 +10,8 @@ namespace SpawnDev.ILGPU
     /// WebGPU's math functions where WGSL's own are not accurate enough (measured by BackendTestBase.MathAccuracy on
     /// Chrome / D3D, 2026-12-13): IR redirects to <see cref="IntrinsicMath.Accurate"/>, registered before the intrinsic
     /// provider is built, unless MathMode.Fast. tanh was 114 ulp off, exp 53 ulp near the overflow and flushed results the
-    /// subnormals hold, pow 13 ulp, atan2 wrong for subnormal arguments. The emulated f64 versions evaluate in f32, the
+    /// subnormals hold, pow 13 ulp, atan2 wrong for subnormal arguments; on Apple Metal also sinh / cosh (sinh(1e-7) = 1.19e-7,
+    /// cosh(88.7) 53 ulp; BrowserStack 2026-12-15). The emulated f64 versions evaluate in f32, the
     /// documented contract of F64EmulationMode. Not WebGL: NVIDIA's D3D11 driver miscompiles these next to the log helpers
     /// (WebGLBackend), so WebGL has GLSL helpers for pow / atan2 and GLSL's own for the rest.
     /// </summary>
@@ -27,6 +28,14 @@ namespace SpawnDev.ILGPU
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static float Tanh(float x) => IntrinsicMath.Accurate.Tanh(x);
 
+        /// <summary>sinh, as a function (WGSL's own sinh on Apple Metal: sinh(1e-7) = 1.19e-7, 2026-12-15).</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static float Sinh(float x) => IntrinsicMath.Accurate.Sinh(x);
+
+        /// <summary>cosh, as a function (WGSL's own cosh on Apple Metal: 53 ulp at 88.7).</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static float Cosh(float x) => IntrinsicMath.Accurate.Cosh(x);
+
         /// <summary>pow, as a function: the FMA-free version (fma is an integer routine on these backends).</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static float Pow(float x, float y) => IntrinsicMath.Accurate.PowWithoutFma(x, y);
@@ -40,6 +49,12 @@ namespace SpawnDev.ILGPU
 
         /// <summary>tanh of an emulated double, in f32.</summary>
         public static double Tanh(double x) => Tanh((float)x);
+
+        /// <summary>sinh of an emulated double, in f32.</summary>
+        public static double Sinh(double x) => Sinh((float)x);
+
+        /// <summary>cosh of an emulated double, in f32.</summary>
+        public static double Cosh(double x) => Cosh((float)x);
 
         /// <summary>pow of emulated doubles, in f32.</summary>
         public static double Pow(double x, double y) => Pow((float)x, (float)y);
@@ -67,6 +82,8 @@ namespace SpawnDev.ILGPU
             }
             Unary(UnaryArithmeticKind.ExpF, Exp, Exp);
             Unary(UnaryArithmeticKind.TanhF, Tanh, Tanh);
+            Unary(UnaryArithmeticKind.SinhF, Sinh, Sinh);
+            Unary(UnaryArithmeticKind.CoshF, Cosh, Cosh);
             Binary(BinaryArithmeticKind.PowF, Pow, Pow);
             Binary(BinaryArithmeticKind.Atan2F, Atan2, Atan2);
         }

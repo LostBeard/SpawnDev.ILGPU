@@ -92,7 +92,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         };
 
         [TestMethod(Timeout = 120000)]
-        public async Task MathFunctions_All_Float_MatchHost() => await RunTest(async accelerator =>
+        public async Task MathFunctions_All_Float_MatchHost() => await RunTest(MathFunctionsFloatRun);
+
+        private async Task MathFunctionsFloatRun(Accelerator accelerator)
         {
             var xs = new List<float>
             {
@@ -149,6 +151,40 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Console.WriteLine($"[report] {accelerator.AcceleratorType} float, max ulp over {n} inputs: {string.Join(", ", report)}");
             if (failures.Count > 0)
                 throw new Exception($"{accelerator.AcceleratorType} ({accelerator.Name}): {string.Join("; ", failures)}");
+        }
+
+        /// <summary>
+        /// The float accuracy test on a WebGPU accelerator with the reassociation guard forced on (F64ErrorTermGuard.On, what
+        /// the probe picks on Apple's Metal): the sincos range reduction and the accurate math's error-free transforms then go
+        /// through _f32_cwq (an XOR with an opaque zero), and the results must stay within the same limits. On the Mac the
+        /// unguarded reduction lost up to 24 ulp (cos(100)) and pow 13 ulp (BrowserStack, 2026-12-15); a GPU that does not
+        /// reassociate checks here that the guarded code compiles and is exact.
+        /// </summary>
+        [TestMethod]
+        public async Task MathFunctions_Float_ReassociationGuardOn_MatchHost() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not SpawnDev.ILGPU.WebGPU.WebGPUAccelerator)
+                throw new UnsupportedTestException("the reassociation guard is a WebGPU option");
+            SpawnDev.ILGPU.WebGPU.WebGPUILGPUDevice device;
+            {
+                var devices = SpawnDev.ILGPU.WebGPU.WebGPUContextExtensions.GetWebGPUDevices(accelerator.Context);
+                if (devices.Count == 0) throw new UnsupportedTestException("no WebGPU device in this context");
+                device = devices[0];
+            }
+            using var guarded = (SpawnDev.ILGPU.WebGPU.WebGPUAccelerator)await device.CreateAcceleratorAsync(accelerator.Context,
+                new SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackendOptions { F64ErrorTermGuard = SpawnDev.ILGPU.WebGPU.Backend.F64ErrorTermGuard.On });
+            if (!guarded.Backend.GuardF64ErrorTerms)
+                throw new Exception("F64ErrorTermGuard.On did not set GuardF64ErrorTerms");
+            var method = typeof(BackendTestBase).GetMethod(nameof(MathAccuracyFloatKernel))!;
+            var wgsl = ((SpawnDev.ILGPU.WebGPU.Backend.WebGPUCompiledKernel)guarded.Backend.Compile(
+                global::ILGPU.Backends.EntryPoints.EntryPointDescription.FromImplicitlyGroupedKernel(method), KernelSpecialization.Empty)).WGSLSource;
+            if (!wgsl.Contains("fn _f32_cwq(x: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ _scalar_params["))
+                throw new Exception("the guarded _f32_cwq is not in the WGSL of the accuracy kernel");
+            // the accurate math's error-free transforms and scalings call it (IntrinsicMath.Accurate.Keep), not only the sincos
+            int keeps = System.Text.RegularExpressions.Regex.Matches(wgsl, @"= _f32_cwq\(").Count;
+            if (keeps < 5)
+                throw new Exception($"only {keeps} IntrinsicMath.Accurate.Keep calls reached the WGSL as _f32_cwq (the intrinsic did not apply)");
+            await MathFunctionsFloatRun(guarded);
         });
 
         [TestMethod(Timeout = 120000)]

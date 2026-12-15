@@ -859,7 +859,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             RegisterExactRemainder();
             RegisterPackedDot();
             RegisterSoftFusedMultiplyAdd();
-            // accurate exp / tanh / pow / atan2 (BrowserAccurateMath) unless MathMode.Fast: BEFORE the provider snapshot
+            // accurate exp / tanh / sinh / cosh / pow / atan2 (BrowserAccurateMath) unless MathMode.Fast: BEFORE the provider snapshot
             if (Context.Properties.MathMode < global::ILGPU.MathMode.Fast)
                 BrowserAccurateMath.Register(GetIntrinsicManager(Context), m => new WebGPUIntrinsic(m, IntrinsicImplementationMode.Redirect));
             InitIntrinsicProvider();
@@ -1071,6 +1071,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private void RegisterPackedDot()
         {
             RegisterIntrinsic(typeof(IntrinsicMath).GetMethod(nameof(IntrinsicMath.Dot4I8Packed))!, WGSLCodeGenerator.GenerateDot4I8Packed);
+            // the accurate math's error-free transforms keep their rounded values on a reassociating compiler
+            RegisterIntrinsic(typeof(IntrinsicMath.Accurate).GetMethod(nameof(IntrinsicMath.Accurate.Keep))!, WGSLCodeGenerator.GenerateKeep);
             RegisterIntrinsic(typeof(IntrinsicMath).GetMethod(nameof(IntrinsicMath.Dot4U8Packed))!, WGSLCodeGenerator.GenerateDot4U8Packed);
         }
 
@@ -1860,7 +1862,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var wgslSource = builder.ToString();
 
             // Correctly rounded f32 division / sqrt: only into modules that call them (WGSLEmulationLibrary)
-            wgslSource = WGSLEmulationLibrary.ResolveF32CorrectlyRounded(wgslSource);
+            wgslSource = WGSLEmulationLibrary.ResolveF32CorrectlyRounded(wgslSource, GuardF64ErrorTerms);
 
             // Resolve the deferred enable subgroups placeholder.
             // The placeholder was emitted in GenerateHeader() because the IR pre-scan

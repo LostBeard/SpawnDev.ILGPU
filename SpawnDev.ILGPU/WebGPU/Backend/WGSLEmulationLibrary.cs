@@ -66,15 +66,22 @@ fn _f32_neg_zero() -> f32 { return bitcast<f32>(0x80000000u | _ilgpu_runtime_zer
         /// Replaces <see cref="F32CorrectlyRoundedPlaceholder"/> in a finished module with
         /// <see cref="F32CorrectlyRoundedFunctions"/> when the module calls _f32_div_rn or _f32_sqrt_rn, else removes it.
         /// </summary>
-        public static string ResolveF32CorrectlyRounded(string wgsl)
+        public static string ResolveF32CorrectlyRounded(string wgsl, bool guardReassociation = false)
         {
             if (!wgsl.Contains(F32CorrectlyRoundedPlaceholder))
                 return wgsl;
             bool log = wgsl.Contains("_f32_log(") || wgsl.Contains("_f32_log2(") || wgsl.Contains("_f32_log10(");
             bool used = log || wgsl.Contains("_f32_div_rn(") || wgsl.Contains("_f32_sqrt_rn(");
             bool trig = wgsl.Contains("_f32_sin(") || wgsl.Contains("_f32_cos(") || wgsl.Contains("_f32_tan(");
+            // _f32_cwq keeps the Cody-Waite steps apart on a compiler that reassociates (WebGPUBackend.GuardF64ErrorTerms, the
+            // same probe): an XOR with the zero slot the code generator reserved when it emitted the trig call
+            string cwq = guardReassociation ? F32TrigGuardFunction : F32TrigUnguardedFunction;
+            string trigText = !trig ? "" : cwq + F32TrigFunctions;
+            // IntrinsicMath.Accurate.Keep emits _f32_cwq too (WGSLCodeGenerator.GenerateKeep)
+            if (!trig && wgsl.Contains("_f32_cwq("))
+                trigText = cwq;
             return wgsl.Replace(F32CorrectlyRoundedPlaceholder,
-                (used ? F32CorrectlyRoundedFunctions : "") + (trig ? F32TrigFunctions : "") + (log ? F32LogFunctions : ""));
+                (used ? F32CorrectlyRoundedFunctions : "") + trigText + (log ? F32LogFunctions : ""));
         }
 
         /// <summary>
@@ -159,6 +166,12 @@ fn _f32_log10(x: f32) -> f32 {
         /// above 102943 was within 2 ulp. Emitted when called (see the correctly rounded placeholder); MathMode.Fast keeps
         /// the native ones.
         /// </summary>
+        /// <summary><c>_f32_cwq</c> on a device whose compiler reassociates: the opaque zero of <c>_scalar_params</c>.</summary>
+        internal const string F32TrigGuardFunction = "\nfn _f32_cwq(x: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ _scalar_params[/*__ILGPU_OZ_SLOT__*/]); }\n";
+
+        /// <summary><c>_f32_cwq</c> elsewhere: the identity.</summary>
+        internal const string F32TrigUnguardedFunction = "\nfn _f32_cwq(x: f32) -> f32 { return x; }\n";
+
         public const string F32TrigFunctions = @"
 // 32 bits of 2/pi from bit position p (1-based; positions below 1 read zeros)
 fn _f32_2opi_word(i: i32) -> u32 {
@@ -245,10 +258,12 @@ fn _f32_sincos(x: f32) -> vec2<f32> {
     let k = round(x * 0.636619772367581343);
     // pi/2 in four 8-bit pieces (k * piece exact for |k| < 2^16, fused or not) and a float remainder: the old three
     // pieces' second and third products were inexact, 65 ulp at cos(12998.305) (every float <= 102943: 3 ulp now)
-    var r = x - k * 1.5703125;
-    r = r - k * 0.0004825592041015625;
-    r = r - k * 1.2665987014770508e-06;
-    r = r - k * 9.89530235528946e-10;
+    // each step through _f32_cwq: a compiler allowed to reassociate (WGSL 15.7.5; Apple's Metal does) folded the pieces back
+    // into one product (cos(100) 24 ulp, 5.6e-5 at 2000 on an Apple M6, 2026-12-15)
+    var r = _f32_cwq(x - k * 1.5703125);
+    r = _f32_cwq(r - k * 0.0004825592041015625);
+    r = _f32_cwq(r - k * 1.2665987014770508e-06);
+    r = _f32_cwq(r - k * 9.89530235528946e-10);
     r = r - k * 2.5633440682570896e-12;
     r = select(r, x, k == 0.0); // keeps -0
     let r2 = r * r;
