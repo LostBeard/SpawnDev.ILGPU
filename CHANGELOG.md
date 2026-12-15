@@ -1,7 +1,11 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.76 (forks 2.4.49) - unreleased
+## 5.4.76 (forks 2.4.49) - 2026-12-15
+
+Gates: development machine (RTX 4070) 10834 / 0 / 1076; BrowserStack Mac (Apple M6, Chrome 159) VecShared 14 / 0;
+SpawnDev.ILGPU.ML WebGPU lane on the release candidate 1255 / 0 / 63, and its Mac set 20 / 20 (Depth Anything 3 matches the
+reference again).
 
 - **FIX (correctness, WebGPU): a data race in shared arrays viewed as 16-byte elements.** WGSL 8.5.1.3: "A write access
   to a component of a vector may access all of the memory locations associated with that vector", so lanes of one
