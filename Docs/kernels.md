@@ -528,6 +528,20 @@ Shared memory allows threads within a workgroup to share data. It's much faster 
 
 > **Availability:** Supported on WebGPU, Wasm, CUDA, OpenCL, CPU and Velocity backends. WebGL does not support shared memory.
 
+### 16-byte accesses on WebGPU (`AsAligned16`)
+
+A view of a 16-byte struct of four 32-bit values (for example `float4`) read through `AsAligned16()` becomes one 16-byte
+`vec4` access in WGSL, and a shared `float` array viewed that way (`a.Cast<F4>().AsAligned16()`) is declared
+`array<vec4<f32>>`. WGSL 8.5.1.3 lets a write to one component of a vector write the whole vector, so two invocations
+writing different lanes of the same element race (Apple's Metal loses such writes):
+
+- **Shared memory** is handled for you (5.4.76): a shared array the kernel stores single lanes into (a `float` store through
+  the scalar view, or a field store into a 16-byte element) is declared as a scalar array, and its 16-byte accesses go lane
+  by lane. The WGSL says so on the declaration: `// scalar-backed (WGSL 8.5.1.3 ...): a scalar store in M`. To keep the
+  16-byte accesses, have each invocation write whole elements (`a4[i] = new F4 { X = .., Y = .., Z = .., W = .. }`).
+- **Global buffers** cannot be declared two ways in one dispatch, so the rule is yours: when a kernel reads a buffer through
+  `AsAligned16()`, no two invocations may write different fields of the same element of it. Write whole elements.
+
 ### Static Shared Memory
 
 ```csharp
