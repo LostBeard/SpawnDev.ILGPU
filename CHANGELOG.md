@@ -19,6 +19,12 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   not a constructor". New `WasmILGPUDevice.IsSupported` / `UnsupportedReason`: the device is not registered there
   (backend selection skips Wasm, as WebGPU without an adapter), `WasmAccelerator.Create` throws a
   `NotSupportedException` naming the COOP / COEP headers, and the demo's benchmarks and Wasm tests show that reason.
+- WebGL: a lost context, or a shader compile that fails with no log, now says so (with the source) instead of
+  "Vertex shader compile error: ". On ANGLE over Apple's Metal a draw the GPU aborted for running too long left later
+  compiles failing silently (`Tests23_InstanceNormShape_24Iterations`, now 64 x 64 instead of 256 x 256: the test
+  guards the 24-iteration buffer pattern, and its 32 threads looping 131072 times each ran past Apple's GPU time limit).
+- Tests / tooling: PlaywrightMultiTest bounds every page poll and the single-pass runner's wait on the host: a page whose
+  main thread never yields no longer stalls a lane past its time limit (Tuvok found it in an ML gate: 63 min).
 
 ## 5.4.77 (forks 2.4.50) - 2026-12-15
 

@@ -133,9 +133,19 @@ public class ProjectTest
                 // also needs traffic while a long test runs: one pending evaluation is silence to it, and it closed a WebGL
                 // session as idle ("Socket idle from a long time", 2026-12-14) under a test that takes minutes.
                 var sinceKeepAlive = System.Diagnostics.Stopwatch.StartNew();
+                // The page enforces doneTimeoutMs with its own timers, which never fire while its main thread is in a busy loop
+                // (ML gate run 155 hung 63 min that way, Tuvok 2026-12-15): the host gives up 30 s after the page should have.
+                var hostDeadline = System.Diagnostics.Stopwatch.StartNew();
                 while (true)
                 {
                     if (await Task.WhenAny(eval, Task.Delay(250)) == eval) { res = await eval; break; }
+                    if (hostDeadline.ElapsedMilliseconds > (long)doneTimeoutMs + 30_000)
+                    {
+                        _ = eval.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        Result = TestResult.Error;
+                        PageRuntimeDead = true;
+                        throw new TimeoutException($"The test did not finish within {doneTimeoutMs / 1000} s and the page stopped answering (its main thread never yields: a busy loop?); its page is replaced.");
+                    }
                     if (sinceKeepAlive.Elapsed > TimeSpan.FromSeconds(20))
                     {
                         sinceKeepAlive.Restart();

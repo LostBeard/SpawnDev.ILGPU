@@ -768,7 +768,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Tests23_InstanceNormShape_24Iterations() => await RunEmulatedTest(async accelerator =>
         {
-            const int N = 1, C = 32, Spatial = 256 * 256;
+            // 64 x 64 (was 256 x 256): the test guards the 24-iteration fresh-buffer pattern. At 256 x 256 each of Pass1's 32
+            // threads looped 131072 times over emulated 64-bit indexes, and Apple's GPU aborted that WebGL draw (later compiles
+            // then failed with no log; BrowserStack Mac, 2026-12-15). TJ chose the smaller size.
+            const int N = 1, C = 32, Spatial = 64 * 64;
             const int Iter = 24;
             int total = N * C * Spatial;
 
