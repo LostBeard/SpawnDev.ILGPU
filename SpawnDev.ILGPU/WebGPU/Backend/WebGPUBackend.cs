@@ -701,7 +701,24 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         /// <summary>The f64 mode (and whether its error terms are guarded) is part of the compiled-kernel cache key: the same
         /// method compiled in two modes is two kernels.</summary>
-        public override int KernelCacheVariant => (int)F64Mode | (GuardF64ErrorTerms ? 0x100 : 0) | (NativeF16Unrounded ? 0x200 : 0);
+        public override int KernelCacheVariant => (int)F64Mode | (GuardF64ErrorTerms ? 0x100 : 0) | (NativeF16Unrounded ? 0x200 : 0)
+            | (ScalarBackedVec4Shared ? 0x400 : 0);
+
+        /// <summary>
+        /// WORKAROUND (Apple Metal): a shared array viewed both as 32-bit scalars and as 16-byte 4-lane elements is declared
+        /// as a SCALAR array (its 16-byte elements read and written lane by lane) instead of <c>array&lt;vec4&lt;S&gt;&gt;</c>.
+        /// Apple's Metal compiler turns a conditional or run-time chosen lane store into a workgroup vec4
+        /// (<c>s[i &gt;&gt; 2u][i &amp; 3] = v</c>, also as a switch or an if chain of constant lanes) into a read-modify-write
+        /// of the whole vector, so threads writing different lanes of one element lose each other's writes (Apple M6, Chrome
+        /// 159: 64-191 of 256 values lost; VecShared_* tests zero; SpawnDev.ILGPU.ML's 128x128 linear and flash attention
+        /// wrong, so DA3 depth uncorrelated; BrowserStack, 2026-12-14). Set by the accelerator for an Apple adapter (or
+        /// <see cref="ForceScalarBackedVec4Shared"/>); part of the compiled-kernel cache key.
+        /// </summary>
+        public bool ScalarBackedVec4Shared { get; set; }
+
+        /// <summary>Test switch: every accelerator created while true uses <see cref="ScalarBackedVec4Shared"/>, so the
+        /// Apple path runs on any GPU.</summary>
+        public static bool ForceScalarBackedVec4Shared { get; set; }
 
         /// <summary>
         /// True: this device's native f16 results are not rounded to f16 (<see cref="WebGPUBackendOptions.NativeF16"/>; with
@@ -758,6 +775,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// error-free transforms). Only the guarded state adds it, so an unguarded profile is the one 5.4.55 produced.
         /// </summary>
         public const string F64GuardedFeature = "wgsl:f64-guarded";
+
+        /// <summary>The profile / artifact-cache feature of <see cref="ScalarBackedVec4Shared"/> (Apple Metal): its kernels'
+        /// shared arrays are declared differently, so they must never match the vec4 shaders of other devices.</summary>
+        public const string ScalarBackedVec4SharedFeature = "wgsl:scalar-shared-vec4";
 
         /// <summary>
         /// Test-only switch. While <c>true</c>, kernels compiled from then on do not use the
@@ -1646,6 +1667,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (HasSubgroups) features.Add("subgroups");
             if (HasPackedInt8Dot) features.Add(PackedInt8DotLanguageFeature);
             if (GuardF64ErrorTerms) features.Add(F64GuardedFeature);
+            if (ScalarBackedVec4Shared) features.Add(ScalarBackedVec4SharedFeature);
             CodegenSettingsKey.AddContextSettings(Context, features);
             return new CapabilityProfile
             {

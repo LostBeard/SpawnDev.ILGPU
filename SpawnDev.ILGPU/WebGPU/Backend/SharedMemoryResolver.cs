@@ -136,6 +136,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         public Dictionary<string, string> Vec4PackedVars { get; } = new();
 
+        /// <summary>The <see cref="Vec4PackedVars"/> declared as scalar arrays (WebGPUBackend.ScalarBackedVec4Shared).</summary>
+        public HashSet<string> ScalarBackedVars { get; } = new();
+
         /// <summary>
         /// The lane scalar of a vec4-packed shared allocation. The scan marks the Alloca of the method it walked; the
         /// allocation list may hold another instance of the same allocation (see the class remarks), matched like
@@ -187,7 +190,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <param name="typeGenerator">WGSL type generator for element type mapping.</param>
         public SharedMemoryResolver(
             AllocaKindInformation sharedAllocations,
-            WGSLTypeGenerator typeGenerator)
+            WGSLTypeGenerator typeGenerator,
+            bool scalarBackedVec4 = false)
         {
             _entries = new Dictionary<Value, (string Name, string Declaration)>();
             int sharedIdx = 0;
@@ -205,12 +209,31 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 int entryCount = (int)alloca.ArraySize;
                 // Viewed both as scalars and as 16-byte 4-lane elements (WGSLTypeGenerator.MarkVec4SharedAlloca): one
                 // vec4 per 4 scalars, so the 4-lane element is a single 16-byte access.
-                if (TryGetVec4Lane(alloca.Alloca, typeGenerator, out string lane))
+                // On the scalar-backed path a shared array of a 16-byte struct the type generator made a WGSL vec4 (an AsAligned16
+                // view of the type does) is scalar-backed too: its field writes from different threads are lane stores into a
+                // workgroup vec4 (VecShared_StructArrayFieldWrites on Apple Metal).
+                string lane = "";
+                bool vec4Element = scalarBackedVec4 && alloca.ElementType is not PrimitiveType
+                    && wgslType.StartsWith("vec4<", StringComparison.Ordinal) && wgslType.EndsWith(">", StringComparison.Ordinal);
+                if (vec4Element)
+                    lane = wgslType.Substring(5, wgslType.Length - 6);
+                if (vec4Element || TryGetVec4Lane(alloca.Alloca, typeGenerator, out lane))
                 {
                     Vec4PackedVars[name] = lane;
-                    if (alloca.ElementType is PrimitiveType)
-                        entryCount = (entryCount + 3) / 4;
-                    wgslType = $"vec4<{lane}>";
+                    if (scalarBackedVec4)
+                    {
+                        // WORKAROUND (Apple Metal, WebGPUBackend.ScalarBackedVec4Shared): one scalar per lane
+                        ScalarBackedVars.Add(name);
+                        if (alloca.ElementType is not PrimitiveType)
+                            entryCount *= 4;
+                        wgslType = lane;
+                    }
+                    else
+                    {
+                        if (alloca.ElementType is PrimitiveType)
+                            entryCount = (entryCount + 3) / 4;
+                        wgslType = $"vec4<{lane}>";
+                    }
                 }
                 var declaration = $"var<workgroup> {name} : array<{wgslType}, {entryCount}>;";
                 _entries[alloca.Alloca] = (name, declaration);

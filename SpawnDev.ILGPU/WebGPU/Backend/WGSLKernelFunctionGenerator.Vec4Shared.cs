@@ -60,6 +60,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         }
                     case NewView newView when newView.Pointer.Resolve() is Alloca { AddressSpace: MemoryAddressSpace.Shared } alloca:
                         sharedVar = Load(alloca).Name;
+                        if (_generatorArgs.SharedMemoryResolver.ScalarBackedVars.Contains(sharedVar))
+                            _scalarBackedShared.Add(sharedVar);
                         return _generatorArgs.SharedMemoryResolver.Vec4PackedVars.ContainsKey(sharedVar);
                     default:
                         return false;
@@ -80,9 +82,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 return false;
             var elementType = ((AddressSpaceType)value.Type).ElementType;
             bool crossBlock = _crossBlockPointers.Contains(value);
+            bool scalarBacked = _scalarBackedShared.Contains(sharedVar);
             if (TypeGenerator.IsVec4Element(elementType))
             {
-                if (dynamicOffsets.Count == 0 && constOffset % 4 == 0)
+                if (!scalarBacked && dynamicOffsets.Count == 0 && constOffset % 4 == 0)
                 {
                     string vecIndex = constOffset == 0 ? $"i32({offsetExpr})" : $"({constOffset / 4} + i32({offsetExpr}))";
                     if (crossBlock)
@@ -99,7 +102,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
             string scalarIndex = ScalarIndexExpr(constOffset, dynamicOffsets, $"i32({offsetExpr})");
             string index = LetScalarIndex(target, scalarIndex, crossBlock);
-            _vecLaneAddrs[target.Name] = $"{sharedVar}[({index}) >> 2u][({index}) & 3]";
+            _vecLaneAddrs[target.Name] = scalarBacked ? $"{sharedVar}[{index}]" : $"{sharedVar}[({index}) >> 2u][({index}) & 3]";
             return true;
         }
 

@@ -139,7 +139,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
 
         [TestMethod]
-        public async Task VecShared_StructArrayFieldWrites_MatchHost() => await RunTest(async accelerator =>
+        public async Task VecShared_StructArrayFieldWrites_MatchHost() => await RunTest(VecSharedFieldWritesRun);
+
+        private async Task VecSharedFieldWritesRun(Accelerator accelerator)
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL)
                 throw new UnsupportedTestException("WebGL has no shared memory or barriers.");
@@ -155,10 +157,64 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         expected[g * 512 + 256 + 4 * t + c] = VecSharedInput(g * 256 + 255 - i);
                     }
             VecSharedCompare("VecSharedFieldWrites", got, expected);
-        });
+        }
+
+        /// <summary>
+        /// The Apple Metal path (WebGPUBackend.ScalarBackedVec4Shared), forced on any GPU: the shared arrays the VecShared
+        /// kernels view as 16-byte elements are declared as scalar arrays (no <c>array&lt;vec4&lt;...&gt;&gt;</c> in their WGSL), and
+        /// the kernels still give the host's results. Apple's Metal turns a conditional or run-time chosen lane store into a
+        /// workgroup vec4 into a read-modify-write of the whole vector, so threads writing different lanes of one element lose
+        /// each other's writes (VecShared_* read zeros on an Apple M6, Chrome 159; raw-WGSL probe: dynamic index, switch and
+        /// if chain all lost lanes; BrowserStack 2026-12-14). Own accelerator, created after the switch.
+        /// </summary>
+        [TestMethod]
+        public async Task VecShared_ScalarBackedPath_NoVec4WorkgroupAndMatchesHost()
+        {
+            var before = SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.ForceScalarBackedVec4Shared;
+            SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.ForceScalarBackedVec4Shared = true;
+            try
+            {
+                var (context, accelerator) = await CreateAcceleratorAsync();
+                try
+                {
+                    if (accelerator is not SpawnDev.ILGPU.WebGPU.WebGPUAccelerator webgpu)
+                        throw new UnsupportedTestException("WebGPU's Apple Metal path only");
+                    if (!webgpu.Backend.ScalarBackedVec4Shared)
+                        throw new Exception("ForceScalarBackedVec4Shared did not take");
+                    var flags = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static;
+                    var bad = new System.Collections.Generic.List<string>();
+                    foreach (var name in new[] { nameof(VecSharedFieldWritesKernel), nameof(VecSharedCastKernel), nameof(VecSharedSubViewCastKernel), nameof(VecSharedGemmVecKernel) })
+                    {
+                        var method = typeof(BackendTestBase).GetMethod(name, flags)!;
+                        var wgsl = ((SpawnDev.ILGPU.WebGPU.Backend.WebGPUCompiledKernel)webgpu.Backend.Compile(
+                            EntryPointDescription.FromExplicitlyGroupedKernel(method), KernelSpecialization.Empty)).WGSLSource;
+                        var m = System.Text.RegularExpressions.Regex.Match(wgsl, @"var<workgroup>[^;\n]*array<vec4<");
+                        if (m.Success) bad.Add($"{name}: '{m.Value}'");
+                    }
+                    if (bad.Count > 0)
+                        throw new Exception("vec4 workgroup arrays on the scalar-backed (Apple Metal) path: " + string.Join("; ", bad));
+                    await VecSharedFieldWritesRun(accelerator);
+                    await VecSharedCastRun(accelerator);
+                    await VecSharedSubViewCastRun(accelerator);
+                    await VecSharedGemmRun(accelerator);
+                }
+                finally
+                {
+                    accelerator.Dispose();
+                    context.Dispose();
+                }
+            }
+            finally
+            {
+                SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.ForceScalarBackedVec4Shared = before;
+            }
+        }
+
 
         [TestMethod]
-        public async Task VecShared_FloatArrayCastToF4_ReadAndWrite_MatchHost() => await RunTest(async accelerator =>
+        public async Task VecShared_FloatArrayCastToF4_ReadAndWrite_MatchHost() => await RunTest(VecSharedCastRun);
+
+        private async Task VecSharedCastRun(Accelerator accelerator)
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL)
                 throw new UnsupportedTestException("WebGL has no shared memory or barriers.");
@@ -181,7 +237,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             VecSharedCompare("VecSharedCast", got, expected);
             VecSharedRequireOpenCLVectorAccess(accelerator, (Action<ArrayView<float>, ArrayView<float>>)VecSharedCastKernel, "VecSharedCastKernel");
-        });
+        }
 
         // (b2) sub views before the cast: at a run-time scalar offset (a multiple of 4, as ArrayView.Cast requires, but
         // unknown when the WGSL is generated, so its 16-byte elements go lane by lane) and at a constant 16-byte-aligned
@@ -212,7 +268,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
 
         [TestMethod]
-        public async Task VecShared_SubViewCastToF4_RuntimeAndConstantOffset_MatchHost() => await RunTest(async accelerator =>
+        public async Task VecShared_SubViewCastToF4_RuntimeAndConstantOffset_MatchHost() => await RunTest(VecSharedSubViewCastRun);
+
+        private async Task VecSharedSubViewCastRun(Accelerator accelerator)
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL)
                 throw new UnsupportedTestException("WebGL has no shared memory or barriers.");
@@ -253,7 +311,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     expected[g * 640 + 576 + t] = a[off + 4 * t + (t & 3)];
             }
             VecSharedCompare("VecSharedSubViewCast", got, expected);
-        });
+        }
 
         // (c) a tiled GEMM in the shape of Tuvok's: a group of T x T threads (T = 16 where the device allows 256 per group,
         // else 8 or 4) computes a 4T x 4T output tile, 4x4 outputs per thread, BK = 8. Both operand tiles are stored k-major
@@ -323,7 +381,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             VecSharedGemmKernel(A, B, C, N, K, 0);
 
         [TestMethod]
-        public async Task VecShared_TiledGemmVecReads_ExactVsScalarAndHost() => await RunTest(async accelerator =>
+        public async Task VecShared_TiledGemmVecReads_ExactVsScalarAndHost() => await RunTest(VecSharedGemmRun);
+
+        private async Task VecSharedGemmRun(Accelerator accelerator)
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL)
                 throw new UnsupportedTestException("WebGL has no shared memory or barriers.");
@@ -358,6 +418,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             VecSharedCompare("TiledGemm vec reads vs host", gotVec, expected);
             VecSharedRequireOpenCLVectorAccess(accelerator,
                 (Action<ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int>)VecSharedGemmVecKernel, "VecSharedGemmVecKernel");
-        });
+        }
     }
 }

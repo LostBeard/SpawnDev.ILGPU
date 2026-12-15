@@ -95,7 +95,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // Create SharedMemoryResolver with deterministic names from backend context.
                 // This MUST happen before helper function generators run (which is
                 // before the kernel generator), so both can use the same names.
-                SharedMemoryResolver = new SharedMemoryResolver(sharedAllocations, typeGenerator);
+                SharedMemoryResolver = new SharedMemoryResolver(sharedAllocations, typeGenerator, backend.ScalarBackedVec4Shared);
             }
 
             /// <summary>The parent backend.</summary>
@@ -2822,11 +2822,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         protected readonly Dictionary<string, (string Var, string ScalarIndex)> _vec4CompositeAddrs = new();
 
         /// <summary>Lane <paramref name="k"/> of a composite address (see <see cref="_vec4CompositeAddrs"/>).</summary>
-        protected static string CompositeLane((string Var, string ScalarIndex) address, int k)
+        protected string CompositeLane((string Var, string ScalarIndex) address, int k)
         {
             string index = k == 0 ? address.ScalarIndex : $"(({address.ScalarIndex}) + {k})";
-            return $"{address.Var}[({index}) >> 2u][({index}) & 3]";
+            return _scalarBackedShared.Contains(address.Var) ? $"{address.Var}[{index}]" : $"{address.Var}[({index}) >> 2u][({index}) & 3]";
         }
+
+        /// <summary>Vec4-packed shared arrays declared as scalar arrays (WebGPUBackend.ScalarBackedVec4Shared).</summary>
+        protected readonly HashSet<string> _scalarBackedShared = new();
 
         /// <summary>The WGSL accessor of flattened field <paramref name="k"/>: a lane swizzle on a vec4-forced struct.</summary>
         protected static string FieldAccessor(bool vec4Base, int k) =>

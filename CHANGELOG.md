@@ -1,6 +1,21 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.76 (forks 2.4.49) - unreleased
+
+- **FIX (correctness, Apple Metal): shared arrays viewed as 16-byte elements lost writes.** Apple's Metal compiler turns a
+  conditional or run-time chosen lane store into a workgroup vec4 (`s[i >> 2u][i & 3] = v`, also as a switch or an if
+  chain of constant lanes) into a read-modify-write of the whole vector, so threads writing different lanes of one element
+  lost each other's writes (an Apple M6 in Chrome 159 on BrowserStack: 64-191 of 256 values lost in a raw-WGSL probe; the
+  VecShared_* tests read zeros; SpawnDev.ILGPU.ML's 128x128 linear and flash attention were wrong, so Depth Anything 3's
+  depth was uncorrelated with the reference). On an Apple adapter, a shared array that is viewed both as 32-bit scalars and
+  as 16-byte elements, or that holds a 16-byte struct the WGSL types as a vec4, is now declared as a scalar array and its
+  16-byte elements are read and written lane by lane (`WebGPUBackend.ScalarBackedVec4Shared`; other GPUs keep the 16-byte
+  accesses, which are correct there). Tests: `VecShared_ScalarBackedPath_NoVec4WorkgroupAndMatchesHost` (the Apple path
+  forced on any GPU; red-checked); the VecShared tests pass on the BrowserStack Mac.
+- Tests / tooling: PlaywrightMultiTest runs the browser lanes on BrowserStack Automate (`PMT_REMOTE=browserstack`,
+  `PMT_BS_SESSIONS`, `PMT_BS_CAPS`; one page evaluation per test with a keepalive), which found the bug above.
+
 ## 5.4.75 (forks 2.4.49) - 2026-12-14
 
 The first gate on a machine with the NVIDIA driver but not the CUDA toolkit (NV1080: i7-4770 4C/8T, RTX 2060) failed 26
