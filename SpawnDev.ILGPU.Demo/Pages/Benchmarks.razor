@@ -596,7 +596,7 @@
         {
             pair = await CreateBackend("Wasm");
             if (pair == null)
-                return new BenchmarkResult { BackendName = "Wasm", BenchmarkName = benchId, Failed = true, Error = "Wasm unavailable" };
+                return new BenchmarkResult { BackendName = "Wasm", BenchmarkName = benchId, Failed = true, Error = WasmILGPUDevice.UnsupportedReason ?? "Wasm unavailable" };
             return await BenchmarkRunner.RunAsync(pair.Value.acc, benchId, profile);
         }
         catch (Exception ex)
@@ -735,7 +735,7 @@
         {
             pair = await CreateBackend(backend.Name);
             if (pair == null)
-                return new BenchmarkResult { BackendName = backend.Name, BenchmarkName = bench.Id, Failed = true, Error = "Backend unavailable" };
+                return new BenchmarkResult { BackendName = backend.Name, BenchmarkName = bench.Id, Failed = true, Error = (backend.Name == "Wasm" ? WasmILGPUDevice.UnsupportedReason : null) ?? "Backend unavailable" };
 
             var (ctx, acc) = pair.Value;
             return await BenchmarkRunner.RunAsync(acc, bench.Id, backend);

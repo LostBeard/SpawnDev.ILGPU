@@ -21,6 +21,9 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
 
         protected override async Task<(Context context, Accelerator accelerator)> CreateAcceleratorAsync()
         {
+            // a page without SharedArrayBuffer (not cross-origin isolated) has no Wasm backend: skip, naming why
+            if (WasmILGPUDevice.UnsupportedReason is string why)
+                throw new UnsupportedTestException(why);
             var builder = Context.Create()
                 //.Optimize(OptimizationLevel.Debug) // DEBUG: test showed no effect on intermittent failure
                 .EnableAlgorithms()

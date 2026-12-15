@@ -1,6 +1,25 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.78 (unreleased)
+
+- **FIX (correctness, WebGL on Apple Metal): emulated doubles lost their low half.** ANGLE's Metal backend regrouped
+  the error terms of the double-float library: `l - (s * u_one - c)` became `(l + c) - s`, which reuses `s` and cancels
+  to 0, so a double loaded, stored, converted or added came back as its float value (`(double)int.MaxValue` =
+  2147483648, `Math.Truncate(1e15)` = 999999986991104; Apple M4 / M6 on BrowserStack). Multiplying by the opaque
+  `u_one` cannot stop that; every rounded sum and error-term subtraction now also goes through `_f64_keep` (an OR with
+  a zero the compiler cannot see, as the WGSL library's `_f32_opq`). BrowserStack Mac, the WebGL double tests that
+  failed: 21 of 23 pass (the two left are not doubles: an integer `ref`-helper loop and a shader that does not
+  compile). Every WebGL device pays for it: emulated-double arithmetic about 18 % slower on an RTX 4070
+  (`F64Cost_MultiplyAddChain_Report`, 0.046 -> 0.055 ns per multiply-add, three runs each).
+- **Wasm backend without SharedArrayBuffer: skipped with a reason instead of a TypeError.** The Wasm backend runs
+  kernels on workers sharing one `WebAssembly.Memory`, which needs `SharedArrayBuffer`, which browsers give only a
+  cross-origin isolated page. On a page without it (an iPad on BrowserStack where the demo's isolation service worker
+  did not take effect) the device was registered anyway and the first allocation failed with "TypeError: undefined is
+  not a constructor". New `WasmILGPUDevice.IsSupported` / `UnsupportedReason`: the device is not registered there
+  (backend selection skips Wasm, as WebGPU without an adapter), `WasmAccelerator.Create` throws a
+  `NotSupportedException` naming the COOP / COEP headers, and the demo's benchmarks and Wasm tests show that reason.
+
 ## 5.4.77 (forks 2.4.50) - 2026-12-15
 
 Gates: development machine (RTX 4070) 10836 / 0 / 1085; BrowserStack Macs (Apple M4 / M6, Chrome 159) math set (float and

@@ -23,7 +23,9 @@ namespace SpawnDev.ILGPU.Wasm
         #region Static
 
         /// <summary>
-        /// Detects Wasm devices and adds them to the registry.
+        /// Detects Wasm devices and adds them to the registry. In a browser page without
+        /// SharedArrayBuffer (<see cref="IsSupported"/> false) it registers none, so the backend
+        /// selection skips Wasm there as it skips WebGPU without an adapter.
         /// </summary>
         public static void GetDevices(
             Predicate<WasmILGPUDevice> predicate,
@@ -31,8 +33,43 @@ namespace SpawnDev.ILGPU.Wasm
         {
             if (predicate is null) throw new ArgumentNullException(nameof(predicate));
             if (registry is null) throw new ArgumentNullException(nameof(registry));
+            if (!IsSupported) return;
             var device = new WasmILGPUDevice();
             registry.Register(device, predicate);
+        }
+
+        /// <summary>
+        /// Whether the Wasm backend can run here. It runs kernels on a pool of workers sharing one
+        /// <c>WebAssembly.Memory</c>, which needs <c>SharedArrayBuffer</c>, and browsers expose that only to a
+        /// cross-origin isolated page. False in such a browser page without it (for example a host without
+        /// the COOP / COEP headers, or a page where a cross-origin-isolation service worker did not take
+        /// effect, as on an iPad in BrowserStack, 2026-12-15); always true outside a browser.
+        /// </summary>
+        public static bool IsSupported => UnsupportedReason == null;
+
+        /// <summary>
+        /// Why the Wasm backend cannot run in this page (see <see cref="IsSupported"/>), or null when it can.
+        /// </summary>
+        public static string? UnsupportedReason => _unsupportedReason.Value;
+
+        private static readonly Lazy<string?> _unsupportedReason = new(DetectUnsupportedReason);
+
+        private static string? DetectUnsupportedReason()
+        {
+            if (!OperatingSystem.IsBrowser()) return null;
+            try
+            {
+                var js = SpawnJSRuntime.Instance;
+                if (js.TypeOf("SharedArrayBuffer") == "function") return null;
+                string isolated = js.TypeOf("crossOriginIsolated") == "boolean" ? (js.Get<bool>("crossOriginIsolated") ? "true" : "false") : "not reported";
+                return "The Wasm backend needs SharedArrayBuffer, which this page does not have (crossOriginIsolated: " + isolated + "). "
+                    + "Serve the page with the headers Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp "
+                    + "(or credentialless), or register a cross-origin-isolation service worker; WebGPU, WebGL and the CPU accelerator do not need it.";
+            }
+            catch (Exception e)
+            {
+                return "The Wasm backend could not check for SharedArrayBuffer: " + e.Message;
+            }
         }
 
         #endregion

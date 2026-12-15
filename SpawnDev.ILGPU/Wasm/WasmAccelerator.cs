@@ -743,6 +743,9 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public static async Task<WasmAccelerator> Create(Context context, WasmBackendOptions options)
         {
+            // Without SharedArrayBuffer the first allocation failed with "TypeError: undefined is not a constructor"
+            if (WasmILGPUDevice.UnsupportedReason is string why)
+                throw new NotSupportedException(why);
             var device = new WasmILGPUDevice();
             var accelerator = new WasmAccelerator(context, device);
             // Default to navigator.hardwareConcurrency - 2, leaving 2 cores

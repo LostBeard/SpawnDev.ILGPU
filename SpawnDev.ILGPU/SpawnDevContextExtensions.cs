@@ -54,7 +54,7 @@ namespace SpawnDev.ILGPU
             // Browser backends — only available in Blazor WebAssembly
             if (OperatingSystem.IsBrowser())
             {
-                // Wasm backend — always available in WASM
+                // Wasm backend: registered when the page has SharedArrayBuffer (WasmILGPUDevice.IsSupported)
                 try
                 {
                     builder.Wasm();
