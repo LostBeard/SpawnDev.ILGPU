@@ -3,7 +3,10 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.79 (forks 2.4.50) - 2026-12-16
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10882 / 1 / 1115; the one failure, `VelocityScalar2Tests.RadixSortDescending4MTest`,
+was stopped at the test runner's 1,200 s limit while sharing the CPU with the other lanes, and passes alone on the same
+commit in 66 s (no Velocity code changed). BrowserStack Mac (Apple M6) canary, atan2 and double set 8 / 0 / 2; reciprocal,
+negative zero and math set on WebGPU and WebGL 20 / 0.
 
 - **FIX (correctness, WebGPU and WebGL): `1f / x` is .NET's, bit for bit.** The optimizer turns a literal 1 over x into
   its own operation, and both browser backends emitted that with the GPU's division, which WGSL and GLSL ES let be 2.5
