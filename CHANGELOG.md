@@ -3,7 +3,8 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.80 (forks 2.4.50) - 2026-12-16
 
-Gates: GATES_PENDING
+Gates: GATES_PENDING; BrowserStack Mac (Apple) loop, precompiled-shader and f16 set on WebGPU and WebGL 186 / 0 / 20,
+where the unguarded grouped kernel gives 636800 for 318400.
 
 - **FIX (correctness, WebGPU on Apple GPUs): 64-bit sums in a loop.** Apple's Metal compiler doubles an emulated 64-bit sum
   when the loop depends only on constants and buffer contents and another of its sums is added to once more after it
