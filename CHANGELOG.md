@@ -3,7 +3,8 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.78 (forks 2.4.50) - 2026-12-15
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10848 / 0 / 1095; BrowserStack Mac (Apple M4 / M6, Chrome 159) WebGL double and
+loop tests 18 / 0, WebGL lane 859 / 2 / 230 (the two open Mac items; the lane had 18 failures on 5.4.77).
 
 - **FIX (correctness, WebGL on Apple Metal): emulated doubles lost their low half.** ANGLE's Metal backend regrouped
   the error terms of the double-float library: `l - (s * u_one - c)` became `(l + c) - s`, which reuses `s` and cancels
