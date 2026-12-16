@@ -59,6 +59,9 @@ public sealed class ShaderPrecompileResult
 /// </summary>
 public static class ShaderPrecompiler
 {
+    /// <summary>maxStorageBuffersPerShaderStage of common adapters (Chrome on an Apple Mac reports 10; WebGPU guarantees 8).</summary>
+    private const int CommonStorageBufferLimit = 10;
+
     /// <summary>
     /// Reflect <paramref name="assembly"/> for <see cref="PrecompiledKernelAttribute"/> methods,
     /// generate each (kernel x profile) via <see cref="ShaderCompiler.Generate(MethodInfo, CapabilityProfile, KernelSpecialization?)"/>,
@@ -101,6 +104,7 @@ public static class ShaderPrecompiler
         // (a kernel that does not depend on f16 / subgroups generates the same code for every preset).
         var shipped = new HashSet<string>(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var warnedBindings = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var method in EnumerateKernelMethods(assembly))
         {
@@ -158,6 +162,15 @@ public static class ShaderPrecompiler
                         .Select(d => d.Message));
                     result.Errors.Add($"{KernelLabel(method)} @ {preset.Name}: {msg}");
                     continue;
+                }
+
+                // A kernel over the common limit builds here and fails on a device that allows no more (Codecs' SILK kernels, 11-12
+                // bindings, failed only once they ran on a Mac).
+                if (baseGen.Backend == AcceleratorType.WebGPU && warnedBindings.Add(kernelId))
+                {
+                    int bindings = System.Text.RegularExpressions.Regex.Matches(baseGen.Source ?? "", @"var<storage\b").Count;
+                    if (bindings > CommonStorageBufferLimit)
+                        result.Warnings.Add($"{KernelLabel(method)}: {bindings} storage buffer bindings; many devices (Apple Macs among them) allow {CommonStorageBufferLimit} per shader, so the kernel does not load there");
                 }
 
                 // Which device values does this kernel's code depend on (ProfileKeyMatch)? A value whose change leaves the

@@ -60,6 +60,25 @@ public static class CapabilityProfiles
     };
 
     /// <summary>
+    /// WebGPU with <c>subgroups</c> and EMULATED f16: every Apple Mac measured so far (its native f16 results are not rounded, so
+    /// <see cref="WebGPU.Backend.NativeF16Mode.Auto"/> emulates f16 there). No other preset matches one.
+    /// </summary>
+    public static readonly CapabilityProfile WebGPUSubgroups = new()
+    {
+        Backend = AcceleratorType.WebGPU,
+        Name = "WebGPU-Dekker-Subgroups",
+        Float16Native = false,
+        Float64Native = false,
+        Float64Mode = F64EmulationMode.Dekker,
+        Int64Native = false,
+        SubGroups = true,
+        WarpSize = 0, // adapter-reported
+        MaxNumThreadsPerGroup = 256,
+        MaxStorageBufferBindings = 10,
+        EnabledFeatures = new HashSet<string>(StringComparer.Ordinal) { "subgroups" },
+    };
+
+    /// <summary>
     /// WebGPU with native <c>shader-f16</c> but NO <c>subgroups</c> - the typical Firefox-class
     /// point today (Firefox shipped WebGPU but subgroup support lags Chrome). Subgroup ops
     /// lower to the shared-memory fallback. Conservative 8-binding spec floor.
@@ -139,6 +158,7 @@ public static class CapabilityProfiles
         {
             [WebGPUFull.Name] = WebGPUFull,
             [WebGPUNoSubgroups.Name] = WebGPUNoSubgroups,
+            [WebGPUSubgroups.Name] = WebGPUSubgroups,
             [WebGPUBaseline.Name] = WebGPUBaseline,
             [WebGL2Baseline.Name] = WebGL2Baseline,
             [WasmDefault.Name] = WasmDefault,

@@ -77,6 +77,7 @@ WebGPU presets are keyed by **capability**, not by browser (WGSL is a W3C standa
 |---|---|---|---|---|---|
 | `WebGPUFull` | `WebGPU-Dekker-Subgroups-NativeF16` | Dekker (emul.) | native `shader-f16` | yes | modern Chrome-class; 10 bindings |
 | `WebGPUNoSubgroups` | `WebGPU-Dekker-NativeF16` | Dekker (emul.) | native `shader-f16` | no (shared-mem fallback) | typical Firefox-class today |
+| `WebGPUSubgroups` | `WebGPU-Dekker-Subgroups` | Dekker (emul.) | emulated f16 | yes | Apple Macs (5.4.80); 10 bindings |
 | `WebGPUBaseline` | `WebGPU-Dekker` | Dekker (emul.) | emulated f16 | no | broadest device match (all paths emulated) |
 | `WebGL2Baseline` | `WebGL2-Dekker` | Dekker (emul.) | emulated f16 | no | i64 also emulated; no shared memory/atomics/barriers |
 | `WasmDefault` | `Wasm-NativeF64-Subgroups` | native | emulated f16 | yes (8-wide emulated warps) | native f64 + i64; 256 threads/group |

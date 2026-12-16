@@ -99,6 +99,28 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
+        static void HalfScaleKernel(Index1D i, ArrayView<global::ILGPU.Half> a, ArrayView<global::ILGPU.Half> b) => b[i] = (global::ILGPU.Half)((float)a[i] * 1.5f);
+
+        /// <summary>
+        /// The text of a kernel that uses neither f16 nor subgroups is the same for every WebGPU preset (one embedded copy serves
+        /// them all, Macs included), and a kernel that uses f16 still enables it.
+        /// </summary>
+        [TestMethod]
+        public async Task PrecompiledShaders_DeviceFeatures_OnlyWhereUsed() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator)
+                throw new UnsupportedTestException("device-free checks, run once (WebGPU lane).");
+            const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            string Wgsl(string kernel, CapabilityProfile p) => ShaderCompiler.Generate(typeof(BackendTestBase).GetMethod(kernel, any)!, p).Source ?? throw new Exception(kernel + ": no WGSL");
+            var baseline = Wgsl(nameof(ThreadIndependentLongSumsKernel), CapabilityProfiles.WebGPUBaseline);
+            foreach (var p in new[] { CapabilityProfiles.WebGPUFull, CapabilityProfiles.WebGPUNoSubgroups, CapabilityProfiles.WebGPUSubgroups })
+                if (Wgsl(nameof(ThreadIndependentLongSumsKernel), p) != baseline)
+                    throw new Exception($"an integer kernel's WGSL for {p.Name} differs from {CapabilityProfiles.WebGPUBaseline.Name}");
+            if (!Wgsl(nameof(HalfScaleKernel), CapabilityProfiles.WebGPUFull).Contains("enable f16;")) throw new Exception("a Half kernel does not enable f16 where the device has it");
+            if (Wgsl(nameof(HalfScaleKernel), CapabilityProfiles.WebGPUBaseline).Contains("enable f16;")) throw new Exception("a Half kernel enables f16 where the device has none");
+            await Task.CompletedTask;
+        });
+
         static void GuardedDoubleKernel(Index1D i, ArrayView<double> a, ArrayView<double> b) => b[i] = a[i] * 1.1 + 0.3;
 
         /// <summary>

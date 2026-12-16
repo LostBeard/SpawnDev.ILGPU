@@ -2368,10 +2368,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // which checks if the final WGSL actually contains subgroup builtins.
             if (Backend.HasSubgroups)
                 builder.AppendLine("/*__WGSL_ENABLE_SUBGROUPS_PLACEHOLDER__*/");
+            // f16 likewise (5.4.80): a kernel that uses neither must give the SAME text on every device, or the precompiler finds it
+            // dependent on f16 / subgroups and ships a copy for each (and none for a Mac). The blank line is for all of them.
             if (Backend.HasShaderF16)
-                builder.AppendLine("enable f16;");
-            if (Backend.HasSubgroups || Backend.HasShaderF16)
-                builder.AppendLine();
+                builder.AppendLine("/*__WGSL_ENABLE_F16_PLACEHOLDER__*/");
+            builder.AppendLine();
 
             // Use the emulation flags already set by SetEmulationFlags() in GenerateCode().
             // GenerateCode() runs BEFORE GenerateHeader() (CodeGeneratorBackend.Compile order),

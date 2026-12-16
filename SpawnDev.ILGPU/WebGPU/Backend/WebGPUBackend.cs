@@ -1871,6 +1871,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return kernel;
         }
 
+        // the type f16 (also vec2<f16>; _f16_to_f32 is a name of the emulation library) or a literal with the suffix h (1.5h, 0x1p3h)
+        private static readonly System.Text.RegularExpressions.Regex s_f16UsePattern = new(
+            @"\bf16\b|(?<![\w.])(?:0[xX][0-9a-fA-F.]+(?:[pP][+-]?\d+)?|\d[\d.]*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)h\b",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
         /// <summary>
         /// Creates the final compiled kernel.
         /// </summary>
@@ -1884,6 +1889,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
             // Correctly rounded f32 division / sqrt: only into modules that call them (WGSLEmulationLibrary)
             wgslSource = WGSLEmulationLibrary.ResolveF32CorrectlyRounded(wgslSource, GuardF64ErrorTerms);
+
+            // "enable f16;" only for a module that uses an f16 type or literal (WGSLKernelFunctionGenerator.GenerateHeader).
+            const string EnableF16Placeholder = "/*__WGSL_ENABLE_F16_PLACEHOLDER__*/";
+            if (wgslSource.Contains(EnableF16Placeholder))
+                wgslSource = s_f16UsePattern.IsMatch(wgslSource)
+                    ? wgslSource.Replace(EnableF16Placeholder, "enable f16;")
+                    : wgslSource.Replace(EnableF16Placeholder + "\r\n", "").Replace(EnableF16Placeholder + "\n", "");
 
             // Resolve the deferred enable subgroups placeholder.
             // The placeholder was emitted in GenerateHeader() because the IR pre-scan

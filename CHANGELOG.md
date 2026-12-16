@@ -17,6 +17,14 @@ Gates: GATES_PENDING
   could load unguarded embedded code for emulated doubles and the accurate float math. The guard's key is now
   `wgsl:f64-guarded-v2`: bundles built on 5.4.79 or older no longer match a guarded device, whose kernels compile at run time
   until the library is rebuilt. Other devices are not affected. Test `PrecompiledShaders_DeviceGuards_ReachTheCode`.
+- **FIX (precompiled shaders): a WebGPU kernel that uses neither f16 nor subgroups gives the same WGSL on every device.**
+  `enable f16;` was written wherever the device has f16, and a blank line wherever it has f16 or subgroups, so the precompiler
+  counted such kernels as dependent on both: libraries shipped a copy per preset, and Apple Macs (f16 emulated, subgroups on)
+  matched none, 0 of SpawnDev.Codecs' 68 (found by Geordi). `enable f16;` is now written only for a module that uses f16.
+  Test `PrecompiledShaders_DeviceFeatures_OnlyWhereUsed`.
+- **NEW: preset `WebGPU-Dekker-Subgroups`** (`CapabilityProfiles.WebGPUSubgroups`), the combination Apple Macs have, for
+  libraries whose kernels do use subgroups. Not in the default profile list: add it to `SpawnDevPrecompileProfiles`.
+- **NEW: the precompiler warns about a WebGPU kernel with more than 10 storage buffer bindings**, which many devices do not load.
 - Tests / tooling: PlaywrightMultiTest names its own time limit when it stops a test process (it read as "exited with code
   -1"), and runs the two-lane Velocity radix sorts last, one at a time: beside other CPU-heavy tests the 4M sort had not
   finished after 20 minutes in the 5.4.79 gate (66 seconds alone).
