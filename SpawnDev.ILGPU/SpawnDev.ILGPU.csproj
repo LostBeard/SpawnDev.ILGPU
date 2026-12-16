@@ -4,12 +4,12 @@
 		<TargetFramework>net10.0</TargetFramework>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-		<Version>5.4.77</Version>
+		<Version>5.4.78</Version>
 		<!-- Brief current-version highlights only. Full per-version history with code samples lives in CHANGELOG.md (linked from the README). -->
 		<!-- This is the text nuget.org shows on the listing page. It MUST lead with the version being shipped:
 		     Directory.Build.targets (SDPKG001) fails the build when the leading version differs from <Version>.
 		     It sat at "v5.4.16" through 5.4.29 because nothing checked it. -->
-		<PackageReleaseNotes>v5.4.77 (forks 2.4.50) - Accurate math holds on shader compilers that regroup float math (Apple Metal: sin / cos / sinh / cosh / pow), new IntrinsicMath.Accurate.Keep. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v5.4.78 (forks 2.4.50) - Apple Metal: WebGL emulated doubles keep their low half, WebGL 64-bit integer loops; Wasm backend skipped with a reason without SharedArrayBuffer; WebGPU abandoned buffer no longer breaks the next submit. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

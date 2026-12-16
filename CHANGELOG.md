@@ -1,7 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.78 (unreleased)
+## 5.4.78 (forks 2.4.50) - 2026-12-15
+
+Gates: GATES_PENDING
 
 - **FIX (correctness, WebGL on Apple Metal): emulated doubles lost their low half.** ANGLE's Metal backend regrouped
   the error terms of the double-float library: `l - (s * u_one - c)` became `(l + c) - s`, which reuses `s` and cancels
