@@ -1737,7 +1737,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // faithful, and opaque accumulators fixed it). Integer VECTORS only (the emulated 64-bit values): guarding scalar int
             // counters too hid them from the compiler's loop analysis, and a 250000-iteration loop then ran past Apple's GPU
             // time limit (Loop_RunsPast100000Iterations_KernelAndNoInliningHelper). One OR per carried vector per iteration.
-            bool backEdge = _activeLoopHeaders.Contains(targetBlock);
+            // Apple only (WebGLBackend.GuardAppleCompiler): it is Apple's compiler bug.
+            bool backEdge = Backend.GuardAppleCompiler && _activeLoopHeaders.Contains(targetBlock);
             for (int i = 0; i < copies.Count; i++)
             {
                 var target = copies[i].Target;

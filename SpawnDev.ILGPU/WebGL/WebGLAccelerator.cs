@@ -225,7 +225,10 @@ namespace SpawnDev.ILGPU.WebGL
             accelerator._maxTransformFeedbackComponents = device.NativeDevice.MaxTransformFeedbackInterleavedComponents;
             var canvas = device.NativeDevice.CreateOffscreenCanvas();
             accelerator.Canvas = canvas;
-            accelerator.Backend = new WebGLBackend(context, options ?? WebGLBackendOptions.Default);
+            accelerator.Backend = new WebGLBackend(context, options ?? WebGLBackendOptions.Default)
+            {
+                GuardAppleCompiler = WebGLBackend.IsAppleRenderer(device.NativeDevice.Name),
+            };
             accelerator.Init(accelerator.Backend);
             accelerator.DefaultStream = accelerator.CreateStreamInternal();
 

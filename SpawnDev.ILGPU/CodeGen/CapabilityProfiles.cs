@@ -219,6 +219,9 @@ public static class CapabilityProfiles
         }
         else
         {
+            // guarded GLSL for Apple's Metal compiler (WebGLBackend.GuardAppleCompiler) is different code
+            if (accelerator is WebGL.WebGLAccelerator appleGuarded && appleGuarded.Backend.GuardAppleCompiler)
+                effectiveFeatures.Add(WebGL.Backend.WebGLBackend.AppleGuardFeature);
             f16Native = type switch
             {
                 AcceleratorType.OpenCL => features.Contains("cl_khr_fp16"),

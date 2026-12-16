@@ -52,6 +52,16 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             "float _f32_atan_core(float z);",
         };
 
+        /// <summary>The Apple-guarded <c>_f64_keep</c> of the double-float and quad-float libraries.</summary>
+        private const string AppleF64KeepFunction = "float _f64_keep(float x) { return uintBitsToFloat(floatBitsToUint(x) | uint(gl_VertexID >> 31)); }";
+
+        /// <summary>
+        /// The f64 library with <c>_f64_keep</c> as the identity, for a device whose compiler does not regroup the error
+        /// terms (WebGLBackend.GuardAppleCompiler off): the guard roughly doubled D3D's compile time of heavy double kernels.
+        /// </summary>
+        internal static string WithoutAppleF64Guard(string glsl) =>
+            glsl.Replace(AppleF64KeepFunction, "float _f64_keep(float x) { return x; }");
+
         /// <summary>
         /// Replaces <see cref="F32CorrectlyRoundedPlaceholder"/> in a finished shader with
         /// <see cref="F32CorrectlyRoundedFunctions"/> when it calls _f32_div_rn or _f32_sqrt_rn, else removes it.

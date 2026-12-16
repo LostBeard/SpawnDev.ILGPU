@@ -319,7 +319,8 @@ public class ProjectTest
             // wait for test button to be enabled
             await page.WaitForConditionAsync(async () =>
             {
-                return await runButton.IsEnabledAsync();
+                try { return await runButton.IsEnabledAsync(); }
+                catch (TimeoutException) { return false; } // see the done-wait below
             });
 
             // The row before the run: a row unchanged afterwards never ran (a frozen page keeps its Run button enabled,
@@ -344,7 +345,12 @@ public class ProjectTest
                 await page.WaitForConditionAsync(async () =>
                 {
                     lock (consoleErrors) runtimeDied = consoleErrors.Any(IsRuntimeDeathMessage);
-                    return runtimeDied || await runButton.IsEnabledAsync();
+                    if (runtimeDied) return true;
+                    // Playwright's own 30 s limit on one state check: it waits for the page to render, which a long D3D shader
+                    // compile in Chrome's GPU process holds up. That is "not finished yet" (doneTimeoutMs still bounds the wait);
+                    // it was reported as "did not finish within 600 s" 31 s into a test that had just passed (2026-12-15).
+                    try { return await runButton.IsEnabledAsync(); }
+                    catch (TimeoutException) { return false; }
                 }, doneTimeoutMs);
             }
             catch (TimeoutException)

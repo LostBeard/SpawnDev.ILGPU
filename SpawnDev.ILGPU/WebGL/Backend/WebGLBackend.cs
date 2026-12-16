@@ -98,7 +98,27 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         private F64EmulationMode f64Mode;
 
         /// <summary>The f64 mode is part of the compiled-kernel cache key: the same method compiled in two modes is two kernels.</summary>
-        public override int KernelCacheVariant => (int)F64Mode;
+        public override int KernelCacheVariant => (int)F64Mode | (GuardAppleCompiler ? 0x100 : 0);
+
+        /// <summary>
+        /// Guard the generated GLSL against Apple's Metal shader compiler (Chrome and Safari on Apple devices run WebGL through
+        /// ANGLE's Metal backend): it regroups the double-float library's error terms, so an emulated double lost its low half,
+        /// and it miscompiled a loop of emulated 64-bit accumulators (Apple M4 / M6, 2026-12-15). On: every rounded value of
+        /// the f64 library goes through <c>_f64_keep</c>, and integer vectors carried across a loop back edge through an
+        /// opaque OR. Off elsewhere: the f64 guard roughly doubled D3D's compile time of a heavy double kernel (38 s to 87 s
+        /// cold on an RTX 4070, failing the link under load). <see cref="WebGLAccelerator"/> sets it from the renderer
+        /// string (<see cref="IsAppleRenderer"/>); set it before loading kernels.
+        /// </summary>
+        public bool GuardAppleCompiler { get; set; }
+
+        /// <summary>The artifact-profile feature of a backend with <see cref="GuardAppleCompiler"/> on.</summary>
+        public const string AppleGuardFeature = "webgl:apple-guard";
+
+        /// <summary>True when a WebGL renderer string names an Apple GPU or ANGLE's Metal backend.</summary>
+        /// <param name="renderer">The unmasked renderer string (<c>WEBGL_debug_renderer_info</c>), or null.</param>
+        public static bool IsAppleRenderer(string? renderer) =>
+            renderer != null && (renderer.Contains("Metal", StringComparison.OrdinalIgnoreCase)
+                || renderer.Contains("Apple", StringComparison.OrdinalIgnoreCase));
 
         /// <summary>True if f64 emulation is enabled (Dekker or Ozaki).</summary>
         internal bool EnableF64Emulation => F64Mode != F64EmulationMode.Disabled;
@@ -575,6 +595,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         internal CapabilityProfile ProfileForThisBackend()
         {
             var features = new HashSet<string>(StringComparer.Ordinal);
+            if (GuardAppleCompiler) features.Add(AppleGuardFeature); // guarded GLSL is different code
             CodegenSettingsKey.AddContextSettings(Context, features);
             return new CapabilityProfile
             {
@@ -747,6 +768,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // -2147483647 which is semantically equivalent for bounds checks.
             builder.Replace("int(-2147483648)", "int(-2147483647)");
             var glslSource = GLSLEmulationLibrary.ResolveF32CorrectlyRounded(builder.ToString());
+            if (!GuardAppleCompiler)
+                glslSource = GLSLEmulationLibrary.WithoutAppleF64Guard(glslSource);
 
             // Deterministic names (5.4.46): the same kernel compiled again must give byte-identical GLSL, because the text now
             // picks the glWorker program id (WebGLCompiledKernel.ProgramIdFor) and the browser caches compiled shaders by text.

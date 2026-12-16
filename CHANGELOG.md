@@ -9,11 +9,12 @@ Gates: GATES_PENDING
   the error terms of the double-float library: `l - (s * u_one - c)` became `(l + c) - s`, which reuses `s` and cancels
   to 0, so a double loaded, stored, converted or added came back as its float value (`(double)int.MaxValue` =
   2147483648, `Math.Truncate(1e15)` = 999999986991104; Apple M4 / M6 on BrowserStack). Multiplying by the opaque
-  `u_one` cannot stop that; every rounded sum and error-term subtraction now also goes through `_f64_keep` (an OR with
-  a zero the compiler cannot see, as the WGSL library's `_f32_opq`). BrowserStack Mac, the WebGL double tests that
-  failed: 21 of 23 pass (the two left are not doubles: an integer `ref`-helper loop and a shader that does not
-  compile). Every WebGL device pays for it: emulated-double arithmetic about 18 % slower on an RTX 4070
-  (`F64Cost_MultiplyAddChain_Report`, 0.046 -> 0.055 ns per multiply-add, three runs each).
+  `u_one` cannot stop that; on an Apple GPU every rounded sum and error-term subtraction now also goes through
+  `_f64_keep` (an OR with a zero the compiler cannot see, as the WGSL library's `_f32_opq`). BrowserStack Mac, the WebGL
+  double tests that failed: 21 of 23 pass (the two left are not doubles). Apple GPUs only
+  (`WebGLBackend.GuardAppleCompiler`, set from the renderer string; part of the kernel cache key and the precompiled
+  profile): on every device it roughly doubled D3D's compile time of heavy double kernels (a libm test 38 s -> 87 s cold
+  on an RTX 4070, and one failed to link under load; now 39 s). Test `AppleGuard_FollowsRenderer_AndGlslFollowsFlag`.
 - **Wasm backend without SharedArrayBuffer: skipped with a reason instead of a TypeError.** The Wasm backend runs
   kernels on workers sharing one `WebAssembly.Memory`, which needs `SharedArrayBuffer`, which browsers give only a
   cross-origin isolated page. On a page without it (an iPad on BrowserStack where the demo's isolation service worker
@@ -31,15 +32,17 @@ Gates: GATES_PENDING
   miscompiled a loop carrying emulated 64-bit (`uvec2`) accumulators: each iteration also added the previous counter
   (`NoInliningCompressShapedLoopBitExactTest`; reproduced in a bare WebGL2 page on an Apple M4 and M6, where ANGLE's
   translated Metal source was faithful, so the bug is in Apple's compiler; several hand-written loops of the same shape
-  were right). Integer vector values carried across a loop's back edge now go through an OR with the opaque zero, which
-  fixed it. Scalar counters are left alone: guarding them too hid them from the loop analysis. BrowserStack Mac WebGL
+  were right). Integer vector values carried across a loop's back edge now go through an OR with the opaque zero on an
+  Apple GPU (the same switch), which fixed it. Scalar counters are left alone: guarding them too hid them from the loop analysis. BrowserStack Mac WebGL
   lane: 2 failures left of 18 this morning (`Loop_RunsPast100000Iterations` returns zeros there without the guard too,
   and the next test's compile then fails); local WebGL lane unchanged (861 / 0, 42 s).
 - WebGL: a lost context, or a shader compile that fails with no log, now says so (with the source) instead of
   "Vertex shader compile error: ". On ANGLE over Apple's Metal a draw the GPU aborted for running too long left later
   compiles failing silently (`Tests23_InstanceNormShape_24Iterations`, now 64 x 64 instead of 256 x 256: the test
   guards the 24-iteration buffer pattern, and its 32 threads looping 131072 times each ran past Apple's GPU time limit).
-- Tests / tooling: PlaywrightMultiTest bounds every page poll and the single-pass runner's wait on the host: a page whose
+- Tests / tooling: PlaywrightMultiTest treats Playwright's 30 s limit on one state check as "not finished yet" (a long
+  D3D compile in Chrome's GPU process held up the page, and a passing test was reported as "did not finish within
+  600 s"), and starts every Blazor publish from an empty folder (old fingerprinted files had grown to 6.9 GB). It bounds every page poll and the single-pass runner's wait on the host: a page whose
   main thread never yields no longer stalls a lane past its time limit (Tuvok found it in an ML gate: 63 min).
 
 ## 5.4.77 (forks 2.4.50) - 2026-12-15
