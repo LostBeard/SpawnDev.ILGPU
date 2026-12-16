@@ -3575,16 +3575,22 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// The opaque zero for <see cref="WebGPUBackend.GuardAppleCompiler"/>, as a u32 expression (null: this body takes none). The
+        /// The opaque zero for <see cref="WebGPUBackend.GuardAppleCompiler"/> in <paramref name="body"/>, as a u32 expression (null: this
+        /// body takes none). <paramref name="body"/> is the method whose blocks are being written: the kernel generator also writes
+        /// helper functions (the ones that take views), where <see cref="Method"/> is still the kernel and main's builtins are out of scope. The
         /// WORKGROUP number, not the thread's: WGSL's uniformity analysis rejects a barrier in a loop that depends on the
         /// thread id, and a zero read from a buffer does not help. A helper function has no builtins and reads a private
         /// variable, which that analysis also counts as non-uniform: a helper that synchronizes threads takes no guard.
         /// </summary>
-        protected virtual string? LoopEntryZero => SynchronizesThreads(Method, new HashSet<Method>()) ? null : "_ilgpu_lz";
+        /// <param name="body">The method the loop belongs to.</param>
+        protected virtual string? LoopEntryZero(Method body) => SynchronizesThreads(body, new HashSet<Method>()) ? null : "_ilgpu_lz";
 
         private static bool SynchronizesThreads(Method method, HashSet<Method> visited)
         {
-            if (!visited.Add(method) || !method.HasImplementation) return false;
+            if (!visited.Add(method)) return false;
+            // no IR body: an intrinsic. The group / warp reductions and scans are written with barriers or subgroup operations.
+            if (!method.HasImplementation)
+                return s_synchronizingIntrinsic.IsMatch(method.Name);
             foreach (var block in method.Blocks)
                 foreach (var entry in block)
                 {
@@ -3594,14 +3600,17 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return false;
         }
 
+        private static readonly System.Text.RegularExpressions.Regex s_synchronizingIntrinsic = new(
+            "Reduce|Scan|Broadcast|Barrier|Shuffle|Warp|SubGroup", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
         private Loops<ReversePostOrder, Forwards>? _guardLoops;
         private Method? _guardLoopsMethod;
 
         /// <summary>
         /// <see cref="WebGPUBackend.GuardAppleCompiler"/>: the variables that carry an emulated 64-bit integer into a loop over
-        /// the edge <paramref name="source"/> to <paramref name="target"/>; null when the edge enters no loop.
+        /// the edge <paramref name="source"/> to <paramref name="target"/>, and the zero to mix in; null when there is nothing to guard.
         /// </summary>
-        protected HashSet<string>? LoopEntryGuards(BasicBlock source, BasicBlock target)
+        protected (HashSet<string> Targets, string Zero)? LoopEntryGuards(BasicBlock source, BasicBlock target)
         {
             if (!Backend.GuardAppleCompiler) return null;
             // the kernel generator inlines helpers: the blocks' own method, not this generator's
@@ -3617,7 +3626,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             foreach (var entry in target)
                 if (entry.Value is PhiValue phi && TypeGenerator[phi.Type] is "emu_i64" or "emu_u64")
                     (names ??= new HashSet<string>()).Add(Load(phi).Name);
-            return names;
+            return names != null && LoopEntryZero(target.Method) is { } zero ? (names, zero) : null;
         }
 
         /// <summary>
@@ -3638,7 +3647,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <param name="copies">(phi variable, value variable) pairs.</param>
         /// <param name="viewCopies">(target variable, source expression) pairs of views chosen at run time.</param>
         /// <param name="guarded">Targets that take the opaque zero (<see cref="LoopEntryGuards"/>).</param>
-        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, List<(string Target, string Source)> viewCopies, HashSet<string>? guarded = null)
+        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, List<(string Target, string Source)> viewCopies, (HashSet<string> Targets, string Zero)? guarded = null)
         {
             var staged = new string[viewCopies.Count];
             for (int i = 0; i < viewCopies.Count; i++)
@@ -3699,7 +3708,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         /// <param name="copies">(phi variable, value variable) pairs.</param>
         /// <param name="guarded">Targets that take the opaque zero (<see cref="LoopEntryGuards"/>).</param>
-        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, HashSet<string>? guarded = null)
+        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, (HashSet<string> Targets, string Zero)? guarded = null)
         {
             var targets = new string[copies.Count];
             var sources = new string[copies.Count];
@@ -3722,8 +3731,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             for (int i = 0; i < copies.Count; i++)
             {
                 string source = staged?[i] ?? copies[i].Source.ToString();
-                if (guarded != null && guarded.Contains(copies[i].Target.Name) && LoopEntryZero is { } zero)
-                    source = $"({source} | vec2<u32>({zero}))";
+                if (guarded is { } guard && guard.Targets.Contains(copies[i].Target.Name))
+                    source = $"({source} | vec2<u32>({guard.Zero}))";
                 AppendLine($"{copies[i].Target} = {source};");
             }
         }

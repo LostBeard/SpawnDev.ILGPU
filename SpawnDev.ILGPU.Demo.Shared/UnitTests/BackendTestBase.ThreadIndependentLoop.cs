@@ -52,6 +52,61 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             result[i * 2 + 1] = i;
         }
 
+        // A helper that takes a view is written by the kernel generator as a function of its own: main's builtins are not in scope there
+        // (5.4.80-local.2 named group_id in it, and 27 SpawnDev.Codecs tests failed to load on a Mac; found by Geordi).
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static long ThreadIndependentLongSumsViewHelper(ArrayView<int> count, long step)
+        {
+            long c = 0, s0 = 0, s1 = 0;
+            int n = count[0];
+            for (int k = 0; k < n; k++) { s0 += c; s1 += c; c += step; }
+            s0 += c;
+            return s0 * 1000003L + s1;
+        }
+
+        static void ThreadIndependentLongSumsViewHelperKernel(Index1D i, ArrayView<int> count, ArrayView<long> result)
+        {
+            result[i * 2] = ThreadIndependentLongSumsViewHelper(count, 16);
+            result[i * 2 + 1] = i;
+        }
+
+        // Helpers that synchronize threads inside a loop carrying 64-bit values, one plain and one with a view: WGSL allows a barrier
+        // only where every thread arrives, and its analysis counts the helpers' guard as different per thread.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static long LongSumBarrierHelper(int n, long step)
+        {
+            long c = 0, s0 = 0;
+            for (int k = 0; k < n; k++) { s0 += c; c += step; Group.Barrier(); }
+            return s0 + c;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void LongSumBarrierViewHelper(ArrayView<long> result, int at, int n, long step)
+        {
+            long c = 0, s0 = 0;
+            for (int k = 0; k < n; k++) { s0 += c; c += step; Group.Barrier(); }
+            result[at] = s0 + c;
+        }
+
+        static void LongSumBarrierHelpersKernel(ArrayView<long> result, int n)
+        {
+            int i = Grid.GlobalIndex.X;
+            result[i * 2] = LongSumBarrierHelper(n, 16);
+            LongSumBarrierViewHelper(result, i * 2 + 1, n, 16);
+        }
+
+        static async Task LongSumBarrierHelpersRun(Accelerator accelerator, string what)
+        {
+            const int threads = 4, n = 50;
+            long expected = 8L * n * (n - 1) + 16L * n;
+            using var r = accelerator.Allocate1D<long>(threads * 2);
+            accelerator.LoadStreamKernel<ArrayView<long>, int>(LongSumBarrierHelpersKernel)(new KernelConfig(1, threads), r.View, n);
+            await accelerator.SynchronizeAsync();
+            var got = await r.CopyToHostAsync();
+            for (int t = 0; t < threads * 2; t++)
+                if (got[t] != expected) throw new Exception($"{what}: helper with a barrier, value {t}: {got[t]} (expected {expected})");
+        }
+
         /// <summary>Two 64-bit sums in a loop that is the same for every thread, in the kernel and in a NoInlining helper.</summary>
         [TestMethod]
         public async Task LongSums_ThreadIndependentLoop_MatchHost() => await RunTest(async accelerator =>
@@ -74,6 +129,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 for (int t = 0; t < threads; t++)
                     if (got[t * 2] != s0 * 1000003L + tri || got[t * 2 + 1] != t)
                         throw new Exception($"helper, {n} iterations, thread {t}: {got[t * 2]} (expected {s0 * 1000003L + tri})");
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<long>>(ThreadIndependentLongSumsViewHelperKernel)(threads, count.View, r.View);
+                await accelerator.SynchronizeAsync();
+                got = await r.CopyToHostAsync();
+                for (int t = 0; t < threads; t++)
+                    if (got[t * 2] != s0 * 1000003L + tri || got[t * 2 + 1] != t)
+                        throw new Exception($"view helper, {n} iterations, thread {t}: {got[t * 2]} (expected {s0 * 1000003L + tri})");
                 if (accelerator.AcceleratorType == AcceleratorType.WebGL) continue; // no thread groups
                 accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<long>>(ThreadIndependentLongSumsGroupedKernel)(new KernelConfig(1, threads), count.View, r.View);
                 await accelerator.SynchronizeAsync();
@@ -82,6 +143,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     if (got[t * 2] != s0 || got[t * 2 + 1] != tri)
                         throw new Exception($"grouped kernel, {n} iterations, thread {t}: s0 {got[t * 2]} (expected {s0}), s1 {got[t * 2 + 1]} (expected {tri})");
             }
+            if (accelerator.AcceleratorType != AcceleratorType.WebGL) await LongSumBarrierHelpersRun(accelerator, "as created");
             // What the device does without the guard, in the log only: it shows when Apple has fixed its compiler.
             if (accelerator is WebGPUAccelerator webgpu && webgpu.Backend.GuardAppleCompiler)
             {
@@ -156,6 +218,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await accelerator.SynchronizeAsync();
                 var got = await r.CopyToHostAsync();
                 if (got[0] != 321600L * 1000003L + 318400L) throw new Exception($"guarded helper: {got[0]}");
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<long>>(ThreadIndependentLongSumsViewHelperKernel)(1, count.View, r.View);
+                await accelerator.SynchronizeAsync();
+                got = await r.CopyToHostAsync();
+                if (got[0] != 321600L * 1000003L + 318400L) throw new Exception($"guarded view helper: {got[0]}");
+                await LongSumBarrierHelpersRun(accelerator, "guarded");
             }
             finally { webgpu.Backend.GuardAppleCompiler = was; }
         });
