@@ -1,6 +1,31 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.79 (forks 2.4.50) - 2026-12-16
+
+Gates: GATES_PENDING
+
+- **FIX (correctness, WebGPU and WebGL): `1f / x` is .NET's, bit for bit.** The optimizer turns a literal 1 over x into
+  its own operation, and both browser backends emitted that with the GPU's division, which WGSL and GLSL ES let be 2.5
+  ulp off: on an RTX 4070, 14 % of random x were 1 ulp off (`1f / 33`). It now uses the same correctly rounded division as
+  `a / b` (`MathMode.Fast` keeps the GPU's). On Apple WebGL the compiler also rewrote `1f / x < 0f` to `x < 0f`, so the
+  usual test for a negative zero said no (SpawnDev.ILGPU.ML's hand-written atan2 gave +pi for atan2(-0, -1), Tuvok).
+  Cost: a reciprocal now costs what `a / b` does, and cold compiles of math-heavy shaders take about 12 % longer.
+  Tests `FloatReciprocal_CorrectlyRounded_MatchesHost`, `NegativeZero_ByTheSignOfItsReciprocal_MatchesHost`.
+- **Codegen schema version 3**: shader bundles embedded by a library built with an older SpawnDev.ILGPU are stale (they hold
+  the old reciprocal); their kernels compile at run time until the library is rebuilt on 5.4.79.
+- **FIX (WebGL on Apple GPUs): a dispatch the GPU aborted throws instead of returning zeros.** When a thread runs a very
+  long loop, an Apple GPU can abort the draw within milliseconds and report nothing: its results are zeros, the context
+  is not reported lost, every later draw returns zeros, and later shader compiles fail without a log. That is what broke
+  SpawnDev.ILGPU.ML's benchmark page (InstanceNorm over a whole 224 x 224 plane per thread). On an Apple GPU the backend now
+  runs a small draw with a known answer when a dispatch's whole output is zero and before a host readback, throws naming
+  the kernel, and refuses later dispatches of that accelerator with the same reason. Limits and how to split such a loop:
+  Docs/kernels.md. A page the browser refuses a WebGL context (Chrome does after a few aborts) gets an error that says so.
+- **NEW: `WebGLAccelerator.DebugDispatchCanary`** (off by default): the known-answer draw after every GPU operation; the first
+  wrong one is reported with the operation and the 40 before it.
+- Tests: WebGL tests fail, not skip, when WebGL worked earlier in the page and is gone; `Loop_RunsPast100000Iterations`
+  skips on Apple WebGL (its threads loop 500000 times, which that GPU aborts).
+
 ## 5.4.78 (forks 2.4.50) - 2026-12-15
 
 Gates: development machine (RTX 4070) 10848 / 0 / 1095; BrowserStack Mac (Apple M4 / M6, Chrome 159) WebGL double and

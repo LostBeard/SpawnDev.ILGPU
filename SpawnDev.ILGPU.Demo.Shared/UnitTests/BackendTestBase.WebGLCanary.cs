@@ -50,34 +50,43 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         /// <summary>
-        /// The long loop that intermittently breaks an Apple GPU's WebGL context (Loop_RunsPast100000Iterations: all zeros, no
-        /// error), run with the canary on a fresh accelerator several times. On a healthy GPU it must pass; on a Mac the
-        /// report names the operation that broke the context.
+        /// A kernel whose threads loop very long can make an Apple GPU abort the draw without an error: zeros, and every
+        /// later dispatch too (ML's InstanceNorm broke the whole benchmark page that way, 2026-12-16). Whatever the GPU does, the
+        /// host must get the right values or an exception naming the kernel, never silent zeros. It stops at the first abort:
+        /// after about three Chrome refuses WebGL to the page, and every later WebGL test would fail.
         /// </summary>
         [TestMethod]
-        public async Task WebGL_DispatchCanary_LongLoop() => await RunTest(async accelerator =>
+        public async Task WebGL_GpuAbortedDispatch_ThrowsInsteadOfZeros() => await RunTest(async accelerator =>
         {
             if (accelerator is not WebGLAccelerator webgl)
-                throw new UnsupportedTestException("the dispatch canary is WebGL only");
-            bool saved = WebGLAccelerator.DebugDispatchCanary;
-            WebGLAccelerator.DebugDispatchCanary = true;
-            try
+                throw new UnsupportedTestException("WebGL only (Apple's GPU aborts the draw there without an error)");
+            uint want = LongLoopMix(0u, LongLoopIterations);
+            int right = 0; string report = "no abort";
             {
-                for (int attempt = 0; attempt < 5; attempt++)
+                for (int attempt = 0; attempt < 4; attempt++)
                 {
-                    using var checkedAccelerator = ((WebGLILGPUDevice)webgl.Device).CreateAccelerator(accelerator.Context);
-                    using var a = checkedAccelerator.Allocate1D<uint>(64);
-                    using var b = checkedAccelerator.Allocate1D<uint>(64);
-                    var k = checkedAccelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<uint>, ArrayView<uint>, int>(LongLoopKernel);
-                    k(64, a.View, b.View, LongLoopIterations);
-                    await checkedAccelerator.SynchronizeAsync();
-                    var ra = await a.CopyToHostAsync();
-                    uint want = LongLoopMix(0u, LongLoopIterations);
-                    if (ra[0] != want)
-                        throw new Exception($"attempt {attempt}: 0x{ra[0]:x8}, expected 0x{want:x8}, and the canary did not report it");
+                    using var fresh = ((WebGLILGPUDevice)webgl.Device).CreateAccelerator(accelerator.Context);
+                    using var a = fresh.Allocate1D<uint>(64);
+                    using var b = fresh.Allocate1D<uint>(64);
+                    var k = fresh.LoadAutoGroupedStreamKernel<Index1D, ArrayView<uint>, ArrayView<uint>, int>(LongLoopKernel);
+                    string? error = null; uint got = 0;
+                    try
+                    {
+                        k(64, a.View, b.View, LongLoopIterations);
+                        await fresh.SynchronizeAsync();
+                        got = (await a.CopyToHostAsync())[0];
+                    }
+                    catch (Exception e) { error = e.Message; }
+                    if (error == null && got == want) { right++; continue; }
+                    if (error == null)
+                        throw new Exception($"attempt {attempt}: 0x{got:x8} instead of 0x{want:x8}, with no exception");
+                    if (!error.Contains("known answer") || !error.Contains("LongLoopKernel"))
+                        throw new Exception($"attempt {attempt}: the exception does not name the aborted kernel: {error}");
+                    report = $"aborted and reported at attempt {attempt}";
+                    break;
                 }
             }
-            finally { WebGLAccelerator.DebugDispatchCanary = saved; }
+            Console.WriteLine($"[report] long loop on {webgl.Device.Name}: {right} right, {report}");
         });
     }
 }

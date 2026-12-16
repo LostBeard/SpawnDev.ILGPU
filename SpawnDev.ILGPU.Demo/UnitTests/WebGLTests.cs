@@ -32,6 +32,18 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
         // versions (5.4.76).
         protected override bool AccuracyChecked(int f) => f is < 3 or > 9;
 
+        // WebGL worked earlier in this page: an accelerator was created
+        private static bool s_webGLSeen;
+
+        /// <summary>
+        /// No WebGL device: a skip on a browser without WebGL, a FAILURE when it worked earlier in the page. After a few broken
+        /// contexts Chrome refuses WebGL to the page, and every later test read as "not supported, skipped" (ML on an Apple
+        /// M6: 1199 of them, Tuvok 2026-12-16).
+        /// </summary>
+        private static Exception NoWebGLDevice() => s_webGLSeen
+            ? new InvalidOperationException("WebGL worked earlier in this page and is gone: an earlier test broke its contexts (on an Apple GPU a long loop per thread does; WebGLAccelerator.DebugDispatchCanary names the dispatch).")
+            : new UnsupportedTestException("No WebGL2 devices found");
+
         protected override async Task<(Context context, Accelerator accelerator)> CreateAcceleratorAsync()
         {
             var builder = Context.Create().EnableAlgorithms(); // as production AllAcceleratorsAsync does
@@ -39,8 +51,9 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
             var context = builder.ToContext();
             var devices = context.GetWebGLDevices();
             if (devices.Count == 0)
-                throw new UnsupportedTestException("No WebGL2 devices found");
+                throw NoWebGLDevice();
             var accelerator = devices[0].CreateAccelerator(context);
+            s_webGLSeen = true;
             return (context, accelerator);
         }
 
@@ -55,7 +68,7 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
                 using var context = builder.ToContext();
                 var devices = context.GetWebGLDevices();
                 if (devices.Count == 0)
-                    throw new UnsupportedTestException("No WebGL2 devices found");
+                    throw NoWebGLDevice();
                 using var accelerator = devices[0].CreateAccelerator(context);
                 var costs = await MathCostAsync(accelerator);
                 Console.WriteLine($"[report] WebGL math cost, MathMode.{mode}, ns per call ({MathCostThreads} threads x {MathCostIterationsFor(accelerator)}): {MathCostLine(costs)}");
@@ -69,7 +82,7 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
             var context = builder.ToContext();
             var devices = context.GetWebGLDevices();
             if (devices.Count == 0)
-                throw new UnsupportedTestException("No WebGL2 devices found");
+                throw NoWebGLDevice();
             var accelerator = devices[0].CreateAccelerator(context, new WebGLBackendOptions
             {
                 F64Emulation = F64EmulationMode.Dekker,
@@ -255,7 +268,7 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
         {
             var devices = await WebGLDevice.GetDevicesAsync();
             if (devices.Length == 0)
-                throw new UnsupportedTestException("No WebGL2 devices found");
+                throw NoWebGLDevice();
             var device = devices[0];
 #if DEBUG
             device.PrintInfo(Console.Out);
@@ -309,7 +322,7 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
             var context = builder.ToContext();
             var devices = context.GetWebGLDevices();
             if (devices.Count == 0)
-                throw new UnsupportedTestException("No WebGL2 devices found");
+                throw NoWebGLDevice();
             var accelerator = devices[0].CreateAccelerator(context, new WebGLBackendOptions
             {
                 F64Emulation = F64EmulationMode.Ozaki,

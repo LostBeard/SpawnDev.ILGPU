@@ -36,6 +36,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Loop_RunsPast100000Iterations_KernelAndNoInliningHelper() => await RunTest(async accelerator =>
         {
+            // An Apple GPU aborts a WebGL draw whose threads loop this long, without an error (2026-12-16); that it is reported
+            // and never read back as zeros is WebGL_GpuAbortedDispatch_ThrowsInsteadOfZeros.
+            if (accelerator is SpawnDev.ILGPU.WebGL.WebGLAccelerator { Backend.GuardAppleCompiler: true })
+                throw new UnsupportedTestException("Apple GPUs abort a WebGL draw whose threads each loop 500000 times");
             const int n = 64;
             using var a = accelerator.Allocate1D<uint>(n);
             using var b = accelerator.Allocate1D<uint>(n);

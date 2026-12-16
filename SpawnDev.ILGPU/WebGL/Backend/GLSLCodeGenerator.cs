@@ -2625,7 +2625,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 UnaryArithmeticKind.Log2F => AccurateLog(value, "log2", operand),
                 UnaryArithmeticKind.SqrtF => TypeGenerator[value.Value.Type] == "float" && CorrectlyRoundedF32 ? $"_f32_sqrt_rn({operand})" : $"sqrt({operand})",
                 UnaryArithmeticKind.RsqrtF => $"inversesqrt({operand})",
-                UnaryArithmeticKind.RcpF => $"1.0 / {operand}",
+                // the IR turns `1f / x` into RcpF: the same correctly rounded division as `a / b` (GLSL's own was 1 ulp off for 14 %
+                // of random x on an RTX 4070, and Apple's compiler rewrote 1 / x < 0 to x < 0, false for -0; 2026-12-16)
+                UnaryArithmeticKind.RcpF => TypeGenerator[value.Value.Type] == "float" && CorrectlyRoundedF32 ? $"_f32_div_rn(1.0, {operand})" : $"1.0 / {operand}",
                 UnaryArithmeticKind.FloorF => $"floor({OpaqueFloat(operand.ToString())})",
                 UnaryArithmeticKind.CeilingF => $"ceil({OpaqueFloat(operand.ToString())})",
                 UnaryArithmeticKind.IsNaNF => $"(((floatBitsToUint({operand}) & 0x7FFFFFFFu) > 0x7F800000u) ? 1 : 0)",

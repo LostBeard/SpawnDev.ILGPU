@@ -38,8 +38,10 @@ public sealed record CapabilityProfile
     /// changed meaning (scalar-backed: lanes of one workgroup vec4 written by different invocations are a data race, WGSL
     /// 8.5.1.3). Embedded shader bundles are matched on this version only, so a library built with an older SpawnDev.ILGPU
     /// would otherwise serve its old vec4 shaders under the new one; at 2 they are stale and those kernels compile at
-    /// run time until the library is rebuilt.</remarks>
-    public const int CurrentSchemaVersion = 2;
+    /// run time until the library is rebuilt.
+    /// 3 (5.4.79): a float <c>1f / x</c> is correctly rounded on WebGPU and WebGL (it used the GPU's own division, 1 ulp off for
+    /// 14 % of random x), so an older bundle would give results that differ from the same kernel compiled at run time.</remarks>
+    public const int CurrentSchemaVersion = 3;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's

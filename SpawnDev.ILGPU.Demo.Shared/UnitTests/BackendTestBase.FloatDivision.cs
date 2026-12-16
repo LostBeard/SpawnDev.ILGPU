@@ -29,6 +29,44 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 throw new Exception(detail);
         });
 
+        static void FloatReciprocalKernel(Index1D i, ArrayView<float> x, ArrayView<float> reciprocal, ArrayView<float> reciprocalRoot)
+        {
+            reciprocal[i] = 1f / x[i];
+            reciprocalRoot[i] = 1f / MathF.Sqrt(MathF.Abs(x[i]));
+        }
+
+        /// <summary>
+        /// 1f / x is .NET's, bit for bit, like a / b: the optimizer turns a literal 1 over x into its own operation (RcpF), and
+        /// WebGPU and WebGL emitted that with the GPU's `/`, which WGSL and GLSL ES let be 2.5 ulp off (2026-12-16; Apple's
+        /// compiler also rewrote 1 / x &lt; 0 to x &lt; 0 there, false for -0).
+        /// </summary>
+        [TestMethod]
+        public async Task FloatReciprocal_CorrectlyRounded_MatchesHost() => await RunTest(async accelerator =>
+        {
+            var rng = new Random(20261216);
+            var xs = new float[65536];
+            for (int i = 0; i < xs.Length; i++)
+                xs[i] = i < 4096 ? i + 1 : (float)((rng.NextDouble() + 0.5) * Math.Pow(2, rng.Next(-60, 60))) * (rng.Next(2) == 0 ? 1 : -1);
+            using var x = accelerator.Allocate1D(xs);
+            using var r = accelerator.Allocate1D<float>(xs.Length);
+            using var rr = accelerator.Allocate1D<float>(xs.Length);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(FloatReciprocalKernel)(xs.Length, x.View, r.View, rr.View);
+            await accelerator.SynchronizeAsync();
+            var got = await r.CopyToHostAsync<float>();
+            var gotRoot = await rr.CopyToHostAsync<float>();
+            int bad = 0, badRoot = 0; string first = "", firstRoot = "";
+            for (int i = 0; i < xs.Length; i++)
+            {
+                float want = 1f / xs[i], wantRoot = 1f / MathF.Sqrt(MathF.Abs(xs[i]));
+                if (BitConverter.SingleToInt32Bits(got[i]) != BitConverter.SingleToInt32Bits(want) && bad++ == 0)
+                    first = $"1 / {xs[i]:R} = {got[i]:R}, expected {want:R}";
+                if (BitConverter.SingleToInt32Bits(gotRoot[i]) != BitConverter.SingleToInt32Bits(wantRoot) && badRoot++ == 0)
+                    firstRoot = $"1 / sqrt({MathF.Abs(xs[i]):R}) = {gotRoot[i]:R}, expected {wantRoot:R}";
+            }
+            if (bad + badRoot > 0)
+                throw new Exception($"{accelerator.AcceleratorType} ({accelerator.Name}): of {xs.Length}: {bad} reciprocals differ from .NET (first: {first}); {badRoot} reciprocal roots (first: {firstRoot})");
+        });
+
         /// <summary>Runs <see cref="FloatDivisionKernel"/> and counts the results that differ from .NET bit for bit.</summary>
         public static async Task<(int Bad, string Detail)> FloatDivisionCheckAsync(Accelerator accelerator)
         {

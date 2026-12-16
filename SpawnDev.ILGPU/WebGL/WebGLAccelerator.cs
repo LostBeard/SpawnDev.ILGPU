@@ -287,7 +287,7 @@ namespace SpawnDev.ILGPU.WebGL
 
             // Transfer OffscreenCanvas to the worker
             // Canvas must be both a property of the message AND in the transfer list
-            var initMsg = new GLWorkerInitMessage { canvas = Canvas, canary = DebugDispatchCanary };
+            var initMsg = new GLWorkerInitMessage { canvas = Canvas, canary = DebugDispatchCanary ? "all" : Backend.GuardAppleCompiler ? "guard" : null };
             _glWorker.PostMessage(initMsg, new object[] { Canvas.JSRef! });
 
             _workerInitialized = true;
@@ -820,7 +820,7 @@ namespace SpawnDev.ILGPU.WebGL
             {
                 dispatchId = dispatchId,
                 programId = programId,
-                kernelName = DebugDispatchCanary ? compiledKernel.EntryPoint?.Name : null,
+                kernelName = sendProgram || DebugDispatchCanary ? compiledKernel.EntryPoint?.Name : null,
                 source = sendProgram ? compiledKernel.GLSLSource : null,
                 varyingNames = varyingNames,
                 totalVertices = totalVertices,

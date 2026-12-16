@@ -1823,7 +1823,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 UnaryArithmeticKind.Log2F => AccurateLog(value, "log2", operand),
                 UnaryArithmeticKind.SqrtF => operandType == "f32" && CorrectlyRoundedF32 ? $"_f32_sqrt_rn({operand})" : $"sqrt({operand})",
                 UnaryArithmeticKind.RsqrtF => $"1.0 / sqrt({operand})", // Manual inverseSqrt
-                UnaryArithmeticKind.RcpF => $"1.0 / {operand}",
+                // the IR turns `1f / x` into RcpF: the same correctly rounded division as `a / b` (WGSL's own was 1 ulp off for 14 %
+                // of random x on an RTX 4070, 2026-12-16)
+                UnaryArithmeticKind.RcpF => operandType == "f32" && CorrectlyRoundedF32 ? $"_f32_div_rn(1.0, {operand})" : $"1.0 / {operand}",
                 UnaryArithmeticKind.FloorF => $"floor({operand})",
                 UnaryArithmeticKind.CeilingF => $"ceil({operand})",
                 UnaryArithmeticKind.Log10F => AccurateLog10(value, operand, $"(log({operand}) / 2.302585093)"),

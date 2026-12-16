@@ -519,6 +519,26 @@ arithmetic) can call `IntrinsicMath.Accurate.Keep` on each rounded sum or produc
 guarded: on such a device `a * b + c` may be fused and `v * 2 * 2^127` regrouped, as WGSL allows
 (`FloatContraction_*` / `FloatConstantChains_*` skip there).
 
+### Long loops per thread on Apple GPUs (WebGL)
+
+On an Apple GPU, WebGL (Chrome and Safari run it on Metal) can abort a draw whose threads each run a very long loop. It
+takes milliseconds, so it is no time limit, and it happens with few threads or many. No error is reported; everything after
+it in that WebGL context returns zeros. Since 5.4.79 the backend detects this and throws, naming the kernel.
+
+Measured on an Apple M6 (2026-12-16):
+
+| Loop per thread | Aborted |
+|-----------------|---------|
+| two sums of up to 16,384 texture reads each | 0 of 160 runs |
+| two sums of 32,768 reads | 1 of 4 |
+| two sums of 65,536 reads | 2 of 3 |
+| 4,864 iterations with emulated 64-bit index math and a bf16 decode | 2 of 2 |
+
+Keep a thread's loop to a few thousand simple iterations, fewer with a heavy body: split a reduction over a whole image or
+tensor into chunks (one thread per chunk, each a partial sum) and combine the partial sums in a second dispatch. Total work
+does not matter; a 1.6-million-thread convolution with short loops runs fine. To find the kernel that broke a context, set
+`WebGLAccelerator.DebugDispatchCanary = true` before creating the accelerator.
+
 ### Previously Unsupported Functions (Now Auto-Redirected)
 
 These .NET methods contain internal `throw` statements, but all browser backends now include **throw-free redirects** that handle them automatically:
