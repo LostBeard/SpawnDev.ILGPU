@@ -3,7 +3,7 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.80 (forks 2.4.50) - 2026-12-16
 
-Gates: GATES_PENDING; BrowserStack Mac (Apple, Chrome) WebGPU and WebGL lanes 1928 / 5 / 256: three fail there on 5.4.78 too, two lost the
+Gates: development machine (RTX 4070) 10898 / 0 / 1133; BrowserStack Mac (Apple, Chrome) WebGPU and WebGL lanes 1928 / 5 / 256: three fail there on 5.4.78 too, two lost the
 GPU and pass alone; WebGPU lane here with the Apple guard forced on 1070 / 0 / 20; all 1,303 SpawnDev.Codecs WebGPU tests on a Mac:
 no failure from ILGPU.
 
