@@ -81,6 +81,15 @@ namespace SpawnDev.ILGPU.WebGL
         public static bool VerboseLogging { get; set; } = false;
 
         /// <summary>
+        /// Diagnostic, off by default: accelerators created while it is <c>true</c> run a small draw with a known answer after
+        /// every GPU worker operation (dispatch, upload, copy, free, readback) and before every dispatch. The first wrong answer
+        /// names that operation and the ones before it (browser console, and the failed dispatch's error). Apple's GPU can abort
+        /// work silently (zeros, no error, the context not reported lost), after which unrelated later kernels fail. Costs a
+        /// small draw and a GPU readback per operation.
+        /// </summary>
+        public static bool DebugDispatchCanary { get; set; } = false;
+
+        /// <summary>
         /// Writes a message to the console.
         /// Caller MUST check <see cref="VerboseLogging"/> BEFORE constructing the message string.
         /// </summary>
@@ -278,7 +287,7 @@ namespace SpawnDev.ILGPU.WebGL
 
             // Transfer OffscreenCanvas to the worker
             // Canvas must be both a property of the message AND in the transfer list
-            var initMsg = new GLWorkerInitMessage { canvas = Canvas };
+            var initMsg = new GLWorkerInitMessage { canvas = Canvas, canary = DebugDispatchCanary };
             _glWorker.PostMessage(initMsg, new object[] { Canvas.JSRef! });
 
             _workerInitialized = true;
@@ -811,6 +820,7 @@ namespace SpawnDev.ILGPU.WebGL
             {
                 dispatchId = dispatchId,
                 programId = programId,
+                kernelName = DebugDispatchCanary ? compiledKernel.EntryPoint?.Name : null,
                 source = sendProgram ? compiledKernel.GLSLSource : null,
                 varyingNames = varyingNames,
                 totalVertices = totalVertices,

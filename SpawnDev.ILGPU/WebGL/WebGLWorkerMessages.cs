@@ -27,6 +27,8 @@ namespace SpawnDev.ILGPU.WebGL
         public string type => "init";
         /// <summary>The transferred OffscreenCanvas.</summary>
         public OffscreenCanvas canvas { get; init; } = null!;
+        /// <summary>True to check a known-answer draw after every dispatch (<see cref="WebGLAccelerator.DebugDispatchCanary"/>).</summary>
+        public bool canary { get; init; }
     }
 
     /// <summary>Allocates a worker-side buffer.</summary>
@@ -163,6 +165,8 @@ namespace SpawnDev.ILGPU.WebGL
         public int dispatchId { get; init; }
         /// <summary>Compiled program id (the worker caches programs by it).</summary>
         public int programId { get; init; }
+        /// <summary>The kernel's name, sent only while the dispatch canary is on (<see cref="WebGLAccelerator.DebugDispatchCanary"/>).</summary>
+        public string? kernelName { get; init; }
         /// <summary>GLSL source; null after the program's first dispatch (the worker keeps it by <see cref="programId"/>).</summary>
         public string? source { get; init; }
         /// <summary>Transform-feedback varying names; null after the program's first dispatch, like <see cref="source"/>.</summary>

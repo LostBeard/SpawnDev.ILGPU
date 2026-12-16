@@ -26,7 +26,124 @@ let cachedDummyVBO = null;
 let cachedDummyVBOSize = 0;
 let cachedDummyVAO = null;
 
+// ---- Dispatch canary (WebGLAccelerator.DebugDispatchCanary, off by default) ----
+// Apple's GPU (ANGLE over Metal) can abort a draw silently: its transform feedback comes back all zeros, isContextLost()
+// stays false, and from then on every draw returns zeros and every shader compile fails without a log, so the first visible
+// symptom is an unrelated later kernel (2026-12-15/16). With the canary on, a small draw with a known answer, compiled while
+// the context was healthy, runs after every dispatch; the first wrong one names the dispatch that broke the context.
+let canary = null;
+let canaryRuns = 0;
+const CANARY_N = 16;
+
+function canaryExpected(i, c) {
+    let a = (i + c) >>> 0;
+    for (let k = 0; k < 8; k++) a = (Math.imul(a, 1664525) + k) >>> 0;
+    return a;
+}
+
+function createCanary() {
+    const vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vs, '#version 300 es\nprecision highp float;\nprecision highp int;\nuniform highp int u_c;\n'
+        + 'flat out highp uint r;\nvoid main() {\n    gl_Position = vec4(0.0);\n    uint a = uint(gl_VertexID + u_c);\n'
+        + '    for (int k = 0; k < 8; k++) a = a * 1664525u + uint(k);\n    r = a;\n}\n');
+    gl.compileShader(vs);
+    const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fs, '#version 300 es\nprecision mediump float;\nvoid main() {}\n');
+    gl.compileShader(fs);
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.transformFeedbackVaryings(program, ['r'], gl.INTERLEAVED_ATTRIBS);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        console.error('[GLWorker] the dispatch canary did not link (' + (gl.getProgramInfoLog(program) || 'no log') + '); it is off');
+        return;
+    }
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, buffer);
+    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, CANARY_N * 4, gl.STREAM_READ);
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+    canary = { program, buffer, tf: gl.createTransformFeedback(), vao: gl.createVertexArray(), loc: gl.getUniformLocation(program, 'u_c') };
+}
+
+// Returns null when the known-answer draw is right, else what came back.
+function checkCanary() {
+    const c = (++canaryRuns * 7919) & 0xFFFFF;
+    gl.useProgram(canary.program);
+    gl.uniform1i(canary.loc, c);
+    gl.bindVertexArray(canary.vao);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, canary.tf);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, canary.buffer);
+    gl.enable(gl.RASTERIZER_DISCARD);
+    gl.beginTransformFeedback(gl.POINTS);
+    gl.drawArrays(gl.POINTS, 0, CANARY_N);
+    gl.endTransformFeedback();
+    gl.disable(gl.RASTERIZER_DISCARD);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+    const got = new Uint32Array(CANARY_N);
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, canary.buffer);
+    gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, got);
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+    gl.bindVertexArray(null);
+    gl.useProgram(null);
+    let wrong = 0, zeros = 0;
+    for (let i = 0; i < CANARY_N; i++) {
+        if (got[i] !== canaryExpected(i, c)) wrong++;
+        if (got[i] === 0) zeros++;
+    }
+    return wrong === 0 ? null : wrong + ' of ' + CANARY_N + ' values wrong' + (zeros === CANARY_N ? ', all zeros' : '')
+        + ', context lost: ' + gl.isContextLost();
+}
+
+// The operations since the context was last known good, newest last (canary mode only).
+const recentOps = [];
+let opCount = 0;
+
+// "dispatch #12 programId=13 kernelName=Conv2D totalVertices=4096": every short scalar field of the message.
+function describeOp(msg) {
+    const parts = [msg.type + ' #' + (++opCount)];
+    for (const k in msg) {
+        const v = msg[k];
+        if (k === 'type' || v === null || v === undefined) continue;
+        if (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 80)) parts.push(k + '=' + v);
+        else if (ArrayBuffer.isView(v) || v instanceof ArrayBuffer) parts.push(k + '=' + v.byteLength + ' bytes');
+    }
+    return parts.join(' ');
+}
+
+function noteOp(op) {
+    recentOps.push(op);
+    if (recentOps.length > 40) recentOps.shift();
+}
+
+// After (or before) the operation named: throws nothing, reports the first wrong canary once and turns the canary off.
+function reportCanary(when) {
+    const bad = canary && checkCanary();
+    if (!bad) return null;
+    canary = null;
+    const text = 'WebGL dispatch canary: ' + when + ' a draw with a known answer came back wrong: ' + bad
+        + '. The GPU context is broken from here on. Operations before it, newest last:\n  ' + recentOps.join('\n  ');
+    console.error('[GLWorker] ' + text);
+    return text;
+}
+
 self.onmessage = function (e) {
+    const msg = e.data;
+    if (!canary || msg.type === 'init') return handleMessage(e);
+    const op = describeOp(msg);
+    const before = reportCanary('before ' + op + ',');
+    noteOp(op);
+    if (before && msg.type === 'dispatch') {
+        self.postMessage({ done: false, dispatchId: msg.dispatchId, error: before });
+        return;
+    }
+    handleMessage(e);
+    // a dispatch checks inside dispatchKernel, where its own failure can name it
+    if (msg.type !== 'dispatch') reportCanary('after ' + op + ',');
+};
+
+function handleMessage(e) {
     const msg = e.data;
     switch (msg.type) {
         case 'init':
@@ -42,6 +159,11 @@ self.onmessage = function (e) {
                 // Required to render to R32F/RGBA32F color attachments (GPGPU scatter of float buffers).
                 // Integer formats (R32I/R32UI) are color-renderable in core WebGL2 without this.
                 gl.getExtension('EXT_color_buffer_float');
+                if (msg.canary) {
+                    createCanary();
+                    const bad = canary && checkCanary();
+                    if (bad) console.error('[GLWorker] the dispatch canary is wrong before any dispatch: ' + bad);
+                }
             }
             // Monitor context loss/restoration
             canvas.addEventListener('webglcontextlost', function (ev) {
@@ -54,6 +176,7 @@ self.onmessage = function (e) {
                 for (const id in programCache) delete programCache[id];
                 for (const id in failedPrograms) delete failedPrograms[id];
                 for (const t in scatterPrograms) delete scatterPrograms[t];
+                if (canary) { canary = null; createCanary(); }
                 scatterFBO = null;
                 maxTexSizeCache = 0;
                 cachedTFBuffer = null;
@@ -95,6 +218,9 @@ self.onmessage = function (e) {
                 const result = dispatchKernel(msg);
                 self.postMessage(result.message, result.transferList);
             } catch (err) {
+                // a failure the canary did not see coming (a compile or link with no log): what led up to it
+                if (recentOps.length > 0 && !err.message.startsWith('WebGL dispatch canary'))
+                    err.message += '\nOperations before it, newest last:\n  ' + recentOps.join('\n  ');
                 console.error('[GLWorker] dispatch error:', err.message, err.stack);
                 self.postMessage({
                     done: false, dispatchId: msg.dispatchId,
@@ -116,7 +242,7 @@ self.onmessage = function (e) {
             }
             break;
     }
-};
+}
 
 // ---- GPGPU scatter (render points to a texture; dst[destIdx[i]] = src[i]) ----
 // WebGL2 transform feedback is gather-only (an invocation writes only its own output slot).
@@ -1002,6 +1128,11 @@ function dispatchKernel(msg) {
     if (!readbackError && gl.isContextLost())
         readbackError = new Error('WebGL: the context was lost during this dispatch (GPU reset or driver crash); its results were not written.');
     if (readbackError) throw readbackError;
+    if (canary) {
+        const bad = reportCanary('after this dispatch (' + (msg.kernelName ?? 'kernel name unknown') + ', program ' + programId
+            + '), whose own results are then suspect,');
+        if (bad) throw new Error(bad);
+    }
 
     // No ArrayBuffer transfers — data stays GPU-resident in the worker
     return {
