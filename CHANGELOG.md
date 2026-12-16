@@ -3,8 +3,9 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.80 (forks 2.4.50) - 2026-12-16
 
-Gates: GATES_PENDING; BrowserStack Mac (Apple) loop, precompiled-shader and f16 set on WebGPU and WebGL 186 / 0 / 20,
-where the unguarded grouped kernel gives 636800 for 318400.
+Gates: GATES_PENDING; BrowserStack Mac (Apple, Chrome) WebGPU and WebGL lanes 1928 / 5 / 256: three fail there on 5.4.78 too, two lost the
+GPU and pass alone; WebGPU lane here with the Apple guard forced on 1070 / 0 / 20; all 1,303 SpawnDev.Codecs WebGPU tests on a Mac:
+no failure from ILGPU.
 
 - **FIX (correctness, WebGPU on Apple GPUs): 64-bit sums in a loop.** Apple's Metal compiler doubles an emulated 64-bit sum
   when the loop depends only on constants and buffer contents and another of its sums is added to once more after it
@@ -22,6 +23,7 @@ where the unguarded grouped kernel gives 636800 for 318400.
   `enable f16;` was written wherever the device has f16, and a blank line wherever it has f16 or subgroups, so the precompiler
   counted such kernels as dependent on both: libraries shipped a copy per preset, and Apple Macs (f16 emulated, subgroups on)
   matched none, 0 of SpawnDev.Codecs' 68 (found by Geordi). `enable f16;` is now written only for a module that uses f16.
+  All 68 match now, and SpawnDev.Codecs.dll went from 44.6 to 29.3 MB with no change to the project.
   Test `PrecompiledShaders_DeviceFeatures_OnlyWhereUsed`.
 - **NEW: preset `WebGPU-Dekker-Subgroups`** (`CapabilityProfiles.WebGPUSubgroups`), the combination Apple Macs have, for
   libraries whose kernels do use subgroups. Not in the default profile list: add it to `SpawnDevPrecompileProfiles`.
