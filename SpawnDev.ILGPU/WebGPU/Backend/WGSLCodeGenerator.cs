@@ -13,6 +13,8 @@ using global::ILGPU.Backends;
 using global::ILGPU.Backends.EntryPoints;
 using global::ILGPU.IR;
 using global::ILGPU.IR.Analyses;
+using global::ILGPU.IR.Analyses.ControlFlowDirection;
+using global::ILGPU.IR.Analyses.TraversalOrders;
 using global::ILGPU.IR.Types;
 using global::ILGPU.IR.Values;
 using System.Reflection;
@@ -3569,7 +3571,53 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     copies.Add((Load(phi), Load(srcValue)));
                 }
             }
-            EmitPhiCopies(copies, viewCopies);
+            EmitPhiCopies(copies, viewCopies, LoopEntryGuards(sourceBlock, targetBlock));
+        }
+
+        /// <summary>
+        /// The opaque zero for <see cref="WebGPUBackend.GuardAppleCompiler"/>, as a u32 expression (null: this body takes none). The
+        /// WORKGROUP number, not the thread's: WGSL's uniformity analysis rejects a barrier in a loop that depends on the
+        /// thread id, and a zero read from a buffer does not help. A helper function has no builtins and reads a private
+        /// variable, which that analysis also counts as non-uniform: a helper that synchronizes threads takes no guard.
+        /// </summary>
+        protected virtual string? LoopEntryZero => SynchronizesThreads(Method, new HashSet<Method>()) ? null : "_ilgpu_lz";
+
+        private static bool SynchronizesThreads(Method method, HashSet<Method> visited)
+        {
+            if (!visited.Add(method) || !method.HasImplementation) return false;
+            foreach (var block in method.Blocks)
+                foreach (var entry in block)
+                {
+                    if (entry.Value is BarrierOperation or ThreadValue or global::ILGPU.IR.Values.MemoryBarrier) return true;
+                    if (entry.Value is MethodCall call && SynchronizesThreads(call.Target, visited)) return true;
+                }
+            return false;
+        }
+
+        private Loops<ReversePostOrder, Forwards>? _guardLoops;
+        private Method? _guardLoopsMethod;
+
+        /// <summary>
+        /// <see cref="WebGPUBackend.GuardAppleCompiler"/>: the variables that carry an emulated 64-bit integer into a loop over
+        /// the edge <paramref name="source"/> to <paramref name="target"/>; null when the edge enters no loop.
+        /// </summary>
+        protected HashSet<string>? LoopEntryGuards(BasicBlock source, BasicBlock target)
+        {
+            if (!Backend.GuardAppleCompiler) return null;
+            // the kernel generator inlines helpers: the blocks' own method, not this generator's
+            if (_guardLoopsMethod != target.Method) { _guardLoops = target.Method.Blocks.CreateCFG().CreateLoops(); _guardLoopsMethod = target.Method; }
+            bool enters = false;
+            foreach (var loop in _guardLoops!)
+            {
+                foreach (var header in loop.Headers)
+                    if (header == target && !loop.Contains(source)) enters = true;
+            }
+            if (!enters) return null;
+            HashSet<string>? names = null;
+            foreach (var entry in target)
+                if (entry.Value is PhiValue phi && TypeGenerator[phi.Type] is "emu_i64" or "emu_u64")
+                    (names ??= new HashSet<string>()).Add(Load(phi).Name);
+            return names;
         }
 
         /// <summary>
@@ -3587,7 +3635,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// at run time. Their source expressions read the view variables of the SOURCE block (a loop can pass a view
         /// phi to itself), so every one is read into a <c>let</c> before anything on the edge is assigned.
         /// </summary>
-        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, List<(string Target, string Source)> viewCopies)
+        /// <param name="copies">(phi variable, value variable) pairs.</param>
+        /// <param name="viewCopies">(target variable, source expression) pairs of views chosen at run time.</param>
+        /// <param name="guarded">Targets that take the opaque zero (<see cref="LoopEntryGuards"/>).</param>
+        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, List<(string Target, string Source)> viewCopies, HashSet<string>? guarded = null)
         {
             var staged = new string[viewCopies.Count];
             for (int i = 0; i < viewCopies.Count; i++)
@@ -3595,7 +3646,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 staged[i] = $"_phi_copy_{_phiCopyTempCounter++}";
                 AppendLine($"let {staged[i]} = {viewCopies[i].Source};");
             }
-            EmitPhiCopies(copies);
+            EmitPhiCopies(copies, guarded);
             for (int i = 0; i < viewCopies.Count; i++)
                 AppendLine($"{viewCopies[i].Target} = {staged[i]};");
         }
@@ -3646,7 +3697,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <see cref="PhiParallelCopy"/>): a source that another copy on this edge overwrites is
         /// read into a <c>let</c> temporary first. Every phi-copy site funnels through here.
         /// </summary>
-        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies)
+        /// <param name="copies">(phi variable, value variable) pairs.</param>
+        /// <param name="guarded">Targets that take the opaque zero (<see cref="LoopEntryGuards"/>).</param>
+        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, HashSet<string>? guarded = null)
         {
             var targets = new string[copies.Count];
             var sources = new string[copies.Count];
@@ -3669,6 +3722,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             for (int i = 0; i < copies.Count; i++)
             {
                 string source = staged?[i] ?? copies[i].Source.ToString();
+                if (guarded != null && guarded.Contains(copies[i].Target.Name) && LoopEntryZero is { } zero)
+                    source = $"({source} | vec2<u32>({zero}))";
                 AppendLine($"{copies[i].Target} = {source};");
             }
         }

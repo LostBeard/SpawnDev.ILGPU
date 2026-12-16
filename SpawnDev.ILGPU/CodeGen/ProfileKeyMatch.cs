@@ -58,12 +58,14 @@ public static class ProfileKeyMatch
     {
         if (p.Backend != global::ILGPU.Runtime.AcceleratorType.WebGPU) return Array.Empty<Dimension>();
         const string guard = WebGPU.Backend.WebGPUBackend.F64GuardedFeature;
+        const string apple = WebGPU.Backend.WebGPUBackend.AppleGuardFeature;
         const string pdot = WebGPU.Backend.WebGPUBackend.PackedInt8DotLanguageFeature;
         return new[]
         {
             // Ieee too: an app compiles kernels inside F64EmulationScope.Use(Ieee) (Codecs' libwebp-exact VP8L encoder, Geordi)
             new Dimension("f64m", new[] { "f64m" }, b => new[] { F64EmulationMode.Dekker, F64EmulationMode.Ozaki, F64EmulationMode.Ieee }.Where(m => m != b.Float64Mode).Select(m => With(b, f64Mode: m))),
             new Dimension("f64guard", new[] { "feat:" + guard }, b => new[] { With(b, toggleFeature: guard) }),
+            new Dimension("appleloops", new[] { "feat:" + apple }, b => new[] { With(b, toggleFeature: apple) }),
             new Dimension("packeddot", new[] { "feat:" + pdot }, b => new[] { With(b, toggleFeature: pdot) }),
             new Dimension("maxtg", new[] { "maxtg" }, b => new[] { 256, 1024 }.Where(v => v != b.MaxNumThreadsPerGroup).Select(v => With(b, maxThreads: v))),
             new Dimension("warp", new[] { "warp" }, b => new[] { 1, 32, 64 }.Where(v => v != b.WarpSize).Select(v => With(b, warp: v))),

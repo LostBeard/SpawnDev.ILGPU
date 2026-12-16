@@ -699,10 +699,25 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         public bool GuardF64ErrorTerms { get; set; }
 
+        /// <summary>
+        /// True: the emulated 64-bit integers a loop carries enter it through an opaque zero made from the workgroup number.
+        /// Apple's Metal compiler doubles a 64-bit sum in a loop that depends only on constants and buffer contents when
+        /// another of the loop's sums is added to once more after it (found 2026-12-16, M4 and M6, plain WGSL). An implicitly
+        /// grouped kernel's exit for surplus threads avoids it; an explicitly grouped kernel has none. Set from the
+        /// adapter when the accelerator is created (<see cref="IsAppleVendor"/>); part of the compiled-kernel and
+        /// shader-artifact cache keys. One OR per carried value before the loop, none in it.
+        /// </summary>
+        public bool GuardAppleCompiler { get; set; }
+
+        /// <summary>True for an Apple adapter, and for one whose vendor the browser hides (the guard is correct everywhere).</summary>
+        public static bool IsAppleVendor(string? vendor) =>
+            string.IsNullOrWhiteSpace(vendor) || vendor.Equals("Unknown", StringComparison.OrdinalIgnoreCase)
+            || vendor.Contains("apple", StringComparison.OrdinalIgnoreCase);
+
         /// <summary>The f64 mode (and whether its error terms are guarded) is part of the compiled-kernel cache key: the same
         /// method compiled in two modes is two kernels.</summary>
         public override int KernelCacheVariant => (int)F64Mode | (GuardF64ErrorTerms ? 0x100 : 0) | (NativeF16Unrounded ? 0x200 : 0)
-            | (ScalarBackedVec4Shared ? 0 : 0x400);
+            | (ScalarBackedVec4Shared ? 0 : 0x400) | (GuardAppleCompiler ? 0x800 : 0);
 
         /// <summary>
         /// A shared array viewed both as 32-bit scalars and as 16-byte 4-lane elements, or holding a 16-byte struct the WGSL
@@ -770,8 +785,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>
         /// The generated-code key entry of a backend with <see cref="GuardF64ErrorTerms"/> on (guarded Dekker / Ozaki
         /// error-free transforms). Only the guarded state adds it, so an unguarded profile is the one 5.4.55 produced.
+        /// Renamed in 5.4.80 (was wgsl:f64-guarded): the precompiler never applied the old one, so every embedded shader was
+        /// marked as independent of the guard and a guarded device loaded unguarded code. Those bundles no longer match one.
         /// </summary>
-        public const string F64GuardedFeature = "wgsl:f64-guarded";
+        public const string F64GuardedFeature = "wgsl:f64-guarded-v2";
+
+        /// <summary>The generated-code key entry of a backend with <see cref="GuardAppleCompiler"/> on.</summary>
+        public const string AppleGuardFeature = "wgsl:apple-loop-guard";
 
         /// <summary>
         /// Test-only switch. While <c>true</c>, kernels compiled from then on do not use the
@@ -1719,6 +1739,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (HasSubgroups) features.Add("subgroups");
             if (HasPackedInt8Dot) features.Add(PackedInt8DotLanguageFeature);
             if (GuardF64ErrorTerms) features.Add(F64GuardedFeature);
+            if (GuardAppleCompiler) features.Add(AppleGuardFeature);
             CodegenSettingsKey.AddContextSettings(Context, features);
             return new CapabilityProfile
             {
@@ -1941,6 +1962,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 int leftoverEnd = wgslSource.IndexOf("*/", leftover, StringComparison.Ordinal);
                 throw new InvalidOperationException(
                     $"WGSL generation left the placeholder {wgslSource.Substring(leftover, leftoverEnd < 0 ? Math.Min(40, wgslSource.Length - leftover) : leftoverEnd + 2 - leftover)} unresolved");
+            }
+
+            // The helpers' loop guard (GuardAppleCompiler, WGSLCodeGenerator.LoopEntryZero): declared and set when one uses it.
+            const string LoopZeroInit = "/*__ILGPU_LOOP_ZERO_INIT__*/";
+            if (wgslSource.Contains(LoopZeroInit))
+            {
+                bool used = wgslSource.Contains("_ilgpu_lz");
+                wgslSource = wgslSource.Replace(LoopZeroInit, used ? "_ilgpu_lz = group_id.x >> 31u;" : "");
+                if (used) wgslSource += "\nvar<private> _ilgpu_lz : u32;\n";
             }
 
             // Resolve the opaque-zero initializer (WGSLCodeGenerator.FunctionArrayIndex): read the zero slot that the

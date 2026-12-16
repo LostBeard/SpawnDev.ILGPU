@@ -134,6 +134,8 @@ public static class ShaderCompiler
         {
             F64Emulation = profile.Float64Mode,
             ForceDisableSubgroups = !profile.SubGroups,
+            // the profile's device guards are different code: without this the precompiler found every shader independent of them
+            F64ErrorTermGuard = profile.EnabledFeatures.Contains(WebGPUBackend.F64GuardedFeature) ? F64ErrorTermGuard.On : WebGPUBackendOptions.Default.F64ErrorTermGuard,
         };
 
         var diagnostics = new List<GeneratedKernelDiagnostic>();
@@ -142,7 +144,7 @@ public static class ShaderCompiler
         // carry the SAME intrinsic remappings as the runtime context (AllAcceleratorsAsync), or
         // the generated shader is not the one the browser runs (see RuntimeEquivalentContext).
         using var context = RuntimeEquivalentContext(AcceleratorType.WebGPU, profile);
-        using var backend = new WebGPUBackend(context, options, features);
+        using var backend = new WebGPUBackend(context, options, features) { GuardAppleCompiler = profile.EnabledFeatures.Contains(WebGPUBackend.AppleGuardFeature) };
         if (profile.MaxNumThreadsPerGroup > 0)
             backend.DefaultMaxWorkgroupSize = profile.MaxNumThreadsPerGroup;
 

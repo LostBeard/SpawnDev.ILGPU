@@ -1030,6 +1030,7 @@ namespace SpawnDev.ILGPU.WebGPU
             accelerator.Backend = new WebGPUBackend(context, options ?? WebGPUBackendOptions.Default, accelerator.NativeAccelerator.EnabledFeatures);
             accelerator.Backend.DefaultMaxWorkgroupSize = accelerator.MaxNumThreadsPerGroup;
             accelerator.Backend.DeviceWarpSize = accelerator.WarpSize;
+            accelerator.Backend.GuardAppleCompiler = WebGPUBackend.IsAppleVendor(device.NativeDevice.Vendor);
             if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU-Init] DefaultMaxWorkgroupSize set to {accelerator.Backend.DefaultMaxWorkgroupSize} (MaxNumThreadsPerGroup={accelerator.MaxNumThreadsPerGroup})");
             accelerator.Init(accelerator.Backend);
             accelerator.DefaultStream = accelerator.CreateStreamInternal();
@@ -1116,6 +1117,8 @@ namespace SpawnDev.ILGPU.WebGPU
             accelerator.Backend = new WebGPUBackend(context, options ?? WebGPUBackendOptions.Default, accelerator.NativeAccelerator.EnabledFeatures);
             accelerator.Backend.DefaultMaxWorkgroupSize = accelerator.MaxNumThreadsPerGroup;
             accelerator.Backend.DeviceWarpSize = accelerator.WarpSize;
+            try { using var adapterInfo = externalDevice.AdapterInfo; accelerator.Backend.GuardAppleCompiler = WebGPUBackend.IsAppleVendor(adapterInfo?.Vendor); }
+            catch { accelerator.Backend.GuardAppleCompiler = true; } // unknown adapter: guarded is correct everywhere
             accelerator.Init(accelerator.Backend);
             accelerator.DefaultStream = accelerator.CreateStreamInternal();
             accelerator.NativeAccelerator.FlushPendingCommands = () => accelerator.FlushPendingCommands();

@@ -4336,6 +4336,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // The opaque zero for function-scope array indices (WGSLCodeGenerator.FunctionArrayIndex): resolved in
                 // WebGPUBackend.CreateKernel once GenerateHeader has assigned its _scalar_params slot, or removed.
                 "    /*__ILGPU_OPAQUE_ZERO_INIT__*/\n" +
+                // The loop guard of the helper functions (WGSLCodeGenerator.LoopEntryZero): resolved in CreateKernel too.
+                "    /*__ILGPU_LOOP_ZERO_INIT__*/\n" +
                 (bodyNeedsSubgroups ? "    let subgroup_id = _ep_local_index / subgroup_size;\n" : "") +
                 // The uniformity transform's synthetic loop counters, at FUNCTION scope so every loop that assigns one
                 // (in any nested or sibling block) sees the declaration.
@@ -8049,8 +8051,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     }
                 }
             }
-            EmitPhiCopies(copies, viewCopies);
+            EmitPhiCopies(copies, viewCopies, LoopEntryGuards(sourceBlock, targetBlock));
         }
+
+        /// <inheritdoc/>
+        protected override string? LoopEntryZero => "(group_id.x >> 31u)";
 
         /// <summary>
         /// Pushes PHI values transitively through intermediate blocks that sit between

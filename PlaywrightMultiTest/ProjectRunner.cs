@@ -608,6 +608,7 @@ namespace PlaywrightMultiTest
                             // cycle, but no longer starves the browser lane running beside it in Phase A. On NV1080 (i7-4770, 4C/8T)
                             // four of them left the browser lane's Playwright driver 6-12 s stalls between 0.5 s tests (5.4.75 gate,
                             // measured by Lore over CDP, 2026-12-13).
+                            var processTime = Stopwatch.StartNew();
                             var result = await ProcessRunner.Run(publishedBinary, rowTest.Name, timeout: desktopTimeoutMs, priority: System.Diagnostics.ProcessPriorityClass.BelowNormal).ConfigureAwait(false);
                             var resultLines = result.Text.Split(new[] { '\n', '\r' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
                             // A test's measurements ("[report] ..." lines, e.g. BranchCost_ByFunctionSize_Report) reach the
@@ -622,6 +623,10 @@ namespace PlaywrightMultiTest
                                 // No TEST: line means the test process died before reporting (a native crash, a
                                 // runtime abort) - say how it exited and what it printed last, not just "failed".
                                 var tail = string.Join("\n", resultLines.TakeLast(15));
+                                // ProcessRunner kills a process at its limit and reports exit code -1, which read as a crash in the
+                                // 5.4.24, 5.4.59 and 5.4.79 gates (the Scalar2 radix sorts).
+                                if (result.ExitCode == -1 && processTime.ElapsedMilliseconds >= desktopTimeoutMs)
+                                    throw new Exception($"Test run failed: the runner stopped the test process at its {desktopTimeoutMs / 1000} s limit (PMT_DESKTOP_TEST_TIMEOUT_SEC); it had not reported a result. Last output:\n{tail}");
                                 throw new Exception($"Test run failed: the test process exited with code {result.ExitCode} (0x{result.ExitCode:X8}) without reporting a result. Last output:\n{tail}");
                             }
                             var stateMessage = unitTest.ResultText;
@@ -1283,6 +1288,15 @@ namespace PlaywrightMultiTest
             (t.TestMethodName ?? t.Name).StartsWith("Tests_MemoryPressure_", StringComparison.Ordinal)
             || (t.TestMethodName ?? t.Name).EndsWith("_DeviceExclusive", StringComparison.Ordinal);
 
+        /// <summary>
+        /// The radix sorts on the two-lane Velocity accelerator: 17 tests, 28 % of the CPU lane's process time in the 5.4.79 gate
+        /// (2026-12-16). Beside other CPU-heavy tests they slow down far more than their share: RadixSortDescending4MTest takes 66 s
+        /// alone, took 248-694 s in earlier gates, and reached the 1,200 s limit in that one. They run in Phase C: last, one at a time.
+        /// </summary>
+        private static bool IsCpuExclusive(ProjectTest t) =>
+            t.TestTypeName == "VelocityScalar2Tests"
+            && (t.TestMethodName ?? t.Name).StartsWith("RadixSort", StringComparison.Ordinal);
+
         // Substring, case-insensitive match against a test's full name / type / method.
         // ── PMT_LANES: run only the named backend lanes ────────────────────────────────────────────
         //
@@ -1378,7 +1392,7 @@ namespace PlaywrightMultiTest
             foreach (var console in TestableProjects.OfType<TestableConsole>())
             {
                 foreach (var laneGroup in console.Tests
-                             .Where(t => t.TestTypeName != null && !IsDeviceExclusive(t))
+                             .Where(t => t.TestTypeName != null && !IsDeviceExclusive(t) && !IsCpuExclusive(t))
                              .GroupBy(t => DesktopLaneOf(t.TestTypeName)))
                 {
                     var tests = laneGroup.ToList();
@@ -1468,6 +1482,13 @@ namespace PlaywrightMultiTest
                 }
                 LogStatus($"Phase C device-exclusive: {exclusiveDesktop.Count} tests, one at a time, nothing else running");
                 await RunLaneConcurrentAsync(exclusiveDesktop, 1, null).ConfigureAwait(false);
+            }
+            var exclusiveCpu = TestableProjects.OfType<TestableConsole>()
+                .SelectMany(c => c.Tests.Where(t => t.TestTypeName != null && IsCpuExclusive(t) && !IsDeviceExclusive(t))).ToList();
+            if (exclusiveCpu.Count > 0)
+            {
+                LogStatus($"Phase C cpu-exclusive: {exclusiveCpu.Count} tests, one at a time, nothing else running");
+                await RunLaneConcurrentAsync(exclusiveCpu, 1, null).ConfigureAwait(false);
             }
 
             LogStatus($"All scheduled tests complete in {swAll.Elapsed:hh\\:mm\\:ss} ({_outcomes.Count} outcomes cached).");

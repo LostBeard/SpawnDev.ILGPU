@@ -1,6 +1,26 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.80 (forks 2.4.50) - 2026-12-16
+
+Gates: GATES_PENDING
+
+- **FIX (correctness, WebGPU on Apple GPUs): 64-bit sums in a loop.** Apple's Metal compiler doubles an emulated 64-bit sum
+  when the loop depends only on constants and buffer contents and another of its sums is added to once more after it
+  (reproduced in 12 lines of plain WGSL on an Apple M4; 5.4.78 fixed the same bug on WebGL). An implicitly grouped kernel
+  avoids it through its exit for surplus threads; an explicitly grouped one (`KernelConfig`) has none. The 64-bit values
+  that enter a loop now go through an OR with an opaque zero made from the workgroup number, once, before the loop
+  (`WebGPUBackend.GuardAppleCompiler`, on for Apple adapters and for those whose vendor the browser hides; other devices get
+  the code they had). Test `LongSums_ThreadIndependentLoop_MatchHost`.
+- **FIX (correctness, precompiled shaders): a device's guards reach offline generation.** `ShaderCompiler` ignored the
+  profile's error-term guard, so the precompiler found every WebGPU shader independent of it and a guarded device (a Mac)
+  could load unguarded embedded code for emulated doubles and the accurate float math. The guard's key is now
+  `wgsl:f64-guarded-v2`: bundles built on 5.4.79 or older no longer match a guarded device, whose kernels compile at run time
+  until the library is rebuilt. Other devices are not affected. Test `PrecompiledShaders_DeviceGuards_ReachTheCode`.
+- Tests / tooling: PlaywrightMultiTest names its own time limit when it stops a test process (it read as "exited with code
+  -1"), and runs the two-lane Velocity radix sorts last, one at a time: beside other CPU-heavy tests the 4M sort had not
+  finished after 20 minutes in the 5.4.79 gate (66 seconds alone).
+
 ## 5.4.79 (forks 2.4.50) - 2026-12-16
 
 Gates: development machine (RTX 4070) 10882 / 1 / 1115; the one failure, `VelocityScalar2Tests.RadixSortDescending4MTest`,
