@@ -1,9 +1,11 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.83 (forks 2.4.50) - unreleased
+## 5.4.83 (forks 2.4.50) - 2026-12-17
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10959 / 0 / 1204. Whole models on Wasm with SpawnDev.ILGPU.ML, its new kernels in all runs, and
+the two changes below: Depth Anything at 518 x 518 6.9 s without the first, 3.3 s without the second, 2.8 s with both; background removal
+(RMBG) at 1024 x 1024 11.9 / 7.3 / 5.5 s.
 
 - **PERF (Wasm): the number of workers follows the work, not only the number of threads.** A kernel without barriers got one worker per 65,536
   threads (`WasmAccelerator.NonBarrierMinItemsPerWorker`), whatever a thread costs, so a kernel of few threads with much work each (a
