@@ -19,7 +19,7 @@
 // add, as in GenerateCode(TernaryArithmeticValue): the results are the same bits.
 //
 // WHERE. Functions with structured control flow (no barriers), when the module may hold v128 (EffectiveWasmSimd; part of the
-// artifact key as wasm:simd). A packed value has no local of its own; a scalar use outside the packs reads its lane (SlpUse).
+// artifact key as wasm:simd; this pass is wasm:slp). A packed value has no local of its own; a scalar use outside the packs reads its lane (SlpUse).
 
 using System.Collections.Generic;
 using System.Linq;
