@@ -87,6 +87,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 }
             }
             Console.WriteLine($"[report] long loop on {webgl.Device.Name}: {right} right, {report}");
+            if (report != "no abort")
+            {
+                // The abort takes Chrome's GPU process down a moment later, and with it the contexts this test class shares between tests:
+                // the next test failed with "context has been lost" on every Mac run (2026-12-17). This test broke them, so it replaces
+                // them. A loss from any other cause still fails the test that meets it.
+                await Task.Delay(2000);
+                InvalidateCache();
+                InvalidateEmulatedCache();
+            }
         });
     }
 }
