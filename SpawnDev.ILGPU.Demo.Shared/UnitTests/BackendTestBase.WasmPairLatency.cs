@@ -172,5 +172,65 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; }
         });
+
+        // a wavefront step: groups of a few threads that read their neighbours' results through shared memory, two barriers
+        static void BarrierStep(ArrayView<float> x, ArrayView<float> y)
+        {
+            var shared = SharedMemory.Allocate<float>(64);
+            int t = Group.IdxX, i = Grid.GlobalIndex.X;
+            shared[t] = x[i];
+            Group.Barrier();
+            float sum = shared[t] + shared[(t + 1) % Group.DimX];
+            Group.Barrier();
+            shared[t] = sum * 0.5f;
+            Group.Barrier();
+            y[i] = shared[(t + Group.DimX - 1) % Group.DimX] + 1f;
+        }
+
+        /// <summary>Wasm: small barrier dispatches (a few groups of 16-64 threads, as a codec's wavefront step) by the number of workers (report; every result checked).</summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task WasmBarrierWorkers_Report() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator) throw new UnsupportedTestException("Wasm worker sizing");
+            var kernel = accelerator.LoadStreamKernel<ArrayView<float>, ArrayView<float>>(BarrierStep);
+            var x = new float[64 * 64]; for (int i = 0; i < x.Length; i++) x[i] = i % 97;
+            using var dx = accelerator.Allocate1D(x); using var dy = accelerator.Allocate1D<float>(x.Length);
+            int saved = WasmAccelerator.BarrierMinThreadsPerWorker; bool byTime = WasmAccelerator.ChooseBarrierWorkersByTime;
+            try
+            {
+                foreach (var (groups, size) in new[] { (3, 16), (3, 32), (3, 64), (16, 64), (64, 64) })
+                {
+                    var line = new List<string>();
+                    var want = new float[groups * size];
+                    for (int g = 0; g < groups; g++)
+                        for (int t = 0; t < size; t++)
+                        {
+                            int i = g * size + t, l = g * size + (t + size - 1) % size;
+                            want[i] = (x[l] + x[g * size + (t + size) % size]) * 0.5f + 1f;
+                        }
+                    foreach (int perWorker in new[] { 0, 1, 16, 32, 64, 128, 100000 })
+                    {
+                        // 0: the default (timed choice); the others with it off
+                        WasmAccelerator.ChooseBarrierWorkersByTime = perWorker == 0;
+                        WasmAccelerator.BarrierMinThreadsPerWorker = Math.Max(1, perWorker);
+                        var times = new List<double>();
+                        for (int rep = 0; rep < 40; rep++)
+                        {
+                            var sw = System.Diagnostics.Stopwatch.StartNew();
+                            for (int q = 0; q < 10; q++) kernel(new KernelConfig(groups, size), dx.View, dy.View);
+                            await accelerator.SynchronizeAsync();
+                            if (rep >= 5) times.Add(sw.Elapsed.TotalMilliseconds / 10);
+                        }
+                        times.Sort();
+                        var got = await dy.CopyToHostAsync();
+                        for (int i = 0; i < want.Length; i++)
+                            if (got[i] != want[i]) throw new Exception($"{groups} x {size}, {perWorker} threads a worker: element {i} = {got[i]}, expected {want[i]}");
+                        line.Add($"{(perWorker == 0 ? "default" : perWorker == 100000 ? "one worker" : perWorker + " a worker")}: {times[times.Count / 2]:F3}");
+                    }
+                    Console.WriteLine($"[report] barrier dispatch {groups} x {size} threads, ms a dispatch (median of 35 x 10): {string.Join(", ", line)}");
+                }
+            }
+            finally { WasmAccelerator.BarrierMinThreadsPerWorker = saved; WasmAccelerator.ChooseBarrierWorkersByTime = byTime; }
+        });
     }
 }

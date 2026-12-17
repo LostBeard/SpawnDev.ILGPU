@@ -3061,6 +3061,56 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public static bool SizeWorkersByCost { get; set; } = true;
 
+        /// <summary>
+        /// A kernel with barriers gets at most one worker per this many threads of the whole dispatch (1: one worker per thread of a group, up to the
+        /// pool, as before). Every worker runs a slice of the threads of each group, and all of them meet at each barrier; for a dispatch of a few
+        /// small groups the meetings and the messages to every worker cost more than the work.
+        /// </summary>
+        public static int BarrierMinThreadsPerWorker { get; set; } = 1;
+
+        /// <summary>
+        /// A kernel with barriers runs on the pool the first time per kernel and shape (groups, group size); if that took less than 3 ms, it runs once
+        /// on one worker, and from then on on the faster of the two (default on). Each worker runs a slice of every group's threads and all meet at
+        /// each barrier: for a few small groups that costs more than the work. Three groups of 16 threads: 1.0 -> 0.23 ms a dispatch.
+        /// <see cref="BarrierMinThreadsPerWorker"/> above 1 takes precedence.
+        /// </summary>
+        public static bool ChooseBarrierWorkersByTime { get; set; } = true;
+
+        // Measured 2026-12-17 (WasmBarrierWorkers_Report): 3 groups of 16-64 threads 1.0 ms on the pool, 0.23 on one worker; 64 x 64 1.5 -> 0.45.
+        // One worker is tried only for a dispatch that took less than this on the pool: a heavy one (a radix sort pass) never runs a slow trial.
+        internal const double BarrierOneWorkerBelowMs = 3.0;
+
+        /// <summary>The time of a barrier dispatch on the pool and on one worker, by kernel and shape (-1: not timed yet).</summary>
+        private sealed class BarrierChoice
+        {
+            public double Pool = -1, One = -1;
+            public int PoolRuns, OneRuns, Runs;
+            /// <summary>
+            /// Two runs of each first (a first run can be slow for its own reasons: a worker that compiles the module), then the faster one, and
+            /// every 32nd run the other, so a choice made on a bad sample does not stay.
+            /// </summary>
+            public bool PreferOne()
+            {
+                if (PoolRuns < 2) return false;
+                if (OneRuns < 2) return true;
+                bool one = One < Pool;
+                return ++Runs % 32 == 0 ? !one : one;
+            }
+        }
+        private readonly Dictionary<(int Kernel, int Groups, int Size), BarrierChoice> _barrierChoices = new();
+
+        private void LearnBarrierTime((int Kernel, int Groups, int Size) key, bool oneWorker, double ms)
+        {
+            if (!_barrierChoices.TryGetValue(key, out var choice))
+            {
+                if (_barrierChoices.Count >= 4096) _barrierChoices.Clear();
+                _barrierChoices[key] = choice = new BarrierChoice();
+            }
+            // the second run replaces the first; then the latest, half weighted, so a change in the arguments (a longer loop) is followed
+            if (oneWorker) choice.One = ++choice.OneRuns <= 2 ? ms : (choice.One + ms) / 2;
+            else choice.Pool = ++choice.PoolRuns <= 2 ? ms : (choice.Pool + ms) / 2;
+        }
+
         // Measured 2026-12-17 (WithinThreadSimd tests, WasmWorkers_HeavyThreads_Report): 8.8 ms of work is fastest on 6-10 workers, 1.15 ms on 2-4
         // (0.77 ms), 0.25 ms on one. Below SpreadFromMs the dispatch stays on the pipeline: leaving it costs a round trip.
         internal const double WorkerShareMs = 0.4, SpreadFromMs = 1.5;
@@ -3129,6 +3179,7 @@ namespace SpawnDev.ILGPU.Wasm
             int dispNum = 0)
         {
             bool hasBarriers = compiledKernel.HasBarriers;
+            (int Kernel, int Groups, int Size)? barrierKey = null;
 
             int workerCount;
             int phaseCount = compiledKernel.PhaseCount;
@@ -3137,6 +3188,17 @@ namespace SpawnDev.ILGPU.Wasm
                 // Full hardwareConcurrency for barrier kernels.
                 // Pure spin barrier provides correct seq_cst ordering.
                 workerCount = Math.Min(_workerCount, groupSize);
+                // a small dispatch: fewer workers, each running more of a group's threads as fibers (BarrierMinThreadsPerWorker)
+                if (BarrierMinThreadsPerWorker > 1)
+                    workerCount = Math.Max(1, Math.Min(workerCount, (int)(((long)totalItems + BarrierMinThreadsPerWorker - 1) / BarrierMinThreadsPerWorker)));
+                else if (workerCount > 1 && ChooseBarrierWorkersByTime)
+                {
+                    // the faster of the pool and one worker, once both were timed for this kernel and shape
+                    barrierKey = (GetKernelCacheEntry(compiledKernel.WasmBinary).KernelId, numGroups, groupSize);
+                    if (_barrierChoices.TryGetValue(barrierKey.Value, out var choice) && choice.Pool < BarrierOneWorkerBelowMs
+                        && choice.PreferOne())
+                        workerCount = 1;
+                }
                 int fibersPerWorker = (groupSize + workerCount - 1) / workerCount;
                 workerCount = (groupSize + fibersPerWorker - 1) / fibersPerWorker;
                 if (workerCount < 1) workerCount = 1;
@@ -3267,6 +3329,7 @@ namespace SpawnDev.ILGPU.Wasm
 
             if (WasmDispatchProfile.Enabled) profT = WasmDispatchProfile.Add(ref WasmDispatchProfile.AcquireTicks, profT);
             var tasks = new List<Task>();
+            long barrierStart = barrierKey != null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
             if (hasBarriers)
             {
@@ -3443,6 +3506,9 @@ namespace SpawnDev.ILGPU.Wasm
                 }
             }
 
+            if (barrierKey != null)
+                LearnBarrierTime(barrierKey.Value, workerCount == 1,
+                    (System.Diagnostics.Stopwatch.GetTimestamp() - barrierStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             if (WasmDispatchProfile.Enabled) profT = WasmDispatchProfile.Add(ref WasmDispatchProfile.WaitTicks, profT);
             // Debug: dump first 4 bytes of each buffer in Wasm memory after kernel.
             // Gate the JS interop loop behind VerboseLogging too — the per-buffer typed

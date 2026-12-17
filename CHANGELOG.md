@@ -10,6 +10,13 @@ Gates: GATES_PENDING
   saves about 0.2 ms a dispatch. A pipeline now starts only when copying the bound buffers (about 8 MB a ms) costs less than that saving times
   the number of dispatches the program queued before it last waited. A copy and a kernel over a 64 MB buffer, then SynchronizeAsync: 19.8 ->
   8.5 ms; with a barrier kernel 30.6 -> 11.4 ms. 25 such pairs before a wait stay pipelined (20 ms), and small dispatches are unchanged.
+- **PERF (Wasm): a small kernel with barriers runs on one worker when that is faster.** Every worker took a slice of the threads of each group,
+  and all of them met at every barrier, so a dispatch of a few small groups (a codec's wavefront step) cost about 1 ms on 10 workers, against
+  0.2-0.3 ms on one. Per kernel and shape (groups, group size), a dispatch that took less than 3 ms on the pool is now timed on one worker too,
+  each twice, and the faster runs; the other is timed again every 32nd dispatch. A heavy barrier kernel (a radix sort pass) is never tried on one
+  worker. Test kernel with three barriers, ms a dispatch: 3 x 16 threads 0.87 -> 0.33, 3 x 64 0.92 -> 0.26, 16 x 64 0.99 -> 0.33, 64 x 64
+  1.46 -> 0.53. Switches: `WasmAccelerator.ChooseBarrierWorkersByTime`, `WasmAccelerator.BarrierMinThreadsPerWorker`. Test
+  `WasmBarrierWorkers_Report`.
 
 ## 5.4.83 (forks 2.4.50) - 2026-12-17
 
