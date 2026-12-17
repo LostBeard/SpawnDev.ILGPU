@@ -1,6 +1,17 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.83 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **PERF (Wasm): the number of workers follows the work, not only the number of threads.** A kernel without barriers got one worker per 65,536
+  threads (`WasmAccelerator.NonBarrierMinItemsPerWorker`), whatever a thread costs, so a kernel of few threads with much work each (a
+  matrix multiply, a convolution) ran on one. The workers now report the time of their kernel loop, and the next dispatch of that kernel and
+  thread count gets a worker per 0.4 ms of it, from 1.5 ms on and never fewer than before. The first dispatch still goes by the thread
+  count. Matrix multiply in Chrome, 10 workers, 32 columns per thread: 512 x 512 x 512 9.6 -> 3.1 ms, 400 x 384 x 1536 20.6 -> 4.7 ms;
+  15 x 640 x 1024 (1.2 ms) and smaller stay on one worker. Switch: `WasmAccelerator.SizeWorkersByCost`. Test `WasmWorkers_SizedByMeasuredWork`.
+
 ## 5.4.82 (forks 2.4.50) - 2026-12-17
 
 Gates: development machine (RTX 4070) 10943 / 0 / 1154. SpawnDev.ILGPU.ML's matrix multiply, convolution and fusion tests and one voice cloning run
@@ -10,7 +21,7 @@ on every backend: 306 / 0.
   ...`, the inner loop of a matrix multiply or convolution) now runs four of them as one v128 operation; until now only neighbouring
   THREADS were joined. The results keep their bits (no fused multiply-add, same order). It takes loop-carried sums built from +, -, *, /
   and multiply-add over consecutive loads and shared factors; kernels with barriers, and groups with a store between their loads, stay
-  scalar. Matrix multiply on 12 threads (Chrome): 512 x 512 x 512 with 32 columns per thread 23.9 -> 9.2-10.3 ms, 400 x 384 x 1536 with 8
+  scalar. Matrix multiply in Chrome (on 1-2 workers: so few threads get no more): 512 x 512 x 512 with 32 columns per thread 23.9 -> 9.2-10.3 ms, 400 x 384 x 1536 with 8
   columns 24.5 -> 16.2 ms. In SpawnDev.ILGPU.ML, with its kernels rewritten for it: matrix multiply 512 x 512 x 512 27 -> 10 ms, 3 x 3
   convolution of 32 channels at 256 x 256 83 -> 39 ms. How many neighbouring elements to take (8, 16, 32) is worth measuring: data that lies
   a power of two apart competes for the same cache lines. With rows of 1,024 floats a matrix multiply with 8 columns got slower

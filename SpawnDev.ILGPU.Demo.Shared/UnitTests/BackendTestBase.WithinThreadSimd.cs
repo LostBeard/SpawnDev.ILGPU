@@ -324,5 +324,144 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             finally { WasmBackend.WithinThreadSimd = was; }
         });
+
+        /// <summary>Wasm: what the pass adds to the compile time of a kernel, for kernels it joins and kernels it only looks at (report).</summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task WithinThreadSimd_CompileTime_Report() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType != AcceleratorType.Wasm) throw new UnsupportedTestException("Wasm code generation");
+            if (!WasmBackend.EffectiveWasmSimd) throw new UnsupportedTestException("this engine has no v128");
+            bool was = WasmBackend.WithinThreadSimd;
+            try
+            {
+                var bodies = new (string Name, Action<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int> Body)[]
+                    { ("8 sums", SlpGemm8), ("store between loads", SlpStoreBetweenLoads), ("nested", SlpUsesAndNesting), ("32 sums", SlpMatMul32) };
+                var line = new List<string>();
+                foreach (var (name, body) in bodies)
+                {
+                    var times = new List<double>[] { new(), new() };
+                    for (int rep = 0; rep < 44; rep++)
+                    {
+                        int mode = rep & 1;
+                        WasmBackend.WithinThreadSimd = mode == 1;
+                        accelerator.ClearCache(ClearCacheMode.Everything);
+                        global::SpawnDev.ILGPU.ShaderArtifactCache.Clear();
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int>(body);
+                        if (rep >= 4) times[mode].Add(sw.Elapsed.TotalMilliseconds);
+                        if (rep % 8 == 7) await Task.Yield();
+                    }
+                    foreach (var t in times) t.Sort();
+                    line.Add($"{name} {times[0][times[0].Count / 2]:F2} -> {times[1][times[1].Count / 2]:F2} ms");
+                }
+                Console.WriteLine($"[report] compile time without -> with the within-thread pass (median of 20): {string.Join("; ", line)}");
+            }
+            finally { WasmBackend.WithinThreadSimd = was; accelerator.ClearCache(ClearCacheMode.Everything); }
+        });
+
+        /// <summary>Wasm: matrix multiply by the number of workers the dispatch gets (few threads, much work each; report, same bits).</summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task WasmWorkers_HeavyThreads_Report() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType != AcceleratorType.Wasm) throw new UnsupportedTestException("Wasm worker sizing");
+            int saved = global::SpawnDev.ILGPU.Wasm.WasmAccelerator.NonBarrierMinItemsPerWorker;
+            bool byCost = global::SpawnDev.ILGPU.Wasm.WasmAccelerator.SizeWorkersByCost;
+            var rnd = new Random(821);
+            try
+            {
+                foreach (var (M, K, N) in new[] { (512, 512, 512), (400, 384, 1536), (15, 640, 1024), (15, 64, 256) })
+                {
+                    var a = new float[M * K]; var b = new float[K * N];
+                    for (int i = 0; i < a.Length; i++) a[i] = (float)(rnd.NextDouble() * 2 - 1);
+                    for (int i = 0; i < b.Length; i++) b[i] = (float)(rnd.NextDouble() * 2 - 1);
+                    using var da = accelerator.Allocate1D(a); using var db = accelerator.Allocate1D(b); using var dc = accelerator.Allocate1D<float>(M * N);
+                    var k = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int>(SlpMatMul32);
+                    int items = M * (N / 32); float[]? first = null; var line = new List<string>();
+                    foreach (int workers in new[] { 0, 1, 2, 4, 6, 8, 10 })
+                    {
+                        global::SpawnDev.ILGPU.Wasm.WasmAccelerator.SizeWorkersByCost = workers == 0 && byCost;
+                        global::SpawnDev.ILGPU.Wasm.WasmAccelerator.NonBarrierMinItemsPerWorker = workers == 0 ? saved : (items + workers - 1) / workers;
+                        double best = double.MaxValue;
+                        for (int rep = 0; rep < 25; rep++)
+                        {
+                            var sw = System.Diagnostics.Stopwatch.StartNew();
+                            k(accelerator.DefaultStream, items, da.View, db.View, dc.View, K, N);
+                            await accelerator.SynchronizeAsync();
+                            if (rep >= 5) best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+                        }
+                        var got = await dc.CopyToHostAsync();
+                        first ??= got;
+                        for (int i = 0; i < got.Length; i++)
+                            if (BitConverter.SingleToInt32Bits(first[i]) != BitConverter.SingleToInt32Bits(got[i]))
+                                throw new Exception($"{M}x{K}x{N}, {workers} workers, element {i}: {got[i]:R} instead of {first[i]:R}");
+                        line.Add($"{(workers == 0 ? "default" : workers.ToString())}: {best:F2}");
+                    }
+                    Console.WriteLine($"[report] workers, matmul {M}x{K}x{N}, {items} threads, ms by workers: {string.Join(", ", line)}");
+                }
+            }
+            finally
+            {
+                global::SpawnDev.ILGPU.Wasm.WasmAccelerator.NonBarrierMinItemsPerWorker = saved;
+                global::SpawnDev.ILGPU.Wasm.WasmAccelerator.SizeWorkersByCost = byCost;
+            }
+        });
+
+        /// <summary>
+        /// Wasm: a kernel of few threads with much work each gets several workers once its time is known (it ran on one: the count went by the
+        /// number of threads alone), a light one keeps one, and the results are the same bits. Also back to back, without waiting in between.
+        /// </summary>
+        [TestMethod(Timeout = 60000)]
+        public async Task WasmWorkers_SizedByMeasuredWork() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not global::SpawnDev.ILGPU.Wasm.WasmAccelerator wasm) throw new UnsupportedTestException("Wasm worker sizing");
+            if (wasm.WorkerCount < 3) throw new UnsupportedTestException("needs 3 workers");
+            const int M = 256, K = 512, N = 512, light = 64;
+            var rnd = new Random(822); var a = new float[M * K]; var b = new float[K * N];
+            for (int i = 0; i < a.Length; i++) a[i] = (float)(rnd.NextDouble() * 2 - 1);
+            for (int i = 0; i < b.Length; i++) b[i] = (float)(rnd.NextDouble() * 2 - 1);
+            using var da = accelerator.Allocate1D(a); using var db = accelerator.Allocate1D(b);
+            using var first = accelerator.Allocate1D<float>(M * N); using var second = accelerator.Allocate1D<float>(M * N); using var small = accelerator.Allocate1D<float>(M * N);
+            var k = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int>(SlpMatMul32);
+            bool profile = global::SpawnDev.ILGPU.Wasm.WasmDispatchProfile.Enabled;
+            async Task<long> Workers(Action launch)
+            {
+                long before = global::SpawnDev.ILGPU.Wasm.WasmDispatchProfile.WorkersUsed;
+                launch();
+                await accelerator.SynchronizeAsync();
+                return global::SpawnDev.ILGPU.Wasm.WasmDispatchProfile.WorkersUsed - before;
+            }
+            try
+            {
+                global::SpawnDev.ILGPU.Wasm.WasmDispatchProfile.Enabled = true;
+                int items = M * (N / 32);
+                await Workers(() => k(accelerator.DefaultStream, 1, da.View, db.View, small.View, 1, N)); // the pool and the module exist
+                // one thread of one step: light, also after the heavy one taught the kernel's cost
+                long w1 = await Workers(() => k(accelerator.DefaultStream, items, da.View, db.View, first.View, K, N));
+                long w2 = await Workers(() => k(accelerator.DefaultStream, items, da.View, db.View, second.View, K, N));
+                long w3 = await Workers(() => k(accelerator.DefaultStream, light, da.View, db.View, small.View, 1, N));
+                long w4 = await Workers(() => k(accelerator.DefaultStream, light, da.View, db.View, small.View, 1, N));
+                Console.WriteLine($"[report] workers: heavy first {w1}, heavy again {w2}, light {w3}, light again {w4}");
+                var x = await first.CopyToHostAsync(); var y = await second.CopyToHostAsync();
+                for (int i = 0; i < x.Length; i++)
+                    if (BitConverter.SingleToInt32Bits(x[i]) != BitConverter.SingleToInt32Bits(y[i])) throw new Exception($"element {i}: {y[i]:R} on {w2} workers, {x[i]:R} on {w1}");
+                if (w2 < 3) throw new Exception($"the second heavy dispatch ran on {w2} workers (first: {w1})");
+                if (w4 != 1) throw new Exception($"a light dispatch ran on {w4} workers");
+                // heavy, light, heavy ... queued without waiting: each reads what the one before wrote
+                second.MemSetToZero(); small.MemSetToZero();
+                for (int r = 0; r < 6; r++)
+                {
+                    k(accelerator.DefaultStream, items, da.View, db.View, second.View, K, N);
+                    k(accelerator.DefaultStream, light, second.View, db.View, small.View, 1, N);
+                }
+                await accelerator.SynchronizeAsync();
+                var got = await small.CopyToHostAsync();
+                for (int t = 0; t < light * 32; t++)
+                {
+                    int row = t / N; float want = x[row] * b[t % N];
+                    if (Math.Abs(got[t] - want) > 1e-5f * Math.Abs(want)) throw new Exception($"queued: element {t}: {got[t]:R}, expected {want:R}");
+                }
+            }
+            finally { global::SpawnDev.ILGPU.Wasm.WasmDispatchProfile.Enabled = profile; }
+        });
     }
 }

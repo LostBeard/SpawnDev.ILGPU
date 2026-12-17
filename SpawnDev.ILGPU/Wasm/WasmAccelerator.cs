@@ -500,6 +500,8 @@ namespace SpawnDev.ILGPU.Wasm
             public int ScratchPerThread;
             public int TotalItems;
             public int WorkerCount;
+            /// <summary>The measured time of the flat dispatch this worker has a share of; null for a barrier kernel.</summary>
+            public DispatchCost? Cost;
             public ViewLayoutDiag? ViewLayoutDiag;
             // Kernel name for error reporting — surfaced 2026-05-04 by Data needing
             // to identify which op trapped at dispatch 176 in StyleMosaic Wasm.
@@ -509,6 +511,13 @@ namespace SpawnDev.ILGPU.Wasm
             /// <summary>Pipelined dispatches posted to this worker and not yet answered, oldest first. The
             /// worker runs them in order and answers cumulatively (see CompletePipelined).</summary>
             public readonly Queue<PipelinedDispatch> Pipeline = new();
+        }
+
+        /// <summary>Adds up the workers' kernel time of one flat dispatch.</summary>
+        private sealed class DispatchCost
+        {
+            public int KernelId, Items, Left;
+            public double Ms;
         }
 
         private sealed class PipelinedDispatch
@@ -2398,6 +2407,12 @@ namespace SpawnDev.ILGPU.Wasm
                     // (and everything before it is done).
                     double ack = PipeJs.JSRef!.Call<MessageEvent, double>("ack", msg);
                     string? error = ack < 0 ? PipeJs.JSRef!.Call<MessageEvent, string>("err", msg) : null;
+                    if (ack != Math.Floor(ack))
+                    {
+                        ack = Math.Floor(ack);
+                        var costs = PipeJs.JSRef!.Call<double[]>("takeCosts"); // kernel id, items, ms each
+                        for (int c = 0; c + 2 < costs.Length; c += 3) LearnCost((int)costs[c], (int)costs[c + 1], costs[c + 2]);
+                    }
                     CompletePipelined(worker, state, (long)Math.Abs(ack), error);
                     if (profAnswer != 0)
                     {
@@ -2430,6 +2445,11 @@ namespace SpawnDev.ILGPU.Wasm
                     tcs.TrySetException(new Exception(
                         $"[Wasm] Worker {state.WorkerIdx} error: {errorMsg} | kernel={state.KernelName} disp={state.DispNum} pages={CachedWasmPages} mem={CachedWasmPages * 65536} barriers={state.HasBarriers} scratch={state.ScratchBase} shared={state.SharedMemBase} fence={state.FenceSlot} gs={state.GroupSize} spt={state.ScratchPerThread} items={state.TotalItems} wc={state.WorkerCount} views={state.ViewLayoutDiag}"));
                     return;
+                }
+                if (state.Cost is { } cost)
+                {
+                    cost.Ms += response.kt;
+                    if (--cost.Left == 0) LearnCost(cost.KernelId, cost.Items, cost.Ms);
                 }
                 tcs.TrySetResult();
             });
@@ -2508,6 +2528,9 @@ namespace SpawnDev.ILGPU.Wasm
             var (x, y, z) = GetGridDimensions(dimension);
             long totalItems = (long)x * y * z;
             if (totalItems <= 0 || totalItems > NonBarrierMinItemsPerWorker)
+                return false;
+            // known to be worth several workers: the serialized path spreads it
+            if (_kernelCosts.Count > 0 && WorkersFor(GetKernelCacheEntry(compiledKernel.WasmBinary).KernelId, (int)totalItems) > 1)
                 return false;
             return OnlyPipelinedWorkPending();
         }
@@ -2721,10 +2744,17 @@ namespace SpawnDev.ILGPU.Wasm
     unreg: function (id) { bufs.delete(id); },
     script: function (id, text) { scripts[id] = text; },
     wt: 0,
+    costs: [],
+    takeCosts: function () { const c = this.costs; this.costs = []; return c; },
     ack: function (e) {
       const d = e.data;
       if (!d || !d.s) return 0;
-      if (d.ack) { this.wt += d.wt || 0; return d.s; }
+      if (d.ack) {
+        this.wt += d.wt || 0;
+        if (!d.c) return d.s;
+        for (const v of d.c) this.costs.push(v);
+        return d.s + 0.5; // costs to take
+      }
       return -d.s;
     },
     takeWt: function () { const w = this.wt; this.wt = 0; return w; },
@@ -2929,6 +2959,47 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public static int NonBarrierMinItemsPerWorker { get; set; } = 65536;
 
+        /// <summary>
+        /// Give a kernel without barriers more workers than <see cref="NonBarrierMinItemsPerWorker"/> does when its measured time is
+        /// worth it (default on). The item count says nothing about a kernel whose items do much work each: a 512 x 512 x 512 matrix
+        /// multiply with 32 columns per item has 8,192 items and ran on one worker, 8.8 ms, against 2.2 ms on ten. Each worker reports
+        /// the time of its kernel loop, and the next dispatch of that kernel and item count gets one worker per
+        /// <see cref="WorkerShareMs"/> of it. The first dispatch goes by the item count.
+        /// </summary>
+        public static bool SizeWorkersByCost { get; set; } = true;
+
+        // Measured 2026-12-17 (WithinThreadSimd tests, WasmWorkers_HeavyThreads_Report): 8.8 ms of work is fastest on 6-10 workers, 1.15 ms on 2-4
+        // (0.77 ms), 0.25 ms on one. Below SpreadFromMs the dispatch stays on the pipeline: leaving it costs a round trip.
+        internal const double WorkerShareMs = 0.4, SpreadFromMs = 1.5;
+        // The worker mentions a pipelined dispatch's time only from here on (WorkerPool.cs uses the same number)
+        internal const double ReportCostFromMs = 1.0;
+
+        // Measured one-worker time by kernel and item count, and the last time per item of each kernel for item counts not seen yet
+        private readonly Dictionary<(int Kernel, int Items), double> _kernelCosts = new();
+        private readonly Dictionary<int, double> _kernelItemCosts = new();
+
+        private void LearnCost(int kernelId, int items, double ms)
+        {
+            if (items <= 0 || !(ms >= 0)) return;
+            if (_kernelCosts.Count >= 4096) { _kernelCosts.Clear(); _kernelItemCosts.Clear(); }
+            _kernelCosts[(kernelId, items)] = ms;
+            _kernelItemCosts[kernelId] = ms / items;
+        }
+
+        /// <summary>Workers for a flat dispatch: by item count, or more when its measured time is worth them.</summary>
+        private int WorkersFor(int kernelId, int totalItems)
+        {
+            int byItems = Math.Min(_workerCount, Math.Max(1, (int)(((long)totalItems + NonBarrierMinItemsPerWorker - 1) / NonBarrierMinItemsPerWorker)));
+            if (!SizeWorkersByCost) return byItems;
+            if (!_kernelCosts.TryGetValue((kernelId, totalItems), out double ms))
+            {
+                if (!_kernelItemCosts.TryGetValue(kernelId, out double perItem)) return byItems;
+                ms = perItem * totalItems;
+            }
+            if (ms < SpreadFromMs) return byItems;
+            return Math.Max(byItems, (int)Math.Min(Math.Min(_workerCount, totalItems), Math.Ceiling(ms / WorkerShareMs)));
+        }
+
         // The worker payloads (and the response SpawnJS constructs) are read/written by reflection: root their
         // properties and constructors unconditionally - see WebGLAccelerator.InitializeGLWorker for why the
         // class-level [DynamicallyAccessedMembers] alone is not enough.
@@ -2982,8 +3053,8 @@ namespace SpawnDev.ILGPU.Wasm
                 // Non-barrier: one worker per NonBarrierMinItemsPerWorker items, up to the full pool. Every
                 // worker costs a postMessage plus a completion round trip whether it has 3 items or 3 million,
                 // so spreading a small dispatch over the whole pool is slower than running it on one worker.
-                workerCount = Math.Min(_workerCount,
-                    Math.Max(1, (totalItems + NonBarrierMinItemsPerWorker - 1) / NonBarrierMinItemsPerWorker));
+                // More when the measured time of this kernel is worth it (SizeWorkersByCost).
+                workerCount = WorkersFor(GetKernelCacheEntry(compiledKernel.WasmBinary).KernelId, totalItems);
             }
 
             if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm] Dispatch: workers={workerCount}, items={totalItems}, barriers={hasBarriers}, gs={groupSize}, ng={numGroups}, phases={phaseCount}");
@@ -3124,6 +3195,7 @@ namespace SpawnDev.ILGPU.Wasm
                     handlerState.WorkerIdx = w;
                     handlerState.DispNum = dispNum;
                     handlerState.HasBarriers = hasBarriers;
+                    handlerState.Cost = null;
                     handlerState.ScratchBase = scratchBase;
                     handlerState.SharedMemBase = sharedMemBase;
                     handlerState.FenceSlot = fenceSlot;
@@ -3169,6 +3241,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // Non-barrier: flat item distribution
                 int itemsPerWorker = totalItems / workerCount;
                 int remainder = totalItems % workerCount;
+                var cost = new DispatchCost { KernelId = kernelId, Items = totalItems, Left = workerCount };
 
                 for (int w = 0; w < workerCount; w++)
                 {
@@ -3186,6 +3259,7 @@ namespace SpawnDev.ILGPU.Wasm
                     handlerState.WorkerIdx = w;
                     handlerState.DispNum = dispNum;
                     handlerState.HasBarriers = hasBarriers;
+                    handlerState.Cost = cost;
                     handlerState.ScratchBase = scratchBase;
                     handlerState.SharedMemBase = sharedMemBase;
                     handlerState.FenceSlot = fenceSlot;
@@ -3522,6 +3596,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // Trailing per-lane call args (same for scalar `kernel` and v128 `kernel_simd`): groupSize
                 // (groupDimX) + realGroupDimX/Y so Grid.Idx and Group.Idx decompose correctly; the zeros are
                 // sharedMemBase, barrierBase, dynamicSharedLen, phase.
+                sb.AppendLine("    const kt0 = performance.now();"); // the loop's own time, for WorkersFor
                 string callTail = ", gridDimX, gridDimY, myScratch, groupSize, i % groupSize, 0, 0, 0, 0, realGroupDimX, realGroupDimY" + argList;
                 if (hasSimd)
                 {
@@ -3544,7 +3619,8 @@ namespace SpawnDev.ILGPU.Wasm
 
             sb.AppendLine();
             // A pipelined dispatch (d.deferDone) still has to copy its results out; the bootstrap posts done.
-            sb.AppendLine("    if (!d.deferDone) self.postMessage({ done: true });");
+            if (!hasBarriers) sb.AppendLine("    d.kt = performance.now() - kt0;");
+            sb.AppendLine("    if (!d.deferDone) self.postMessage({ done: true, kt: d.kt || 0 });");
             return sb.ToString();
         }
 

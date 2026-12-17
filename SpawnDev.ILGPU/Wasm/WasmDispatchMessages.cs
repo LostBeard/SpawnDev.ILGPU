@@ -115,6 +115,8 @@ namespace SpawnDev.ILGPU.Wasm
         public bool done { get; init; }
         /// <summary>Error message if done=false; null otherwise.</summary>
         public string? error { get; init; }
+        /// <summary>Milliseconds this worker spent in the kernel loop of a flat dispatch; 0 for a barrier kernel.</summary>
+        public double kt { get; init; }
         /// <summary>Optional debug data (e.g., memory snapshot from worker 0 on early dispatches).</summary>
         public int[]? diag { get; init; }
     }

@@ -100,7 +100,7 @@ var _poisonEpoch = -1;
 // is not answered on its own - the host asks with a ping when something waits (SynchronizeAsync, a serialized
 // dispatch), and a short timer answers anyway so progress is visible and a missed ping cannot hang. A failure or
 // a skip is answered at once, and it implicitly answers every earlier dispatch too.
-var _lastDone = 0, _lastAcked = 0, _ackTimer = null, _wtAcc = 0, _queued = 0, _lastAckAt = 0;
+var _lastDone = 0, _lastAcked = 0, _ackTimer = null, _wtAcc = 0, _queued = 0, _lastAckAt = 0, _costs = null;
 // Residency (see WasmResidency on the host): the buffer ranges the previous pipelined dispatch left in the
 // linear memory, with their copy-out deferred (dirty). The next dispatch that uses a buffer at the same place
 // skips its copy-in; everything is written back before any answer reaches the host (an answer lets the host
@@ -125,7 +125,8 @@ function _flushAck() {
   if (_lastDone > _lastAcked) {
     _lastAcked = _lastDone;
     var wt = _wtAcc; _wtAcc = 0;
-    self.postMessage({ ack: true, s: _lastDone, wt: wt });
+    var c = _costs; _costs = null;
+    self.postMessage({ ack: true, s: _lastDone, wt: wt, c: c || undefined });
   }
 }
 // The progress answer: deferred while more messages are queued (each answer writes the held ranges back, which
@@ -323,6 +324,7 @@ async function _handle(d) {
     }
     _lastDone = d.sq;
     _wtAcc += performance.now() - t0;
+    if (d.kt >= 1) (_costs = _costs || []).push(kid, d.endIdx - d.startIdx, d.kt); // WasmAccelerator.ReportCostFromMs
     if (_ackTimer === null) _ackTimer = setTimeout(_ackTick, 4);
   } catch(ex) {
     var msg = (ex && ex.message) ? ex.message : String(ex);

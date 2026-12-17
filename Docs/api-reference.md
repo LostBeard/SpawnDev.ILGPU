@@ -397,6 +397,7 @@ WebAssembly accelerator — compiles kernels to native Wasm and dispatches acros
 | `SupportsSimd` | `bool` | True when kernels run their SIMD128 (`v128`) variant |
 | `EnablePipelinedDispatch` | `static bool` | Pipeline small barrier-free dispatches (default `true`) |
 | `NonBarrierMinItemsPerWorker` | `static int` | Items per worker for barrier-free dispatches (default 65536) |
+| `SizeWorkersByCost` | `static bool` | Give a barrier-free kernel more workers than that when its measured time is worth it (default on) |
 | `SharedWorkerPoolSize` / `TotalKernelsCompiled` | `static int` | Diagnostics for the persistent worker pool |
 
 ### WasmILGPUDevice
