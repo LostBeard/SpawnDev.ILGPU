@@ -143,8 +143,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     if (got[t * 2] != s0 || got[t * 2 + 1] != tri)
                         throw new Exception($"grouped kernel, {n} iterations, thread {t}: s0 {got[t * 2]} (expected {s0}), s1 {got[t * 2 + 1]} (expected {tri})");
             }
-            // WebGPU only, where the guard is: Docs/kernels.md advises against a barrier in a NoInlining helper, and Wasm returns 0 for it.
-            if (accelerator is WebGPUAccelerator) await LongSumBarrierHelpersRun(accelerator, "as created");
+            if (accelerator.AcceleratorType != AcceleratorType.WebGL) await LongSumBarrierHelpersRun(accelerator, "as created");
             // What the device does without the guard, in the log only: it shows when Apple has fixed its compiler.
             if (accelerator is WebGPUAccelerator webgpu && webgpu.Backend.GuardAppleCompiler)
             {

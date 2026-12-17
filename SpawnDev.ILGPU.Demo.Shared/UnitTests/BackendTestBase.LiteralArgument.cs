@@ -56,6 +56,14 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             result[i] = LiteralArgWaveHeight(x * 0.25f + 0.05f, y, input[2], n) + (p - q) * 0.5f;
         }
 
+        // The same with the run-time values as scalar kernel parameters (_scalar_params on WebGPU, uniforms on WebGL).
+        static void LiteralArgScalarParamsKernel(Index1D i, ArrayView<float> result, float time, int n)
+        {
+            float x = (i % 16) * 0.11f - 0.8f, y = (i / 16) * 0.07f - 0.5f;
+            float p = LiteralArgWaveHeight(x + 0.001f, y, time, n), q = LiteralArgWaveHeight(x, y - 0.001f, time, n);
+            result[i] = LiteralArgWaveHeight(x * 0.25f + 0.05f, y, -10f, n) + (p - q) * 0.5f;
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         static uint LiteralArgMix(uint a, uint key, int rounds)
         {
@@ -112,6 +120,14 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             for (int i = 0; i < n; i++)
                 if (!(MathF.Abs(literal[i] - runtime[i]) <= 1e-3f) && wrong++ == 0) first = $"thread {i}: {literal[i]} with the literal, {runtime[i]} with the same value at run time";
 
+            using var c = accelerator.Allocate1D<float>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, float, int>(LiteralArgScalarParamsKernel)(n, c.View, 2f, 1);
+            await accelerator.SynchronizeAsync();
+            var scalars = await c.CopyToHostAsync();
+            int wrongScalars = 0;
+            for (int i = 0; i < n; i++)
+                if (!(MathF.Abs(scalars[i] - runtime[i]) <= 1e-3f)) wrongScalars++;
+
             using var keys = accelerator.Allocate1D(new[] { 987654321, 5 });
             using var r = accelerator.Allocate1D<uint>(n);
             using var r64 = accelerator.Allocate1D<long>(n);
@@ -124,8 +140,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (got[i] != LiteralArgIntOne(i, 987654321u, 5)) wrongInt++;
                 if (got64[i] != LiteralArgLongOne(i, 987654321L, 5)) wrongLong++;
             }
-            if (wrong + wrongInt + wrongLong > 0)
-                throw new Exception($"of {n} threads: float {wrong} wrong{(first == "" ? "" : $" ({first})")}, uint {wrongInt} wrong, long {wrongLong} wrong");
+            if (wrong + wrongScalars + wrongInt + wrongLong > 0)
+                throw new Exception($"of {n} threads: float {wrong} wrong{(first == "" ? "" : $" ({first})")}, float with scalar parameters {wrongScalars} wrong, uint {wrongInt} wrong, long {wrongLong} wrong");
         });
     }
 }

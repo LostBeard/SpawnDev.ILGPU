@@ -451,7 +451,11 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             var blocks = Method.Blocks;
             _blockCount = blocks.Count;
 
-            if (_blockCount <= 1)
+            // A single-block helper with barriers (its own, or a barrier helper's it calls, e.g. in an unrolled loop) is only a
+            // function BECAUSE of them, and must be able to yield: the state machine, like a single-block kernel. As
+            // straight-line code it returned without its value, an invalid module (5.4.80 and earlier).
+            bool yields = _generatorArgs.HelperBarrierCounts.TryGetValue(Method, out int ownBarriers) && ownBarriers > 0;
+            if (_blockCount <= 1 && !yields)
             {
                 _isStateMachine = false;
                 if (_blockCount == 1)
@@ -1327,8 +1331,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             // Pre-count ALL barrier emissions across all IR blocks.
             // Each EmitBarrier call = 1 continuation block needed in the state machine.
             // Barrier: 1. Broadcast: 2.
-            // MethodCall to barrier-helper: helperBarrierCount continuation blocks
-            // (each helper yield becomes a kernel yield with its own continuation).
+            // MethodCall to barrier-helper: 1 resumable call block + 1 sync continuation, whatever the helper's barrier
+            // count (the call block is re-entered until the helper is done, see GenerateCode(MethodCall)).
             // Two-pass counting: first count direct barriers, then decide whether to
             // include helper barriers (only for kernels with no own barriers).
             int directBarriers = 0;
@@ -1346,13 +1350,12 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         directBarriers += 2; // publish + reuse-guard barriers
                     else if (entry.Value is PredicateBarrier)
                         directBarriers += 3; // reset + count + read-guard barriers
-                    else if (!_isHelperFunction && entry.Value is MethodCall mc1)
+                    else if (entry.Value is MethodCall mc1)
                     {
                         if (_generatorArgs.HelperBarrierCounts.TryGetValue(mc1.Target, out int hbc1) && hbc1 > 0)
                         {
                             helperCallCount++;
-                            // helperBarrierCount yields + 1 sync yield after done = hbc1 + 1
-                            helperBarriers += hbc1 + 1;
+                            helperBarriers += 1 + 1; // resumable call block + sync yield after done
                             if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-BarrierScan] Found helper '{mc1.Target.Name}' with {hbc1} barriers + 1 sync (direct)");
                         }
                         else
@@ -1363,7 +1366,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                                 if (kv.Key.Name == mc1.Target.Name && kv.Value > 0)
                                 {
                                     helperCallCount++;
-                                    helperBarriers += kv.Value + 1; // +1 for sync yield
+                                    helperBarriers += 1 + 1; // resumable call block + sync yield
                                     if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-BarrierScan] Found helper '{mc1.Target.Name}' with {kv.Value} barriers + 1 sync (name fallback)");
                                     found = true; break;
                                 }
@@ -1410,21 +1413,21 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     // which is disabled (the `if (false && ...)` in GenerateCode(Store), structStoreYields = 0 above):
                     // counting a state the emitter never creates maps every later block one state too far. Removed
                     // 5.4.32; the smIndex == expandedBlockCount check below keeps the two in step.
-                    else if (!_isHelperFunction && entry.Value is MethodCall mc2)
+                    else if (entry.Value is MethodCall mc2)
                     {
                         // Only count helper barriers for yield-per-phase (no own barriers).
                         // Kernels with own barriers use internal loop (no continuation blocks).
-                        // Each helper call: N yield blocks + (1 sync yield if needsSyncYields)
+                        // Each helper call: 1 resumable call block + (1 sync yield if needsSyncYields)
                         int syncExtra = _needsSyncYields ? 1 : 0;
                         bool found2 = false;
                         if (_generatorArgs.HelperBarrierCounts.TryGetValue(mc2.Target, out int hbc2) && hbc2 > 0)
-                        { count += hbc2 + syncExtra; found2 = true; }
+                        { count += 1 + syncExtra; found2 = true; }
                         if (!found2)
                         {
                             foreach (var kv in _generatorArgs.HelperBarrierCounts)
                             {
                                 if (kv.Key.Name == mc2.Target.Name && kv.Value > 0)
-                                { count += kv.Value + syncExtra; found2 = true; break; }
+                                { count += 1 + syncExtra; found2 = true; break; }
                             }
                         }
                     }
@@ -1786,6 +1789,14 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     WasmModuleBuilder.EmitI32Const(Code, 0); // done flag
                     WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store, 2, 0);
                 }
+            }
+
+            else if (_isHelperFunction && _phaseMode)
+            {
+                // A void helper says it is done the same way: the caller re-enters it until this flag is 0.
+                WasmModuleBuilder.EmitLocalGet(Code, _scratchBaseLocal);
+                WasmModuleBuilder.EmitI32Const(Code, 0); // done flag
+                WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store, 2, 0);
             }
 
             if (_isStateMachine)
@@ -4044,16 +4055,16 @@ EmitSaveAllLocals();
                     // to the next phase (barrier semantics). So when the helper yields, the
                     // kernel must also yield back to the worker script.
                     //
-                    // Each helper barrier becomes a kernel yield point. For a helper with N
-                    // barriers, we emit N yield points. Each yield point:
-                    // 1. Calls helper with helperPhaseLocal
-                    // 2. If helper yielded (returned 1): increment helperPhaseLocal, save
-                    //    kernel state, yield kernel to worker
-                    // 3. If helper done (returned 0): continue to next instruction
+                    // The call sits in a state block of its own that is re-entered until the helper is done:
+                    // 1. Calls helper with helperPhaseLocal (0 = fresh run, > 0 = resume)
+                    // 2. Helper's yield flag (its scratch[0]) set: increment helperPhaseLocal, save the
+                    //    kernel state, yield to the worker, come back to this same block
+                    // 3. Flag clear: the helper is done, go on
+                    // Up to 5.4.80 the kernel made barrierCount + 1 calls, one block each, with the STATIC number of
+                    // barriers in the helper: a barrier inside a loop yields once per iteration, so the kernel went on
+                    // with the result of an unfinished helper (0), silently.
                     //
-                    // The yield uses the same dynamic block splitting as EmitBarrier:
-                    // save locals, set _stateLocal to continuation, br $exit.
-                    // On re-entry, br_table dispatches back here to call the helper again.
+                    // The yield is EmitBarrier's: save locals, set _stateLocal, br $exit.
 
                     var helperPhaseLocal = AllocateNewLocal(WasmOpCodes.I32);
 
@@ -4066,9 +4077,10 @@ EmitSaveAllLocals();
                     _helperScratchBaseLocals.Add((helperScratchBaseLocal, helperCumulativeForThisCall));
                     HelperRegionCallees.Add(targetMethod);
 
-                    // N barriers in helper = N+1 phases (N yields + 1 completion)
-                    int helperPhaseCount = helperBarrierCount + 1;
-                    for (int hb = 0; hb < helperPhaseCount; hb++)
+                    // Fall through into the call's own state block.
+                    Code.Add(WasmOpCodes.End);
+                    _currentBlockEmitIndex++;
+                    int callStateIndex = _currentBlockEmitIndex;
                     {
                         // Push helper arguments
                         WasmModuleBuilder.EmitLocalGet(Code, _globalIdxLocal);
@@ -4105,36 +4117,28 @@ EmitSaveAllLocals();
                         if (resultLocal.HasValue)
                             WasmModuleBuilder.EmitLocalSet(Code, resultLocal.Value);
 
-                        if (hb < helperPhaseCount - 1)
+                        // if (helper yielded) { phase++; state = this block; save; yield }
+                        WasmModuleBuilder.EmitLocalGet(Code, helperScratchBaseLocal);
+                        WasmModuleBuilder.EmitLoad(Code, WasmOpCodes.I32Load, 2, 0);
+                        Code.Add(WasmOpCodes.If);
+                        Code.Add(WasmOpCodes.Void);
                         {
-                            // Intermediate phase: helper yielded.
-                            // Increment helperPhaseLocal and yield kernel.
                             WasmModuleBuilder.EmitLocalGet(Code, helperPhaseLocal);
                             WasmModuleBuilder.EmitI32Const(Code, 1);
                             Code.Add(WasmOpCodes.I32Add);
                             WasmModuleBuilder.EmitLocalSet(Code, helperPhaseLocal);
-
-                            // Yield kernel — same pattern as EmitBarrier
-                            int continuationIndex = _currentBlockEmitIndex + 1;
-
-                            WasmModuleBuilder.EmitI32Const(Code, continuationIndex);
-WasmModuleBuilder.EmitLocalSet(Code, _stateLocal);
-// state set BEFORE the save: the save block writes the state slot with the
-// rest of the live set and the checksum gate covers it (single writer).
-EmitSaveAllLocals();
-
+                            // state set BEFORE the save: the save block writes the state slot with the rest of the
+                            // live set and the checksum gate covers it (single writer).
+                            WasmModuleBuilder.EmitI32Const(Code, callStateIndex);
+                            WasmModuleBuilder.EmitLocalSet(Code, _stateLocal);
+                            EmitSaveAllLocals();
                             WasmModuleBuilder.EmitI32Const(Code, 1);
                             WasmModuleBuilder.EmitLocalSet(Code, _yieldedLocal);
-
-                            uint exitDepth = (uint)(_blockCount - _currentBlockEmitIndex);
+                            EmitHelperYieldFlag();
                             Code.Add(WasmOpCodes.Br);
-                            WasmModuleBuilder.EmitU32Leb128(Code, exitDepth);
-
-                            // Close current block, open continuation
-                            Code.Add(WasmOpCodes.End);
-                            _currentBlockEmitIndex = continuationIndex;
+                            WasmModuleBuilder.EmitU32Leb128(Code, (uint)(_blockCount - _currentBlockEmitIndex) + 1); // + 1: inside the if
                         }
-                        else
+                        Code.Add(WasmOpCodes.End);
                         {
                             // Final phase: helper is done. resultLocal has the valid result.
                             // Reset helperPhaseLocal for any future calls
@@ -4152,6 +4156,7 @@ EmitSaveAllLocals();
                                 EmitSaveAllLocals(); // state set first - checksum-covered save writes its slot
                                 WasmModuleBuilder.EmitI32Const(Code, 1);
                                 WasmModuleBuilder.EmitLocalSet(Code, _yieldedLocal);
+                                EmitHelperYieldFlag();
                                 uint syncExitDepth = (uint)(_blockCount - _currentBlockEmitIndex);
                                 Code.Add(WasmOpCodes.Br);
                                 WasmModuleBuilder.EmitU32Leb128(Code, syncExitDepth);
@@ -5790,6 +5795,18 @@ EmitSaveAllLocals();
         }
 
         /// <summary>
+        /// At a yield site of a HELPER function: sets its yield flag (scratch[0]), which makes the caller save itself, yield
+        /// and call the helper again. A helper's return clears the flag. Nothing in a kernel.
+        /// </summary>
+        private void EmitHelperYieldFlag()
+        {
+            if (!_isHelperFunction) return;
+            WasmModuleBuilder.EmitLocalGet(Code, _scratchBaseLocal);
+            WasmModuleBuilder.EmitI32Const(Code, 1); // yielded
+            WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store, 2, 0);
+        }
+
+        /// <summary>
         /// Marks a yield site: the locals must be saved to per-thread scratch
         /// (scratchBase + _phaseStateOffset, one slot per local) before this phase returns.
         /// Emits nothing here. Every yield site branches to $exit with _yieldedLocal = 1, and
@@ -6083,13 +6100,7 @@ EmitSaveAllLocals();
                     WasmModuleBuilder.EmitI32Const(Code, 1);
                     WasmModuleBuilder.EmitLocalSet(Code, _yieldedLocal);
 
-                    // Option E: helpers write yield flag to scratch[0]
-                    if (_isHelperFunction)
-                    {
-                        WasmModuleBuilder.EmitLocalGet(Code, _scratchBaseLocal);
-                        WasmModuleBuilder.EmitI32Const(Code, 1); // yielded
-                        WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store, 2, 0);
-                    }
+                    EmitHelperYieldFlag();
 
                     uint exitDepth = (uint)(_blockCount - _currentBlockEmitIndex);
                     Code.Add(WasmOpCodes.Br);

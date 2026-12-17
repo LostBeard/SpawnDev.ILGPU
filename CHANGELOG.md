@@ -1,6 +1,18 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.81 (forks 2.4.50) - unreleased
+
+- **FIX (correctness, Wasm): a barrier inside a loop in a helper function.** A kernel calls a helper that waits at barriers again
+  and again until the helper is done. It made a fixed number of calls, the barriers written in the helper plus one, so a
+  barrier in a loop left the helper unfinished and the kernel went on with its result (0), with no error. The call is now
+  repeated until the helper says it is done, also for a helper that returns nothing and for a helper inside a helper. A helper
+  that is one straight block of code with a barrier compiled to an invalid module; it runs now. Wasm lane 1063 / 0.
+  Tests `BarrierInLoopInsideHelper_EveryPassRuns`, `LongSums_ThreadIndependentLoop_MatchHost`.
+- Test `HelperCalledWithLiteralAndRuntimeValue_UsesTheLiteral`: an Apple Metal compiler bug (WebKit 329094, M3 and later) gives a
+  helper the wrong argument when the run-time values come from a uniform buffer. ILGPU's WebGPU kernels read storage buffers
+  and are right; the test keeps it so.
+
 ## 5.4.80 (forks 2.4.50) - 2026-12-16
 
 Gates: development machine (RTX 4070) 10898 / 0 / 1133; BrowserStack Mac (Apple, Chrome) WebGPU and WebGL lanes 1928 / 5 / 256: three fail there on 5.4.78 too, two lost the
