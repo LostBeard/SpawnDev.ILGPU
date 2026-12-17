@@ -28,7 +28,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
     /// WebAssembly backend for ILGPU.
     /// Compiles ILGPU IR to WebAssembly binary modules for execution in Web Workers.
     /// </summary>
-    public class WasmBackend : CodeGeneratorBackend<
+    public partial class WasmBackend : CodeGeneratorBackend<
         WasmIntrinsicHandler,
         WasmCodeGenerator.GeneratorArgs,
         WasmCodeGenerator,
@@ -884,6 +884,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         internal void AddCodegenSettings(ISet<string> features)
         {
             if (EffectiveWasmSimd) features.Add("wasm:simd");
+            if (EffectiveWasmSimd && WithinThreadSimd) features.Add("wasm:slp");
             if (UseWaitNotifyBarriers) features.Add("wasm:waitnotify");
             if (!CompactLocals) features.Add("wasm:nocompactlocals");
             if (!StructuredControlFlow) features.Add("wasm:unstructured");

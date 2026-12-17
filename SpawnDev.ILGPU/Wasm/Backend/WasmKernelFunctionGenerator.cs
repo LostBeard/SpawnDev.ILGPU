@@ -1003,12 +1003,14 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             {
                 if (valueEntry.Value is PhiValue phi)
                 {
+                    if (TryPushSlpPhi(phi, source, setOrder)) continue;
                     for (int j = 0; j < phi.Count; j++)
                     {
                         if (phi.Sources[j] == source)
                         {
                             var phiLocal = GetLocal(phi);
                             var srcValue = phi[j].Resolve();
+                            SlpUse(srcValue);
                             EmitGetLocal(srcValue);
 
                             // Coerce type if source and PHI local differ

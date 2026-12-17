@@ -199,6 +199,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             _phaseMode = false;
             _blockMap.Clear();
             for (int i = 0; i < n; i++) _blockMap[list[i]] = i;
+            AnalyzeSlp(list, isLoopHeader); // four neighbouring statements as one v128 (WasmSlp.cs)
 
             var labels = new List<(ScfLabel Kind, int Block)>();
             var work = new Stack<ScfWork>();
@@ -237,11 +238,14 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         // X's own code, then its terminator
                         var block = list[w.A];
                         _currentBlockEmitIndex = w.A;
+                        _slpExtracted.Clear();
                         foreach (var entry in block)
-                            GenerateCodeFor(entry);
+                            if (!TryEmitSlp(entry.Value))
+                                GenerateCodeFor(entry);
                         switch (block.Terminator)
                         {
                             case ReturnTerminator ret:
+                                foreach (var node in ret.Nodes) SlpUse(node.Resolve());
                                 EmitStructuredReturn(ret);
                                 break;
                             case UnconditionalBranch jump:
@@ -285,6 +289,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     case ScfStep.Edge:
                     {
                         // The phi copies of THIS edge, then the jump (or the target itself).
+                        _slpExtracted.Clear(); // lanes read in the other arm are not in their locals here
                         PushPhiValues(list[w.A], list[w.B]);
                         bool back = w.B <= w.A;
                         if (!back && forwardIn[w.B] < 2)
@@ -318,6 +323,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         break;
                 }
             }
+            _slpLanes = null;
             if (labels.Count != 0)
                 throw new InvalidOperationException($"Wasm structured control flow: {labels.Count} labels left open in '{Method.Name}'.");
 

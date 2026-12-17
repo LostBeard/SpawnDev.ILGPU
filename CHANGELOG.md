@@ -1,6 +1,16 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.82 (forks 2.4.50) - unreleased
+
+- **PERF (Wasm): SIMD within one thread.** A loop that keeps sums over a few neighbouring f32 elements (`c0 += x * b[w]; c1 += x * b[w + 1];
+  ...`, the inner loop of a matrix multiply or convolution) now runs four of them as one v128 operation; until now only neighbouring
+  THREADS were joined. The results keep their bits (no fused multiply-add, same order). It takes loop-carried sums built from +, -, *, /
+  and multiply-add over consecutive loads and shared factors; kernels with barriers, and groups with a store between their loads, stay
+  scalar. Matrix multiply on 12 threads (Chrome): 512 x 512 x 512 with 32 columns per thread 23.9 -> 9.2-10.3 ms, 400 x 384 x 1536 with 8
+  columns 24.5 -> 16.2 ms. Use 16 or 32 neighbouring elements rather than 8: with rows exactly 4 KB apart (1,024 floats) 8 columns got
+  slower (2.5 -> 4.2 ms), 16 and 32 faster. Switch: `WasmBackend.WithinThreadSimd`. Tests `WithinThreadSimd_*`.
+
 ## 5.4.81 (forks 2.4.50) - 2026-12-17
 
 Gates: development machine (RTX 4070) 10930 / 0 / 1134; BrowserStack Mac (Apple, Chrome) WebGPU and WebGL lanes 1937 / 1 / 257 (5.4.80: 5 failures): the one test finds its
