@@ -332,7 +332,9 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             if (_slpLanes == null) return false;
             if (!_slpLanes.TryGetValue(value, out var at))
             {
-                foreach (var node in value.Nodes) SlpUse(node.Resolve());
+                // not a phi's: those are read on the edges (PushPhiValues), and a back edge value does not exist yet at the top of the block
+                if (value is not PhiValue)
+                    foreach (var node in value.Nodes) SlpUse(node.Resolve());
                 return false;
             }
             var pack = at.Pack;
@@ -371,6 +373,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 WasmModuleBuilder.EmitF32x4ConstSplat(Code, constant.Float32Value);
             else
             {
+                SlpUse(pack.Lanes[0]); // a phi that a later group packed
                 EmitGetLocal(pack.Lanes[0]);
                 WasmModuleBuilder.EmitSimd(Code, WasmOpCodes.F32x4Splat);
             }

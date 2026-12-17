@@ -85,8 +85,43 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             c[o] = best; c[o + 1] = total; c[o + 2] = p; c[o + 3] = q; c[o + 4] = s; c[o + 5] = t;
         }
 
+        // one group's shared factor is a sum of another group, with that group declared after (s) and before (t) it
+        static void SlpSharedFactorIsASum(Index1D i, ArrayView<float> a, ArrayView<float> b, ArrayView<float> c, int K, int N)
+        {
+            int w = i * 8, o = w;
+            float s0 = 0f, s1 = 0f, s2 = 0f, s3 = 0f;
+            float c0 = 1f, c1 = 2f, c2 = 3f, c3 = 4f;
+            float t0 = 0f, t1 = 0f, t2 = 0f, t3 = 0f;
+            for (int k = 0; k < K; k++)
+            {
+                float x = a[k];
+                s0 = s0 * 0.5f + c1 * b[w + 0]; s1 = s1 * 0.5f + c1 * b[w + 1]; s2 = s2 * 0.5f + c1 * b[w + 2]; s3 = s3 * 0.5f + c1 * b[w + 3];
+                t0 = t0 * 0.25f + c2 * b[w + 4]; t1 = t1 * 0.25f + c2 * b[w + 5]; t2 = t2 * 0.25f + c2 * b[w + 6]; t3 = t3 * 0.25f + c2 * b[w + 7];
+                c0 += x * b[w + 0]; c1 += x * b[w + 1]; c2 += x * b[w + 2]; c3 += x * b[w + 3];
+                w += N;
+            }
+            c[o + 0] = s0 + t0; c[o + 1] = s1 + t1; c[o + 2] = s2 + t2; c[o + 3] = s3 + t3;
+            c[o + 4] = c0; c[o + 5] = c1; c[o + 6] = c2; c[o + 7] = c3;
+        }
+
+        // a loop of one block whose plain variable keeps the sum of the round before, while the new sum is read in the same block
+        static void SlpPreviousSum(Index1D i, ArrayView<float> a, ArrayView<float> b, ArrayView<float> c, int K, int N)
+        {
+            int w = i * 8, o = w, k = 0;
+            float c0 = 0f, c1 = 0f, c2 = 0f, c3 = 0f, before0 = 1f, before3 = 2f, total = 0f;
+            do
+            {
+                float x = a[k];
+                c0 += x * b[w + 0]; c1 += x * b[w + 1]; c2 += x * b[w + 2]; c3 += x * b[w + 3];
+                total = total * 0.5f + c0 * before0 - c3 * before3;
+                before0 = c0; before3 = c3;
+                w += N; k++;
+            } while (k < K);
+            c[o + 0] = c0; c[o + 1] = c1; c[o + 2] = c2; c[o + 3] = c3; c[o + 4] = total; c[o + 5] = before0; c[o + 6] = before3;
+        }
+
         static readonly Action<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int>[] SlpKernels =
-            { SlpGemm8, SlpMixed5, SlpStoreBetweenLoads, SlpUsesAndNesting };
+            { SlpGemm8, SlpMixed5, SlpStoreBetweenLoads, SlpUsesAndNesting, SlpSharedFactorIsASum, SlpPreviousSum };
 
         static async Task<float[]> SlpRun(Accelerator accelerator, int which, float[] a, float[] b, int K, int N, int threads)
         {
