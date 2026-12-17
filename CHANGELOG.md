@@ -3,7 +3,8 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.82 (forks 2.4.50) - 2026-12-17
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10943 / 0 / 1154. SpawnDev.ILGPU.ML's matrix multiply, convolution and fusion tests and one voice cloning run
+on every backend: 306 / 0.
 
 - **PERF (Wasm): SIMD within one thread.** A loop that keeps sums over a few neighbouring f32 elements (`c0 += x * b[w]; c1 += x * b[w + 1];
   ...`, the inner loop of a matrix multiply or convolution) now runs four of them as one v128 operation; until now only neighbouring
