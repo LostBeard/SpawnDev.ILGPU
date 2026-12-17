@@ -398,6 +398,7 @@ WebAssembly accelerator — compiles kernels to native Wasm and dispatches acros
 | `EnablePipelinedDispatch` | `static bool` | Pipeline small barrier-free dispatches (default `true`) |
 | `NonBarrierMinItemsPerWorker` | `static int` | Items per worker for barrier-free dispatches (default 65536) |
 | `SizeWorkersByCost` | `static bool` | Give a barrier-free kernel more workers than that when its measured time is worth it (default on) |
+| `KeepBuffersInPlace` | `static bool` | Leave large buffers at their place in the linear memory from one dispatch to the next, so they are not copied again (default on) |
 | `SharedWorkerPoolSize` / `TotalKernelsCompiled` | `static int` | Diagnostics for the persistent worker pool |
 
 ### WasmILGPUDevice

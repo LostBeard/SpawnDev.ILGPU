@@ -11,6 +11,11 @@ Gates: GATES_PENDING
   thread count gets a worker per 0.4 ms of it, from 1.5 ms on and never fewer than before. The first dispatch still goes by the thread
   count. Matrix multiply in Chrome, 10 workers, 32 columns per thread: 512 x 512 x 512 9.6 -> 3.1 ms, 400 x 384 x 1536 20.6 -> 4.7 ms;
   15 x 640 x 1024 (1.2 ms) and smaller stay on one worker. Switch: `WasmAccelerator.SizeWorkersByCost`. Test `WasmWorkers_SizedByMeasuredWork`.
+- **PERF (Wasm): large buffers stay in place between dispatches.** A kernel runs on a copy of its buffers in the linear memory, and a buffer still at
+  the same place from the previous dispatch is not copied again. Buffers were packed in argument order, so in a chain (a -> b, b -> c) each
+  one moved, and was copied out and in, whole, at every step. A buffer of 64 KB or more now keeps its place and the others go around it.
+  25 pairs of small dispatches over a 64 MB buffer: 653 -> 23 ms. Switch: `WasmAccelerator.KeepBuffersInPlace`. Tests
+  `BufferPlacement_RandomChains_MatchHost`, `WasmPairLatency_Report`.
 
 ## 5.4.82 (forks 2.4.50) - 2026-12-17
 

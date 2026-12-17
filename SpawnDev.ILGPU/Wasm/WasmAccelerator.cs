@@ -1521,6 +1521,8 @@ namespace SpawnDev.ILGPU.Wasm
                     bufferOffsets.Add(totalMemoryBytes);
                     totalMemoryBytes += rangeSize;
                 }
+                if (EnableBufferResidency && KeepBuffersInPlace)
+                    totalMemoryBytes = KeepLayout(bufferInfos, bufferOffsets, totalMemoryBytes);
                 // Grid-stride padding: kernels with KernelConfig (groupSize > 1) use
                 // grid-stride loops that may access up to one stride past buffer boundaries.
                 // Max overshoot = one stride = gridDimX elements. For auto-grouped kernels
@@ -2489,6 +2491,79 @@ namespace SpawnDev.ILGPU.Wasm
         /// Set false to force the serialized path (A/B measurement, red-checks).
         /// </summary>
         public static bool EnablePipelinedDispatch { get; set; } = true;
+
+        /// <summary>
+        /// Lay a dispatch out around the large buffers the previous one used, so they stay at their place in the linear memory (default on).
+        /// A range is copied in (and the old one out) whenever its place changes, whole buffers at a time; packed in argument order, a chain
+        /// a -> b, b -> c moved every buffer at every step: a kernel over 9,000 floats of a 270 MB buffer took 29 ms.
+        /// </summary>
+        public static bool KeepBuffersInPlace { get; set; } = true;
+
+        // Smaller buffers are copied faster than it pays to plan for them
+        private const int KeepInPlaceFromBytes = 65536;
+        private static long s_layoutCounter;
+        private long _lastLayoutId;
+
+        /// <summary>
+        /// Replaces the packed <paramref name="offsets"/> by a layout that leaves the large buffers of the previous dispatch where they are, the
+        /// others in the gaps or behind them; keeps the packed one when that would leave much unused space. Returns the end of the buffers.
+        /// Only a placement: whether a range really is still in place is decided by whoever holds it (WasmResidency, the pipeline worker).
+        /// </summary>
+        private int KeepLayout(List<(WasmMemoryBuffer buffer, int byteOffset)> buffers, List<int> offsets, int packedEnd)
+        {
+            long id = Interlocked.Increment(ref s_layoutCounter), last = _lastLayoutId;
+            _lastLayoutId = id;
+            int count = buffers.Count;
+            long end = packedEnd;
+            bool moved = false;
+            for (int i = 0; i < count; i++)
+            {
+                var b = buffers[i].buffer;
+                if (b.LayoutId == last && last != 0 && b.LayoutLength == b.LengthInBytes && b.LengthInBytes >= KeepInPlaceFromBytes && b.LayoutOffset != offsets[i])
+                    moved = true;
+            }
+            if (moved)
+            {
+                var taken = new List<(long From, long To)>(count); // sorted, disjoint: they were one layout
+                var place = new long[count];
+                long kept = 0, used = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    var b = buffers[i].buffer;
+                    used += b.LengthInBytes;
+                    place[i] = -1;
+                    if (b.LayoutId != last || b.LayoutLength != b.LengthInBytes || b.LengthInBytes < KeepInPlaceFromBytes) continue;
+                    place[i] = b.LayoutOffset;
+                    kept += b.LengthInBytes;
+                    taken.Add((place[i], place[i] + b.LengthInBytes));
+                }
+                taken.Sort();
+                for (int i = 0; i < count; i++)
+                {
+                    if (place[i] >= 0) continue;
+                    long length = buffers[i].buffer.LengthInBytes, at = 0;
+                    int slot = 0;
+                    for (; slot < taken.Count && at + length > taken[slot].From; slot++)
+                        at = (taken[slot].To + 7) & ~7L;
+                    place[i] = at;
+                    taken.Insert(slot, (at, at + length));
+                }
+                long keptEnd = 0;
+                foreach (var t in taken) keptEnd = Math.Max(keptEnd, t.To);
+                // the gaps are zeroed at every dispatch and count against the memory limit
+                if (keptEnd <= packedEnd || (keptEnd - used <= kept / 4 && keptEnd < _maxLinearMemoryPages * 65536L / 2))
+                {
+                    for (int i = 0; i < count; i++) offsets[i] = (int)place[i];
+                    end = keptEnd;
+                }
+            }
+            for (int i = 0; i < count; i++)
+            {
+                var b = buffers[i].buffer;
+                b.LayoutId = id; b.LayoutOffset = offsets[i]; b.LayoutLength = b.LengthInBytes;
+            }
+            return (int)end;
+        }
 
         /// <summary>Number of dispatches that took the pipelined path (diagnostic, process-wide).</summary>
         public static long PipelinedDispatchCount => s_pipelinedDispatchCount;

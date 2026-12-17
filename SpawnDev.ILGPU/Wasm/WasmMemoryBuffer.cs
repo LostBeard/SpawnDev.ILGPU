@@ -37,6 +37,9 @@ namespace SpawnDev.ILGPU.Wasm
         /// or write goes through <see cref="SyncForHostRead"/> / <see cref="SyncForHostWrite"/> first.
         /// </summary>
         internal WasmResidency? Residency;
+        /// <summary>Where the dispatch with layout <see cref="LayoutId"/> placed this buffer (WasmAccelerator.KeepLayout).</summary>
+        internal long LayoutId, LayoutLength;
+        internal int LayoutOffset;
 
         /// <summary>True once the buffer's JS objects are released (see <see cref="DisposeAcceleratorObject"/>).</summary>
         internal bool IsReleased { get; private set; }
