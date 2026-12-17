@@ -970,6 +970,7 @@ namespace SpawnDev.ILGPU.Wasm
             // Increment active dispatch count BEFORE starting the async task,
             // so the count is visible during the task's synchronous execution phase.
             wasmAccel._activeDispatchCount++;
+            wasmAccel._launchesSinceSync++;
             if (profLaunch != 0) WasmDispatchProfile.Add(ref WasmDispatchProfile.LaunchTicks, profLaunch);
             var task = wasmAccel.RunKernelAsync(compiledKernel, dimension, args, dispNum, argDispatchIntents);
             wasmAccel._pendingWork.Add(task);
@@ -1605,7 +1606,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // SharedMemEntry.Gate). Acquired BEFORE any shared-memory read/create/grow and released
                 // in the finally after copy-OUT. Uncontended (zero cost) for a private memory or when
                 // only one accelerator of this max dispatches at a time (the PMT/production case).
-                bool pipelined = pipelineCandidate && TryJoinPipeline(wasmPages, argDispatchIntents);
+                bool pipelined = pipelineCandidate && WorthPipelining(bufferInfos) && TryJoinPipeline(wasmPages, argDispatchIntents);
                 if (!pipelined)
                 {
                     if (pipelinePrior != null)
@@ -2608,6 +2609,23 @@ namespace SpawnDev.ILGPU.Wasm
             if (_kernelCosts.Count > 0 && WorkersFor(GetKernelCacheEntry(compiledKernel.WasmBinary).KernelId, (int)totalItems) > 1)
                 return false;
             return OnlyPipelinedWorkPending();
+        }
+
+        // How many dispatches the program queued before it last waited, and how many since; 0: it has not waited yet
+        private int _launchesPerSync, _launchesSinceSync;
+
+        /// <summary>
+        /// Is starting a pipeline worth it for a dispatch over these buffers? The pipeline worker copies every buffer in anew for each pipeline,
+        /// while the serialized path finds the ones of the previous dispatch in place, also after a wait. Against that the pipeline saves a round
+        /// trip a dispatch. So large buffers and few dispatches before the program waits again stay serialized. A running pipeline is always joined.
+        /// Measured 2026-12-17 (WasmPairLatency_Report): a round trip 0.2 ms, a copy 8 MB a ms.
+        /// </summary>
+        private bool WorthPipelining(List<(WasmMemoryBuffer buffer, int byteOffset)> buffers)
+        {
+            if (_pipelineInFlight > 0 || _launchesPerSync == 0 || !EnableBufferResidency || !KeepBuffersInPlace) return true;
+            long bytes = 0;
+            foreach (var (b, _) in buffers) bytes += b.LengthInBytes;
+            return bytes / 8e6 <= 0.2 * Math.Max(_launchesPerSync, _launchesSinceSync);
         }
 
         /// <summary>True when every unfinished task in <see cref="_pendingWork"/> is on the pipeline.</summary>
@@ -4301,6 +4319,11 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public override async Task SynchronizeAsync()
         {
+            if (_launchesSinceSync > 0)
+            {
+                _launchesPerSync = _launchesSinceSync;
+                _launchesSinceSync = 0;
+            }
             if (_pendingWork.Count > 0)
             {
                 try

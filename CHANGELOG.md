@@ -1,6 +1,16 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.84 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **PERF (Wasm): a dispatch over large buffers does not start a pipeline when the program waits for it soon.** The pipeline worker copies its
+  buffers in anew for every pipeline, while the serialized path finds those of the previous dispatch still in place. Against that the pipeline
+  saves about 0.2 ms a dispatch. A pipeline now starts only when copying the bound buffers (about 8 MB a ms) costs less than that saving times
+  the number of dispatches the program queued before it last waited. A copy and a kernel over a 64 MB buffer, then SynchronizeAsync: 19.8 ->
+  8.5 ms; with a barrier kernel 30.6 -> 11.4 ms. 25 such pairs before a wait stay pipelined (20 ms), and small dispatches are unchanged.
+
 ## 5.4.83 (forks 2.4.50) - 2026-12-17
 
 Gates: development machine (RTX 4070) 10959 / 0 / 1204. Whole models on Wasm with SpawnDev.ILGPU.ML, its new kernels in all runs, and
