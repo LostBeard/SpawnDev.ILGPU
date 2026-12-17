@@ -45,8 +45,22 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 var (context, accelerator) = await CreateAcceleratorAsync();
                 _cachedContext = context;
                 _cachedAccelerator = accelerator;
+                LogLoss(accelerator, "main");
             }
             return _cachedAccelerator;
+        }
+
+        /// <summary>
+        /// Names the moment a cached accelerator's device or context is lost, in the console output of the test running then. The test that
+        /// FAILS is only the next one to use that accelerator: on Macs a GPU process that died in one test was reported by
+        /// unrelated ones hundreds of tests later (2026-12-17).
+        /// </summary>
+        private void LogLoss(Accelerator accelerator, string which)
+        {
+            if (accelerator is SpawnDev.ILGPU.WebGL.WebGLAccelerator webgl)
+                webgl.ContextLost += reason => Console.WriteLine($"[report] {BackendName}: the {which} cached WebGL context was lost: {reason}");
+            else if (accelerator is SpawnDev.ILGPU.WebGPU.WebGPUAccelerator webgpu)
+                webgpu.DeviceLost += (reason, message) => Console.WriteLine($"[report] {BackendName}: the {which} cached WebGPU device was lost: {reason} {message}");
         }
 
         private async Task<Accelerator> GetOrCreateEmulatedAcceleratorAsync()
@@ -56,6 +70,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 var (context, accelerator) = await CreateEmulatedAcceleratorAsync();
                 _cachedEmulatedContext = context;
                 _cachedEmulatedAccelerator = accelerator;
+                LogLoss(accelerator, "emulated");
             }
             return _cachedEmulatedAccelerator;
         }

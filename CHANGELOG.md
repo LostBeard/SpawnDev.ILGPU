@@ -1,7 +1,10 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.81 (forks 2.4.50) - unreleased
+## 5.4.81 (forks 2.4.50) - 2026-12-17
+
+Gates: GATES_PENDING; BrowserStack Mac (Apple, Chrome) WebGPU and WebGL lanes 1937 / 1 / 257 (5.4.80: 5 failures): the one test finds its
+WebGL context lost late in the lane, as on 5.4.80, and passes in a small run.
 
 - **FIX (correctness, Wasm): a barrier inside a loop in a helper function.** A kernel calls a helper that waits at barriers again
   and again until the helper is done. It made a fixed number of calls, the barriers written in the helper plus one, so a
