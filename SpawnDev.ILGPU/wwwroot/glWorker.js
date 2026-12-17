@@ -467,6 +467,27 @@ function uploadTextureData(tex, entry) {
             : '') : null;
 }
 
+// Uploads only the texels of entry.data that the byte range touches. A partial host write used to upload the WHOLE texture: 5,000 rows
+// of 384 floats written one at a time into a 16,384-row buffer moved about 90 GB, 13 s on an RTX 4070 and a lost context after 72 s on
+// an Apple GPU (2026-12-17). No getError here: the texture exists at this size and type, so nothing is allocated, and the call would
+// wait for the GPU process on every small write. A texture whose last full upload failed gets another full one.
+function uploadTextureRange(entry, byteOffset, byteLength) {
+    if (byteLength <= 0) return;
+    if (entry.glError) { uploadTextureData(entry.texture, entry); return; }
+    const first = byteOffset >>> 2, end = Math.ceil((byteOffset + byteLength) / 4); // texels [first, end)
+    const w = entry.width, y0 = Math.floor(first / w), y1 = Math.floor((end - 1) / w);
+    // one row: exactly the texels; more rows: whole rows (entry.data is current, so the neighbours keep their values)
+    const x = y0 === y1 ? first - y0 * w : 0, cols = y0 === y1 ? end - first : w, rows = y1 - y0 + 1;
+    const start = (y0 * w + x) * 4, count = cols * rows;
+    gl.bindTexture(gl.TEXTURE_2D, entry.texture);
+    if (entry.glslType === 'int')
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y0, cols, rows, gl.RED_INTEGER, gl.INT, new Int32Array(entry.data.buffer, start, count));
+    else if (entry.glslType === 'uint')
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y0, cols, rows, gl.RED_INTEGER, gl.UNSIGNED_INT, new Uint32Array(entry.data.buffer, start, count));
+    else
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y0, cols, rows, gl.RED, gl.FLOAT, new Float32Array(entry.data.buffer, start, count));
+}
+
 function handleAllocBuffer(msg) {
     const { bufferId, byteSize, glslType } = msg;
     const { width, height, totalTexels } = computeTiling(byteSize);
@@ -490,7 +511,7 @@ function handleUploadBuffer(msg) {
         // own mirror does not have. A whole-buffer upload of the host mirror is what used to wipe it.
         ensureCpuFresh(entry);
         entry.data.set(srcData, dstByteOffset);
-        uploadTextureData(entry.texture, entry);
+        uploadTextureRange(entry, dstByteOffset, srcData.length);
         entry.dataStale = false;
         return;
     }

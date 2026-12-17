@@ -9,6 +9,11 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   repeated until the helper says it is done, also for a helper that returns nothing and for a helper inside a helper. A helper
   that is one straight block of code with a barrier compiled to an invalid module; it runs now. Wasm lane 1063 / 0.
   Tests `BarrierInLoopInsideHelper_EveryPassRuns`, `LongSums_ThreadIndependentLoop_MatchHost`.
+- **PERF / FIX (WebGL): a host write into part of a buffer uploads only that part.** Every `CopyFromCPU` / `MemSet` on a sub-view
+  uploaded the whole buffer's texture again. 10,000 small writes into buffers growing to 25 MB: 13.3 s -> 1.8 s on an RTX 4070; on an
+  Apple GPU they ended in a lost context after 72 s. Test `PartialHostWrites_OnlyTheirRangeChanges_KernelReadsThem`.
+- Tests: `DispatchTimestamps_DrainReturnsWhileTheProducerKeepsDispatching` sizes its dispatches on the device (about 60 ms each): its fixed
+  1,000,000 iterations per thread ran into macOS's GPU time limit on Apple GPUs.
 - Test `HelperCalledWithLiteralAndRuntimeValue_UsesTheLiteral`: an Apple Metal compiler bug (WebKit 329094, M3 and later) gives a
   helper the wrong argument when the run-time values come from a uniform buffer. ILGPU's WebGPU kernels read storage buffers
   and are right; the test keeps it so.

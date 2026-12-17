@@ -134,10 +134,26 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             {
                 heavy((int)buffer.Length, buffer.View, 1);
                 await accelerator.SynchronizeAsync();
+                // Each dispatch takes the GPU longer (about 60 ms) than the producer's pause (25 ms), so the queue backs up as in a
+                // GPU-bound decode. Sized on this device: a fixed 1,000,000 iterations was 200 ms on an RTX 4070 and over macOS's GPU
+                // time limit on an Apple GPU, which killed the command buffer (every Mac run up to 5.4.80).
+                int iterations = 1000;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (true)
+                {
+                    clock.Restart();
+                    heavy((int)buffer.Length, buffer.View, iterations);
+                    await accelerator.SynchronizeAsync();
+                    double ms = clock.Elapsed.TotalMilliseconds;
+                    if (ms >= 40 || iterations >= 100_000_000)
+                    {
+                        iterations = (int)Math.Clamp(iterations * 60.0 / ms, 1000, 100_000_000);
+                        break;
+                    }
+                    iterations *= 2;
+                }
                 await webgpu.DrainDispatchTimestampsAsync();
                 WebGPUBackend.EnableDispatchTimestamps = true;
-                // each dispatch takes the GPU longer than the producer's pause, so the queue backs up as in a GPU-bound decode
-                const int iterations = 1000000;
                 heavy((int)buffer.Length, buffer.View, iterations);
                 var drain = webgpu.DrainDispatchTimestampsAsync();   // waits for what is submitted NOW
                 int rounds = 0;
@@ -153,7 +169,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 WebGPUBackend.EnableDispatchTimestamps = false;
                 var firstReport = await drain;
                 var rest = await webgpu.DrainDispatchTimestampsAsync();
-                Console.WriteLine($"[DispatchTimestamps] producer rounds {rounds}; drain returned while producing: {returnedWhileProducing} ({firstReport.Dispatches.Count} dispatches), then {rest.Dispatches.Count}");
+                Console.WriteLine($"[DispatchTimestamps] {iterations} iterations per dispatch, producer rounds {rounds}; drain returned while producing: {returnedWhileProducing} ({firstReport.Dispatches.Count} dispatches), then {rest.Dispatches.Count}");
                 if (!returnedWhileProducing) throw new Exception("the drain did not return while the producer kept dispatching");
                 if (firstReport.Dispatches.Count + rest.Dispatches.Count != rounds + 1)
                     throw new Exception($"the drains returned {firstReport.Dispatches.Count} + {rest.Dispatches.Count} dispatches, expected {rounds + 1}");
