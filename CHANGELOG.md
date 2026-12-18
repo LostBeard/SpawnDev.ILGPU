@@ -1,9 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.88 (forks 2.4.50) - unreleased
+## 5.4.88 (forks 2.4.50) - 2026-12-18
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10976 / 0 / 1264; Wasm lane 1080 / 0 alone.
 
 - **FIX (performance regression of 5.4.87, Wasm): `WasmAccelerator.KeepBuffersResident` is off by default.** With the buffer homes on,
   SpawnDev.ILGPU.ML's Kokoro text to speech on Wasm ran 6-7x slower (one sentence: 3.2-3.4 s with them off, 20-22 s on; a SynchronizeAsync after
