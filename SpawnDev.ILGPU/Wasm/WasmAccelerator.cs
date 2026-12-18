@@ -2551,13 +2551,14 @@ namespace SpawnDev.ILGPU.Wasm
         public static bool KeepBuffersInPlace { get; set; } = true;
 
         /// <summary>
-        /// Give every buffer a home in the linear memory, kept across serialized dispatches (default on): a buffer finds its bytes still
+        /// Give every buffer a home in the linear memory, kept across serialized dispatches (default OFF since 5.4.88: on, SpawnDev.ILGPU.ML's
+        /// Kokoro ran 6-7x slower on Wasm, 3.2 -> 21 s, while its qwen2.5 decode ran 830 -> 628 ms a token; until that is understood). A buffer finds its bytes still
         /// there at its next dispatch, whatever ran in between, unless the memory needed the room (least recently used homes go first, written
         /// back), so large inputs a model reads at every step (its weights) are copied in once. Supersedes <see cref="KeepBuffersInPlace"/>.
         /// The homes take at most half the maximum linear memory; a dispatch that does not fit is laid out packed and the homes start over.
         /// Pipelined dispatches still hand their memory over to the pipeline worker (its start writes every held range back).
         /// </summary>
-        public static bool KeepBuffersResident { get; set; } = true;
+        public static bool KeepBuffersResident { get; set; } = false;
 
         /// <summary>The bytes the homes may take (0: half the maximum linear memory). For tests: a small budget forces evictions.</summary>
         internal static long ResidentBudgetBytes { get; set; }

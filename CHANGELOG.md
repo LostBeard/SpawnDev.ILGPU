@@ -5,6 +5,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 
 Gates: GATES_PENDING
 
+- **FIX (performance regression of 5.4.87, Wasm): `WasmAccelerator.KeepBuffersResident` is off by default.** With the buffer homes on,
+  SpawnDev.ILGPU.ML's Kokoro text to speech on Wasm ran 6-7x slower (one sentence: 3.2-3.4 s with them off, 20-22 s on; a SynchronizeAsync after
+  every node made it fast again, so something builds up over a long chain without a wait). Its qwen2.5 decode gains from them (830 -> 628 ms a
+  token), so they stay available: set `WasmAccelerator.KeepBuffersResident = true`. Off is 5.4.86's behaviour.
 - **PERF (Wasm): a serialized dispatch posts to each worker in one interop call.** Each worker got a message object whose every property, and every
   element of its arrays, crossed to JavaScript in a call of its own, with the worker script as text: 0.036 ms a worker. The script now goes by id
   and the numbers in one packed header; the worker receives the same message. Posting to 10 workers 0.36 -> 0.23 ms; a light dispatch on one
@@ -16,7 +20,7 @@ Gates: GATES_PENDING
 
 ## 5.4.87 (forks 2.4.50) - 2026-12-18
 
-Gates: development machine (RTX 4070) 10975 / 0 / 1254; Wasm lane 1079 / 0 alone. SpawnDev.ILGPU.ML's qwen2.5 0.5B (Q8_0) decoding on Wasm, 12 threads:
+Gates: development machine (RTX 4070) 10975 / 0 / 1254; Wasm lane 1079 / 0 alone. **Regression: Kokoro on Wasm 6-7x slower with the homes on (the default); 5.4.88 turns them off by default.** SpawnDev.ILGPU.ML's qwen2.5 0.5B (Q8_0) decoding on Wasm, 12 threads:
 830 ms a token with the homes off, 627-628 ms with them on (copy-in 0.418 -> 0.178 ms a dispatch); 1071 ms on 5.4.84.
 
 - **PERF (Wasm): buffers keep a home in the linear memory across dispatches.** A kernel runs on copies of its buffers in the linear memory, and only

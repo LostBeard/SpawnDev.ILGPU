@@ -22,10 +22,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (accelerator is not WasmAccelerator) throw new UnsupportedTestException("Wasm linear memory");
             int[] sizes = { 20000, 33000, 70001, 20000, 1000, 131072, 16384, 40000 };
             var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(ResidentMix);
-            bool pipelining = WasmAccelerator.EnablePipelinedDispatch;
+            bool pipelining = WasmAccelerator.EnablePipelinedDispatch, resident = WasmAccelerator.KeepBuffersResident;
             long budget = WasmAccelerator.ResidentBudgetBytes;
             try
             {
+                WasmAccelerator.KeepBuffersResident = true; // off by default since 5.4.88: this tests them
                 for (int round = 0; round < 6; round++)
                 {
                     WasmAccelerator.EnablePipelinedDispatch = (round & 1) == 0;
@@ -85,7 +86,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     finally { foreach (var d in device) d?.Dispose(); }
                 }
             }
-            finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; WasmAccelerator.ResidentBudgetBytes = budget; }
+            finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; WasmAccelerator.ResidentBudgetBytes = budget; WasmAccelerator.KeepBuffersResident = resident; }
         });
 
         static void ResidentReadMany(Index1D i, ArrayView<float> w, ArrayView<float> x, ArrayView<float> y) => y[i] = x[i] + w[(i * 7) % (int)w.Length];
