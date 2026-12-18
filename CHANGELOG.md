@@ -1,6 +1,22 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.89 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **PERF (Wasm): a memory grow no longer makes every worker compile every kernel again.** The host forgot which workers held which kernel module
+  at each grow, so each kernel got a new id and was compiled on every worker at its next use; a grow keeps the memory (and its id), so the modules
+  and instances stay valid. It also reset the measured kernel times (`SizeWorkersByCost`). A new memory still starts over. Checked with a grow
+  forced on every dispatch (`WasmBackend.ForceGrowEachDispatch`) over the radix sorts, the random chains and the buffer tests: 11 / 0.
+- **FIX (Wasm, buffer homes, off by default): only buffers used again and again get a home.** 5.4.87 gave every buffer one, so
+  SpawnDev.ILGPU.ML's Kokoro filled the memory to its 1 GB cap with ~1,200 intermediates: 794 grows (each a recompile, see above), then 585-810
+  evictions a sentence and a starved pipeline (170 -> 22 pipelined): 3.2 -> 21 s (`ResidencyDiagnostic`, Tuvok). A buffer now gets a home from
+  its 4th serialized dispatch (`WasmResidency.HomeFromUse`): weights and caches within a pass, intermediates (written once, read once or twice,
+  freed) never; the others are packed past the homes. Report `ResidentBuffers_LongChainWithoutWaits_Report` (300 outputs alive: the memory no
+  longer grows, homes on 909-923 against off 923-981 ms). `KeepBuffersResident` stays off by default until the models agree.
+- `WasmAccelerator.ResidencyDiagnostic`: homes, held ranges found in place, write-backs, evictions, pages, memory grows, pipelined dispatches.
+
 ## 5.4.88 (forks 2.4.50) - 2026-12-18
 
 Gates: development machine (RTX 4070) 10976 / 0 / 1264; Wasm lane 1080 / 0 alone.

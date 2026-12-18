@@ -39,6 +39,8 @@ namespace SpawnDev.ILGPU.Wasm
         internal WasmResidency? Residency;
         /// <summary>The residency that gave this buffer a home in its memory (WasmResidency.Commit), so a release frees it.</summary>
         internal WasmResidency? HomeOwner;
+        /// <summary>Serialized dispatches this buffer was bound to (WasmResidency.HomeFromUse: a home only for buffers used again and again).</summary>
+        internal int DispatchUses;
         /// <summary>Where the dispatch with layout <see cref="LayoutId"/> placed this buffer (WasmAccelerator.KeepLayout).</summary>
         internal long LayoutId, LayoutLength;
         internal int LayoutOffset;

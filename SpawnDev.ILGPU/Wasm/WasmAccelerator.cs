@@ -1533,17 +1533,20 @@ namespace SpawnDev.ILGPU.Wasm
                 // (nothing written), committed under the memory's gate before the copy-in.
                 bool residentLayout = false;
                 long[]? homeOffsets = null;
+                bool[]? homeMask = null;
                 List<WasmMemoryBuffer>? homeBuffers = null;
                 if (EnableBufferResidency && KeepBuffersResident)
                 {
                     homeBuffers = new List<WasmMemoryBuffer>(bufferInfos.Count);
                     foreach (var (b, _) in bufferInfos) homeBuffers.Add(b);
                     homeOffsets = new long[homeBuffers.Count];
+                    homeMask = new bool[homeBuffers.Count];
+                    foreach (var hb in homeBuffers) hb.DispatchUses++;
                     long budget = ResidentBudgetBytes > 0 ? ResidentBudgetBytes : (long)_maxLinearMemoryPages * 65536 / 2;
                     // A pipeline candidate joins only a memory that is already large enough (TryJoinPipeline): homes placed past the end of
                     // the memory would turn it serialized (VP9 encode's motion-search pyramid, 2026-12-18: 47 of 234 left the pipeline, +8 %).
                     // Pipelined dispatches do not keep homes anyway, so such a candidate is laid out packed instead.
-                    if (Residency.Plan(homeBuffers, budget, homeOffsets, out long homesEnd) && homesEnd <= int.MaxValue / 2
+                    if (Residency.Plan(homeBuffers, budget, homeOffsets, homeMask, out long homesEnd) && homesEnd <= int.MaxValue / 2
                         && !(pipelineCandidate && (CachedWasmMemory == null || homesEnd + (1L << 20) > (long)CachedWasmPages * 65536)))
                     {
                         for (int bi = 0; bi < homeOffsets.Length; bi++) bufferOffsets[bi] = (int)homeOffsets[bi];
@@ -1731,7 +1734,8 @@ namespace SpawnDev.ILGPU.Wasm
                             // Re-get buffer reference (same SAB but .buffer accessor may update)
                             CachedMemoryBuffer?.Dispose();
                             CachedMemoryBuffer = CachedWasmMemory.JSRef!.Get<SharedArrayBuffer>("buffer");
-                            _initializedWorkersByKernel.Clear();
+                            // a grow keeps the memory (and its id): the workers' modules and instances stay valid. Clearing the kernel table here made every worker
+                            // compile every kernel again after each grow, under new kernel ids (which also reset the measured costs of WorkersFor) (2026-12-18).
                         }
                     }
                     wasmMemory = CachedWasmMemory!;
@@ -1770,7 +1774,8 @@ namespace SpawnDev.ILGPU.Wasm
                         CachedWasmPages = wasmPages;
                         CachedMemoryBuffer?.Dispose();
                         CachedMemoryBuffer = CachedWasmMemory.JSRef!.Get<SharedArrayBuffer>("buffer");
-                        _initializedWorkersByKernel.Clear();
+                        // a grow keeps the memory (and its id): the workers' modules and instances stay valid. Clearing the kernel table here made every worker
+                        // compile every kernel again after each grow, under new kernel ids (which also reset the measured costs of WorkersFor) (2026-12-18).
                     }
                     wasmMemory = CachedWasmMemory!;
                     memoryBuffer = CachedMemoryBuffer!;
@@ -1801,7 +1806,7 @@ namespace SpawnDev.ILGPU.Wasm
                                     && memBuffers[i].GetSnapshotForDispatch(q) != null)
                                     (fromSnapshot ??= new HashSet<int>()).Add(i);
                         // homes: under the gate now, so evictions (write-backs) cannot meet another dispatch in this memory
-                        if (residentLayout) Residency.Commit(homeBuffers!, homeOffsets!);
+                        if (residentLayout) Residency.Commit(homeBuffers!, homeOffsets!, homeMask!);
                         else if (Residency.HomeCount > 0) Residency.DropHomes(); // a packed layout overlaps them
                         inPlace = Residency.BeginDispatch(memBuffers, memRanges, fromSnapshot, keepOthers: residentLayout);
                     }

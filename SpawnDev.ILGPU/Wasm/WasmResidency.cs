@@ -45,12 +45,19 @@ namespace SpawnDev.ILGPU.Wasm
         /// <summary>Homes evicted to make room (diagnostic, process-wide).</summary>
         public static long Evictions;
 
+        /// <summary>A buffer gets a home from its this-many-th dispatch on: weights and caches qualify within a pass, intermediates (written once, read
+        /// once or twice, then freed) never do. Giving every buffer a home filled the memory to its cap with SpawnDev.ILGPU.ML's ~1,200 Kokoro
+        /// intermediates: 794 memory grows and ~700 evictions a sentence, 3.2 -> 21 s (2026-12-18).</summary>
+        public const int HomeFromUse = 4;
+
         /// <summary>
-        /// Plans where this dispatch's buffers go: each at its home, a new one at the first free place, else in the place of the least recently
-        /// used homes of buffers not in this dispatch (to be evicted by <see cref="Commit"/>), all below <paramref name="budget"/> bytes. Writes
-        /// nothing. False when they cannot fit: the caller lays them out packed and calls <see cref="DropHomes"/> under the memory's gate.
+        /// Plans where this dispatch's buffers go. A buffer with a home, or used often enough (<see cref="HomeFromUse"/>), goes to its home: a new one
+        /// at the first free place, else in the place of the least recently used homes of buffers not in this dispatch (evicted by
+        /// <see cref="Commit"/>), all below <paramref name="budget"/> bytes. The other buffers are packed past every home (<paramref name="homed"/>
+        /// false: no home, as before homes). Writes nothing. False when the homes cannot fit: the caller lays everything out packed and calls
+        /// <see cref="DropHomes"/> under the memory's gate.
         /// </summary>
-        public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, out long end)
+        public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, bool[] homed, out long end)
         {
             end = 0;
             var taken = new List<(long From, long To, WasmMemoryBuffer? Owner, long LastUse)>(_byOffset.Count + buffers.Count);
@@ -59,10 +66,13 @@ namespace SpawnDev.ILGPU.Wasm
             var placed = new bool[buffers.Count];
             // first the buffers that keep their homes (they must not be planned over)
             for (int i = 0; i < buffers.Count; i++)
-                if (_homes.TryGetValue(buffers[i], out var h) && h.Length == Math.Max(buffers[i].LengthInBytes, 8)) { offsets[i] = h.Offset; placed[i] = true; }
+            {
+                homed[i] = false;
+                if (_homes.TryGetValue(buffers[i], out var h) && h.Length == Math.Max(buffers[i].LengthInBytes, 8)) { offsets[i] = h.Offset; placed[i] = true; homed[i] = true; }
+            }
             for (int i = 0; i < buffers.Count; i++)
             {
-                if (placed[i]) continue;
+                if (placed[i] || buffers[i].DispatchUses < HomeFromUse) continue;
                 long length = Math.Max(buffers[i].LengthInBytes, 8), at;
                 // this buffer's old home (another length) is free for the plan
                 taken.RemoveAll(t => t.Owner == buffers[i]);
@@ -75,11 +85,20 @@ namespace SpawnDev.ILGPU.Wasm
                     taken.RemoveAt(oldest);
                 }
                 offsets[i] = at;
+                placed[i] = true; homed[i] = true;
                 int slot = 0;
                 while (slot < taken.Count && taken[slot].From < at) slot++;
                 taken.Insert(slot, (at, at + length, null, long.MaxValue));
             }
             foreach (var t in taken) end = Math.Max(end, t.To);
+            // the rest packed past every home
+            for (int i = 0; i < buffers.Count; i++)
+            {
+                if (placed[i]) continue;
+                end = (end + 7) & ~7L;
+                offsets[i] = end;
+                end += Math.Max(buffers[i].LengthInBytes, 8);
+            }
             return true;
         }
 
@@ -98,11 +117,24 @@ namespace SpawnDev.ILGPU.Wasm
         /// Under the memory's gate, before the dispatch's copy-in: gives each buffer its planned home, evicting (writing back first) every home
         /// that overlaps it. Correct whatever changed since <see cref="Plan"/> (another accelerator on the same memory).
         /// </summary>
-        public void Commit(IReadOnlyList<WasmMemoryBuffer> buffers, IReadOnlyList<long> offsets)
+        public void Commit(IReadOnlyList<WasmMemoryBuffer> buffers, IReadOnlyList<long> offsets, IReadOnlyList<bool> homed)
         {
             long now = ++_clock;
+            // packed buffers (no home) must not lie on a home either: the plan put them past every home it knew; one placed since is evicted
             for (int i = 0; i < buffers.Count; i++)
             {
+                if (homed[i]) continue;
+                long at = offsets[i], length = Math.Max(buffers[i].LengthInBytes, 8);
+                if (_homes.TryGetValue(buffers[i], out var own)) Evict(own);
+                for (int k = _byOffset.Count - 1; k >= 0; k--)
+                {
+                    var o = _byOffset[k];
+                    if (o.Offset < at + length && at < o.Offset + o.Length) { Evict(o); Evictions++; }
+                }
+            }
+            for (int i = 0; i < buffers.Count; i++)
+            {
+                if (!homed[i]) continue;
                 var b = buffers[i];
                 long at = offsets[i], length = Math.Max(b.LengthInBytes, 8);
                 if (_homes.TryGetValue(b, out var own))
