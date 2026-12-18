@@ -1,6 +1,21 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.87 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **PERF (Wasm): buffers keep a home in the linear memory across dispatches.** A kernel runs on copies of its buffers in the linear memory, and only
+  a range the previous dispatch left at the same place was found again, so a model's weights were copied in at every launch (qwen2.5 0.5B: about
+  500 MB a token). Each buffer now gets its own place, kept across serialized dispatches, and finds its bytes still there whatever ran in between,
+  unless the memory needed the room: the homes take at most half the maximum linear memory, the least recently used go first (written back), and
+  a dispatch that does not fit is laid out packed. The places are planned before the memory's gate and taken under it, so another accelerator on
+  the same memory cannot meet an eviction. A dispatch zeroes only its own regions, past every home. Pipelined dispatches hand the memory to the
+  pipeline worker as before. 24 weight buffers of 2 MB read in turn, serialized, a wait every round: 11.2-11.6 -> 7.5-7.7 ms a round. Switch:
+  `WasmAccelerator.KeepBuffersResident`. Tests `ResidentBuffers_TinyBudget_RandomChains_MatchHost` (homes evicted all the time, host writes and
+  reads, buffer copies, waits, pipelining on and off; it found a held range a packed layout had left outside any home), report
+  `ResidentBuffers_WeightsLoop_Report`.
+
 ## 5.4.86 (forks 2.4.50) - 2026-12-18
 
 Gates: development machine (RTX 4070) 10973 / 0 / 1234; Wasm lane 1077 / 0 and WebGL lane 874 / 0 alone.

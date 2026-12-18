@@ -31,6 +31,116 @@ namespace SpawnDev.ILGPU.Wasm
         private readonly Func<SharedArrayBuffer?> _memory;
         private readonly List<Item> _items = new();
 
+        // ---- homes: a fixed place in this memory per buffer, kept across serialized dispatches ----
+        // A buffer laid out at its home finds its bytes still there at its next dispatch, whatever ran in between, unless something evicted
+        // it: a model's weights are copied in once instead of at every launch (qwen2.5 0.5B on Wasm copied ~500 MB a token, 2026-12-17).
+        // Homes are only positions; whether the bytes there are current is still decided by the held items (_items).
+        private sealed class Home { public WasmMemoryBuffer Buffer = null!; public long Offset, Length, LastUse; }
+        private readonly Dictionary<WasmMemoryBuffer, Home> _homes = new();
+        private readonly List<Home> _byOffset = new(); // sorted by Offset, disjoint
+        private long _clock;
+
+        /// <summary>Homes currently assigned (diagnostic).</summary>
+        public int HomeCount => _homes.Count;
+        /// <summary>Homes evicted to make room (diagnostic, process-wide).</summary>
+        public static long Evictions;
+
+        /// <summary>
+        /// Plans where this dispatch's buffers go: each at its home, a new one at the first free place, else in the place of the least recently
+        /// used homes of buffers not in this dispatch (to be evicted by <see cref="Commit"/>), all below <paramref name="budget"/> bytes. Writes
+        /// nothing. False when they cannot fit: the caller lays them out packed and calls <see cref="DropHomes"/> under the memory's gate.
+        /// </summary>
+        public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, out long end)
+        {
+            end = 0;
+            var taken = new List<(long From, long To, WasmMemoryBuffer? Owner, long LastUse)>(_byOffset.Count + buffers.Count);
+            foreach (var h in _byOffset) taken.Add((h.Offset, h.Offset + h.Length, h.Buffer, h.LastUse));
+            var inDispatch = new HashSet<WasmMemoryBuffer>(buffers);
+            var placed = new bool[buffers.Count];
+            // first the buffers that keep their homes (they must not be planned over)
+            for (int i = 0; i < buffers.Count; i++)
+                if (_homes.TryGetValue(buffers[i], out var h) && h.Length == Math.Max(buffers[i].LengthInBytes, 8)) { offsets[i] = h.Offset; placed[i] = true; }
+            for (int i = 0; i < buffers.Count; i++)
+            {
+                if (placed[i]) continue;
+                long length = Math.Max(buffers[i].LengthInBytes, 8), at;
+                // this buffer's old home (another length) is free for the plan
+                taken.RemoveAll(t => t.Owner == buffers[i]);
+                while ((at = FirstFit(taken, length, budget)) < 0)
+                {
+                    int oldest = -1;
+                    for (int k = 0; k < taken.Count; k++)
+                        if (taken[k].Owner != null && !inDispatch.Contains(taken[k].Owner!) && (oldest < 0 || taken[k].LastUse < taken[oldest].LastUse)) oldest = k;
+                    if (oldest < 0) return false;
+                    taken.RemoveAt(oldest);
+                }
+                offsets[i] = at;
+                int slot = 0;
+                while (slot < taken.Count && taken[slot].From < at) slot++;
+                taken.Insert(slot, (at, at + length, null, long.MaxValue));
+            }
+            foreach (var t in taken) end = Math.Max(end, t.To);
+            return true;
+        }
+
+        private static long FirstFit(List<(long From, long To, WasmMemoryBuffer? Owner, long LastUse)> taken, long length, long budget)
+        {
+            long at = 0;
+            foreach (var t in taken)
+            {
+                if (at + length <= t.From) break;
+                at = Math.Max(at, (t.To + 7) & ~7L);
+            }
+            return at + length <= budget ? at : -1;
+        }
+
+        /// <summary>
+        /// Under the memory's gate, before the dispatch's copy-in: gives each buffer its planned home, evicting (writing back first) every home
+        /// that overlaps it. Correct whatever changed since <see cref="Plan"/> (another accelerator on the same memory).
+        /// </summary>
+        public void Commit(IReadOnlyList<WasmMemoryBuffer> buffers, IReadOnlyList<long> offsets)
+        {
+            long now = ++_clock;
+            for (int i = 0; i < buffers.Count; i++)
+            {
+                var b = buffers[i];
+                long at = offsets[i], length = Math.Max(b.LengthInBytes, 8);
+                if (_homes.TryGetValue(b, out var own))
+                {
+                    if (own.Offset == at && own.Length == length) { own.LastUse = now; continue; }
+                    Evict(own);
+                }
+                for (int k = _byOffset.Count - 1; k >= 0; k--)
+                {
+                    var o = _byOffset[k];
+                    if (o.Offset < at + length && at < o.Offset + o.Length) { Evict(o); Evictions++; }
+                }
+                var home = new Home { Buffer = b, Offset = at, Length = length, LastUse = now };
+                _homes[b] = home;
+                b.HomeOwner = this;
+                int slot = 0;
+                while (slot < _byOffset.Count && _byOffset[slot].Offset < at) slot++;
+                _byOffset.Insert(slot, home);
+            }
+        }
+
+        private void Evict(Home h)
+        {
+            Flush(h.Buffer, drop: true);
+            _homes.Remove(h.Buffer);
+            _byOffset.Remove(h);
+            if (h.Buffer.HomeOwner == this) h.Buffer.HomeOwner = null;
+        }
+
+        /// <summary>Forgets every home, writing held ranges back first (a packed layout overlaps them).</summary>
+        public void DropHomes()
+        {
+            FlushAll(drop: true);
+            foreach (var h in _byOffset) if (h.Buffer.HomeOwner == this) h.Buffer.HomeOwner = null;
+            _homes.Clear();
+            _byOffset.Clear();
+        }
+
         public WasmResidency(Func<SharedArrayBuffer?> memory) => _memory = memory;
 
         /// <summary>Ranges currently held (diagnostic).</summary>
@@ -82,6 +192,8 @@ namespace SpawnDev.ILGPU.Wasm
             for (int i = _items.Count - 1; i >= 0; i--)
                 if (_items[i].Buffer == buffer) _items.RemoveAt(i);
             buffer.Residency = null;
+            if (_homes.Remove(buffer, out var h)) _byOffset.Remove(h);
+            if (buffer.HomeOwner == this) buffer.HomeOwner = null;
         }
 
         /// <summary>Writes every dirty range back; with <paramref name="drop"/> also forgets them all.</summary>
@@ -103,16 +215,18 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public bool[] BeginDispatch(
             IReadOnlyList<WasmMemoryBuffer> buffers, IReadOnlyList<(int Source, int Offset, int Length)> ranges,
-            ISet<int>? forceMiss)
+            ISet<int>? forceMiss, bool keepOthers = false)
         {
             var hit = new bool[buffers.Count];
             for (int k = _items.Count - 1; k >= 0; k--)
             {
                 var it = _items[k];
                 int match = -1;
+                bool inDispatch = false;
                 for (int i = 0; i < buffers.Count; i++)
                 {
                     if (buffers[i] != it.Buffer) continue;
+                    inDispatch = true;
                     var r = ranges[i];
                     if (r.Source == it.Source && r.Offset == it.Offset && r.Length == it.Length
                         && it.Buffer.HostWriteCounter == it.Hwc && !(forceMiss?.Contains(i) ?? false))
@@ -125,6 +239,11 @@ namespace SpawnDev.ILGPU.Wasm
                     Hits++;
                     continue;
                 }
+                // laid out at homes (Commit evicted every home this dispatch overlaps, and the dispatch's own regions start past every home): a
+                // range held AT its buffer's home is untouched. A range held elsewhere (left by a packed layout when the homes did not fit) may lie
+                // under this dispatch's homes or regions: it goes back to its buffer now (tiny-budget test, 2026-12-18: a host read saw bytes the
+                // next dispatch had overwritten)
+                if (keepOthers && !inDispatch && _homes.TryGetValue(it.Buffer, out var home) && home.Offset == it.Offset && it.Length <= home.Length) continue;
                 WriteBack(it);
                 it.Buffer.Residency = null;
                 _items.RemoveAt(k);

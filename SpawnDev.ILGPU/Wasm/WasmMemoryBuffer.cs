@@ -37,6 +37,8 @@ namespace SpawnDev.ILGPU.Wasm
         /// or write goes through <see cref="SyncForHostRead"/> / <see cref="SyncForHostWrite"/> first.
         /// </summary>
         internal WasmResidency? Residency;
+        /// <summary>The residency that gave this buffer a home in its memory (WasmResidency.Commit), so a release frees it.</summary>
+        internal WasmResidency? HomeOwner;
         /// <summary>Where the dispatch with layout <see cref="LayoutId"/> placed this buffer (WasmAccelerator.KeepLayout).</summary>
         internal long LayoutId, LayoutLength;
         internal int LayoutOffset;
@@ -868,6 +870,7 @@ namespace SpawnDev.ILGPU.Wasm
         private void ReleaseJsResources()
         {
             Residency?.Forget(this);
+            HomeOwner?.Forget(this);
             IsReleased = true;
             if (PipeId != 0) { WasmAccelerator.UnregisterPipeBuffer(PipeId); PipeId = 0; }
             TypedArrayView?.Dispose();

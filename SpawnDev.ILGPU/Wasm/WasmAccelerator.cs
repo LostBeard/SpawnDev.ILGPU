@@ -1529,8 +1529,27 @@ namespace SpawnDev.ILGPU.Wasm
                     bufferOffsets.Add(totalMemoryBytes);
                     totalMemoryBytes += rangeSize;
                 }
-                if (EnableBufferResidency && KeepBuffersInPlace)
+                // Homes (KeepBuffersResident): each buffer at its own place in this memory, kept across serialized dispatches. Planned here
+                // (nothing written), committed under the memory's gate before the copy-in.
+                bool residentLayout = false;
+                long[]? homeOffsets = null;
+                List<WasmMemoryBuffer>? homeBuffers = null;
+                if (EnableBufferResidency && KeepBuffersResident)
+                {
+                    homeBuffers = new List<WasmMemoryBuffer>(bufferInfos.Count);
+                    foreach (var (b, _) in bufferInfos) homeBuffers.Add(b);
+                    homeOffsets = new long[homeBuffers.Count];
+                    long budget = ResidentBudgetBytes > 0 ? ResidentBudgetBytes : (long)_maxLinearMemoryPages * 65536 / 2;
+                    if (Residency.Plan(homeBuffers, budget, homeOffsets, out long homesEnd) && homesEnd <= int.MaxValue / 2)
+                    {
+                        for (int bi = 0; bi < homeOffsets.Length; bi++) bufferOffsets[bi] = (int)homeOffsets[bi];
+                        totalMemoryBytes = (int)homesEnd;
+                        residentLayout = true;
+                    }
+                }
+                else if (EnableBufferResidency && KeepBuffersInPlace)
                     totalMemoryBytes = KeepLayout(bufferInfos, bufferOffsets, totalMemoryBytes);
+                int buffersEnd = totalMemoryBytes; // everything at or past here is this dispatch's own (zeroed); below, buffers
                 // Grid-stride padding: kernels with KernelConfig (groupSize > 1) use
                 // grid-stride loops that may access up to one stride past buffer boundaries.
                 // Max overshoot = one stride = gridDimX elements. For auto-grouped kernels
@@ -1777,7 +1796,10 @@ namespace SpawnDev.ILGPU.Wasm
                                 if (argDispatchIntents.TryGetValue(memBuffers[i], out var q)
                                     && memBuffers[i].GetSnapshotForDispatch(q) != null)
                                     (fromSnapshot ??= new HashSet<int>()).Add(i);
-                        inPlace = Residency.BeginDispatch(memBuffers, memRanges, fromSnapshot);
+                        // homes: under the gate now, so evictions (write-backs) cannot meet another dispatch in this memory
+                        if (residentLayout) Residency.Commit(homeBuffers!, homeOffsets!);
+                        else if (Residency.HomeCount > 0) Residency.DropHomes(); // a packed layout overlaps them
+                        inPlace = Residency.BeginDispatch(memBuffers, memRanges, fromSnapshot, keepOthers: residentLayout);
                     }
                     else
                         Residency.FlushAll(drop: true);
@@ -1788,7 +1810,16 @@ namespace SpawnDev.ILGPU.Wasm
                 // buffer per dispatch. Everything else (gaps, scratch, struct, shared, barrier regions) is zeroed
                 // as before: a kernel reading where nothing was copied must not see a previous dispatch's bytes.
                 int zeroEnd = totalWithBarriers;
-                if (zeroEnd > 0 && !pipelined) // a pipelined dispatch zeroes in the worker
+                if (residentLayout && !pipelined)
+                {
+                    // below buffersEnd lie the homes of other buffers, still current: only this dispatch's own regions are zeroed
+                    if (zeroEnd > buffersEnd)
+                    {
+                        using var own = new Uint8Array(memoryBuffer, buffersEnd, zeroEnd - buffersEnd);
+                        own.JSRef!.CallVoid("fill", 0);
+                    }
+                }
+                else if (zeroEnd > 0 && !pipelined) // a pipelined dispatch zeroes in the worker
                 {
                     int from = 0;
                     foreach (var r in memRanges.OrderBy(r => r.Offset))
@@ -2506,6 +2537,18 @@ namespace SpawnDev.ILGPU.Wasm
         /// a -> b, b -> c moved every buffer at every step: a kernel over 9,000 floats of a 270 MB buffer took 29 ms.
         /// </summary>
         public static bool KeepBuffersInPlace { get; set; } = true;
+
+        /// <summary>
+        /// Give every buffer a home in the linear memory, kept across serialized dispatches (default on): a buffer finds its bytes still
+        /// there at its next dispatch, whatever ran in between, unless the memory needed the room (least recently used homes go first, written
+        /// back), so large inputs a model reads at every step (its weights) are copied in once. Supersedes <see cref="KeepBuffersInPlace"/>.
+        /// The homes take at most half the maximum linear memory; a dispatch that does not fit is laid out packed and the homes start over.
+        /// Pipelined dispatches still hand their memory over to the pipeline worker (its start writes every held range back).
+        /// </summary>
+        public static bool KeepBuffersResident { get; set; } = true;
+
+        /// <summary>The bytes the homes may take (0: half the maximum linear memory). For tests: a small budget forces evictions.</summary>
+        internal static long ResidentBudgetBytes { get; set; }
 
         // Smaller buffers are copied faster than it pays to plan for them
         private const int KeepInPlaceFromBytes = 65536;
