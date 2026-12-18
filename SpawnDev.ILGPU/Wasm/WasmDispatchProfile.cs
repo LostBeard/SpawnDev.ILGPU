@@ -25,6 +25,11 @@ namespace SpawnDev.ILGPU.Wasm
         // Host prepare split: the launcher before RunKernelAsync, the argument walk, and the flat-argument build.
         internal static long LaunchTicks, ArgsTicks, FlatTicks;
         internal static double WorkerMs;
+        // Serialized dispatches: host time handling each worker's answer, and each worker's kernel loop (flat kernels report it)
+        internal static long SerialHandlerTicks, SerialAnswers;
+        internal static double SerialKernelMs;
+        /// <summary>Bytes the serialized path copied into the linear memory (diagnostic).</summary>
+        public static long CopyInBytes;
 
         internal static long Add(ref long bucket, long since)
         {
@@ -40,6 +45,7 @@ namespace SpawnDev.ILGPU.Wasm
             PrepareTicks = ScriptTicks = AcquireTicks = PostTicks = WaitTicks = CopyInTicks = CopyOutTicks = TotalTicks = 0;
             ResponseTicks = PipelinedAnswers = 0; WorkerMs = 0;
             LaunchTicks = ArgsTicks = FlatTicks = 0;
+            SerialHandlerTicks = SerialAnswers = 0; SerialKernelMs = 0; CopyInBytes = 0;
         }
 
         /// <summary>Per-dispatch averages in milliseconds.</summary>
@@ -52,6 +58,9 @@ namespace SpawnDev.ILGPU.Wasm
                    $"wait {Ms(WaitTicks):F3} ms, copy-out {Ms(CopyOutTicks):F3} ms, workers {(double)WorkersUsed / Dispatches:F1}" +
                    (PipelinedAnswers > 0
                        ? $"; pipelined answers {PipelinedAnswers}: host handling {ResponseTicks * 1000.0 / Stopwatch.Frequency / PipelinedAnswers:F3} ms, worker {WorkerMs / PipelinedAnswers:F3} ms each"
+                       : "") +
+                   (SerialAnswers > 0
+                       ? $"; serialized answers {SerialAnswers}: host handling {SerialHandlerTicks * 1000.0 / Stopwatch.Frequency / SerialAnswers:F3} ms each, kernel loop {SerialKernelMs / SerialAnswers:F3} ms a worker"
                        : "");
         }
     }

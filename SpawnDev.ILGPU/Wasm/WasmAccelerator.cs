@@ -1911,6 +1911,7 @@ namespace SpawnDev.ILGPU.Wasm
                     using var srcView = new Uint8Array(srcSab, rangeMin, rangeSize);
                     using var dstView = new Uint8Array(memoryBuffer, offset, rangeSize);
                     dstView.JSRef!.CallVoid("set", srcView);
+                    if (WasmDispatchProfile.Enabled) WasmDispatchProfile.CopyInBytes += rangeSize;
                     hostWriteSnapshot[i] = buf.HostWriteCounter;
                 }
                 if (WasmDispatchProfile.Enabled) WasmDispatchProfile.Add(ref WasmDispatchProfile.CopyInTicks, profCopyIn);
@@ -2465,6 +2466,7 @@ namespace SpawnDev.ILGPU.Wasm
                 }
                 var tcs = state.CurrentTcs;
                 if (tcs == null) return; // No in-flight dispatch; ignore late or stray message.
+                long profHandler = WasmDispatchProfile.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 state.CurrentTcs = null;
                 _acquiredWorkers.Remove(worker);
                 _activePool?.Return(worker);
@@ -2491,6 +2493,12 @@ namespace SpawnDev.ILGPU.Wasm
                 {
                     cost.Ms += response.kt;
                     if (--cost.Left == 0) LearnCost(cost.KernelId, cost.Items, cost.Ms);
+                }
+                if (profHandler != 0)
+                {
+                    WasmDispatchProfile.SerialHandlerTicks += System.Diagnostics.Stopwatch.GetTimestamp() - profHandler;
+                    WasmDispatchProfile.SerialAnswers++;
+                    WasmDispatchProfile.SerialKernelMs += response.kt;
                 }
                 tcs.TrySetResult();
             });

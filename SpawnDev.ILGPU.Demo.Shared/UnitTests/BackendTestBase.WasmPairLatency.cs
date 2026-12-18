@@ -288,5 +288,45 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             finally { WasmAccelerator.SpreadFromMs = saved; }
         });
+
+        /// <summary>
+        /// Wasm (report): where the time of a serialized dispatch goes (WasmDispatchProfile), for a light kernel on one worker, a heavy one spread
+        /// over the pool, and a small barrier kernel; each 200 times with a wait every 25, as a model's decode step.
+        /// </summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task WasmDispatchProfile_Serialized_Report() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator) throw new UnsupportedTestException("Wasm dispatch profile");
+            var x = new float[1 << 16]; for (int i = 0; i < x.Length; i++) x[i] = i % 31;
+            using var a = accelerator.Allocate1D(x); using var b = accelerator.Allocate1D<float>(1 << 16); using var c = accelerator.Allocate1D<float>(1 << 16);
+            var add = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>>(PairAdd);
+            var heavy = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, int>(MediumWork);
+            var barrier = accelerator.LoadKernel<ArrayView<float>, ArrayView<float>>(BarrierStep);
+            bool pipelining = WasmAccelerator.EnablePipelinedDispatch, profile = WasmDispatchProfile.Enabled;
+            try
+            {
+                WasmAccelerator.EnablePipelinedDispatch = false;
+                foreach (var (name, run) in new (string, Action)[]
+                {
+                    // first: also warms the dispatch path up (it runs interpreted at first: the first ~200 dispatches of a page cost ~0.4 ms more)
+                    ("light, 4096 threads, first", () => add(accelerator.DefaultStream, 4096, a.View, b.View)),
+                    ("heavy, 8192 threads x 2000 rounds", () => heavy(accelerator.DefaultStream, 8192, a.View, c.View, 2000)),
+                    ("barrier, 3 x 64", () => barrier(accelerator.DefaultStream, new KernelConfig(3, 64), a.View, b.View)),
+                    ("light, 4096 threads, warm", () => add(accelerator.DefaultStream, 4096, a.View, b.View)),
+                })
+                {
+                    for (int w = 0; w < 30; w++) run(); // warm: compiled, timed, homes in place
+                    await accelerator.SynchronizeAsync();
+                    WasmDispatchProfile.Reset(); WasmDispatchProfile.Enabled = true;
+                    long hits = WasmResidency.Hits, backs = WasmResidency.WriteBacks;
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    for (int r = 0; r < 200; r++) { run(); if (r % 25 == 24) await accelerator.SynchronizeAsync(); }
+                    await accelerator.SynchronizeAsync();
+                    WasmDispatchProfile.Enabled = false;
+                    Console.WriteLine($"[report] dispatch profile, {name}: {sw.Elapsed.TotalMilliseconds / 200:F3} ms a dispatch wall, residency hits {WasmResidency.Hits - hits}, write-backs {WasmResidency.WriteBacks - backs}, copied in {WasmDispatchProfile.CopyInBytes / 200} bytes a dispatch; {WasmDispatchProfile.Summary()}");
+                }
+            }
+            finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; WasmDispatchProfile.Enabled = profile; }
+        });
     }
 }
