@@ -57,12 +57,12 @@ namespace SpawnDev.ILGPU.Wasm
         /// false: no home, as before homes). Writes nothing. False when the homes cannot fit: the caller lays everything out packed and calls
         /// <see cref="DropHomes"/> under the memory's gate.
         /// </summary>
-        public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, bool[] homed, out long end) => Plan(buffers, budget, offsets, homed, out end, out _);
+        public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, bool[] homed, out long end) => Plan(buffers, budget, offsets, homed, out end, out _, out _);
 
         /// <summary>As <see cref="Plan(IReadOnlyList{WasmMemoryBuffer}, long, long[], bool[], out long)"/>; <paramref name="homesTop"/>: the end of every home, where the packed buffers start.</summary>
-        public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, bool[] homed, out long end, out long homesTop)
+        public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, bool[] homed, out long end, out long homesTop, out bool newHomes)
         {
-            end = 0; homesTop = 0;
+            end = 0; homesTop = 0; newHomes = false;
             var taken = new List<(long From, long To, WasmMemoryBuffer? Owner, long LastUse)>(_byOffset.Count + buffers.Count);
             foreach (var h in _byOffset) taken.Add((h.Offset, h.Offset + h.Length, h.Buffer, h.LastUse));
             var inDispatch = new HashSet<WasmMemoryBuffer>(buffers);
@@ -88,7 +88,7 @@ namespace SpawnDev.ILGPU.Wasm
                     taken.RemoveAt(oldest);
                 }
                 offsets[i] = at;
-                placed[i] = true; homed[i] = true;
+                placed[i] = true; homed[i] = true; newHomes = true; // a new home (maybe over evicted ones): only Commit may take it
                 int slot = 0;
                 while (slot < taken.Count && taken[slot].From < at) slot++;
                 taken.Insert(slot, (at, at + length, null, long.MaxValue));

@@ -5,6 +5,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 
 Gates: GATES_PENDING
 
+Buffer homes (`KeepBuffersResident`) stay OFF by default: on SpawnDev.Codecs' Wasm jobs they gain (VP9 decode 355 -> 336 ms, WebP decode 45 -> 37, FLAC
+decode 26 -> 17) except VP9 encode (476 -> 498). The read-only analysis below is a gain with them off: qwen2.5 on Wasm 796-812 -> 739-748 ms a token,
+Kokoro 3.0 -> 2.9 s a sentence with ~2,700 fewer write-backs (Tuvok, 12 threads).
+
 - **PERF (Wasm): a memory grow no longer makes every worker compile every kernel again.** The host forgot which workers held which kernel module
   at each grow, so each kernel got a new id and was compiled on every worker at its next use; a grow keeps the memory (and its id), so the modules
   and instances stay valid. It also reset the measured kernel times (`SizeWorkersByCost`). A new memory still starts over. Checked with a grow
@@ -20,6 +24,9 @@ Gates: GATES_PENDING
 - PERF (Wasm): the read-only analysis (`WasmParamAccess`) also follows the view fields of structure parameters: `ArrayView1D<T, Stride1D.Dense>`
   (a view and its extent, the parameter shape of SpawnDev.ILGPU.ML) counted as written, so ML's inputs were written back at every wait and never
   got a home. Test `ReadOnlyBuffers_ArrayView1DParameters` (with every parameter called read-only, three tests fail).
+- Homes on: a pipeline that starts laid out at existing homes keeps the ranges held there (written back first, so clean); every pipeline start dropped
+  them, so qwen2.5's weights were copied in again after each one and homes saved no copy-in. A pipelined dispatch laid out packed, or one that plans a new
+  home (only a serialized dispatch's Commit may take it), still drops them. `ResidencyDiagnostic` also counts copy-ins of buffers that have a home.
 - Homes on: buffers without a home keep the place the previous dispatch gave them above the homes (as `KeepBuffersInPlace` without homes): packed
   afresh at each dispatch, SpawnDev.Codecs' VP9 decode ran 328 -> 355 ms with homes on.
 

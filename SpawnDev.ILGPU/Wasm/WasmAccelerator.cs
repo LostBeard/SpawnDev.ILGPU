@@ -1534,6 +1534,7 @@ namespace SpawnDev.ILGPU.Wasm
                 bool residentLayout = false;
                 long[]? homeOffsets = null;
                 bool[]? homeMask = null;
+                bool planNewHomes = false;
                 List<WasmMemoryBuffer>? homeBuffers = null;
                 if (EnableBufferResidency && KeepBuffersResident)
                 {
@@ -1551,7 +1552,7 @@ namespace SpawnDev.ILGPU.Wasm
                     // A pipeline candidate joins only a memory that is already large enough (TryJoinPipeline): homes placed past the end of
                     // the memory would turn it serialized (VP9 encode's motion-search pyramid, 2026-12-18: 47 of 234 left the pipeline, +8 %).
                     // Pipelined dispatches do not keep homes anyway, so such a candidate is laid out packed instead.
-                    if (Residency.Plan(homeBuffers, budget, homeOffsets, homeMask, out long homesEnd, out long homesTop)
+                    if (Residency.Plan(homeBuffers, budget, homeOffsets, homeMask, out long homesEnd, out long homesTop, out planNewHomes)
                         && (homesEnd = KeepUnhomedInPlace(homeBuffers, homeOffsets, homeMask, homesTop, homesEnd)) <= int.MaxValue / 2
                         && !(pipelineCandidate && (CachedWasmMemory == null || homesEnd + (1L << 20) > (long)CachedWasmPages * 65536)))
                     {
@@ -1645,7 +1646,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // SharedMemEntry.Gate). Acquired BEFORE any shared-memory read/create/grow and released
                 // in the finally after copy-OUT. Uncontended (zero cost) for a private memory or when
                 // only one accelerator of this max dispatches at a time (the PMT/production case).
-                bool pipelined = pipelineCandidate && WorthPipelining(bufferInfos) && TryJoinPipeline(wasmPages, argDispatchIntents);
+                bool pipelined = pipelineCandidate && WorthPipelining(bufferInfos) && TryJoinPipeline(wasmPages, argDispatchIntents, residentLayout && !planNewHomes);
                 if (!pipelined)
                 {
                     if (pipelinePrior != null)
@@ -1927,6 +1928,7 @@ namespace SpawnDev.ILGPU.Wasm
                     using var dstView = new Uint8Array(memoryBuffer, offset, rangeSize);
                     dstView.JSRef!.CallVoid("set", srcView);
                     if (WasmDispatchProfile.Enabled) WasmDispatchProfile.CopyInBytes += rangeSize;
+                    if (buf.HomeOwner != null) s_homedCopyIns++;
                     hostWriteSnapshot[i] = buf.HostWriteCounter;
                 }
                 if (WasmDispatchProfile.Enabled) WasmDispatchProfile.Add(ref WasmDispatchProfile.CopyInTicks, profCopyIn);
@@ -2574,7 +2576,7 @@ namespace SpawnDev.ILGPU.Wasm
         /// <summary>Pages of this accelerator's linear memory now (diagnostic, for tests).</summary>
         internal int LinearMemoryPages => CachedWasmPages;
 
-        private static long s_memoryGrows;
+        private static long s_memoryGrows, s_homedCopyIns;
 
         /// <summary>
         /// Diagnostic: the state of this accelerator's linear memory and its buffer residency (homes, held ranges found in place, write-backs,
@@ -2582,7 +2584,8 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public string ResidencyDiagnostic =>
             $"homes {Residency.HomeCount}, hits {WasmResidency.Hits}, write-backs {WasmResidency.WriteBacks}, evictions {WasmResidency.Evictions}, " +
-            $"pages {CachedWasmPages} ({(long)CachedWasmPages * 65536 / (1 << 20)} MB), grows {s_memoryGrows}, pipelined {s_pipelinedDispatchCount}";
+            $"pages {CachedWasmPages} ({(long)CachedWasmPages * 65536 / (1 << 20)} MB), grows {s_memoryGrows}, pipelined {s_pipelinedDispatchCount}, " +
+            $"copy-ins of buffers that have a home {s_homedCopyIns}";
 
         /// <summary>The bytes the homes may take (0: half the maximum linear memory). For tests: a small budget forces evictions.</summary>
         internal static long ResidentBudgetBytes { get; set; }
@@ -2829,7 +2832,7 @@ namespace SpawnDev.ILGPU.Wasm
         /// Joins (or starts) the pipeline for a dispatch whose layout needs <paramref name="wasmPages"/>
         /// pages. False means take the serialized path.
         /// </summary>
-        private bool TryJoinPipeline(int wasmPages, Dictionary<WasmMemoryBuffer, int>? argDispatchIntents)
+        private bool TryJoinPipeline(int wasmPages, Dictionary<WasmMemoryBuffer, int>? argDispatchIntents, bool atHomes)
         {
             if (WasmBackend.ForceGrowEachDispatch)
                 return false;
@@ -2839,8 +2842,13 @@ namespace SpawnDev.ILGPU.Wasm
                     if (kv.Key.GetSnapshotForDispatch(kv.Value) != null)
                         return false;
             if (_pipelineInFlight > 0)
+            {
                 // The pipeline holds the gate, so nobody else can have grown or replaced the memory.
-                return CachedWasmMemory != null && wasmPages <= CachedWasmPages;
+                if (CachedWasmMemory == null || wasmPages > CachedWasmPages) return false;
+                // laid out packed, this dispatch may overwrite homes: the ranges held there (clean: written back when the pipeline started) go
+                if (!atHomes) Residency.FlushAll(drop: true);
+                return true;
+            }
 
             var gate = SharedEntry.Gate;
             if (!gate.Wait(0))
@@ -2867,7 +2875,11 @@ namespace SpawnDev.ILGPU.Wasm
             _pipelineGate = gate;
             // The pipeline worker reads the buffers' SharedArrayBuffers and overwrites the linear memory: the
             // ranges a serialized dispatch left here go back to their buffers first (under the gate just taken).
-            Residency.FlushAll(drop: true);
+            // Laid out at homes (homed buffers at their homes, the rest past every home; the worker zeroes only past them), the pipeline leaves
+            // the other homes alone: their held ranges stay, written back first so the worker, which reads the buffers, sees them, and so clean
+            // for the whole pipeline. Without that, every pipeline start dropped them and the weights were copied in again after each one
+            // (qwen2.5 on Wasm with homes on: no copy-in saved, 2026-12-18).
+            Residency.FlushAll(drop: !atHomes);
             _pipelineEpoch = Interlocked.Increment(ref s_pipelineEpochCounter);
             _pipelineLastProgress = System.Diagnostics.Stopwatch.GetTimestamp();
             if (WasmDispatchWatchdogSeconds > 0)
