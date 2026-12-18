@@ -3080,24 +3080,46 @@ namespace SpawnDev.ILGPU.Wasm
         // One worker is tried only for a dispatch that took less than this on the pool: a heavy one (a radix sort pass) never runs a slow trial.
         internal const double BarrierOneWorkerBelowMs = 3.0;
 
-        /// <summary>The time of a barrier dispatch on the pool and on one worker, by kernel and shape (-1: not timed yet).</summary>
+        /// <summary>The times of a barrier dispatch on the pool and on one worker, by kernel and shape.</summary>
         private sealed class BarrierChoice
         {
-            public double Pool = -1, One = -1;
+            // the last runs of each; the estimate is their minimum: interference (another page, a GC, the browser) only ever adds time, and one
+            // slow run in an average kept one worker from being tried again for hundreds of dispatches (2026-12-17: 0.2 ms runs read as 5-9 ms)
+            private readonly double[] _pool = new double[8], _one = new double[8];
             public int PoolRuns, OneRuns, Runs;
+            public double Pool => Best(_pool, PoolRuns);
+            public double One => Best(_one, OneRuns);
+            private static double Best(double[] runs, int count)
+            {
+                if (count == 0) return -1;
+                double best = double.MaxValue;
+                for (int i = 0; i < Math.Min(count, runs.Length); i++) best = Math.Min(best, runs[i]);
+                return best;
+            }
+            public void Add(bool oneWorker, double ms)
+            {
+                if (oneWorker) _one[OneRuns++ % _one.Length] = ms;
+                else _pool[PoolRuns++ % _pool.Length] = ms;
+            }
             /// <summary>
-            /// Two runs of each first (a first run can be slow for its own reasons: a worker that compiles the module), then the faster one, and
-            /// every 32nd run the other, so a choice made on a bad sample does not stay.
+            /// Two runs of each (runs in which a worker first compiled the module are not counted), then the faster one. The other runs again every
+            /// 32nd time while the two are close, every 256th otherwise: for a heavy kernel one worker is many times slower, and retrying it every
+            /// 32nd time cost the radix sorts 10 %.
             /// </summary>
             public bool PreferOne()
             {
                 if (PoolRuns < 2) return false;
                 if (OneRuns < 2) return true;
                 bool one = One < Pool;
-                return ++Runs % 32 == 0 ? !one : one;
+                double ratio = one ? Pool / One : One / Pool;
+                return ++Runs % (ratio < 1.5 ? 32 : 256) == 0 ? !one : one;
             }
         }
         private readonly Dictionary<(int Kernel, int Groups, int Size), BarrierChoice> _barrierChoices = new();
+
+        /// <summary>Diagnostic: what the timed choice recorded for each barrier kernel and shape (groups x size: pool / one worker ms, runs).</summary>
+        public string BarrierChoicesDiagnostic => string.Join("; ", _barrierChoices.Select(kv =>
+            $"k{kv.Key.Kernel} {kv.Key.Groups}x{kv.Key.Size}: pool {kv.Value.Pool:F3} ({kv.Value.PoolRuns}) one {kv.Value.One:F3} ({kv.Value.OneRuns})"));
 
         private void LearnBarrierTime((int Kernel, int Groups, int Size) key, bool oneWorker, double ms)
         {
@@ -3106,9 +3128,7 @@ namespace SpawnDev.ILGPU.Wasm
                 if (_barrierChoices.Count >= 4096) _barrierChoices.Clear();
                 _barrierChoices[key] = choice = new BarrierChoice();
             }
-            // the second run replaces the first; then the latest, half weighted, so a change in the arguments (a longer loop) is followed
-            if (oneWorker) choice.One = ++choice.OneRuns <= 2 ? ms : (choice.One + ms) / 2;
-            else choice.Pool = ++choice.PoolRuns <= 2 ? ms : (choice.Pool + ms) / 2;
+            choice.Add(oneWorker, ms);
         }
 
         // Measured 2026-12-17 (WithinThreadSimd tests, WasmWorkers_HeavyThreads_Report): 8.8 ms of work is fastest on 6-10 workers, 1.15 ms on 2-4
@@ -3330,6 +3350,7 @@ namespace SpawnDev.ILGPU.Wasm
             if (WasmDispatchProfile.Enabled) profT = WasmDispatchProfile.Add(ref WasmDispatchProfile.AcquireTicks, profT);
             var tasks = new List<Task>();
             long barrierStart = barrierKey != null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            bool coldWorker = false; // a worker compiles the module in this dispatch: its time says nothing about the next one
 
             if (hasBarriers)
             {
@@ -3374,6 +3395,7 @@ namespace SpawnDev.ILGPU.Wasm
                     int yieldStateAddr = yieldStateRegionBase + w * 16;
 
                     bool firstTimeOnWorker = kernelCacheEntry.Workers.Add(worker);
+                    coldWorker |= firstTimeOnWorker || clearCacheThisDispatch;
                     worker.PostMessage(new WasmBarrierDispatchMessage
                     {
                         script = workerScript,
@@ -3506,7 +3528,7 @@ namespace SpawnDev.ILGPU.Wasm
                 }
             }
 
-            if (barrierKey != null)
+            if (barrierKey != null && !coldWorker)
                 LearnBarrierTime(barrierKey.Value, workerCount == 1,
                     (System.Diagnostics.Stopwatch.GetTimestamp() - barrierStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             if (WasmDispatchProfile.Enabled) profT = WasmDispatchProfile.Add(ref WasmDispatchProfile.WaitTicks, profT);

@@ -12,11 +12,13 @@ Gates: GATES_PENDING
   8.5 ms; with a barrier kernel 30.6 -> 11.4 ms. 25 such pairs before a wait stay pipelined (20 ms), and small dispatches are unchanged.
 - **PERF (Wasm): a small kernel with barriers runs on one worker when that is faster.** Every worker took a slice of the threads of each group,
   and all of them met at every barrier, so a dispatch of a few small groups (a codec's wavefront step) cost about 1 ms on 10 workers, against
-  0.2-0.3 ms on one. Per kernel and shape (groups, group size), a dispatch that took less than 3 ms on the pool is now timed on one worker too,
-  each twice, and the faster runs; the other is timed again every 32nd dispatch. A heavy barrier kernel (a radix sort pass) is never tried on one
-  worker. Test kernel with three barriers, ms a dispatch: 3 x 16 threads 0.87 -> 0.33, 3 x 64 0.92 -> 0.26, 16 x 64 0.99 -> 0.33, 64 x 64
-  1.46 -> 0.53. Switches: `WasmAccelerator.ChooseBarrierWorkersByTime`, `WasmAccelerator.BarrierMinThreadsPerWorker`. Test
-  `WasmBarrierWorkers_Report`.
+  0.2-0.4 ms on one. Per kernel and shape (groups, group size), a dispatch that took less than 3 ms on the pool is now timed on one worker too,
+  and the faster runs. Each counts as the fastest of its last 8 runs (interference only adds time; an average kept a few slow runs for hundreds of
+  dispatches), runs in which a worker first compiled the module are not counted, and the other choice is timed again every 32nd dispatch while
+  the two are close, every 256th otherwise. A heavy barrier kernel (a radix sort pass) is never tried on one worker. Test kernel with three
+  barriers, ms a dispatch: 3 x 16 threads 0.81-0.83 -> 0.22-0.23, 3 x 64 0.89-0.97 -> 0.23-0.24, 16 x 64 1.01 -> 0.26, 64 x 64 1.51-1.52 ->
+  0.43-0.44; the Wasm radix sort tests 160-161 -> 145-147 s. SpawnDev.Codecs' WebP lossy encoder 2258 -> 2071 ms. Switches:
+  `WasmAccelerator.ChooseBarrierWorkersByTime`, `WasmAccelerator.BarrierMinThreadsPerWorker`. Test `WasmBarrierWorkers_Report`.
 
 ## 5.4.83 (forks 2.4.50) - 2026-12-17
 

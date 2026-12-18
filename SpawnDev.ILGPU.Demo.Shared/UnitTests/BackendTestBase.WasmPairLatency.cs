@@ -227,6 +227,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                             if (got[i] != want[i]) throw new Exception($"{groups} x {size}, {perWorker} threads a worker: element {i} = {got[i]}, expected {want[i]}");
                         line.Add($"{(perWorker == 0 ? "default" : perWorker == 100000 ? "one worker" : perWorker + " a worker")}: {times[times.Count / 2]:F3}");
                     }
+                    Console.WriteLine($"[report] barrier choices after {groups} x {size}: {((WasmAccelerator)accelerator).BarrierChoicesDiagnostic}");
                     Console.WriteLine($"[report] barrier dispatch {groups} x {size} threads, ms a dispatch (median of 35 x 10): {string.Join(", ", line)}");
                 }
             }
