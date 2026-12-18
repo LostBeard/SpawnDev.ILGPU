@@ -39,6 +39,8 @@ namespace SpawnDev.ILGPU.Wasm
         internal WasmResidency? Residency;
         /// <summary>The residency that gave this buffer a home in its memory (WasmResidency.Commit), so a release frees it.</summary>
         internal WasmResidency? HomeOwner;
+        /// <summary>Why the residency last let this buffer's range go (diagnostic: WasmAccelerator.ResidencyDiagnostic).</summary>
+        internal string? ResidencyLostWhy;
         /// <summary>
         /// Serialized dispatches that only READ this buffer since it was last written (by a dispatch that may write it, or by the host): a home only for
         /// buffers read again and again without a write (WasmResidency.HomeFromUse). Counting every use homed SpawnDev.ILGPU.ML's pooled Kokoro

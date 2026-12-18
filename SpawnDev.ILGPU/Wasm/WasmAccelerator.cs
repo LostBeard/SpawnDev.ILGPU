@@ -1011,7 +1011,7 @@ namespace SpawnDev.ILGPU.Wasm
                 EnsurePipeId(source);
                 // the worker copies buffer to buffer: a range of the target held at its home (kept by a pipeline laid out at homes, clean) would
                 // then be older than its buffer, and a later serialized dispatch would read it in place (ILGPU's Reduce, homes on: min 0 instead of 1)
-                Residency.Flush(target, drop: true);
+                Residency.Flush(target, drop: true, "pipelined device copy");
                 PostPipelinedOp("(device copy)", (worker, seq) => PipeJs.JSRef!.CallVoid("copy", worker,
                     _pipelineEpoch, (int)(seq >> 32), (int)(seq & 0xFFFFFFFF), target.PipeId,
                     (double)targetOffsetInBytes, source.PipeId, (double)sourceOffsetInBytes, (double)lengthInBytes));
@@ -1821,7 +1821,7 @@ namespace SpawnDev.ILGPU.Wasm
                         inPlace = Residency.BeginDispatch(memBuffers, memRanges, fromSnapshot, keepOthers: residentLayout);
                     }
                     else
-                        Residency.FlushAll(drop: true);
+                        Residency.FlushAll(drop: true, "dispatch not kept in place");
                 }
 
                 // Zero the dispatch region, except the buffer ranges: a range is either still in place or about
@@ -1931,7 +1931,12 @@ namespace SpawnDev.ILGPU.Wasm
                     using var dstView = new Uint8Array(memoryBuffer, offset, rangeSize);
                     dstView.JSRef!.CallVoid("set", srcView);
                     if (WasmDispatchProfile.Enabled) WasmDispatchProfile.CopyInBytes += rangeSize;
-                    if (buf.HomeOwner != null) s_homedCopyIns++;
+                    if (buf.HomeOwner != null)
+                    {
+                        s_homedCopyIns++;
+                        var why = buf.ResidencyLostWhy ?? "never held";
+                        lock (s_homedCopyInWhy) s_homedCopyInWhy[why] = s_homedCopyInWhy.GetValueOrDefault(why) + 1;
+                    }
                     hostWriteSnapshot[i] = buf.HostWriteCounter;
                 }
                 if (WasmDispatchProfile.Enabled) WasmDispatchProfile.Add(ref WasmDispatchProfile.CopyInTicks, profCopyIn);
@@ -2580,6 +2585,7 @@ namespace SpawnDev.ILGPU.Wasm
         internal int LinearMemoryPages => CachedWasmPages;
 
         private static long s_memoryGrows, s_homedCopyIns;
+        private static readonly Dictionary<string, long> s_homedCopyInWhy = new();
 
         /// <summary>
         /// Diagnostic: the state of this accelerator's linear memory and its buffer residency (homes, held ranges found in place, write-backs,
@@ -2588,7 +2594,20 @@ namespace SpawnDev.ILGPU.Wasm
         public string ResidencyDiagnostic =>
             $"homes {Residency.HomeCount}, hits {WasmResidency.Hits}, write-backs {WasmResidency.WriteBacks}, evictions {WasmResidency.Evictions}, " +
             $"pages {CachedWasmPages} ({(long)CachedWasmPages * 65536 / (1 << 20)} MB), grows {s_memoryGrows}, pipelined {s_pipelinedDispatchCount}, " +
-            $"copy-ins of buffers that have a home {s_homedCopyIns}";
+            $"copy-ins of buffers that have a home {s_homedCopyIns}" + HomedCopyInReasons();
+
+        private static string HomedCopyInReasons()
+        {
+            lock (s_homedCopyInWhy)
+            {
+                if (s_homedCopyInWhy.Count == 0) return "";
+                var list = new List<KeyValuePair<string, long>>(s_homedCopyInWhy);
+                list.Sort((a, b) => b.Value.CompareTo(a.Value));
+                var parts = new List<string>();
+                foreach (var kv in list) parts.Add($"{kv.Key} {kv.Value}");
+                return " (last let go: " + string.Join("; ", parts) + ")";
+            }
+        }
 
         /// <summary>
         /// Keep the ranges held at homes when a pipeline laid out at homes starts (only those AT their home: WasmResidency.FlushAllKeepHomed). Acts
@@ -2860,7 +2879,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // the ranges held where this dispatch places other buffers go (clean: written back when the pipeline started); laid out
                 // packed, it may overwrite any of them
                 if (atHomes) Residency.DropOverlapping(placed!, offsets);
-                else Residency.FlushAll(drop: true);
+                else Residency.FlushAll(drop: true, "pipelined dispatch laid out packed");
                 return true;
             }
 
@@ -2894,7 +2913,7 @@ namespace SpawnDev.ILGPU.Wasm
             // for the whole pipeline. Without that, every pipeline start dropped them and the weights were copied in again after each one
             // (qwen2.5 on Wasm with homes on: no copy-in saved, 2026-12-18).
             if (atHomes) { Residency.FlushAllKeepHomed(); Residency.DropOverlapping(placed!, offsets); }
-            else Residency.FlushAll(drop: true);
+            else Residency.FlushAll(drop: true, "pipeline start laid out packed");
             _pipelineEpoch = Interlocked.Increment(ref s_pipelineEpochCounter);
             _pipelineLastProgress = System.Diagnostics.Stopwatch.GetTimestamp();
             if (WasmDispatchWatchdogSeconds > 0)
