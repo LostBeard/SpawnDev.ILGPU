@@ -1541,7 +1541,12 @@ namespace SpawnDev.ILGPU.Wasm
                     foreach (var (b, _) in bufferInfos) homeBuffers.Add(b);
                     homeOffsets = new long[homeBuffers.Count];
                     homeMask = new bool[homeBuffers.Count];
-                    foreach (var hb in homeBuffers) hb.DispatchUses++;
+                    // reads since the last write: a weight counts up for good, a pooled intermediate (written at each reuse) starts over
+                    for (int hi = 0; hi < homeBuffers.Count; hi++)
+                    {
+                        if (readViewBuffers.Contains(hi) && !maybeWrittenBuffers.Contains(hi)) homeBuffers[hi].DispatchUses++;
+                        else homeBuffers[hi].DispatchUses = 0;
+                    }
                     long budget = ResidentBudgetBytes > 0 ? ResidentBudgetBytes : (long)_maxLinearMemoryPages * 65536 / 2;
                     // A pipeline candidate joins only a memory that is already large enough (TryJoinPipeline): homes placed past the end of
                     // the memory would turn it serialized (VP9 encode's motion-search pyramid, 2026-12-18: 47 of 234 left the pipeline, +8 %).

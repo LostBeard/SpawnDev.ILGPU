@@ -45,8 +45,8 @@ namespace SpawnDev.ILGPU.Wasm
         /// <summary>Homes evicted to make room (diagnostic, process-wide).</summary>
         public static long Evictions;
 
-        /// <summary>A buffer gets a home from its this-many-th dispatch on: weights and caches qualify within a pass, intermediates (written once, read
-        /// once or twice, then freed) never do. Giving every buffer a home filled the memory to its cap with SpawnDev.ILGPU.ML's ~1,200 Kokoro
+        /// <summary>A buffer gets a home once this many serialized dispatches in a row have only READ it (WasmMemoryBuffer.DispatchUses): weights
+        /// qualify within a pass; intermediates, also pooled ones written at each reuse, never do. Giving every buffer a home filled the memory to its cap with SpawnDev.ILGPU.ML's ~1,200 Kokoro
         /// intermediates: 794 memory grows and ~700 evictions a sentence, 3.2 -> 21 s (2026-12-18).</summary>
         public const int HomeFromUse = 4;
 

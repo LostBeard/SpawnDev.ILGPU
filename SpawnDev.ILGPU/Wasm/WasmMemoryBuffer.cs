@@ -39,7 +39,11 @@ namespace SpawnDev.ILGPU.Wasm
         internal WasmResidency? Residency;
         /// <summary>The residency that gave this buffer a home in its memory (WasmResidency.Commit), so a release frees it.</summary>
         internal WasmResidency? HomeOwner;
-        /// <summary>Serialized dispatches this buffer was bound to (WasmResidency.HomeFromUse: a home only for buffers used again and again).</summary>
+        /// <summary>
+        /// Serialized dispatches that only READ this buffer since it was last written (by a dispatch that may write it, or by the host): a home only for
+        /// buffers read again and again without a write (WasmResidency.HomeFromUse). Counting every use homed SpawnDev.ILGPU.ML's pooled Kokoro
+        /// intermediates too (a pool buffer is used by many tensors): Kokoro still ran 3.0 -> 4.0 / 6.6 s with homes on.
+        /// </summary>
         internal int DispatchUses;
         /// <summary>Where the dispatch with layout <see cref="LayoutId"/> placed this buffer (WasmAccelerator.KeepLayout).</summary>
         internal long LayoutId, LayoutLength;
@@ -99,6 +103,7 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         internal void PrepareHostWrite()
         {
+            DispatchUses = 0; // a host write: the reads start over (WasmResidency.HomeFromUse)
             // every immediate host write path comes through here: the deferred copy-out lands first
             SyncForHostWrite();
             if (_pendingSnapshotIntents <= 0)

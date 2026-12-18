@@ -11,9 +11,10 @@ Gates: GATES_PENDING
   forced on every dispatch (`WasmBackend.ForceGrowEachDispatch`) over the radix sorts, the random chains and the buffer tests: 11 / 0.
 - **FIX (Wasm, buffer homes, off by default): only buffers used again and again get a home.** 5.4.87 gave every buffer one, so
   SpawnDev.ILGPU.ML's Kokoro filled the memory to its 1 GB cap with ~1,200 intermediates: 794 grows (each a recompile, see above), then 585-810
-  evictions a sentence and a starved pipeline (170 -> 22 pipelined): 3.2 -> 21 s (`ResidencyDiagnostic`, Tuvok). A buffer now gets a home from
-  its 4th serialized dispatch (`WasmResidency.HomeFromUse`): weights and caches within a pass, intermediates (written once, read once or twice,
-  freed) never; the others are packed past the homes. Report `ResidentBuffers_LongChainWithoutWaits_Report` (300 outputs alive: the memory no
+  evictions a sentence and a starved pipeline (170 -> 22 pipelined): 3.2 -> 21 s (`ResidencyDiagnostic`, Tuvok). A buffer now gets a home once
+  4 serialized dispatches in a row have only read it (`WasmResidency.HomeFromUse`; a dispatch that may write it, or a host write, starts the count
+  over): weights within a pass, intermediates never, also not pooled ones written at each reuse (counting every use still homed SpawnDev.ILGPU.ML's
+  pool buffers: Kokoro 3.0 -> 4.0 / 6.6 s). The others are packed past the homes. Report `ResidentBuffers_LongChainWithoutWaits_Report` (300 outputs alive: the memory no
   longer grows, homes on 909-923 against off 923-981 ms). `KeepBuffersResident` stays off by default until the models agree.
 - `WasmAccelerator.ResidencyDiagnostic`: homes, held ranges found in place, write-backs, evictions, pages, memory grows, pipelined dispatches.
 
