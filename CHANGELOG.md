@@ -1,6 +1,17 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.90 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **Wasm buffer homes (`KeepBuffersResident`, still off by default): ranges held at their homes survive a pipeline start.** Every pipeline start dropped them,
+  so with homes on qwen2.5's weights were copied in again after each pipeline (`ResidencyDiagnostic`: 2,471-3,670 copy-ins of homed buffers a run,
+  Tuvok). Keeping every held range, as first written, also kept ranges of buffers without a home past the homes, where the pipeline puts its other buffers:
+  a later serialized dispatch found one "in place" and read another buffer's bytes (ILGPU's Reduce, both switches on: a minimum of 0 instead of 1). Now only
+  ranges AT their home are kept (`WasmResidency.FlushAllKeepHomed`). With homes and this on: Reduce and the tiny-budget chains 11 / 0 (7 failures
+  before), the Wasm lane 1082 / 0.
+
 ## 5.4.89 (forks 2.4.50) - 2026-12-18
 
 Gates: development machine (RTX 4070) 10978 / 0 / 1284; Wasm lane 1082 / 0 alone with the homes forced on.

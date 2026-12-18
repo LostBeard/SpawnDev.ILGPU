@@ -168,6 +168,23 @@ namespace SpawnDev.ILGPU.Wasm
             if (h.Buffer.HomeOwner == this) h.Buffer.HomeOwner = null;
         }
 
+        /// <summary>
+        /// Writes every held range back; keeps only those held AT their buffer's home. A pipeline laid out at homes places its other buffers past
+        /// the homes, where ranges of earlier dispatches may be held: kept, a later serialized dispatch found one "in place" and read another
+        /// buffer's bytes (ILGPU's Reduce with homes on: a minimum of 0 instead of 1, 2026-12-18).
+        /// </summary>
+        public void FlushAllKeepHomed()
+        {
+            foreach (var it in _items) WriteBack(it);
+            for (int k = _items.Count - 1; k >= 0; k--)
+            {
+                var it = _items[k];
+                if (_homes.TryGetValue(it.Buffer, out var home) && home.Offset == it.Offset && it.Length <= home.Length) continue;
+                it.Buffer.Residency = null;
+                _items.RemoveAt(k);
+            }
+        }
+
         /// <summary>Forgets every home, writing held ranges back first (a packed layout overlaps them).</summary>
         public void DropHomes()
         {

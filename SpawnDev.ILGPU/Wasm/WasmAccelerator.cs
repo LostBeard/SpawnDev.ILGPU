@@ -2591,10 +2591,10 @@ namespace SpawnDev.ILGPU.Wasm
             $"copy-ins of buffers that have a home {s_homedCopyIns}";
 
         /// <summary>
-        /// Keep the ranges held at homes when a pipeline laid out at homes starts (off: a pipeline start drops them all). Off until a wrong result is
-        /// understood: with homes on, ILGPU's Reduce tests read a minimum of 0 instead of 1 (2026-12-18).
+        /// Keep the ranges held at homes when a pipeline laid out at homes starts (only those AT their home: WasmResidency.FlushAllKeepHomed). Acts
+        /// only with <see cref="KeepBuffersResident"/> on. Off, a pipeline start drops them all and homed weights are copied in again after each one.
         /// </summary>
-        internal static bool KeepHomesAcrossPipelines { get; set; }
+        internal static bool KeepHomesAcrossPipelines { get; set; } = true;
 
         /// <summary>The bytes the homes may take (0: half the maximum linear memory). For tests: a small budget forces evictions.</summary>
         internal static long ResidentBudgetBytes { get; set; }
@@ -2888,7 +2888,8 @@ namespace SpawnDev.ILGPU.Wasm
             // the other homes alone: their held ranges stay, written back first so the worker, which reads the buffers, sees them, and so clean
             // for the whole pipeline. Without that, every pipeline start dropped them and the weights were copied in again after each one
             // (qwen2.5 on Wasm with homes on: no copy-in saved, 2026-12-18).
-            Residency.FlushAll(drop: !atHomes);
+            if (atHomes) Residency.FlushAllKeepHomed();
+            else Residency.FlushAll(drop: true);
             _pipelineEpoch = Interlocked.Increment(ref s_pipelineEpochCounter);
             _pipelineLastProgress = System.Diagnostics.Stopwatch.GetTimestamp();
             if (WasmDispatchWatchdogSeconds > 0)
