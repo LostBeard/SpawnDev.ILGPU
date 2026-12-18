@@ -98,6 +98,12 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         public bool HasSimdKernel { get; }
 
         /// <summary>
+        /// IR parameter indices (the space of <see cref="WrittenParamIndices"/>) of view parameters the kernel provably only reads
+        /// (<c>WasmParamAccess</c>): their buffers need no write-back from the linear memory. Empty when unknown, which means "may be written".
+        /// </summary>
+        public HashSet<int> ReadOnlyParamIndices { get; init; } = new();
+
+        /// <summary>
         /// Creates a new compiled Wasm kernel.
         /// </summary>
         public WasmCompiledKernel(

@@ -863,6 +863,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             public required HashSet<int> WrittenParamIndices { get; init; }
             /// <summary>See <see cref="WasmCompiledKernel.StoreTargetTrace"/>.</summary>
             public required List<string> StoreTargetTrace { get; init; }
+            /// <summary>See <see cref="WasmCompiledKernel.ReadOnlyParamIndices"/> (empty in an older artifact: every buffer may be written).</summary>
+            public HashSet<int> ReadOnlyParamIndices { get; init; } = new();
             /// <summary>See <see cref="WasmCompiledKernel.IrUserParamIndexOffset"/>.</summary>
             public required int IrUserParamIndexOffset { get; init; }
             /// <summary>See <see cref="WasmCompiledKernel.HasSimdKernel"/>.</summary>
@@ -992,6 +994,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         PhaseCount = wk.PhaseCount,
                         WrittenParamIndices = wk.WrittenParamIndices,
                         StoreTargetTrace = wk.StoreTargetTrace,
+                        ReadOnlyParamIndices = wk.ReadOnlyParamIndices,
                         IrUserParamIndexOffset = wk.IrUserParamIndexOffset,
                         HasSimdKernel = wk.HasSimdKernel,
                         SharedMemoryStaticSize = entryPoint.SharedMemory.StaticSize,
@@ -1029,7 +1032,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 meta.WrittenParamIndices,
                 meta.StoreTargetTrace,
                 meta.IrUserParamIndexOffset,
-                meta.HasSimdKernel);
+                meta.HasSimdKernel)
+            { ReadOnlyParamIndices = new HashSet<int>(meta.ReadOnlyParamIndices) };
         }
 
         #endregion
@@ -1277,7 +1281,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 kernelGen.WrittenParamIndices,
                 kernelGen.StoreTargetTrace,
                 data.IrUserParamIndexOffset,
-                kernelGen.HasSimdKernel);
+                kernelGen.HasSimdKernel)
+            { ReadOnlyParamIndices = WasmParamAccess.ReadOnlyParameters(kernelGen.Method) };
         }
 
         /// <summary>

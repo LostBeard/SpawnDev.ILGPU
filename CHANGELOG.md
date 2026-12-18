@@ -1,6 +1,20 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.86 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **FIX (correctness, WebGL): a write through a view held in a struct was lost, with no error.** The IR unwraps a struct whose only field is a
+  view to that view; the input binding mirrored that, the output mapping did not, so the kernel's result never reached the buffer. Outputs now
+  find that view, and an output that finds no buffer throws instead of being skipped. Test `ReadOnlyBuffers_EveryWriteReachesTheHost`.
+- **PERF (Wasm): buffers a kernel only reads are not written back.** After a dispatch a buffer's range stays in the linear memory, marked dirty, and
+  is copied back to the buffer when the host or another path needs it. Every buffer was marked dirty, so waiting for a kernel that reads large
+  weights wrote them all back. A view parameter now counts as read-only only when every use of it, and of every address derived from it, is a
+  read (`WasmParamAccess`; a store, an atomic, a call, a view in a struct, a pointer turned into an integer: written). Tests
+  `ReadOnlyBuffers_EveryWriteReachesTheHost` (written directly, through a NoInlining helper, an atomic, a SubView, a Cast, a view in a struct, with
+  host writes between) and `ReadOnlyBuffers_AreNotWrittenBack`; calling every parameter read-only fails three tests.
+
 ## 5.4.85 (forks 2.4.50) - 2026-12-18
 
 Gates: development machine (RTX 4070) 10961 / 0 / 1224. Wasm radix sort tests inside the gate 159 s (5.4.84: 180, 5.4.83: 170): 5.4.84's slower

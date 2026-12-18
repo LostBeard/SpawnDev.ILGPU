@@ -152,7 +152,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// <summary>The generator arguments shared by all generators of the kernel.</summary>
         protected readonly GeneratorArgs _generatorArgs;
         /// <summary>The IR method this generator emits.</summary>
-        protected readonly Method Method;
+        protected internal readonly Method Method;
         /// <summary>The allocations of <see cref="Method"/>.</summary>
         protected readonly Allocas Allocas;
 

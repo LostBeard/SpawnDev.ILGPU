@@ -1233,6 +1233,9 @@ namespace SpawnDev.ILGPU.Wasm
                 // (Unused) legacy diag snapshot kept for binary-compat with consumers
                 // that read LastDispatchCopyOutDiag.
                 var writtenBufferIndices = new HashSet<int>();
+                // WasmParamAccess: buffers reached only through read-only view parameters (anything else, struct fields included, may be written)
+                var readViewBuffers = new HashSet<int>();
+                var maybeWrittenBuffers = new HashSet<int>();
                 if (WasmBackend.VerboseLogging)
                     WasmBackend.LastDispatchCopyOutDiag = new List<string>();
 
@@ -1319,6 +1322,9 @@ namespace SpawnDev.ILGPU.Wasm
                             int irParamIdx = paramIdx + compiledKernel.IrUserParamIndexOffset;
                             if (compiledKernel.WrittenParamIndices.Contains(irParamIdx))
                                 writtenBufferIndices.Add(bufIdx);
+                            // a buffer is clean after the dispatch only when every view of it is a provably read-only parameter
+                            if (compiledKernel.ReadOnlyParamIndices.Contains(irParamIdx)) readViewBuffers.Add(bufIdx);
+                            else maybeWrittenBuffers.Add(bufIdx);
                             if (WasmBackend.VerboseLogging)
                                 WasmBackend.LastDispatchCopyOutDiag.Add(
                                     $"i={i} paramIdx={paramIdx} irParam={irParamIdx} bufIdx={bufIdx} written={writtenBufferIndices.Contains(bufIdx)}");
@@ -2342,7 +2348,7 @@ namespace SpawnDev.ILGPU.Wasm
                     wasmMemory, memoryBuffer, bufferOffsets, bufferInfos, bufferRanges,
                     writtenBufferIndices, traceFoundAnyBufferWrite, hostWriteSnapshot,
                     bufIndicesReadFromSnapshot,
-                    dynamicSharedElements, dispNum, costKey);
+                    dynamicSharedElements, dispNum, costKey, CleanBuffers(readViewBuffers, maybeWrittenBuffers));
 
                 // Clean up per-dispatch memory (only created for concurrent dispatches)
                 disposeBuffer?.Dispose();
@@ -2565,6 +2571,14 @@ namespace SpawnDev.ILGPU.Wasm
                 b.LayoutId = id; b.LayoutOffset = offsets[i]; b.LayoutLength = b.LengthInBytes;
             }
             return (int)end;
+        }
+
+        /// <summary>Buffers this dispatch provably does not write: every view of them is a read-only parameter (WasmParamAccess).</summary>
+        private static HashSet<int>? CleanBuffers(HashSet<int> readView, HashSet<int> maybeWritten)
+        {
+            if (readView.Count == 0) return null;
+            readView.ExceptWith(maybeWritten);
+            return readView.Count == 0 ? null : readView;
         }
 
         /// <summary>Number of dispatches that took the pipelined path (diagnostic, process-wide).</summary>
@@ -3240,7 +3254,8 @@ namespace SpawnDev.ILGPU.Wasm
             HashSet<int> bufIndicesReadFromSnapshot,
             int dynamicSharedElements = 0,
             int dispNum = 0,
-            int costKey = 0)
+            int costKey = 0,
+            HashSet<int>? cleanBuffers = null)
         {
             bool hasBarriers = compiledKernel.HasBarriers;
             (int Kernel, int Groups, int Size)? barrierKey = null;
@@ -3636,7 +3651,7 @@ namespace SpawnDev.ILGPU.Wasm
                         || bufIndicesReadFromSnapshot.Contains(i))
                         notHeld.Add(i);
                 }
-                Residency.EndDispatch(heldBuffers, heldRanges, heldHwc, notHeld);
+                Residency.EndDispatch(heldBuffers, heldRanges, heldHwc, notHeld, cleanBuffers);
                 if (WasmDispatchProfile.Enabled) WasmDispatchProfile.Add(ref WasmDispatchProfile.CopyOutTicks, profT);
                 return;
             }

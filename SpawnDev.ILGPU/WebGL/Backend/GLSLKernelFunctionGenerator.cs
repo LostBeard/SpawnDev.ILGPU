@@ -3871,12 +3871,44 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     "output to capture it (a pointer that crosses blocks and resolves to no output buffer).");
             }
 
+            // What is left is a local variable. An address that leads back to a kernel parameter is a buffer no output captures (a view
+            // inside a struct parameter): the store would be a local assignment and the write lost, with no error (2026-12-18,
+            // ReadOnlyBuffers_EveryWriteReachesTheHost). Refuse it.
+            if (StoreTargetIsAParameter(storeVal.Target.Resolve()))
+                throw new NotSupportedException(
+                    $"WebGL backend: kernel '{Method?.Name ?? "unknown"}' stores through '{address}', a buffer reached from a kernel parameter " +
+                    "(for example a view inside a struct parameter) that no transform feedback output captures. Pass the view as its own " +
+                    "kernel parameter, or use WebGPU or Wasm.");
+
             // GLSL ES 3.0: cast value to match address type if needed (bool <-> int explicitly: a bool local stored
             // through an integer pointer cast, see GenerateCode(PointerCast))
             string valExpr = address.Type == "bool" && val.Type != "bool" ? $"(({val}) != {val.Type}(0))"
                 : address.Type != "bool" && val.Type == "bool" ? $"{address.Type}({val})"
                 : CastIfNeeded(val, address.Type);
             AppendLine($"{address} = {valExpr};");
+        }
+
+        /// <summary>Does this store address derive from a kernel parameter (a buffer), rather than from a local variable?</summary>
+        private static bool StoreTargetIsAParameter(Value v)
+        {
+            for (int depth = 0; depth < 32 && v != null; depth++)
+            {
+                switch (v)
+                {
+                    case global::ILGPU.IR.Values.Parameter: return true;
+                    case Alloca: return false;
+                    case LoadElementAddress lea: v = lea.Source.Resolve(); break;
+                    case LoadArrayElementAddress laea: v = laea.Source.Resolve(); break;
+                    case LoadFieldAddress lfa: v = lfa.Source.Resolve(); break;
+                    case SubViewValue sub: v = sub.Source.Resolve(); break;
+                    case ViewCast vc: v = vc.Value.Resolve(); break;
+                    case PointerCast pc: v = pc.Value.Resolve(); break;
+                    case AddressSpaceCast asc: v = asc.Value.Resolve(); break;
+                    case GetField gf: v = gf.ObjectValue.Resolve(); break;
+                    default: return false;
+                }
+            }
+            return false;
         }
 
         public override void GenerateCode(NewView value)

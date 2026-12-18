@@ -1407,6 +1407,14 @@ namespace SpawnDev.ILGPU.WebGL
                         if (refCache.BaseViewProperty != null)
                             arrView = refCache.BaseViewProperty.GetValue(arg) as IArrayView;
                     }
+                    // a struct whose only view field the IR unwrapped to that view (as the input binding above does): writes through it
+                    // were dropped here, with no error (2026-12-18, ReadOnlyBuffers_EveryWriteReachesTheHost)
+                    if (arrView == null && arg != null && arg.GetType().IsValueType && !arg.GetType().IsPrimitive)
+                        arrView = SingleViewField(arg);
+                    if (arrView == null)
+                        throw new InvalidOperationException(
+                            $"WebGL: kernel output '{outputInfo.VaryingName}' (parameter {paramIndexEffective}) found no buffer in argument {argsIdx} " +
+                            $"({arg?.GetType().Name ?? "null"}); its writes would be lost.");
 
                     if (arrView != null)
                     {
@@ -1453,6 +1461,26 @@ namespace SpawnDev.ILGPU.WebGL
             }
 
             return (jsParams, strideMap, outputs);
+        }
+
+        /// <summary>The view of a struct that holds exactly one (the IR unwraps such a struct to it), else null.</summary>
+        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.StructureLayout)]
+        private static IArrayView? SingleViewField(object arg)
+        {
+            IArrayView? single = null;
+            int count = 0;
+            foreach (var f in arg.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
+            {
+                var fv = f.GetValue(arg);
+                IArrayView? view = fv as IArrayView;
+                if (view == null && fv != null)
+                {
+                    var rc = GetOrCreateReflectionCache(f.FieldType);
+                    if (rc.BaseViewProperty != null) view = rc.BaseViewProperty.GetValue(fv) as IArrayView;
+                }
+                if (view != null) { single = view; if (++count > 1) return null; }
+            }
+            return single;
         }
 
         // ReceiveTransferredBuffers removed — no longer needed with GPU-resident buffers.

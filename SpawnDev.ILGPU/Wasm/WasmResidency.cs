@@ -133,25 +133,32 @@ namespace SpawnDev.ILGPU.Wasm
         }
 
         /// <summary>
-        /// End of a serialized dispatch: its ranges are held here, dirty, instead of being copied out. A buffer
-        /// in <paramref name="exclude"/> is not held (its copy-out was skipped for a host write or a snapshot
-        /// read, as before).
+        /// End of a serialized dispatch: its ranges are held here instead of being copied out, dirty unless the dispatch provably did not
+        /// write them (<paramref name="clean"/>, WasmParamAccess) and they were not dirty already. A buffer in <paramref name="exclude"/> is not
+        /// held (its copy-out was skipped for a host write or a snapshot read, as before).
         /// </summary>
         public void EndDispatch(
             IReadOnlyList<WasmMemoryBuffer> buffers, IReadOnlyList<(int Source, int Offset, int Length)> ranges,
-            IReadOnlyList<int> hwcAtCopyIn, ISet<int> exclude)
+            IReadOnlyList<int> hwcAtCopyIn, ISet<int> exclude, ISet<int>? clean = null)
         {
             for (int i = 0; i < buffers.Count; i++)
             {
                 var buf = buffers[i];
                 var r = ranges[i];
-                // forget whatever was held for this buffer (a hit is replaced by its new, dirty state)
+                // forget whatever was held for this buffer (a hit is replaced by its new state; a hit that was dirty stays dirty)
+                bool wasDirty = false;
                 for (int k = _items.Count - 1; k >= 0; k--)
-                    if (_items[k].Buffer == buf) _items.RemoveAt(k);
+                    if (_items[k].Buffer == buf)
+                    {
+                        var old = _items[k];
+                        if (old.Dirty && old.Source == r.Source && old.Offset == r.Offset && old.Length == r.Length) wasDirty = true;
+                        _items.RemoveAt(k);
+                    }
                 buf.Residency = null;
                 if (exclude.Contains(i) || r.Length <= 0 || buf.IsReleased)
                     continue;
-                _items.Add(new Item { Buffer = buf, Source = r.Source, Offset = r.Offset, Length = r.Length, Hwc = hwcAtCopyIn[i], Dirty = true });
+                bool dirty = wasDirty || clean == null || !clean.Contains(i);
+                _items.Add(new Item { Buffer = buf, Source = r.Source, Offset = r.Offset, Length = r.Length, Hwc = hwcAtCopyIn[i], Dirty = dirty });
                 buf.Residency = this;
             }
         }
