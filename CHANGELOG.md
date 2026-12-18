@@ -11,7 +11,10 @@ Gates: GATES_PENDING
   a later serialized dispatch found one "in place" and read another buffer's bytes (ILGPU's Reduce, both switches on: a minimum of 0 instead of 1). Now only
   ranges AT their home are kept (`WasmResidency.FlushAllKeepHomed`), and each pipelined dispatch drops only the held ranges its own buffers overlap
   (`DropOverlapping`): dropping all of them whenever a pipelined dispatch planned a new home still copied qwen's weights in at almost every dispatch
-  (~3,600 homed copy-ins a run, 5.4.90-local.1). With homes and this on: Reduce and the tiny-budget chains 11 / 0 (7 failures
+  (~3,600 homed copy-ins a run, 5.4.90-local.1).
+- Homes on, the residency's bookkeeping no longer scans every held range at each dispatch: held ranges are kept by buffer, the few not at their home
+  apart, a planned dispatch whose buffers all have homes skips the plan, and overlaps are found in the sorted homes (qwen2.5's serialized dispatches
+  took ~0.16 ms more to prepare with ~1,200 held ranges). With homes and this on: Reduce and the tiny-budget chains 11 / 0 (7 failures
   before), the Wasm lane 1082 / 0.
 
 ## 5.4.89 (forks 2.4.50) - 2026-12-18

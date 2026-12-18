@@ -29,7 +29,27 @@ namespace SpawnDev.ILGPU.Wasm
         }
 
         private readonly Func<SharedArrayBuffer?> _memory;
-        private readonly List<Item> _items = new();
+        // the held ranges, at most one per buffer, by buffer; and the buffers whose range is NOT at their home (few: the others stay put when
+        // laid out at homes, so a dispatch looks up its own buffers instead of scanning every held range, 2026-12-18: ~1,200 held ranges with homes
+        // on cost a serialized dispatch ~0.16 ms in qwen2.5)
+        private readonly Dictionary<WasmMemoryBuffer, Item> _items = new();
+        private readonly HashSet<WasmMemoryBuffer> _loose = new();
+
+        private bool AtHome(Item it) => _homes.TryGetValue(it.Buffer, out var home) && home.Offset == it.Offset && it.Length <= home.Length;
+
+        private void AddItem(Item it)
+        {
+            _items[it.Buffer] = it;
+            if (AtHome(it)) _loose.Remove(it.Buffer); else _loose.Add(it.Buffer);
+            it.Buffer.Residency = this;
+        }
+
+        private void RemoveItem(Item it)
+        {
+            _items.Remove(it.Buffer);
+            _loose.Remove(it.Buffer);
+            it.Buffer.Residency = null;
+        }
 
         // ---- homes: a fixed place in this memory per buffer, kept across serialized dispatches ----
         // A buffer laid out at its home finds its bytes still there at its next dispatch, whatever ran in between, unless something evicted
@@ -63,6 +83,20 @@ namespace SpawnDev.ILGPU.Wasm
         public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, bool[] homed, out long end, out long homesTop, out bool newHomes)
         {
             end = 0; homesTop = 0; newHomes = false;
+            // the common case once a model runs: every buffer already has its home (no list of homes to build and sort)
+            bool allHomed = true;
+            for (int i = 0; i < buffers.Count && allHomed; i++)
+            {
+                if (_homes.TryGetValue(buffers[i], out var h0) && h0.Length == Math.Max(buffers[i].LengthInBytes, 8)) { offsets[i] = h0.Offset; homed[i] = true; }
+                else allHomed = false;
+            }
+            if (allHomed)
+            {
+                // sorted and disjoint: the last home ends highest
+                if (_byOffset.Count > 0) end = _byOffset[_byOffset.Count - 1].Offset + _byOffset[_byOffset.Count - 1].Length;
+                homesTop = end;
+                return true;
+            }
             var taken = new List<(long From, long To, WasmMemoryBuffer? Owner, long LastUse)>(_byOffset.Count + buffers.Count);
             foreach (var h in _byOffset) taken.Add((h.Offset, h.Offset + h.Length, h.Buffer, h.LastUse));
             var inDispatch = new HashSet<WasmMemoryBuffer>(buffers);
@@ -154,6 +188,7 @@ namespace SpawnDev.ILGPU.Wasm
                 var home = new Home { Buffer = b, Offset = at, Length = length, LastUse = now };
                 _homes[b] = home;
                 b.HomeOwner = this;
+                if (_items.TryGetValue(b, out var heldThere) && AtHome(heldThere)) _loose.Remove(b);
                 int slot = 0;
                 while (slot < _byOffset.Count && _byOffset[slot].Offset < at) slot++;
                 _byOffset.Insert(slot, home);
@@ -175,14 +210,8 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public void FlushAllKeepHomed()
         {
-            foreach (var it in _items) WriteBack(it);
-            for (int k = _items.Count - 1; k >= 0; k--)
-            {
-                var it = _items[k];
-                if (_homes.TryGetValue(it.Buffer, out var home) && home.Offset == it.Offset && it.Length <= home.Length) continue;
-                it.Buffer.Residency = null;
-                _items.RemoveAt(k);
-            }
+            foreach (var it in _items.Values) WriteBack(it);
+            foreach (var b in new List<WasmMemoryBuffer>(_loose)) RemoveItem(_items[b]);
         }
 
         /// <summary>
@@ -192,22 +221,34 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public void DropOverlapping(IReadOnlyList<WasmMemoryBuffer> buffers, IReadOnlyList<int> offsets)
         {
-            for (int k = _items.Count - 1; k >= 0; k--)
+            List<Item>? drop = null;
+            for (int i = 0; i < buffers.Count; i++)
             {
-                var it = _items[k];
-                for (int i = 0; i < buffers.Count; i++)
+                long at = offsets[i], length = Math.Max(buffers[i].LengthInBytes, 8);
+                // ranges at homes: the homes are sorted and disjoint, so only those from the first one ending past `at`
+                for (int k = FirstHomeEndingAfter(at); k < _byOffset.Count && _byOffset[k].Offset < at + length; k++)
                 {
-                    long at = offsets[i], length = Math.Max(buffers[i].LengthInBytes, 8);
-                    if (buffers[i] == it.Buffer && at == it.Offset) continue;
-                    if (it.Offset < at + length && at < it.Offset + it.Length)
-                    {
-                        WriteBack(it);
-                        it.Buffer.Residency = null;
-                        _items.RemoveAt(k);
-                        break;
-                    }
+                    var h = _byOffset[k];
+                    if (h.Buffer == buffers[i] && h.Offset == at) continue;
+                    if (_items.TryGetValue(h.Buffer, out var it) && it.Offset < at + length && at < it.Offset + it.Length) (drop ??= new()).Add(it);
+                }
+                foreach (var b in _loose)
+                {
+                    var it = _items[b];
+                    if (b == buffers[i] && it.Offset == at) continue;
+                    if (it.Offset < at + length && at < it.Offset + it.Length) (drop ??= new()).Add(it);
                 }
             }
+            if (drop == null) return;
+            foreach (var it in drop)
+                if (_items.TryGetValue(it.Buffer, out var held) && held == it) { WriteBack(it); RemoveItem(it); }
+        }
+
+        private int FirstHomeEndingAfter(long at)
+        {
+            int lo = 0, hi = _byOffset.Count;
+            while (lo < hi) { int mid = (lo + hi) >> 1; if (_byOffset[mid].Offset + _byOffset[mid].Length <= at) lo = mid + 1; else hi = mid; }
+            return lo;
         }
 
         /// <summary>Forgets every home, writing held ranges back first (a packed layout overlaps them).</summary>
@@ -251,24 +292,15 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public void Flush(WasmMemoryBuffer buffer, bool drop)
         {
-            for (int i = _items.Count - 1; i >= 0; i--)
-            {
-                var it = _items[i];
-                if (it.Buffer != buffer) continue;
-                WriteBack(it);
-                if (drop)
-                {
-                    _items.RemoveAt(i);
-                    buffer.Residency = null;
-                }
-            }
+            if (!_items.TryGetValue(buffer, out var it)) return;
+            WriteBack(it);
+            if (drop) RemoveItem(it);
         }
 
         /// <summary>Forgets <paramref name="buffer"/> without writing it back (the buffer is being released).</summary>
         public void Forget(WasmMemoryBuffer buffer)
         {
-            for (int i = _items.Count - 1; i >= 0; i--)
-                if (_items[i].Buffer == buffer) _items.RemoveAt(i);
+            if (_items.TryGetValue(buffer, out var it)) RemoveItem(it);
             buffer.Residency = null;
             if (_homes.Remove(buffer, out var h)) _byOffset.Remove(h);
             if (buffer.HomeOwner == this) buffer.HomeOwner = null;
@@ -277,12 +309,13 @@ namespace SpawnDev.ILGPU.Wasm
         /// <summary>Writes every dirty range back; with <paramref name="drop"/> also forgets them all.</summary>
         public void FlushAll(bool drop)
         {
-            foreach (var it in _items)
+            foreach (var it in _items.Values)
                 WriteBack(it);
             if (!drop) return;
-            foreach (var it in _items)
+            foreach (var it in _items.Values)
                 it.Buffer.Residency = null;
             _items.Clear();
+            _loose.Clear();
         }
 
         /// <summary>
@@ -296,35 +329,31 @@ namespace SpawnDev.ILGPU.Wasm
             ISet<int>? forceMiss, bool keepOthers = false)
         {
             var hit = new bool[buffers.Count];
-            for (int k = _items.Count - 1; k >= 0; k--)
+            var inDispatch = new HashSet<WasmMemoryBuffer>(buffers);
+            // this dispatch's own buffers: a hit when held at the same place, unchanged
+            for (int i = 0; i < buffers.Count; i++)
             {
-                var it = _items[k];
-                int match = -1;
-                bool inDispatch = false;
-                for (int i = 0; i < buffers.Count; i++)
+                if (!_items.TryGetValue(buffers[i], out var it)) continue;
+                var r = ranges[i];
+                if (r.Source == it.Source && r.Offset == it.Offset && r.Length == it.Length
+                    && it.Buffer.HostWriteCounter == it.Hwc && !(forceMiss?.Contains(i) ?? false))
                 {
-                    if (buffers[i] != it.Buffer) continue;
-                    inDispatch = true;
-                    var r = ranges[i];
-                    if (r.Source == it.Source && r.Offset == it.Offset && r.Length == it.Length
-                        && it.Buffer.HostWriteCounter == it.Hwc && !(forceMiss?.Contains(i) ?? false))
-                        match = i;
-                    break;
-                }
-                if (match >= 0)
-                {
-                    hit[match] = true;
+                    hit[i] = true;
                     Hits++;
                     continue;
                 }
-                // laid out at homes (Commit evicted every home this dispatch overlaps, and the dispatch's own regions start past every home): a
-                // range held AT its buffer's home is untouched. A range held elsewhere (left by a packed layout when the homes did not fit) may lie
-                // under this dispatch's homes or regions: it goes back to its buffer now (tiny-budget test, 2026-12-18: a host read saw bytes the
-                // next dispatch had overwritten)
-                if (keepOthers && !inDispatch && _homes.TryGetValue(it.Buffer, out var home) && home.Offset == it.Offset && it.Length <= home.Length) continue;
                 WriteBack(it);
-                it.Buffer.Residency = null;
-                _items.RemoveAt(k);
+                RemoveItem(it);
+            }
+            // the others: laid out at homes (Commit evicted every home this dispatch overlaps, and the dispatch's own regions start past every home),
+            // a range held AT its buffer's home is untouched; one held elsewhere (left by a packed layout, or a buffer without a home) may lie under
+            // this dispatch's regions and goes back to its buffer now (tiny-budget test, 2026-12-18). Packed, every other held range goes.
+            var others = keepOthers ? new List<WasmMemoryBuffer>(_loose) : new List<WasmMemoryBuffer>(_items.Keys);
+            foreach (var b in others)
+            {
+                if (inDispatch.Contains(b) || !_items.TryGetValue(b, out var it)) continue;
+                WriteBack(it);
+                RemoveItem(it);
             }
             return hit;
         }
@@ -344,19 +373,15 @@ namespace SpawnDev.ILGPU.Wasm
                 var r = ranges[i];
                 // forget whatever was held for this buffer (a hit is replaced by its new state; a hit that was dirty stays dirty)
                 bool wasDirty = false;
-                for (int k = _items.Count - 1; k >= 0; k--)
-                    if (_items[k].Buffer == buf)
-                    {
-                        var old = _items[k];
-                        if (old.Dirty && old.Source == r.Source && old.Offset == r.Offset && old.Length == r.Length) wasDirty = true;
-                        _items.RemoveAt(k);
-                    }
-                buf.Residency = null;
+                if (_items.TryGetValue(buf, out var old))
+                {
+                    if (old.Dirty && old.Source == r.Source && old.Offset == r.Offset && old.Length == r.Length) wasDirty = true;
+                    RemoveItem(old);
+                }
                 if (exclude.Contains(i) || r.Length <= 0 || buf.IsReleased)
                     continue;
                 bool dirty = wasDirty || clean == null || !clean.Contains(i);
-                _items.Add(new Item { Buffer = buf, Source = r.Source, Offset = r.Offset, Length = r.Length, Hwc = hwcAtCopyIn[i], Dirty = dirty });
-                buf.Residency = this;
+                AddItem(new Item { Buffer = buf, Source = r.Source, Offset = r.Offset, Length = r.Length, Hwc = hwcAtCopyIn[i], Dirty = dirty });
             }
         }
     }
