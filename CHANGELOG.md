@@ -1,6 +1,19 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.85 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **FIX (performance, Wasm): the measured time of a kernel is kept per set of its scalar arguments.** 5.4.83 kept it per kernel and thread count, so
+  one kernel launched with the same number of threads over different shapes (SpawnDev.ILGPU.ML's quantized multiply gave every shape about 128
+  threads) shared one entry, and the last shape measured gave its time to all: a heavy one could run on one worker, a light one on all of them.
+  The key now also holds a hash of the scalar arguments (numbers and plain structs; views and the index are left out). A shape not measured yet
+  still starts from the kernel's last time per thread. Test `WasmWorkers_SizedByMeasuredWork` (light and heavy launches alternating; it fails
+  with the arguments left out of the key).
+- `WasmAccelerator.SpreadFromMs` (default 1.5): the measured time from which a kernel without barriers gets more workers than its thread count
+  gives. Report `WasmSpreadThreshold_Report` (a chain of light pipelined kernels with a medium one of 54 threads between them).
+
 ## 5.4.84 (forks 2.4.50) - 2026-12-17
 
 Gates: development machine (RTX 4070) 10960 / 0 / 1214. Wasm lane alone 1074 / 0, also with every barrier dispatch forced onto one worker. Its

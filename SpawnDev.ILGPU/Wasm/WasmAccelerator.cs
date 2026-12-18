@@ -1127,7 +1127,8 @@ namespace SpawnDev.ILGPU.Wasm
             // touches linear memory or buffer contents, so falling back and waiting for `pipelinePrior` then
             // is equivalent to waiting here.
             _lastLaunchPipelined = false;
-            bool pipelineCandidate = IsPipelineCandidate(compiledKernel, dimension);
+            int costKey = CostKeyFor(compiledKernel, args); // the kernel and its scalar arguments: the measured time belongs to both
+            bool pipelineCandidate = IsPipelineCandidate(compiledKernel, dimension, costKey);
             Task[]? pipelinePrior = null;
             if (pipelineCandidate)
             {
@@ -2329,7 +2330,7 @@ namespace SpawnDev.ILGPU.Wasm
                     var done = PostPipelined(
                         compiledKernel, totalItems, gridDimX, gridDimY, scratchBase, groupSize,
                         realGroupDimX, realGroupDimY, flatArgs, wasmMemory, zeroEnd,
-                        pipeBuffers!, pipeRanges!, pipeStructBytes, pipeStructOffsets, dispNum);
+                        pipeBuffers!, pipeRanges!, pipeStructBytes, pipeStructOffsets, dispNum, costKey);
                     await done;
                     return;
                 }
@@ -2341,7 +2342,7 @@ namespace SpawnDev.ILGPU.Wasm
                     wasmMemory, memoryBuffer, bufferOffsets, bufferInfos, bufferRanges,
                     writtenBufferIndices, traceFoundAnyBufferWrite, hostWriteSnapshot,
                     bufIndicesReadFromSnapshot,
-                    dynamicSharedElements, dispNum);
+                    dynamicSharedElements, dispNum, costKey);
 
                 // Clean up per-dispatch memory (only created for concurrent dispatches)
                 disposeBuffer?.Dispose();
@@ -2597,7 +2598,7 @@ namespace SpawnDev.ILGPU.Wasm
         /// Cheap launch-time check: can this dispatch possibly join the pipeline? The memory checks come
         /// later (<see cref="TryJoinPipeline"/>).
         /// </summary>
-        private bool IsPipelineCandidate(WasmCompiledKernel compiledKernel, object dimension)
+        private bool IsPipelineCandidate(WasmCompiledKernel compiledKernel, object dimension, int costKey)
         {
             if (!EnablePipelinedDispatch || !_useSharedPool || !_firstDispatchDone || compiledKernel.HasBarriers)
                 return false;
@@ -2606,7 +2607,7 @@ namespace SpawnDev.ILGPU.Wasm
             if (totalItems <= 0 || totalItems > NonBarrierMinItemsPerWorker)
                 return false;
             // known to be worth several workers: the serialized path spreads it
-            if (_kernelCosts.Count > 0 && WorkersFor(GetKernelCacheEntry(compiledKernel.WasmBinary).KernelId, (int)totalItems) > 1)
+            if (_kernelCosts.Count > 0 && WorkersFor(costKey, (int)totalItems) > 1)
                 return false;
             return OnlyPipelinedWorkPending();
         }
@@ -2740,7 +2741,7 @@ namespace SpawnDev.ILGPU.Wasm
             WasmCompiledKernel compiledKernel, int totalItems, int gridDimX, int gridDimY, int scratchBase,
             int groupSize, int realGroupDimX, int realGroupDimY, List<string> flatArgs, SpawnJSObject wasmMemory,
             int zeroEnd, WasmMemoryBuffer[] buffers, int[] ranges, byte[]? structBytes, int[]? structOffsets,
-            int dispNum)
+            int dispNum, int costKey)
         {
             var worker = _pipelineWorker!;
             var state = _workerHandlers[worker];
@@ -2794,7 +2795,7 @@ namespace SpawnDev.ILGPU.Wasm
             try
             {
                 pipeJs.JSRef!.CallVoid("post", worker, wasmMemory, headBytes, string.Join(",", flatArgs),
-                    firstTimeOnWorker ? wasmBytes : null, EnableBufferResidency, CachedWasmMemoryId);
+                    firstTimeOnWorker ? wasmBytes : null, EnableBufferResidency, CachedWasmMemoryId, costKey);
             }
             catch
             {
@@ -2867,7 +2868,7 @@ namespace SpawnDev.ILGPU.Wasm
         src: this.sab(srcId), srcId: srcId, soff: soff, n: n });
     },
     err: function (e) { const d = e.data; return (d && d.error) ? String(d.error) : 'Unknown worker error'; },
-    post: function (worker, memory, head, args, wasmBytes, res, mid) {
+    post: function (worker, memory, head, args, wasmBytes, res, mid, ck) {
       if (head.byteOffset & 3) head = head.slice();
       const h = new Int32Array(head.buffer, head.byteOffset, head.byteLength >> 2);
       let k = 0;
@@ -2888,7 +2889,7 @@ namespace SpawnDev.ILGPU.Wasm
       let swo = null, swb = null;
       if (ns > 0) { swo = new Int32Array(h.subarray(k, k + 2 * ns)); k += 2 * ns; swb = head.slice(k * 4); }
       worker.postMessage({
-        pl: true, pe: pe, sq: sq, script: scripts[sid], wasmBytes: wasmBytes, kernelId: kid, memory: memory, mid: mid || undefined,
+        pl: true, pe: pe, sq: sq, script: scripts[sid], wasmBytes: wasmBytes, kernelId: kid, ck: ck, memory: memory, mid: mid || undefined,
         startIdx: startIdx, endIdx: endIdx, myScratch: myScratch, p: p,
         a: args.length ? args.split(',') : [], z: z, pb: pb, pi: pi, bid: bid, swb: swb, swo: swo
       });
@@ -3133,7 +3134,13 @@ namespace SpawnDev.ILGPU.Wasm
 
         // Measured 2026-12-17 (WithinThreadSimd tests, WasmWorkers_HeavyThreads_Report): 8.8 ms of work is fastest on 6-10 workers, 1.15 ms on 2-4
         // (0.77 ms), 0.25 ms on one. Below SpreadFromMs the dispatch stays on the pipeline: leaving it costs a round trip.
-        internal const double WorkerShareMs = 0.4, SpreadFromMs = 1.5;
+        internal const double WorkerShareMs = 0.4;
+
+        /// <summary>
+        /// A kernel without barriers gets more workers than the thread count gives only from this measured time on (ms); below it, it stays on the
+        /// item-count rule (and, when small, on the pipeline). Default 1.5.
+        /// </summary>
+        public static double SpreadFromMs { get; set; } = 1.5;
         // The worker mentions a pipelined dispatch's time only from here on (WorkerPool.cs uses the same number)
         internal const double ReportCostFromMs = 1.0;
 
@@ -3141,22 +3148,58 @@ namespace SpawnDev.ILGPU.Wasm
         private readonly Dictionary<(int Kernel, int Items), double> _kernelCosts = new();
         private readonly Dictionary<int, double> _kernelItemCosts = new();
 
-        private void LearnCost(int kernelId, int items, double ms)
+        // A cost key per (kernel, hash of its scalar arguments): one kernel launched with the same item count over different shapes (rows a thread
+        // = N / 128) is different work, and keyed by kernel and item count alone the last shape measured gave its time to all (Tuvok, 2026-12-17)
+        private readonly Dictionary<(int Kernel, int Args), int> _costKeys = new();
+        private readonly List<int> _costKeyKernels = new() { 0 };
+
+        private int CostKeyFor(WasmCompiledKernel compiledKernel, object[] args)
         {
-            if (items <= 0 || !(ms >= 0)) return;
+            var hash = new HashCode();
+            foreach (var arg in args)
+            {
+                // the views (their buffers and offsets change from call to call) and the index (the item count is in the key) are left out
+                if (arg is null || arg is IArrayView || arg is Index1D || arg is Index2D || arg is Index3D || arg is KernelConfig) continue;
+                var type = arg.GetType();
+                if (type.IsPrimitive || type.IsEnum) hash.Add(arg);
+                else if (type.IsValueType && !ContainsView(type)) hash.Add(arg);
+            }
+            var key = (GetKernelCacheEntry(compiledKernel.WasmBinary).KernelId, hash.ToHashCode());
+            if (!_costKeys.TryGetValue(key, out int id))
+            {
+                if (_costKeys.Count >= 4096) { _costKeys.Clear(); _costKeyKernels.RemoveRange(1, _costKeyKernels.Count - 1); _kernelCosts.Clear(); }
+                _costKeys[key] = id = _costKeyKernels.Count;
+                _costKeyKernels.Add(key.Item1);
+            }
+            return id;
+        }
+
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> s_containsView = new();
+        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
+        private static bool ContainsView(Type type) => s_containsView.GetOrAdd(type, t =>
+        {
+            foreach (var f in t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                if (typeof(IArrayView).IsAssignableFrom(f.FieldType) || !f.FieldType.IsValueType) return true;
+            return false;
+        });
+
+        private void LearnCost(int costKey, int items, double ms)
+        {
+            if (items <= 0 || !(ms >= 0) || costKey <= 0 || costKey >= _costKeyKernels.Count) return;
             if (_kernelCosts.Count >= 4096) { _kernelCosts.Clear(); _kernelItemCosts.Clear(); }
-            _kernelCosts[(kernelId, items)] = ms;
-            _kernelItemCosts[kernelId] = ms / items;
+            _kernelCosts[(costKey, items)] = ms;
+            _kernelItemCosts[_costKeyKernels[costKey]] = ms / items;
         }
 
         /// <summary>Workers for a flat dispatch: by item count, or more when its measured time is worth them.</summary>
-        private int WorkersFor(int kernelId, int totalItems)
+        private int WorkersFor(int costKey, int totalItems)
         {
             int byItems = Math.Min(_workerCount, Math.Max(1, (int)(((long)totalItems + NonBarrierMinItemsPerWorker - 1) / NonBarrierMinItemsPerWorker)));
             if (!SizeWorkersByCost) return byItems;
-            if (!_kernelCosts.TryGetValue((kernelId, totalItems), out double ms))
+            if (!_kernelCosts.TryGetValue((costKey, totalItems), out double ms))
             {
-                if (!_kernelItemCosts.TryGetValue(kernelId, out double perItem)) return byItems;
+                // not measured with these arguments: the kernel's last time per item, whatever its arguments were
+                if (costKey <= 0 || costKey >= _costKeyKernels.Count || !_kernelItemCosts.TryGetValue(_costKeyKernels[costKey], out double perItem)) return byItems;
                 ms = perItem * totalItems;
             }
             if (ms < SpreadFromMs) return byItems;
@@ -3196,7 +3239,8 @@ namespace SpawnDev.ILGPU.Wasm
             int[] hostWriteSnapshot,
             HashSet<int> bufIndicesReadFromSnapshot,
             int dynamicSharedElements = 0,
-            int dispNum = 0)
+            int dispNum = 0,
+            int costKey = 0)
         {
             bool hasBarriers = compiledKernel.HasBarriers;
             (int Kernel, int Groups, int Size)? barrierKey = null;
@@ -3229,7 +3273,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // worker costs a postMessage plus a completion round trip whether it has 3 items or 3 million,
                 // so spreading a small dispatch over the whole pool is slower than running it on one worker.
                 // More when the measured time of this kernel is worth it (SizeWorkersByCost).
-                workerCount = WorkersFor(GetKernelCacheEntry(compiledKernel.WasmBinary).KernelId, totalItems);
+                workerCount = WorkersFor(costKey, totalItems);
             }
 
             if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm] Dispatch: workers={workerCount}, items={totalItems}, barriers={hasBarriers}, gs={groupSize}, ng={numGroups}, phases={phaseCount}");
@@ -3419,7 +3463,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // Non-barrier: flat item distribution
                 int itemsPerWorker = totalItems / workerCount;
                 int remainder = totalItems % workerCount;
-                var cost = new DispatchCost { KernelId = kernelId, Items = totalItems, Left = workerCount };
+                var cost = new DispatchCost { KernelId = costKey, Items = totalItems, Left = workerCount };
 
                 for (int w = 0; w < workerCount; w++)
                 {

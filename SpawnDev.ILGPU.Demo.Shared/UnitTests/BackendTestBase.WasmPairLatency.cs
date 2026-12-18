@@ -233,5 +233,60 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             finally { WasmAccelerator.BarrierMinThreadsPerWorker = saved; WasmAccelerator.ChooseBarrierWorkersByTime = byTime; }
         });
+
+        // about n * 64 * 40 multiply-adds per item, so the medium kernel can be sized in ms
+        static void MediumWork(Index1D i, ArrayView<float> x, ArrayView<float> y, int rounds)
+        {
+            float acc = x[i % (int)x.Length];
+            for (int r = 0; r < rounds; r++) acc = acc * 0.999f + 0.001f;
+            y[i] = acc;
+        }
+
+        /// <summary>
+        /// Wasm: a chain of light (pipelined) kernels with a medium one of few threads between them, as a codec's call, by the time from which a kernel
+        /// is spread over more workers (report). SpawnDev.Codecs' FLAC spread 54- and 270-thread kernels over 5-7 workers.
+        /// </summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task WasmSpreadThreshold_Report() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator) throw new UnsupportedTestException("Wasm worker sizing");
+            var light = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>>(PairAdd);
+            var medium = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, int>(MediumWork);
+            var x = new float[4096]; for (int i = 0; i < x.Length; i++) x[i] = i % 13;
+            using var a = accelerator.Allocate1D(x); using var b = accelerator.Allocate1D<float>(4096); using var c = accelerator.Allocate1D<float>(4096);
+            double saved = WasmAccelerator.SpreadFromMs;
+            try
+            {
+                foreach (int rounds in new[] { 20000, 50000, 100000, 200000 })
+                {
+                    var line = new List<string>();
+                    float[]? first = null;
+                    foreach (double from in new[] { double.MaxValue, 1.5, 3.0, 6.0 })
+                    {
+                        WasmAccelerator.SpreadFromMs = from;
+                        var times = new List<double>();
+                        for (int rep = 0; rep < 14; rep++)
+                        {
+                            var sw = System.Diagnostics.Stopwatch.StartNew();
+                            for (int q = 0; q < 4; q++)
+                            {
+                                light(accelerator.DefaultStream, 4096, a.View, b.View);
+                                medium(accelerator.DefaultStream, 54, b.View, c.View, rounds);
+                                light(accelerator.DefaultStream, 4096, c.View, b.View);
+                            }
+                            await accelerator.SynchronizeAsync();
+                            if (rep >= 4) times.Add(sw.Elapsed.TotalMilliseconds);
+                        }
+                        times.Sort();
+                        var got = await b.CopyToHostAsync();
+                        first ??= got;
+                        for (int i = 0; i < got.Length; i++) if (got[i] != first[i]) throw new Exception($"rounds {rounds}, from {from}: element {i} differs");
+                        line.Add($"{(from == double.MaxValue ? "never" : from.ToString("F1"))}: {times[times.Count / 2]:F2}");
+                    }
+                    Console.WriteLine($"[report] spread threshold, chain of 4 x (light, 54 threads x {rounds} rounds, light), ms by spread-from: {string.Join(", ", line)}");
+                }
+            }
+            finally { WasmAccelerator.SpreadFromMs = saved; }
+        });
     }
 }

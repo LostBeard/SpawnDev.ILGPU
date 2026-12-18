@@ -324,7 +324,7 @@ async function _handle(d) {
     }
     _lastDone = d.sq;
     _wtAcc += performance.now() - t0;
-    if (d.kt >= 1) (_costs = _costs || []).push(kid, d.endIdx - d.startIdx, d.kt); // WasmAccelerator.ReportCostFromMs
+    if (d.kt >= 1) (_costs = _costs || []).push(d.ck || 0, d.endIdx - d.startIdx, d.kt); // WasmAccelerator.ReportCostFromMs
     if (_ackTimer === null) _ackTimer = setTimeout(_ackTick, 4);
   } catch(ex) {
     var msg = (ex && ex.message) ? ex.message : String(ex);

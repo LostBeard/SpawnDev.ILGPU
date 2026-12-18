@@ -446,6 +446,14 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     if (BitConverter.SingleToInt32Bits(x[i]) != BitConverter.SingleToInt32Bits(y[i])) throw new Exception($"element {i}: {y[i]:R} on {w2} workers, {x[i]:R} on {w1}");
                 if (w2 < 3) throw new Exception($"the second heavy dispatch ran on {w2} workers (first: {w1})");
                 if (w4 != 1) throw new Exception($"a light dispatch ran on {w4} workers");
+                // the same kernel and thread count with little work (K = 1), between heavy ones: each keeps its own time
+                for (int r = 0; r < 3; r++)
+                {
+                    long wl = await Workers(() => k(accelerator.DefaultStream, items, da.View, db.View, small.View, 1, N));
+                    long wh = await Workers(() => k(accelerator.DefaultStream, items, da.View, db.View, second.View, K, N));
+                    if (r > 0 && wl != 1) throw new Exception($"round {r}: the light dispatch with the heavy one's thread count ran on {wl} workers");
+                    if (r > 0 && wh < 3) throw new Exception($"round {r}: the heavy dispatch ran on {wh} workers after a light one with its thread count");
+                }
                 // heavy, light, heavy ... queued without waiting: each reads what the one before wrote
                 second.MemSetToZero(); small.MemSetToZero();
                 for (int r = 0; r < 6; r++)
