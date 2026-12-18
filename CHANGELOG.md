@@ -24,9 +24,9 @@ Kokoro 3.0 -> 2.9 s a sentence with ~2,700 fewer write-backs (Tuvok, 12 threads)
 - PERF (Wasm): the read-only analysis (`WasmParamAccess`) also follows the view fields of structure parameters: `ArrayView1D<T, Stride1D.Dense>`
   (a view and its extent, the parameter shape of SpawnDev.ILGPU.ML) counted as written, so ML's inputs were written back at every wait and never
   got a home. Test `ReadOnlyBuffers_ArrayView1DParameters` (with every parameter called read-only, three tests fail).
-- Homes on: a pipeline that starts laid out at existing homes keeps the ranges held there (written back first, so clean); every pipeline start dropped
-  them, so qwen2.5's weights were copied in again after each one and homes saved no copy-in. A pipelined dispatch laid out packed, or one that plans a new
-  home (only a serialized dispatch's Commit may take it), still drops them. `ResidencyDiagnostic` also counts copy-ins of buffers that have a home.
+- `ResidencyDiagnostic` also counts copy-ins of buffers that have a home. Homes on, every pipeline start still drops the ranges held at homes (so qwen2.5's
+  weights are copied in again after each pipeline): keeping them is written but switched off (`KeepHomesAcrossPipelines`, internal), because with it
+  ILGPU's Reduce tests read a minimum of 0 instead of 1 with homes on; with it off they pass.
 - Homes on: buffers without a home keep the place the previous dispatch gave them above the homes (as `KeepBuffersInPlace` without homes): packed
   afresh at each dispatch, SpawnDev.Codecs' VP9 decode ran 328 -> 355 ms with homes on.
 

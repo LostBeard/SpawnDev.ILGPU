@@ -1009,6 +1009,9 @@ namespace SpawnDev.ILGPU.Wasm
             {
                 EnsurePipeId(target);
                 EnsurePipeId(source);
+                // the worker copies buffer to buffer: a range of the target held at its home (kept by a pipeline laid out at homes, clean) would
+                // then be older than its buffer, and a later serialized dispatch would read it in place (ILGPU's Reduce, homes on: min 0 instead of 1)
+                Residency.Flush(target, drop: true);
                 PostPipelinedOp("(device copy)", (worker, seq) => PipeJs.JSRef!.CallVoid("copy", worker,
                     _pipelineEpoch, (int)(seq >> 32), (int)(seq & 0xFFFFFFFF), target.PipeId,
                     (double)targetOffsetInBytes, source.PipeId, (double)sourceOffsetInBytes, (double)lengthInBytes));
@@ -1646,7 +1649,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // SharedMemEntry.Gate). Acquired BEFORE any shared-memory read/create/grow and released
                 // in the finally after copy-OUT. Uncontended (zero cost) for a private memory or when
                 // only one accelerator of this max dispatches at a time (the PMT/production case).
-                bool pipelined = pipelineCandidate && WorthPipelining(bufferInfos) && TryJoinPipeline(wasmPages, argDispatchIntents, residentLayout && !planNewHomes);
+                bool pipelined = pipelineCandidate && WorthPipelining(bufferInfos) && TryJoinPipeline(wasmPages, argDispatchIntents, KeepHomesAcrossPipelines && residentLayout && !planNewHomes);
                 if (!pipelined)
                 {
                     if (pipelinePrior != null)
@@ -2586,6 +2589,12 @@ namespace SpawnDev.ILGPU.Wasm
             $"homes {Residency.HomeCount}, hits {WasmResidency.Hits}, write-backs {WasmResidency.WriteBacks}, evictions {WasmResidency.Evictions}, " +
             $"pages {CachedWasmPages} ({(long)CachedWasmPages * 65536 / (1 << 20)} MB), grows {s_memoryGrows}, pipelined {s_pipelinedDispatchCount}, " +
             $"copy-ins of buffers that have a home {s_homedCopyIns}";
+
+        /// <summary>
+        /// Keep the ranges held at homes when a pipeline laid out at homes starts (off: a pipeline start drops them all). Off until a wrong result is
+        /// understood: with homes on, ILGPU's Reduce tests read a minimum of 0 instead of 1 (2026-12-18).
+        /// </summary>
+        internal static bool KeepHomesAcrossPipelines { get; set; }
 
         /// <summary>The bytes the homes may take (0: half the maximum linear memory). For tests: a small budget forces evictions.</summary>
         internal static long ResidentBudgetBytes { get; set; }
