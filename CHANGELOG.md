@@ -1,9 +1,11 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.84 (forks 2.4.50) - unreleased
+## 5.4.84 (forks 2.4.50) - 2026-12-17
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10960 / 0 / 1214. Wasm lane alone 1074 / 0, also with every barrier dispatch forced onto one worker. Its
+radix sort tests: 160-161 s with the barrier rule off, 145-147 s with it on, run alone; inside this gate they took 1-2.5 s longer each than in
+the 5.4.83 gate (under investigation).
 
 - **PERF (Wasm): a dispatch over large buffers does not start a pipeline when the program waits for it soon.** The pipeline worker copies its
   buffers in anew for every pipeline, while the serialized path finds those of the previous dispatch still in place. Against that the pipeline
