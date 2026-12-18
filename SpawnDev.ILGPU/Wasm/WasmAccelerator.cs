@@ -2367,7 +2367,7 @@ namespace SpawnDev.ILGPU.Wasm
                     var done = PostPipelined(
                         compiledKernel, totalItems, gridDimX, gridDimY, scratchBase, groupSize,
                         realGroupDimX, realGroupDimY, flatArgs, wasmMemory, zeroEnd,
-                        pipeBuffers!, pipeRanges!, pipeStructBytes, pipeStructOffsets, dispNum, costKey);
+                        pipeBuffers!, pipeRanges!, pipeStructBytes, pipeStructOffsets, dispNum, costKey, residentLayout ? buffersEnd : 0);
                     await done;
                     return;
                 }
@@ -2798,7 +2798,7 @@ namespace SpawnDev.ILGPU.Wasm
             WasmCompiledKernel compiledKernel, int totalItems, int gridDimX, int gridDimY, int scratchBase,
             int groupSize, int realGroupDimX, int realGroupDimY, List<string> flatArgs, SpawnJSObject wasmMemory,
             int zeroEnd, WasmMemoryBuffer[] buffers, int[] ranges, byte[]? structBytes, int[]? structOffsets,
-            int dispNum, int costKey)
+            int dispNum, int costKey, int zeroFrom)
         {
             var worker = _pipelineWorker!;
             var state = _workerHandlers[worker];
@@ -2808,13 +2808,13 @@ namespace SpawnDev.ILGPU.Wasm
             var pipeJs = PipeJs;
             int scriptId = GetPipeScriptId(compiledKernel.HasSimdKernel, flatArgs.Count);
 
-            // Header, in int32 words: epoch, sequence (high, low), script id, kernel id, startIdx, endIdx, scratch, zero bytes,
+            // Header, in int32 words: epoch, sequence (high, low), script id, kernel id, startIdx, endIdx, scratch, zero bytes, zero from,
             // param count + params, buffer count + (id, source offset, memory offset, length) each, struct
             // count + (memory offset, length) each; then the struct bytes. Order must match PipeJsSource.post.
             var p = BuildWorkerParams(false, gridDimX, gridDimY, scratchBase, 0, 0, 0, 0, groupSize, 0,
                 realGroupDimX, realGroupDimY, 0, 1, 0, 0);
             int structCount = structOffsets == null ? 0 : structOffsets.Length / 2;
-            int words = 9 + 1 + p.Length + 1 + buffers.Length * 4 + 1 + structCount * 2;
+            int words = 10 + 1 + p.Length + 1 + buffers.Length * 4 + 1 + structCount * 2;
             var head = new int[words];
             int k = 0;
             long seq = ++s_pipelineSeq;
@@ -2827,6 +2827,7 @@ namespace SpawnDev.ILGPU.Wasm
             head[k++] = totalItems;
             head[k++] = scratchBase;
             head[k++] = zeroEnd;
+            head[k++] = zeroFrom; // laid out at homes: zero only [zeroFrom, zeroEnd), below lie other buffers' homes
             head[k++] = p.Length;
             foreach (var v in p) head[k++] = v;
             head[k++] = buffers.Length;
@@ -2929,7 +2930,7 @@ namespace SpawnDev.ILGPU.Wasm
       if (head.byteOffset & 3) head = head.slice();
       const h = new Int32Array(head.buffer, head.byteOffset, head.byteLength >> 2);
       let k = 0;
-      const pe = h[k++], sq = h[k++] * 4294967296 + (h[k++] >>> 0), sid = h[k++], kid = h[k++], startIdx = h[k++], endIdx = h[k++], myScratch = h[k++], z = h[k++];
+      const pe = h[k++], sq = h[k++] * 4294967296 + (h[k++] >>> 0), sid = h[k++], kid = h[k++], startIdx = h[k++], endIdx = h[k++], myScratch = h[k++], z = h[k++], zf = h[k++];
       const np = h[k++];
       const p = Array.from(h.subarray(k, k + np)); k += np;
       const nb = h[k++];
@@ -2948,7 +2949,7 @@ namespace SpawnDev.ILGPU.Wasm
       worker.postMessage({
         pl: true, pe: pe, sq: sq, script: scripts[sid], wasmBytes: wasmBytes, kernelId: kid, ck: ck, memory: memory, mid: mid || undefined,
         startIdx: startIdx, endIdx: endIdx, myScratch: myScratch, p: p,
-        a: args.length ? args.split(',') : [], z: z, pb: pb, pi: pi, bid: bid, swb: swb, swo: swo
+        a: args.length ? args.split(',') : [], z: z, zf: zf, pb: pb, pi: pi, bid: bid, swb: swb, swo: swo
       });
     }
   };

@@ -283,7 +283,10 @@ async function _handle(d) {
         else _resWrite(it);
       }
     }
-    if (d.z > 0) {
+    if (d.zf > 0) {
+      // laid out at homes: only this dispatch's own regions, past every buffer, are zeroed (gaps hold other buffers' homes)
+      if (d.z > d.zf) m8.fill(0, d.zf, d.z);
+    } else if (d.z > 0) {
       if (bid) {
         // zero everything but the buffer ranges: each is in place or about to be copied in
         var rs = [];

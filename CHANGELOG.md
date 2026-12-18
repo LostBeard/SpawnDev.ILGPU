@@ -10,8 +10,8 @@ Gates: GATES_PENDING
   500 MB a token). Each buffer now gets its own place, kept across serialized dispatches, and finds its bytes still there whatever ran in between,
   unless the memory needed the room: the homes take at most half the maximum linear memory, the least recently used go first (written back), and
   a dispatch that does not fit is laid out packed. The places are planned before the memory's gate and taken under it, so another accelerator on
-  the same memory cannot meet an eviction. A dispatch zeroes only its own regions, past every home. Pipelined dispatches hand the memory to the
-  pipeline worker as before. 24 weight buffers of 2 MB read in turn, serialized, a wait every round: 11.2-11.6 -> 7.5-7.7 ms a round. Switch:
+  the same memory cannot meet an eviction. A dispatch zeroes only its own regions, past every home, also in the pipeline worker (it zeroed
+  every gap up to its end: with a 64 MB home below, each small pipelined dispatch took 14 ms). Pipelined dispatches do not keep homes. 24 weight buffers of 2 MB read in turn, serialized, a wait every round: 11.2-11.6 -> 7.5-7.7 ms a round. Switch:
   `WasmAccelerator.KeepBuffersResident`. Tests `ResidentBuffers_TinyBudget_RandomChains_MatchHost` (homes evicted all the time, host writes and
   reads, buffer copies, waits, pipelining on and off; it found a held range a packed layout had left outside any home), report
   `ResidentBuffers_WeightsLoop_Report`.
