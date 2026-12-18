@@ -1,9 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.86 (forks 2.4.50) - unreleased
+## 5.4.86 (forks 2.4.50) - 2026-12-18
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10973 / 0 / 1234; Wasm lane 1077 / 0 and WebGL lane 874 / 0 alone.
 
 - **FIX (correctness, WebGL): a write through a view held in a struct was lost, with no error.** The IR unwraps a struct whose only field is a
   view to that view; the input binding mirrored that, the output mapping did not, so the kernel's result never reached the buffer. Outputs now
