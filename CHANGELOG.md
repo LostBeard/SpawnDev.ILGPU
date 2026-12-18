@@ -1,9 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.89 (forks 2.4.50) - unreleased
+## 5.4.89 (forks 2.4.50) - 2026-12-18
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10978 / 0 / 1284; Wasm lane 1082 / 0 alone with the homes forced on.
 
 Buffer homes (`KeepBuffersResident`) stay OFF by default: on SpawnDev.Codecs' Wasm jobs they gain (VP9 decode 355 -> 336 ms, WebP decode 45 -> 37, FLAC
 decode 26 -> 17) except VP9 encode (476 -> 498). The read-only analysis below is a gain with them off: qwen2.5 on Wasm 796-812 -> 739-748 ms a token,

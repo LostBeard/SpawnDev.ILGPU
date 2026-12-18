@@ -9,7 +9,7 @@
 		<!-- This is the text nuget.org shows on the listing page. It MUST lead with the version being shipped:
 		     Directory.Build.targets (SDPKG001) fails the build when the leading version differs from <Version>.
 		     It sat at "v5.4.16" through 5.4.29 because nothing checked it. -->
-		<PackageReleaseNotes>v5.4.89 (forks 2.4.50) - Wasm: residency diagnostics. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v5.4.89 (forks 2.4.50) - Wasm: buffers a kernel only reads are recognised through ArrayView1D parameters too (qwen2.5 on Wasm ~7 % faster); no recompile of every kernel after a memory grow; buffer homes improved (still off by default). Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>
