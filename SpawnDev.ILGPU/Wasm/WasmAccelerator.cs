@@ -1724,7 +1724,7 @@ namespace SpawnDev.ILGPU.Wasm
                         if (growBy > 0)
                         {
                             if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-MEM-GROW] disp={dispNum} from={CachedWasmPages} to={wasmPages} growBy={growBy} cap={_maxLinearMemoryPages}");
-                            int growResult = CachedWasmMemory.JSRef!.Call<int, int>("grow", growBy);
+                            int growResult = CachedWasmMemory.JSRef!.Call<int, int>("grow", growBy); s_memoryGrows++;
                             if (growResult == -1)
                                 throw new OutOfMemoryException($"WebAssembly.Memory.grow({growBy} pages) failed. Current: {CachedWasmPages} pages, requested: {wasmPages} pages ({wasmPages * 64}KB), cap: {_maxLinearMemoryPages} pages ({_maxLinearMemoryPages * 64}KB)");
                             CachedWasmPages = wasmPages;
@@ -1764,7 +1764,7 @@ namespace SpawnDev.ILGPU.Wasm
                     {
                         int growBy = wasmPages - CachedWasmPages;
                         if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-MEM-GROW-CC] disp={dispNum} from={CachedWasmPages} to={wasmPages} growBy={growBy} cap={_maxLinearMemoryPages}");
-                        int growResult = CachedWasmMemory.JSRef!.Call<int, int>("grow", growBy);
+                        int growResult = CachedWasmMemory.JSRef!.Call<int, int>("grow", growBy); s_memoryGrows++;
                         if (growResult == -1)
                             throw new OutOfMemoryException($"WebAssembly.Memory.grow({growBy} pages) failed. Current: {CachedWasmPages} pages, requested: {wasmPages} pages ({wasmPages * 64}KB), cap: {_maxLinearMemoryPages} pages ({_maxLinearMemoryPages * 64}KB)");
                         CachedWasmPages = wasmPages;
@@ -2559,6 +2559,19 @@ namespace SpawnDev.ILGPU.Wasm
         /// Pipelined dispatches still hand their memory over to the pipeline worker (its start writes every held range back).
         /// </summary>
         public static bool KeepBuffersResident { get; set; } = false;
+
+        /// <summary>Pages of this accelerator's linear memory now (diagnostic, for tests).</summary>
+        internal int LinearMemoryPages => CachedWasmPages;
+
+        private static long s_memoryGrows;
+
+        /// <summary>
+        /// Diagnostic: the state of this accelerator's linear memory and its buffer residency (homes, held ranges found in place, write-backs,
+        /// homes evicted, pages, memory grows so far; a grow makes every worker compile each kernel's module again).
+        /// </summary>
+        public string ResidencyDiagnostic =>
+            $"homes {Residency.HomeCount}, hits {WasmResidency.Hits}, write-backs {WasmResidency.WriteBacks}, evictions {WasmResidency.Evictions}, " +
+            $"pages {CachedWasmPages} ({(long)CachedWasmPages * 65536 / (1 << 20)} MB), grows {s_memoryGrows}, pipelined {s_pipelinedDispatchCount}";
 
         /// <summary>The bytes the homes may take (0: half the maximum linear memory). For tests: a small budget forces evictions.</summary>
         internal static long ResidentBudgetBytes { get; set; }

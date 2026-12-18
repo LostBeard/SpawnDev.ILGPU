@@ -1,0 +1,65 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using ILGPU;
+using ILGPU.Runtime;
+using SpawnDev.ILGPU.Wasm;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
+{
+    public abstract partial class BackendTestBase
+    {
+        static void ChainStep(Index1D i, ArrayView<float> x, ArrayView<float> w, ArrayView<float> y) => y[i] = x[i] * 0.5f + w[i % (int)w.Length];
+
+        /// <summary>
+        /// Wasm (report): a model-like chain with no wait until the end (SpawnDev.ILGPU.ML's Kokoro: ~1,200 intermediate buffers): each step reads
+        /// the last output and a weight, writes a NEW buffer, and frees the one from two steps back; homes off / on, with the residency counters.
+        /// </summary>
+        [TestMethod(Timeout = 300000)]
+        public async Task ResidentBuffers_LongChainWithoutWaits_Report() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator wasm) throw new UnsupportedTestException("Wasm linear memory");
+            var k = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(ChainStep);
+            var rnd = new Random(2100);
+            var weights = new MemoryBuffer1D<float, Stride1D.Dense>[16];
+            for (int l = 0; l < weights.Length; l++) { var h = new float[1 << 17]; for (int i = 0; i < h.Length; i++) h[i] = rnd.Next(-3, 4); weights[l] = accelerator.Allocate1D(h); }
+            bool resident = WasmAccelerator.KeepBuffersResident;
+            var line = new List<string>(); float[]? first = null;
+            try
+            {
+              foreach (int keep in new[] { 3, 300 })
+              {
+                first = null;
+                // keep: the outputs alive at once (a model's buffer pool keeps hundreds)
+                foreach (bool on in new[] { false, true, false, true })
+                {
+                    WasmAccelerator.KeepBuffersResident = on;
+                    long ev = WasmResidency.Evictions, wb = WasmResidency.WriteBacks, hits = WasmResidency.Hits, piped = WasmAccelerator.PipelinedDispatchCount;
+                    int pagesBefore = wasm.LinearMemoryPages;
+                    var live = new Queue<MemoryBuffer1D<float, Stride1D.Dense>>();
+                    var x0 = accelerator.Allocate1D<float>(1 << 18); x0.MemSetToZero(); live.Enqueue(x0);
+                    var last = x0;
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    for (int step = 0; step < 600; step++)
+                    {
+                        int n = (1 << 16) << (step % 3); // 256 KB, 512 KB, 1 MB outputs
+                        var y = accelerator.Allocate1D<float>(n);
+                        k(accelerator.DefaultStream, Math.Min(n, (int)last.Length), last.View, weights[step % weights.Length].View, y.View);
+                        live.Enqueue(y); last = y;
+                        if (live.Count > keep) live.Dequeue().Dispose();
+                    }
+                    var got = await last.CopyToHostAsync();
+                    double ms = sw.Elapsed.TotalMilliseconds;
+                    if (first == null) first = got;
+                    else for (int i = 0; i < got.Length; i++) if (got[i] != first[i]) throw new Exception($"homes {on}: element {i} = {got[i]}, expected {first[i]}");
+                    line.Add($"keep {keep}, {(on ? "on" : "off")} {ms:F0} ms (evictions {WasmResidency.Evictions - ev}, write-backs {WasmResidency.WriteBacks - wb}, hits {WasmResidency.Hits - hits}, pipelined {WasmAccelerator.PipelinedDispatchCount - piped}, pages {pagesBefore} -> {wasm.LinearMemoryPages})");
+                    while (live.Count > 0) live.Dequeue().Dispose();
+                }
+              }
+                Console.WriteLine($"[report] long chain without waits (600 steps, a new 0.25-1 MB output each, 16 x 512 KB weights): {string.Join("; ", line)}");
+            }
+            finally { WasmAccelerator.KeepBuffersResident = resident; foreach (var w in weights) w.Dispose(); }
+        });
+    }
+}
