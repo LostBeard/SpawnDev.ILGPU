@@ -25,7 +25,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             for (int i = 0; i < method.Parameters.Count; i++)
             {
                 var p = method.Parameters[i];
-                if (p.ParameterType is not (ViewType or PointerType)) continue;
+                // a view, a pointer, or a structure that holds them (ArrayView1D<T, Stride1D.Dense> is a view plus its extent)
+                if (p.ParameterType is not (ViewType or PointerType or StructureType)) continue;
                 if (OnlyRead(p)) result.Add(i);
             }
             return result;
@@ -48,6 +49,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         // a read through the address
                         case Load:
                         case GetViewLength:
+                            continue;
+                        // a field of a structure parameter (or of a field of it): a view field is followed, a scalar field (an extent) is only read
+                        case GetField field:
+                            if (field.Type is ViewType or PointerType or StructureType) work.Push(user);
                             continue;
                         // an address derived from it: its uses must be reads too
                         case LoadElementAddress:

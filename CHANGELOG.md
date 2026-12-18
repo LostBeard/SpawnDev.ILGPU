@@ -17,6 +17,11 @@ Gates: GATES_PENDING
   pool buffers: Kokoro 3.0 -> 4.0 / 6.6 s). The others are packed past the homes. Report `ResidentBuffers_LongChainWithoutWaits_Report` (300 outputs alive: the memory no
   longer grows, homes on 909-923 against off 923-981 ms). `KeepBuffersResident` stays off by default until the models agree.
 - `WasmAccelerator.ResidencyDiagnostic`: homes, held ranges found in place, write-backs, evictions, pages, memory grows, pipelined dispatches.
+- PERF (Wasm): the read-only analysis (`WasmParamAccess`) also follows the view fields of structure parameters: `ArrayView1D<T, Stride1D.Dense>`
+  (a view and its extent, the parameter shape of SpawnDev.ILGPU.ML) counted as written, so ML's inputs were written back at every wait and never
+  got a home. Test `ReadOnlyBuffers_ArrayView1DParameters` (with every parameter called read-only, three tests fail).
+- Homes on: buffers without a home keep the place the previous dispatch gave them above the homes (as `KeepBuffersInPlace` without homes): packed
+  afresh at each dispatch, SpawnDev.Codecs' VP9 decode ran 328 -> 355 ms with homes on.
 
 ## 5.4.88 (forks 2.4.50) - 2026-12-18
 

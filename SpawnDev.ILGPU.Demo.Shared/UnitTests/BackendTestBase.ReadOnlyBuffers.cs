@@ -123,5 +123,43 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; }
         });
+
+        // the parameter shape SpawnDev.ILGPU.ML uses everywhere
+        static void RoScale1D(Index1D i, ArrayView1D<float, Stride1D.Dense> x, ArrayView1D<float, Stride1D.Dense> y) => y[i] = x[i] * 2f + x.Length;
+        static void RoWrite1D(Index1D i, ArrayView1D<float, Stride1D.Dense> x, ArrayView1D<float, Stride1D.Dense> y) { x[i] = x[i] + 1f; y[i] = x[i]; }
+
+        /// <summary>
+        /// Wasm: with ArrayView1D parameters (a view and its extent in a structure), a buffer only read is not written back, and one written through
+        /// such a parameter reaches the host.
+        /// </summary>
+        [TestMethod]
+        public async Task ReadOnlyBuffers_ArrayView1DParameters() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator) throw new UnsupportedTestException("Wasm linear memory");
+            if (!WasmAccelerator.EnableBufferResidency) throw new UnsupportedTestException("buffer residency is off");
+            const int n = 1 << 18;
+            var x0 = new float[n]; for (int i = 0; i < n; i++) x0[i] = i % 17;
+            using var dx = accelerator.Allocate1D(x0); using var dy = accelerator.Allocate1D<float>(n);
+            var read = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView1D<float, Stride1D.Dense>, ArrayView1D<float, Stride1D.Dense>>(RoScale1D);
+            var write = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView1D<float, Stride1D.Dense>, ArrayView1D<float, Stride1D.Dense>>(RoWrite1D);
+            read(n, dx.View, dy.View); await accelerator.SynchronizeAsync();
+            bool pipelining = WasmAccelerator.EnablePipelinedDispatch;
+            try
+            {
+                WasmAccelerator.EnablePipelinedDispatch = false;
+                long before = WasmResidency.WriteBacks;
+                read(n, dx.View, dy.View);
+                await accelerator.SynchronizeAsync();
+                var y = await dy.CopyToHostAsync(); await dx.CopyToHostAsync();
+                long written = WasmResidency.WriteBacks - before;
+                for (int i = 0; i < n; i++) if (y[i] != x0[i] * 2f + n) throw new Exception($"read: element {i} = {y[i]}, expected {x0[i] * 2f + n}");
+                if (written != 1) throw new Exception($"{written} write-backs after a dispatch that reads one ArrayView1D and writes another, expected 1");
+                write(n, dx.View, dy.View);
+                var x1 = await dx.CopyToHostAsync(); var y1 = await dy.CopyToHostAsync();
+                for (int i = 0; i < n; i++)
+                    if (x1[i] != x0[i] + 1f || y1[i] != x0[i] + 1f) throw new Exception($"write through ArrayView1D: element {i}: x {x1[i]}, y {y1[i]}, expected {x0[i] + 1f}");
+            }
+            finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; }
+        });
     }
 }

@@ -1551,7 +1551,8 @@ namespace SpawnDev.ILGPU.Wasm
                     // A pipeline candidate joins only a memory that is already large enough (TryJoinPipeline): homes placed past the end of
                     // the memory would turn it serialized (VP9 encode's motion-search pyramid, 2026-12-18: 47 of 234 left the pipeline, +8 %).
                     // Pipelined dispatches do not keep homes anyway, so such a candidate is laid out packed instead.
-                    if (Residency.Plan(homeBuffers, budget, homeOffsets, homeMask, out long homesEnd) && homesEnd <= int.MaxValue / 2
+                    if (Residency.Plan(homeBuffers, budget, homeOffsets, homeMask, out long homesEnd, out long homesTop)
+                        && (homesEnd = KeepUnhomedInPlace(homeBuffers, homeOffsets, homeMask, homesTop, homesEnd)) <= int.MaxValue / 2
                         && !(pipelineCandidate && (CachedWasmMemory == null || homesEnd + (1L << 20) > (long)CachedWasmPages * 65536)))
                     {
                         for (int bi = 0; bi < homeOffsets.Length; bi++) bufferOffsets[bi] = (int)homeOffsets[bi];
@@ -2590,6 +2591,60 @@ namespace SpawnDev.ILGPU.Wasm
         private const int KeepInPlaceFromBytes = 65536;
         private static long s_layoutCounter;
         private long _lastLayoutId;
+
+        /// <summary>
+        /// Homes on: the buffers without a home (packed past the homes by WasmResidency.Plan) keep the place the previous dispatch gave them when it
+        /// is still above every home and free, as <see cref="KeepLayout"/> does without homes: packed afresh at each dispatch, a chain's large
+        /// buffers moved (and were copied) at every step (SpawnDev.Codecs' VP9 decode, homes on with almost none homed: 328 -> 355 ms, 2026-12-18).
+        /// Returns the end of the buffers.
+        /// </summary>
+        private long KeepUnhomedInPlace(List<WasmMemoryBuffer> buffers, long[] offsets, bool[] homed, long homesTop, long packedEnd)
+        {
+            long id = Interlocked.Increment(ref s_layoutCounter), last = _lastLayoutId;
+            _lastLayoutId = id;
+            var taken = new List<(long From, long To)>();
+            var place = new long[buffers.Count];
+            long end = homesTop;
+            bool anyKept = false;
+            for (int i = 0; i < buffers.Count; i++)
+            {
+                place[i] = -1;
+                if (homed[i]) continue;
+                var b = buffers[i];
+                long length = Math.Max(b.LengthInBytes, 8);
+                if (last == 0 || b.LayoutId != last || b.LayoutLength != b.LengthInBytes || b.LengthInBytes < KeepInPlaceFromBytes || b.LayoutOffset < homesTop) continue;
+                long at = b.LayoutOffset;
+                bool free = true;
+                foreach (var t in taken) if (at < t.To && t.From < at + length) { free = false; break; }
+                if (!free) continue;
+                place[i] = at; taken.Add((at, at + length)); end = Math.Max(end, at + length); anyKept = true;
+            }
+            if (anyKept)
+            {
+                taken.Sort();
+                for (int i = 0; i < buffers.Count; i++)
+                {
+                    if (homed[i] || place[i] >= 0) continue;
+                    long length = Math.Max(buffers[i].LengthInBytes, 8), at = homesTop;
+                    int slot = 0;
+                    for (; slot < taken.Count && at + length > taken[slot].From; slot++) at = Math.Max(at, (taken[slot].To + 7) & ~7L);
+                    place[i] = at; taken.Insert(slot, (at, at + length)); end = Math.Max(end, at + length);
+                }
+                // the gaps are zeroed past every home only when they lie past the buffers: keep the result only when it is not much larger
+                if (end <= packedEnd + (packedEnd - homesTop) / 4)
+                {
+                    for (int i = 0; i < buffers.Count; i++) if (!homed[i]) offsets[i] = place[i];
+                }
+                else end = packedEnd;
+            }
+            else end = packedEnd;
+            for (int i = 0; i < buffers.Count; i++)
+            {
+                var b = buffers[i];
+                b.LayoutId = id; b.LayoutOffset = (int)offsets[i]; b.LayoutLength = b.LengthInBytes;
+            }
+            return end;
+        }
 
         /// <summary>
         /// Replaces the packed <paramref name="offsets"/> by a layout that leaves the large buffers of the previous dispatch where they are, the
