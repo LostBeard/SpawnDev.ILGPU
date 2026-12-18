@@ -1649,7 +1649,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // SharedMemEntry.Gate). Acquired BEFORE any shared-memory read/create/grow and released
                 // in the finally after copy-OUT. Uncontended (zero cost) for a private memory or when
                 // only one accelerator of this max dispatches at a time (the PMT/production case).
-                bool pipelined = pipelineCandidate && WorthPipelining(bufferInfos) && TryJoinPipeline(wasmPages, argDispatchIntents, KeepHomesAcrossPipelines && residentLayout && !planNewHomes);
+                bool pipelined = pipelineCandidate && WorthPipelining(bufferInfos) && TryJoinPipeline(wasmPages, argDispatchIntents, KeepHomesAcrossPipelines && residentLayout, bufferInfos, bufferOffsets);
                 if (!pipelined)
                 {
                     if (pipelinePrior != null)
@@ -2841,8 +2841,11 @@ namespace SpawnDev.ILGPU.Wasm
         /// Joins (or starts) the pipeline for a dispatch whose layout needs <paramref name="wasmPages"/>
         /// pages. False means take the serialized path.
         /// </summary>
-        private bool TryJoinPipeline(int wasmPages, Dictionary<WasmMemoryBuffer, int>? argDispatchIntents, bool atHomes)
+        private bool TryJoinPipeline(int wasmPages, Dictionary<WasmMemoryBuffer, int>? argDispatchIntents, bool atHomes,
+            List<(WasmMemoryBuffer buffer, int byteOffset)> buffers, List<int> offsets)
         {
+            List<WasmMemoryBuffer>? placed = null;
+            if (atHomes) { placed = new List<WasmMemoryBuffer>(buffers.Count); foreach (var (b, _) in buffers) placed.Add(b); }
             if (WasmBackend.ForceGrowEachDispatch)
                 return false;
             // A buffer that has to be read from a host-write snapshot: the worker only sees SharedBuffer.
@@ -2854,8 +2857,10 @@ namespace SpawnDev.ILGPU.Wasm
             {
                 // The pipeline holds the gate, so nobody else can have grown or replaced the memory.
                 if (CachedWasmMemory == null || wasmPages > CachedWasmPages) return false;
-                // laid out packed, this dispatch may overwrite homes: the ranges held there (clean: written back when the pipeline started) go
-                if (!atHomes) Residency.FlushAll(drop: true);
+                // the ranges held where this dispatch places other buffers go (clean: written back when the pipeline started); laid out
+                // packed, it may overwrite any of them
+                if (atHomes) Residency.DropOverlapping(placed!, offsets);
+                else Residency.FlushAll(drop: true);
                 return true;
             }
 
@@ -2888,7 +2893,7 @@ namespace SpawnDev.ILGPU.Wasm
             // the other homes alone: their held ranges stay, written back first so the worker, which reads the buffers, sees them, and so clean
             // for the whole pipeline. Without that, every pipeline start dropped them and the weights were copied in again after each one
             // (qwen2.5 on Wasm with homes on: no copy-in saved, 2026-12-18).
-            if (atHomes) Residency.FlushAllKeepHomed();
+            if (atHomes) { Residency.FlushAllKeepHomed(); Residency.DropOverlapping(placed!, offsets); }
             else Residency.FlushAll(drop: true);
             _pipelineEpoch = Interlocked.Increment(ref s_pipelineEpochCounter);
             _pipelineLastProgress = System.Diagnostics.Stopwatch.GetTimestamp();

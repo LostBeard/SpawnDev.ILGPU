@@ -9,7 +9,9 @@ Gates: GATES_PENDING
   so with homes on qwen2.5's weights were copied in again after each pipeline (`ResidencyDiagnostic`: 2,471-3,670 copy-ins of homed buffers a run,
   Tuvok). Keeping every held range, as first written, also kept ranges of buffers without a home past the homes, where the pipeline puts its other buffers:
   a later serialized dispatch found one "in place" and read another buffer's bytes (ILGPU's Reduce, both switches on: a minimum of 0 instead of 1). Now only
-  ranges AT their home are kept (`WasmResidency.FlushAllKeepHomed`). With homes and this on: Reduce and the tiny-budget chains 11 / 0 (7 failures
+  ranges AT their home are kept (`WasmResidency.FlushAllKeepHomed`), and each pipelined dispatch drops only the held ranges its own buffers overlap
+  (`DropOverlapping`): dropping all of them whenever a pipelined dispatch planned a new home still copied qwen's weights in at almost every dispatch
+  (~3,600 homed copy-ins a run, 5.4.90-local.1). With homes and this on: Reduce and the tiny-budget chains 11 / 0 (7 failures
   before), the Wasm lane 1082 / 0.
 
 ## 5.4.89 (forks 2.4.50) - 2026-12-18

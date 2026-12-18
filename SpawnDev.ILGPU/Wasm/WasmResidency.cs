@@ -185,6 +185,31 @@ namespace SpawnDev.ILGPU.Wasm
             }
         }
 
+        /// <summary>
+        /// A pipelined dispatch is about to place these buffers at these offsets: every held range it overlaps, other than a buffer's own range at
+        /// the same place, goes (written back first if dirty). Dropping ALL held ranges whenever a pipelined dispatch planned one new home, as
+        /// before, wiped qwen2.5's weights again and again (homes on: ~3,600 copy-ins of homed buffers a run, 2026-12-18).
+        /// </summary>
+        public void DropOverlapping(IReadOnlyList<WasmMemoryBuffer> buffers, IReadOnlyList<int> offsets)
+        {
+            for (int k = _items.Count - 1; k >= 0; k--)
+            {
+                var it = _items[k];
+                for (int i = 0; i < buffers.Count; i++)
+                {
+                    long at = offsets[i], length = Math.Max(buffers[i].LengthInBytes, 8);
+                    if (buffers[i] == it.Buffer && at == it.Offset) continue;
+                    if (it.Offset < at + length && at < it.Offset + it.Length)
+                    {
+                        WriteBack(it);
+                        it.Buffer.Residency = null;
+                        _items.RemoveAt(k);
+                        break;
+                    }
+                }
+            }
+        }
+
         /// <summary>Forgets every home, writing held ranges back first (a packed layout overlaps them).</summary>
         public void DropHomes()
         {
