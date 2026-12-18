@@ -1540,7 +1540,11 @@ namespace SpawnDev.ILGPU.Wasm
                     foreach (var (b, _) in bufferInfos) homeBuffers.Add(b);
                     homeOffsets = new long[homeBuffers.Count];
                     long budget = ResidentBudgetBytes > 0 ? ResidentBudgetBytes : (long)_maxLinearMemoryPages * 65536 / 2;
-                    if (Residency.Plan(homeBuffers, budget, homeOffsets, out long homesEnd) && homesEnd <= int.MaxValue / 2)
+                    // A pipeline candidate joins only a memory that is already large enough (TryJoinPipeline): homes placed past the end of
+                    // the memory would turn it serialized (VP9 encode's motion-search pyramid, 2026-12-18: 47 of 234 left the pipeline, +8 %).
+                    // Pipelined dispatches do not keep homes anyway, so such a candidate is laid out packed instead.
+                    if (Residency.Plan(homeBuffers, budget, homeOffsets, out long homesEnd) && homesEnd <= int.MaxValue / 2
+                        && !(pipelineCandidate && (CachedWasmMemory == null || homesEnd + (1L << 20) > (long)CachedWasmPages * 65536)))
                     {
                         for (int bi = 0; bi < homeOffsets.Length; bi++) bufferOffsets[bi] = (int)homeOffsets[bi];
                         totalMemoryBytes = (int)homesEnd;
@@ -2919,6 +2923,15 @@ namespace SpawnDev.ILGPU.Wasm
     },
     takeWt: function () { const w = this.wt; this.wt = 0; return w; },
     ping: function (worker) { worker.postMessage({ ping: true }); },
+    // a serialized dispatch (WasmAccelerator.PostToWorker): the same message a posted WasmFlat / WasmBarrierDispatchMessage made
+    serial: function (worker, memory, head, args, wasmBytes) {
+      if (head.byteOffset & 3) head = head.slice();
+      const h = new Int32Array(head.buffer, head.byteOffset, head.byteLength >> 2);
+      const m = { script: scripts[h[0]], wasmBytes: wasmBytes || null, kernelId: h[1], clearModuleCache: h[2] !== 0, memory: memory, mid: h[3],
+        p: Array.from(h.subarray(8)), a: args.length ? args.split(',') : [] };
+      if (h[7]) { m.threadStart = h[4]; m.threadEnd = h[5]; m.yieldStateAddr = h[6]; } else { m.startIdx = h[4]; m.endIdx = h[5]; m.myScratch = h[6]; }
+      worker.postMessage(m);
+    },
     sab: function (id) {
       const ref = bufs.get(id);
       const sab = ref ? ref.deref() : undefined;
@@ -2968,6 +2981,33 @@ namespace SpawnDev.ILGPU.Wasm
         private static int s_nextPipeBufferId;
         private static int s_nextPipeScriptId;
         private static readonly Dictionary<(bool, int), int> s_pipeScriptIds = new();
+
+        private static readonly Dictionary<(bool, bool, int), int> s_postScriptIds = new();
+
+        /// <summary>
+        /// Posts a serialized dispatch's message to one worker in ONE interop call: the worker script by id (registered with the helper once per
+        /// shape), every number in one packed header. The message the worker receives is the same as a posted WasmFlatDispatchMessage /
+        /// WasmBarrierDispatchMessage. Posting those DTOs cost ~0.036 ms a worker (SpawnJS sets each property, and each array element, with an
+        /// interop call of its own): 0.36 ms for a dispatch over 10 workers (2026-12-18, WasmDispatchProfile_Serialized_Report).
+        /// </summary>
+        private void PostToWorker(Worker worker, bool barrier, bool hasSimd, int argCount, byte[]? wasmBytes, int kernelId, bool clearCache,
+            SpawnJSObject memory, int start, int end, int third, int[] p, string args)
+        {
+            var key = (barrier, hasSimd && !barrier, argCount);
+            if (!s_postScriptIds.TryGetValue(key, out int sid))
+            {
+                sid = ++s_nextPipeScriptId;
+                PipeJs.JSRef!.CallVoid("script", sid, GetWorkerScript(barrier, hasSimd, argCount));
+                s_postScriptIds[key] = sid;
+            }
+            var head = new int[8 + p.Length];
+            head[0] = sid; head[1] = kernelId; head[2] = clearCache ? 1 : 0; head[3] = CachedWasmMemoryId;
+            head[4] = start; head[5] = end; head[6] = third; head[7] = barrier ? 1 : 0;
+            System.Array.Copy(p, 0, head, 8, p.Length);
+            var bytes = new byte[head.Length * 4];
+            System.Buffer.BlockCopy(head, 0, bytes, 0, bytes.Length);
+            PipeJs.JSRef!.CallVoid("serial", worker, memory, bytes, args, wasmBytes);
+        }
 
         private static int GetPipeScriptId(bool hasSimd, int argCount)
         {
@@ -3362,6 +3402,7 @@ namespace SpawnDev.ILGPU.Wasm
             int maxYieldIters = Math.Max(10000, compiledKernel.BarrierCount * Math.Max(phaseCount, 1) * 250);
             var workerScript = GetWorkerScript(hasBarriers, compiledKernel.HasSimdKernel, flatArgs.Count);
             var workerArgs = flatArgs.ToArray();
+            string workerArgsJoined = string.Join(",", workerArgs);
             var workerParams = BuildWorkerParams(
                 hasBarriers, gridDimX, gridDimY, scratchBase, scratchPerThread,
                 sharedMemBase, barrierBase, fenceSlot, groupSize, numGroups, realGroupDimX, realGroupDimY,
@@ -3507,20 +3548,8 @@ namespace SpawnDev.ILGPU.Wasm
 
                     bool firstTimeOnWorker = kernelCacheEntry.Workers.Add(worker);
                     coldWorker |= firstTimeOnWorker || clearCacheThisDispatch;
-                    worker.PostMessage(new WasmBarrierDispatchMessage
-                    {
-                        script = workerScript,
-                        wasmBytes = firstTimeOnWorker ? wasmBytes : null,
-                        kernelId = kernelId,
-                        clearModuleCache = clearCacheThisDispatch,
-                        memory = wasmMemory,
-                        mid = CachedWasmMemoryId,
-                        threadStart = threadStart,
-                        threadEnd = threadEnd,
-                        yieldStateAddr = yieldStateAddr,
-                        p = workerParams,
-                        a = workerArgs,
-                    });
+                    PostToWorker(worker, true, compiledKernel.HasSimdKernel, workerArgs.Length, firstTimeOnWorker ? wasmBytes : null, kernelId,
+                        clearCacheThisDispatch, wasmMemory, threadStart, threadEnd, yieldStateAddr, workerParams, workerArgsJoined);
 
                     tasks.Add(tcs.Task);
                 }
@@ -3560,20 +3589,8 @@ namespace SpawnDev.ILGPU.Wasm
                     handlerState.KernelName = compiledKernel.EntryPoint?.Name ?? "<unknown>";
 
                     bool firstTimeOnWorker = kernelCacheEntry.Workers.Add(worker);
-                    worker.PostMessage(new WasmFlatDispatchMessage
-                    {
-                        script = workerScript,
-                        wasmBytes = firstTimeOnWorker ? wasmBytes : null,
-                        kernelId = kernelId,
-                        clearModuleCache = clearCacheThisDispatch,
-                        memory = wasmMemory,
-                        mid = CachedWasmMemoryId,
-                        startIdx = startIdx,
-                        endIdx = endIdx,
-                        myScratch = myScratch,
-                        p = workerParams,
-                        a = workerArgs,
-                    });
+                    PostToWorker(worker, false, compiledKernel.HasSimdKernel, workerArgs.Length, firstTimeOnWorker ? wasmBytes : null, kernelId,
+                        clearCacheThisDispatch, wasmMemory, startIdx, endIdx, myScratch, workerParams, workerArgsJoined);
 
                     tasks.Add(tcs.Task);
                 }

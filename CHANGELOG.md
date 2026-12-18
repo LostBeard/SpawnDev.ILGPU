@@ -1,6 +1,19 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.88 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **PERF (Wasm): a serialized dispatch posts to each worker in one interop call.** Each worker got a message object whose every property, and every
+  element of its arrays, crossed to JavaScript in a call of its own, with the worker script as text: 0.036 ms a worker. The script now goes by id
+  and the numbers in one packed header; the worker receives the same message. Posting to 10 workers 0.36 -> 0.23 ms; a light dispatch on one
+  worker 0.36 -> 0.26 ms. Report `WasmDispatchProfile_Serialized_Report` (`WasmDispatchProfile` now also reports the serialized answers: host
+  handling and the workers' kernel loop time).
+- **FIX (performance, Wasm): with buffer homes on, pipeline candidates left the pipeline.** A pipelined dispatch joins only a memory already large
+  enough, and laid out at homes a dispatch could reach past its end: 47 of SpawnDev.Codecs' 234 pipelined VP9-encode dispatches (the motion-search
+  pyramid) became serialized, the encode 8 % slower than with homes off. A pipeline candidate whose homes do not fit the memory is laid out packed.
+
 ## 5.4.87 (forks 2.4.50) - 2026-12-18
 
 Gates: development machine (RTX 4070) 10975 / 0 / 1254; Wasm lane 1079 / 0 alone. SpawnDev.ILGPU.ML's qwen2.5 0.5B (Q8_0) decoding on Wasm, 12 threads:
