@@ -1,9 +1,10 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.85 (forks 2.4.50) - unreleased
+## 5.4.85 (forks 2.4.50) - 2026-12-18
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10961 / 0 / 1224. Wasm radix sort tests inside the gate 159 s (5.4.84: 180, 5.4.83: 170): 5.4.84's slower
+reading was not the barrier rule.
 
 - **FIX (performance, Wasm): the measured time of a kernel is kept per set of its scalar arguments.** 5.4.83 kept it per kernel and thread count, so
   one kernel launched with the same number of threads over different shapes (SpawnDev.ILGPU.ML's quantized multiply gave every shape about 128
