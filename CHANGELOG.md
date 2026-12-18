@@ -1,9 +1,10 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.87 (forks 2.4.50) - unreleased
+## 5.4.87 (forks 2.4.50) - 2026-12-18
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10975 / 0 / 1254; Wasm lane 1079 / 0 alone. SpawnDev.ILGPU.ML's qwen2.5 0.5B (Q8_0) decoding on Wasm, 12 threads:
+830 ms a token with the homes off, 627-628 ms with them on (copy-in 0.418 -> 0.178 ms a dispatch); 1071 ms on 5.4.84.
 
 - **PERF (Wasm): buffers keep a home in the linear memory across dispatches.** A kernel runs on copies of its buffers in the linear memory, and only
   a range the previous dispatch left at the same place was found again, so a model's weights were copied in at every launch (qwen2.5 0.5B: about
