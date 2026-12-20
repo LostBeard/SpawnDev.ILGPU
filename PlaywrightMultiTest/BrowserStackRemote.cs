@@ -96,19 +96,21 @@ internal static class BrowserStackRemote
         psi.ArgumentList.Add("--local-identifier"); psi.ArgumentList.Add(localId);
         psi.ArgumentList.Add("--force-local");
         var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _local = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        _local.OutputDataReceived += (_, e) =>
+        var local = _local = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        local.OutputDataReceived += (_, e) =>
         {
             if (e.Data == null) return;
             if (e.Data.Contains("You can now access your local server", StringComparison.OrdinalIgnoreCase)) ready.TrySetResult(true);
             else if (e.Data.Contains("[ERROR]", StringComparison.OrdinalIgnoreCase) || e.Data.Contains("Error:", StringComparison.Ordinal))
                 ready.TrySetException(new InvalidOperationException("BrowserStack Local: " + e.Data.Replace(key, "***")));
         };
-        _local.Exited += (_, _) => ready.TrySetException(new InvalidOperationException($"BrowserStack Local exited (code {_local.ExitCode})"));
+        // its own process, not _local: Stop() sets that to null while this runs, and an exception here ends the test host (exit code 1 after a
+        // run without failures, 2026-12-20)
+        local.Exited += (_, _) => ready.TrySetException(new InvalidOperationException($"BrowserStack Local exited (code {local.ExitCode})"));
         log($"BrowserStack: starting Local ({localId})...");
-        _local.Start();
-        _local.BeginOutputReadLine();
-        _local.BeginErrorReadLine();
+        local.Start();
+        local.BeginOutputReadLine();
+        local.BeginErrorReadLine();
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(60)).ConfigureAwait(false);
         log("BrowserStack: Local tunnel up.");
     }
