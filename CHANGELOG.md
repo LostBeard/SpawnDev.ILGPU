@@ -1,9 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.91 (forks 2.4.50) - unreleased
+## 5.4.91 (forks 2.4.50) - 2026-12-20
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10982 / 0 / 1314; Wasm lane 1085 / 0 with homes on and off.
 
 - **PERF (Wasm): buffer homes (`WasmAccelerator.KeepBuffersResident`) are ON by default again.** Buffers read again and again (a model's
   weights) keep a place in the linear memory and are copied in once. Off since 5.4.88 because SpawnDev.ILGPU.ML's Kokoro ran 6-7x slower; with the
