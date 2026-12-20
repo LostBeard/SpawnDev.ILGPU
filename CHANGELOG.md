@@ -1,9 +1,10 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.90 (forks 2.4.50) - unreleased
+## 5.4.90 (forks 2.4.50) - 2026-12-20
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10980 / 0 / 1294; Wasm lane 1083 / 0 with the homes forced on; BrowserStack Mac (Apple GPU), WebGPU and WebGL lanes
+1943 / 0 / 289.
 
 - **Wasm buffer homes (`KeepBuffersResident`, still off by default): ranges held at their homes survive a pipeline start.** Every pipeline start dropped them,
   so with homes on qwen2.5's weights were copied in again after each pipeline (`ResidencyDiagnostic`: 2,471-3,670 copy-ins of homed buffers a run,
