@@ -17,6 +17,8 @@ Gates: GATES_PENDING
   (Tuvok run 241). Homes are committed by a binary search instead of a scan of every home for each buffer. Report
   `ResidentBuffers_PooledSentence_Report` (576 weights, a pool of 6, 1,200 steps): layout 0.095 -> 0.010 ms a dispatch, homes on 858-892 ->
   740-760 ms a sentence (off 743-840). `WasmDispatchProfile` names the residency parts of prepare (layout, homes commit, held ranges).
+- Wasm: `ResidencyDiagnostic` also counts why small flat dispatches did or did not pipeline (spread by measured cost, serialized work pending,
+  not worth a pipeline, memory too small, gate busy, no free worker, started, joined).
 
 ## 5.4.90 (forks 2.4.50) - 2026-12-20
 

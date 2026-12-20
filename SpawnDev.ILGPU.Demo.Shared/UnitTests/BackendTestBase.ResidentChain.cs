@@ -26,17 +26,26 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var rnd = new Random(2240);
             var weights = new MemoryBuffer1D<float, Stride1D.Dense>[576];
             var pool = new MemoryBuffer1D<float, Stride1D.Dense>[6];
+            var tiny = new MemoryBuffer1D<float, Stride1D.Dense>[2];
             bool resident = WasmAccelerator.KeepBuffersResident, profile = WasmDispatchProfile.Enabled;
             var lines = new List<string>(); float[]? first = null;
             try
             {
                 for (int l = 0; l < weights.Length; l++) { var h = new float[1 << 12]; for (int i = 0; i < h.Length; i++) h[i] = rnd.Next(-3, 4); weights[l] = accelerator.Allocate1D(h); }
                 for (int p = 0; p < pool.Length; p++) pool[p] = accelerator.Allocate1D<float>(big);
+                // runs of tiny launches (a model's small elementwise ops: the ones that pipeline)
+                for (int t = 0; t < tiny.Length; t++) tiny[t] = accelerator.Allocate1D<float>(1024);
+                tiny[0].MemSetToZero();
+                using var tinyW = accelerator.Allocate1D(new float[1024]);
                 async Task<float[]> Sentence()
                 {
                     pool[0].MemSetToZero();
                     for (int s = 0; s < 1200; s++)
+                    {
                         k(accelerator.DefaultStream, s % 3 == 0 ? big : small, pool[s % 6].View, weights[s % weights.Length].View, pool[(s + 1) % 6].View);
+                        if (s % 30 == 29)
+                            for (int j = 0; j < 10; j++) k(accelerator.DefaultStream, 1024, tiny[j % 2].View, tinyW.View, tiny[(j + 1) % 2].View);
+                    }
                     return await pool[1200 % 6].View.SubView(0, small).CopyToHostAsync();
                 }
                 foreach (bool on in new[] { false, true, false, true })
@@ -46,6 +55,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     var ms = new List<string>();
                     long hits = WasmResidency.Hits, wb = WasmResidency.WriteBacks, piped = WasmAccelerator.PipelinedDispatchCount;
                     long homed = WasmAccelerator.HomedCopyInsWhere(_ => true);
+                    var whyBefore = WasmAccelerator.PipelineWhyCounts();
                     WasmDispatchProfile.Reset(); WasmDispatchProfile.Enabled = true;
                     for (int r = 0; r < 3; r++)
                     {
@@ -58,7 +68,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     WasmDispatchProfile.Enabled = false;
                     lines.Add($"{(on ? "on" : "off")} {string.Join(" ", ms)} ms (a sentence: hits {(WasmResidency.Hits - hits) / 3}, write-backs {(WasmResidency.WriteBacks - wb) / 3}, " +
                         $"pipelined {(WasmAccelerator.PipelinedDispatchCount - piped) / 3}, homed copy-ins {(WasmAccelerator.HomedCopyInsWhere(_ => true) - homed) / 3}, homes {wasm.HomeCountForTests}, " +
-                        $"pages {wasm.LinearMemoryPages}) | {WasmDispatchProfile.Summary()}");
+                        $"pages {wasm.LinearMemoryPages}) | small dispatches a sentence: {PipelineWhyDelta(whyBefore)} | {WasmDispatchProfile.Summary()}");
                 }
                 foreach (var l in lines) Console.WriteLine($"[report] pooled sentence (1200 steps, 576 x 16 KB weights, 6 x 1 MB pool), homes {l}");
             }
@@ -67,8 +77,21 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 WasmAccelerator.KeepBuffersResident = resident; WasmDispatchProfile.Enabled = profile;
                 foreach (var w in weights) w?.Dispose();
                 foreach (var p in pool) p?.Dispose();
+                foreach (var t in tiny) t?.Dispose();
             }
         });
+
+        static string PipelineWhyDelta(Dictionary<string, long> before)
+        {
+            var parts = new List<string>();
+            foreach (var kv in WasmAccelerator.PipelineWhyCounts())
+            {
+                long d = (kv.Value - before.GetValueOrDefault(kv.Key)) / 3;
+                if (d != 0) parts.Add($"{kv.Key} {d}");
+            }
+            parts.Sort();
+            return parts.Count == 0 ? "none" : string.Join("; ", parts);
+        }
 
         /// <summary>
         /// Wasm (report): a model-like chain with no wait until the end (SpawnDev.ILGPU.ML's Kokoro: ~1,200 intermediate buffers): each step reads

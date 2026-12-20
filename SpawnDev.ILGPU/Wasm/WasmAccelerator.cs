@@ -1667,7 +1667,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // SharedMemEntry.Gate). Acquired BEFORE any shared-memory read/create/grow and released
                 // in the finally after copy-OUT. Uncontended (zero cost) for a private memory or when
                 // only one accelerator of this max dispatches at a time (the PMT/production case).
-                bool pipelined = pipelineCandidate && WorthPipelining(bufferInfos) && TryJoinPipeline(wasmPages, argDispatchIntents, KeepHomesAcrossPipelines && residentLayout, bufferInfos, bufferOffsets);
+                bool pipelined = pipelineCandidate && (WorthPipelining(bufferInfos) || PipelineWhy("not started: not worth a pipeline", false)) && TryJoinPipeline(wasmPages, argDispatchIntents, KeepHomesAcrossPipelines && residentLayout, bufferInfos, bufferOffsets);
                 // Homes on, a candidate that did not join (WorthPipelining, a busy gate, a snapshot ...) runs serialized, so it is planned again as
                 // a serialized dispatch: laid out packed because its homes reached past the memory, it dropped every home (qwen2.5: ~3,200 of ~3,800
                 // homed copy-ins a block, Tuvok run 239); planned as a candidate it made no new homes, so its buffers never got one. Nothing above
@@ -2636,7 +2636,17 @@ namespace SpawnDev.ILGPU.Wasm
         public string ResidencyDiagnostic =>
             $"homes {Residency.HomeCount}, hits {WasmResidency.Hits}, write-backs {WasmResidency.WriteBacks}, evictions {WasmResidency.Evictions}, " +
             $"pages {CachedWasmPages} ({(long)CachedWasmPages * 65536 / (1 << 20)} MB), grows {s_memoryGrows}, pipelined {s_pipelinedDispatchCount}, " +
-            $"copy-ins of buffers that have a home {s_homedCopyIns}" + HomedCopyInReasons();
+            $"copy-ins of buffers that have a home {s_homedCopyIns}" + HomedCopyInReasons() + PipelineReasons();
+
+        private static string PipelineReasons()
+        {
+            var list = new List<KeyValuePair<string, long>>(PipelineWhyCounts());
+            if (list.Count == 0) return "";
+            list.Sort((a, b) => b.Value.CompareTo(a.Value));
+            var parts = new List<string>();
+            foreach (var kv in list) parts.Add($"{kv.Key} {kv.Value}");
+            return "; small dispatches: " + string.Join("; ", parts);
+        }
 
         private static string HomedCopyInReasons()
         {
@@ -2829,9 +2839,21 @@ namespace SpawnDev.ILGPU.Wasm
                 return false;
             // known to be worth several workers: the serialized path spreads it
             if (_kernelCosts.Count > 0 && WorkersFor(costKey, (int)totalItems) > 1)
-                return false;
-            return OnlyPipelinedWorkPending();
+                return PipelineWhy("small, but spread by its measured cost", false);
+            return OnlyPipelinedWorkPending() || PipelineWhy("small, but serialized work pending", false);
         }
+
+        // Why small flat dispatches did or did not pipeline (diagnostic, process-wide; ResidencyDiagnostic): SpawnDev.ILGPU.ML's Kokoro pipelined 170
+        // of 1,816 dispatches a sentence, but ~120 in a block after homes were switched off and on again (Tuvok run 242)
+        private static readonly Dictionary<string, long> s_pipelineWhy = new();
+        private static bool PipelineWhy(string why, bool result)
+        {
+            lock (s_pipelineWhy) s_pipelineWhy[why] = s_pipelineWhy.GetValueOrDefault(why) + 1;
+            return result;
+        }
+
+        /// <summary>Counts of <see cref="PipelineWhy"/> so far (diagnostic, for tests; process-wide).</summary>
+        internal static Dictionary<string, long> PipelineWhyCounts() { lock (s_pipelineWhy) return new Dictionary<string, long>(s_pipelineWhy); }
 
         // How many dispatches the program queued before it last waited, and how many since; 0: it has not waited yet
         private int _launchesPerSync, _launchesSinceSync;
@@ -2908,16 +2930,17 @@ namespace SpawnDev.ILGPU.Wasm
             List<WasmMemoryBuffer>? placed = null;
             if (atHomes) { placed = new List<WasmMemoryBuffer>(buffers.Count); foreach (var (b, _) in buffers) placed.Add(b); }
             if (WasmBackend.ForceGrowEachDispatch)
-                return false;
+                return PipelineWhy("not joined: grow forced", false);
             // A buffer that has to be read from a host-write snapshot: the worker only sees SharedBuffer.
             if (argDispatchIntents != null)
                 foreach (var kv in argDispatchIntents)
                     if (kv.Key.GetSnapshotForDispatch(kv.Value) != null)
-                        return false;
+                        return PipelineWhy("not joined: a host-write snapshot", false);
             if (_pipelineInFlight > 0)
             {
                 // The pipeline holds the gate, so nobody else can have grown or replaced the memory.
-                if (CachedWasmMemory == null || wasmPages > CachedWasmPages) return false;
+                if (CachedWasmMemory == null || wasmPages > CachedWasmPages) return PipelineWhy($"not joined: memory too small for a running pipeline ({(atHomes ? "at homes" : "packed")})", false);
+                PipelineWhy($"joined a running pipeline ({(atHomes ? "at homes" : "packed")})", true);
                 // the ranges held where this dispatch places other buffers go (clean: written back when the pipeline started); laid out
                 // packed, it may overwrite any of them
                 if (atHomes) Residency.DropOverlapping(placed!, offsets);
@@ -2927,19 +2950,19 @@ namespace SpawnDev.ILGPU.Wasm
 
             var gate = SharedEntry.Gate;
             if (!gate.Wait(0))
-                return false;
+                return PipelineWhy("not started: gate busy", false);
             // Memory must already be big enough: a create or grow is host work the queued dispatches would race.
             if (CachedWasmMemory == null || wasmPages > CachedWasmPages)
             {
                 gate.Release();
-                return false;
+                return PipelineWhy($"not started: memory too small ({(atHomes ? "at homes" : "packed")})", false);
             }
             var pool = GetSharedWorkerPool(1);
             var acquired = pool.Acquire(1);
             if (acquired.Count == 0)
             {
                 gate.Release();
-                return false;
+                return PipelineWhy("not started: no free worker", false);
             }
             var worker = acquired[0];
             _acquiredWorkers.Add(worker);
@@ -2963,7 +2986,7 @@ namespace SpawnDev.ILGPU.Wasm
                 _pipelineWatchdogCts = new CancellationTokenSource();
                 _ = PipelineWatchdogAsync(_pipelineEpoch, _pipelineWatchdogCts.Token);
             }
-            return true;
+            return PipelineWhy($"started a pipeline ({(atHomes ? "at homes" : "packed")})", true);
         }
 
         /// <summary>Posts one pipelined dispatch; the task completes when the worker answers it.</summary>
