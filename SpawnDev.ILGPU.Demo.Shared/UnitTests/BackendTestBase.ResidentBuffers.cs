@@ -26,7 +26,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             long budget = WasmAccelerator.ResidentBudgetBytes;
             try
             {
-                WasmAccelerator.KeepBuffersResident = true; // off by default since 5.4.88: this tests them
+                WasmAccelerator.KeepBuffersResident = true; // the default again since 5.4.91; set here so the test holds whatever the default
                 for (int round = 0; round < 6; round++)
                 {
                     WasmAccelerator.EnablePipelinedDispatch = (round & 1) == 0;

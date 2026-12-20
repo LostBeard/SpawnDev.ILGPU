@@ -5,6 +5,12 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 
 Gates: GATES_PENDING
 
+- **PERF (Wasm): buffer homes (`WasmAccelerator.KeepBuffersResident`) are ON by default again.** Buffers read again and again (a model's
+  weights) keep a place in the linear memory and are copied in once. Off since 5.4.88 because SpawnDev.ILGPU.ML's Kokoro ran 6-7x slower; with the
+  fixes since (5.4.89-5.4.91, below), measured on against off: qwen2.5 decode 705-709 -> 641-677 ms a token, Kokoro even (~2,900 ms a sentence,
+  Tuvok runs 240-244); SpawnDev.Codecs (Geordi, outputs identical): AV1+Opus decode 1444 -> 1361 ms, VP9 decode 337 -> 337, AV1 encode
+  1436 -> 1408, VP9 encode 486 -> 482, FLAC encode 18 -> 18, FLAC decode 28 -> 17, PNG encode 267 -> 272 (within the run's range), WebP
+  lossy encode 1847 -> 1795, decode 45 -> 38. Set it false for the 5.4.90 behaviour.
 - Wasm buffer homes (off by default): `ResidencyDiagnostic` names which test laid a dispatch out packed and dropped every home (over the budget, past
   1 GB, a pipeline candidate past the memory end or before a memory exists, then not pipelined).
 - Wasm buffer homes (off by default): a pipeline candidate that does not join the pipeline (not worth one, a busy gate, a snapshot) is laid out

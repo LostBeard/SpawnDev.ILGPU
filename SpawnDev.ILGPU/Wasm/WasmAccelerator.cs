@@ -2603,14 +2603,15 @@ namespace SpawnDev.ILGPU.Wasm
         public static bool KeepBuffersInPlace { get; set; } = true;
 
         /// <summary>
-        /// Give every buffer a home in the linear memory, kept across serialized dispatches (default OFF since 5.4.88: on, SpawnDev.ILGPU.ML's
-        /// Kokoro ran 6-7x slower on Wasm, 3.2 -> 21 s, while its qwen2.5 decode ran 830 -> 628 ms a token; until that is understood). A buffer finds its bytes still
-        /// there at its next dispatch, whatever ran in between, unless the memory needed the room (least recently used homes go first, written
-        /// back), so large inputs a model reads at every step (its weights) are copied in once. Supersedes <see cref="KeepBuffersInPlace"/>.
-        /// The homes take at most half the maximum linear memory; a dispatch that does not fit is laid out packed and the homes start over.
-        /// Pipelined dispatches still hand their memory over to the pipeline worker (its start writes every held range back).
+        /// Give buffers that dispatches read again and again (a model's weights) a home in the linear memory, kept across dispatches (default on
+        /// since 5.4.91; off in 5.4.88-5.4.90). A buffer finds its bytes still there at its next dispatch, whatever ran in between, unless the
+        /// memory needed the room (least recently used homes go first, written back), so it is copied in once. A buffer gets its home after
+        /// 4 read-only dispatches in a row; the others are packed past the homes. Pipelines laid out at
+        /// homes keep the ranges held there. Supersedes <see cref="KeepBuffersInPlace"/>. The homes take at most half the maximum linear memory.
+        /// Measured with it on against off (2026-12-20): SpawnDev.ILGPU.ML's qwen2.5 decode 705-709 -> 641-677 ms a token, Kokoro even;
+        /// SpawnDev.Codecs' Wasm jobs equal or faster (FLAC decode 28 -> 17 ms, WebP lossy decode 45 -> 38, AV1+Opus decode 1444 -> 1361).
         /// </summary>
-        public static bool KeepBuffersResident { get; set; } = false;
+        public static bool KeepBuffersResident { get; set; } = true;
 
         /// <summary>Homes in this accelerator's linear memory now (diagnostic, for tests).</summary>
         internal int HomeCountForTests => Residency.HomeCount;
