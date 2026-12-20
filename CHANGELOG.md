@@ -16,6 +16,10 @@ Gates: GATES_PENDING
   apart, a planned dispatch whose buffers all have homes skips the plan, and overlaps are found in the sorted homes (qwen2.5's serialized dispatches
   took ~0.16 ms more to prepare with ~1,200 held ranges). With homes and this on: Reduce and the tiny-budget chains 11 / 0 (7 failures
   before), the Wasm lane 1082 / 0.
+- **FIX (precompiler, Windows): an embedding build no longer leaves its copy of the assembly in the temp folder.** The tool loads a copy, which stays locked
+  until it exits, so its own clean-up always failed: 3,024 folders, 16 GB on one machine (found by Tuvok). Each run now deletes the folders of ended runs
+  (the folder name carries the process id; older ones without it after an hour), so at most the last run's stays. Test
+  `PrecompileWorkFolderTests`; three runs of the tool: one folder after each.
 
 ## 5.4.89 (forks 2.4.50) - 2026-12-18
 

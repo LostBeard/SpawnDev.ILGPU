@@ -13,6 +13,11 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<!-- the precompiler tool's temp folder handling, tested here (PrecompileWorkFolderTests) -->
+		<Compile Include="..\SpawnDev.ILGPU.Precompiler\PrecompileWorkFolder.cs" Link="PrecompileWorkFolder.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<PackageReference Include="SpawnDev.UnitTesting" Version="2.5.8" />
 		<PackageReference Include="SpawnDev.SpawnJS.Cryptography" Version="2.1.2" />
 	</ItemGroup>

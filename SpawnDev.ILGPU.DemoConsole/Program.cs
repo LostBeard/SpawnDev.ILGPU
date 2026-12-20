@@ -259,6 +259,7 @@ try
         typeof(CudaNoLibDeviceTests),   // the same suite on CUDA without the toolkit's LibDevice (driver-only machines; NV1080 gate 2026-12-13)
         typeof(OpenCLTests),
         typeof(AcceleratorRequirementsTests),
+        typeof(PrecompileWorkFolderTests),
         typeof(CuRandTests),
         typeof(NvJpegTests),
         typeof(UnsupportedKernelFeatureExceptionTests),

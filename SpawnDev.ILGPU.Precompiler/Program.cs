@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using Mono.Cecil;
 using SpawnDev.ILGPU;
+using SpawnDev.ILGPU.Precompiler;
 
 // ---------------------------------------------------------------------------------------
 // SpawnDev.ILGPU.Precompiler - the spawnable build-time worker for precompiled-shaders
@@ -71,8 +72,7 @@ string loadPath = assemblyPath;
 string? tempDir = null;
 if (packaging != ShaderPackagingMode.Content)
 {
-    tempDir = Path.Combine(Path.GetTempPath(), "spawndev-precompile-" + Guid.NewGuid().ToString("N"));
-    Directory.CreateDirectory(tempDir);
+    tempDir = PrecompileWorkFolder.Create(Path.GetTempPath());
     loadPath = Path.Combine(tempDir, Path.GetFileName(assemblyPath));
     File.Copy(assemblyPath, loadPath);
 }
@@ -125,7 +125,7 @@ try
 }
 finally
 {
-    if (tempDir is not null) { try { Directory.Delete(tempDir, recursive: true); } catch { /* the loaded copy stays locked until exit */ } }
+    if (tempDir is not null) { try { Directory.Delete(tempDir, recursive: true); } catch { /* Windows: the loaded copy stays locked until exit; a later run deletes it (PrecompileWorkFolder) */ } }
 }
 
 // Adds (or replaces, so a rebuild stays idempotent) the bundle resource in the assembly, keeping its symbols.
