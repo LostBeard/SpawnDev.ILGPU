@@ -12,6 +12,11 @@ Gates: GATES_PENDING
   qwen2.5 with homes on copied its weights in again ~3,200 times a block of 8 tokens (Tuvok run 239). Planned as a candidate, it also never made new
   homes, so a stream of small launches never gave its buffers one. Test `ResidentBuffers_CandidateNotPipelined_KeepsHomes` (without the second layout:
   homes 2 -> 0); Wasm lane 1084 / 0 with homes on and off.
+- PERF (Wasm buffer homes, off by default): a dispatch with buffers that get no home (a model's pooled intermediates) no longer lists every home
+  to lay itself out: with ~580 homes (SpawnDev.ILGPU.ML's Kokoro) that took ~0.09 ms a dispatch, homes on +6 % a sentence with no copy-in lost
+  (Tuvok run 241). Homes are committed by a binary search instead of a scan of every home for each buffer. Report
+  `ResidentBuffers_PooledSentence_Report` (576 weights, a pool of 6, 1,200 steps): layout 0.095 -> 0.010 ms a dispatch, homes on 858-892 ->
+  740-760 ms a sentence (off 743-840). `WasmDispatchProfile` names the residency parts of prepare (layout, homes commit, held ranges).
 
 ## 5.4.90 (forks 2.4.50) - 2026-12-20
 

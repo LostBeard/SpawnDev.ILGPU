@@ -99,6 +99,27 @@ namespace SpawnDev.ILGPU.Wasm
                 homesTop = end;
                 return true;
             }
+            // the other common case: no buffer here gets a new home (homed weights with intermediates that never qualify, SpawnDev.ILGPU.ML's
+            // Kokoro): the homes stay, the others are packed past the highest one. The same layout as below, without a list of every home: with
+            // ~580 homes that cost ~0.09 ms a dispatch, Kokoro +6 % with homes on (Tuvok run 241; ResidentBuffers_PooledSentence_Report)
+            bool wantsNew = false;
+            for (int i = 0; i < buffers.Count && !wantsNew; i++)
+                wantsNew = allowNew && buffers[i].DispatchUses >= HomeFromUse
+                    && !(_homes.TryGetValue(buffers[i], out var hn) && hn.Length == Math.Max(buffers[i].LengthInBytes, 8));
+            if (!wantsNew)
+            {
+                if (_byOffset.Count > 0) end = _byOffset[_byOffset.Count - 1].Offset + _byOffset[_byOffset.Count - 1].Length;
+                homesTop = end;
+                for (int i = 0; i < buffers.Count; i++)
+                {
+                    if (_homes.TryGetValue(buffers[i], out var h) && h.Length == Math.Max(buffers[i].LengthInBytes, 8)) { offsets[i] = h.Offset; homed[i] = true; continue; }
+                    homed[i] = false;
+                    end = (end + 7) & ~7L;
+                    offsets[i] = end;
+                    end += Math.Max(buffers[i].LengthInBytes, 8);
+                }
+                return true;
+            }
             var taken = new List<(long From, long To, WasmMemoryBuffer? Owner, long LastUse)>(_byOffset.Count + buffers.Count);
             foreach (var h in _byOffset) taken.Add((h.Offset, h.Offset + h.Length, h.Buffer, h.LastUse));
             var inDispatch = new HashSet<WasmMemoryBuffer>(buffers);
@@ -166,11 +187,7 @@ namespace SpawnDev.ILGPU.Wasm
                 if (homed[i]) continue;
                 long at = offsets[i], length = Math.Max(buffers[i].LengthInBytes, 8);
                 if (_homes.TryGetValue(buffers[i], out var own)) Evict(own);
-                for (int k = _byOffset.Count - 1; k >= 0; k--)
-                {
-                    var o = _byOffset[k];
-                    if (o.Offset < at + length && at < o.Offset + o.Length) { Evict(o); Evictions++; }
-                }
+                EvictOverlapping(at, length);
             }
             for (int i = 0; i < buffers.Count; i++)
             {
@@ -182,11 +199,7 @@ namespace SpawnDev.ILGPU.Wasm
                     if (own.Offset == at && own.Length == length) { own.LastUse = now; continue; }
                     Evict(own);
                 }
-                for (int k = _byOffset.Count - 1; k >= 0; k--)
-                {
-                    var o = _byOffset[k];
-                    if (o.Offset < at + length && at < o.Offset + o.Length) { Evict(o); Evictions++; }
-                }
+                EvictOverlapping(at, length);
                 var home = new Home { Buffer = b, Offset = at, Length = length, LastUse = now };
                 _homes[b] = home;
                 b.HomeOwner = this;
@@ -195,6 +208,14 @@ namespace SpawnDev.ILGPU.Wasm
                 while (slot < _byOffset.Count && _byOffset[slot].Offset < at) slot++;
                 _byOffset.Insert(slot, home);
             }
+        }
+
+        // the homes overlapping [at, at + length): sorted and disjoint, so from the first one ending past `at` (a scan of every home for each buffer
+        // was ~0.008 ms a dispatch with ~580 homes)
+        private void EvictOverlapping(long at, long length)
+        {
+            int k = FirstHomeEndingAfter(at);
+            while (k < _byOffset.Count && _byOffset[k].Offset < at + length) { Evict(_byOffset[k]); Evictions++; }
         }
 
         private void Evict(Home h)

@@ -13,6 +13,64 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static void ChainStep(Index1D i, ArrayView<float> x, ArrayView<float> w, ArrayView<float> y) => y[i] = x[i] * 0.5f + w[i % (int)w.Length];
 
         /// <summary>
+        /// Wasm (report): a Kokoro-like sentence (SpawnDev.ILGPU.ML on Wasm, homes on ~6 % slower with ~0 copy-ins, Tuvok run 240): 1,200 steps over
+        /// 576 read-only weights and a pool of 6 intermediates written again at each reuse, small (pipeline candidates) and large launches, no wait
+        /// until the host reads the result. Homes off / on / off / on, 5 sentences to settle, then 3 measured with the dispatch profile.
+        /// </summary>
+        [TestMethod(Timeout = 300000)]
+        public async Task ResidentBuffers_PooledSentence_Report() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator wasm) throw new UnsupportedTestException("Wasm linear memory");
+            var k = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(ChainStep);
+            const int big = 1 << 18, small = 1 << 15;
+            var rnd = new Random(2240);
+            var weights = new MemoryBuffer1D<float, Stride1D.Dense>[576];
+            var pool = new MemoryBuffer1D<float, Stride1D.Dense>[6];
+            bool resident = WasmAccelerator.KeepBuffersResident, profile = WasmDispatchProfile.Enabled;
+            var lines = new List<string>(); float[]? first = null;
+            try
+            {
+                for (int l = 0; l < weights.Length; l++) { var h = new float[1 << 12]; for (int i = 0; i < h.Length; i++) h[i] = rnd.Next(-3, 4); weights[l] = accelerator.Allocate1D(h); }
+                for (int p = 0; p < pool.Length; p++) pool[p] = accelerator.Allocate1D<float>(big);
+                async Task<float[]> Sentence()
+                {
+                    pool[0].MemSetToZero();
+                    for (int s = 0; s < 1200; s++)
+                        k(accelerator.DefaultStream, s % 3 == 0 ? big : small, pool[s % 6].View, weights[s % weights.Length].View, pool[(s + 1) % 6].View);
+                    return await pool[1200 % 6].View.SubView(0, small).CopyToHostAsync();
+                }
+                foreach (bool on in new[] { false, true, false, true })
+                {
+                    WasmAccelerator.KeepBuffersResident = on;
+                    for (int r = 0; r < 5; r++) await Sentence();
+                    var ms = new List<string>();
+                    long hits = WasmResidency.Hits, wb = WasmResidency.WriteBacks, piped = WasmAccelerator.PipelinedDispatchCount;
+                    long homed = WasmAccelerator.HomedCopyInsWhere(_ => true);
+                    WasmDispatchProfile.Reset(); WasmDispatchProfile.Enabled = true;
+                    for (int r = 0; r < 3; r++)
+                    {
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        var got = await Sentence();
+                        ms.Add($"{sw.Elapsed.TotalMilliseconds:F0}");
+                        if (first == null) first = got;
+                        else for (int i = 0; i < got.Length; i++) if (got[i] != first[i]) throw new Exception($"homes {on}: element {i} = {got[i]}, expected {first[i]}");
+                    }
+                    WasmDispatchProfile.Enabled = false;
+                    lines.Add($"{(on ? "on" : "off")} {string.Join(" ", ms)} ms (a sentence: hits {(WasmResidency.Hits - hits) / 3}, write-backs {(WasmResidency.WriteBacks - wb) / 3}, " +
+                        $"pipelined {(WasmAccelerator.PipelinedDispatchCount - piped) / 3}, homed copy-ins {(WasmAccelerator.HomedCopyInsWhere(_ => true) - homed) / 3}, homes {wasm.HomeCountForTests}, " +
+                        $"pages {wasm.LinearMemoryPages}) | {WasmDispatchProfile.Summary()}");
+                }
+                foreach (var l in lines) Console.WriteLine($"[report] pooled sentence (1200 steps, 576 x 16 KB weights, 6 x 1 MB pool), homes {l}");
+            }
+            finally
+            {
+                WasmAccelerator.KeepBuffersResident = resident; WasmDispatchProfile.Enabled = profile;
+                foreach (var w in weights) w?.Dispose();
+                foreach (var p in pool) p?.Dispose();
+            }
+        });
+
+        /// <summary>
         /// Wasm (report): a model-like chain with no wait until the end (SpawnDev.ILGPU.ML's Kokoro: ~1,200 intermediate buffers): each step reads
         /// the last output and a weight, writes a NEW buffer, and frees the one from two steps back; homes off / on, with the residency counters.
         /// </summary>

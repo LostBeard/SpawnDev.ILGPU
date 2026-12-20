@@ -1546,6 +1546,7 @@ namespace SpawnDev.ILGPU.Wasm
                 bool planNewHomes = false;
                 string? packedWhy = null; // homes on, laid out packed: which test failed (ResidencyDiagnostic names it)
                 List<WasmMemoryBuffer>? homeBuffers = null;
+                long profHomes = WasmDispatchProfile.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 if (EnableBufferResidency && KeepBuffersResident)
                 {
                     homeBuffers = new List<WasmMemoryBuffer>(bufferInfos.Count);
@@ -1582,6 +1583,7 @@ namespace SpawnDev.ILGPU.Wasm
                 }
                 else if (EnableBufferResidency && KeepBuffersInPlace)
                     totalMemoryBytes = KeepLayout(bufferInfos, bufferOffsets, totalMemoryBytes);
+                if (WasmDispatchProfile.Enabled) WasmDispatchProfile.Add(ref WasmDispatchProfile.LayoutTicks, profHomes);
                 int buffersEnd = totalMemoryBytes; // everything at or past here is this dispatch's own (zeroed); below, buffers
                 // Grid-stride padding: kernels with KernelConfig (groupSize > 1) use
                 // grid-stride loops that may access up to one stride past buffer boundaries.
@@ -1841,10 +1843,13 @@ namespace SpawnDev.ILGPU.Wasm
                                     && memBuffers[i].GetSnapshotForDispatch(q) != null)
                                     (fromSnapshot ??= new HashSet<int>()).Add(i);
                         // homes: under the gate now, so evictions (write-backs) cannot meet another dispatch in this memory
+                        long profCommit = WasmDispatchProfile.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                         if (residentLayout) Residency.Commit(homeBuffers!, homeOffsets!, homeMask!);
                         else if (Residency.HomeCount > 0) // a packed layout overlaps them
                             Residency.DropHomes($"packed layout (homes dropped: {packedWhy ?? "homes off"}{(pipelineCandidate ? ", then not pipelined" : "")})");
+                        if (WasmDispatchProfile.Enabled) profCommit = WasmDispatchProfile.Add(ref WasmDispatchProfile.CommitTicks, profCommit);
                         inPlace = Residency.BeginDispatch(memBuffers, memRanges, fromSnapshot, keepOthers: residentLayout);
+                        if (WasmDispatchProfile.Enabled) WasmDispatchProfile.Add(ref WasmDispatchProfile.BeginTicks, profCommit);
                     }
                     else
                         Residency.FlushAll(drop: true, "dispatch not kept in place");
