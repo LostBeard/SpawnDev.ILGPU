@@ -142,6 +142,57 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; WasmAccelerator.KeepBuffersResident = resident; }
         });
 
+        /// <summary>
+        /// Wasm: homes on, a small dispatch is a pipeline candidate, but with a wait after each launch and a large weight it is not worth a
+        /// pipeline and runs serialized. It must keep the homes: when its output is larger than anything before, its homes reach past the
+        /// memory, and laid out packed as a candidate it dropped every home (qwen2.5, homes on, 2026-12-20: ~3,200 homed copy-ins a block).
+        /// </summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task ResidentBuffers_CandidateNotPipelined_KeepsHomes() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator) throw new UnsupportedTestException("Wasm linear memory");
+            // 4 MB of weights; outputs of 16 KB (a candidate's 4,096 threads), 512 KB (131,072 threads: too many for a candidate) and 8 MB
+            const int weights = 1 << 20, act = 4096, warm = 1 << 17, big = 1 << 21;
+            bool resident = WasmAccelerator.KeepBuffersResident, pipelining = WasmAccelerator.EnablePipelinedDispatch;
+            try
+            {
+                WasmAccelerator.KeepBuffersResident = true; WasmAccelerator.EnablePipelinedDispatch = true;
+                var rnd = new Random(1220);
+                var hw = new float[weights]; for (int i = 0; i < weights; i++) hw[i] = rnd.Next(-8, 8);
+                var hx = new float[big]; for (int i = 0; i < big; i++) hx[i] = rnd.Next(-8, 8);
+                using var w = accelerator.Allocate1D(hw);
+                using var x = accelerator.Allocate1D(hx);
+                using var small = accelerator.Allocate1D<float>(act);
+                using var medium = accelerator.Allocate1D<float>(warm);
+                using var large = accelerator.Allocate1D<float>(big);
+                var k = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(ResidentReadMany);
+                // serialized dispatches (not candidates) give the weight and the input their homes (read-only, used again and again); the memory
+                // is sized for them and the 512 KB output
+                for (int r = 0; r < 8; r++) { k(accelerator.DefaultStream, warm, w.View, x.View, medium.View); await accelerator.SynchronizeAsync(); }
+                int homes = ((WasmAccelerator)accelerator).HomeCountForTests;
+                if (homes < 2) throw new Exception($"{homes} homes after 8 serialized dispatches over the same read-only weight and input (expected 2)");
+                long before = WasmAccelerator.HomedCopyInsWhere(why => why.StartsWith("packed layout (homes dropped"));
+                for (int r = 0; r < 4; r++)
+                {
+                    // act threads (a candidate; a wait after each launch and 12 MB of buffers: not worth a pipeline) writing into the 8 MB output:
+                    // its homes and that output reach past the memory; then the small output
+                    k(accelerator.DefaultStream, act, w.View, x.View, large.View); await accelerator.SynchronizeAsync();
+                    k(accelerator.DefaultStream, act, w.View, x.View, small.View); await accelerator.SynchronizeAsync();
+                }
+                var got = await small.CopyToHostAsync();
+                for (int i = 0; i < act; i++) { float want = hx[i] + hw[(i * 7) % weights]; if (got[i] != want) throw new Exception($"element {i}: {got[i]}, expected {want}"); }
+                var gotLarge = await large.CopyToHostAsync();
+                for (int i = 0; i < act; i++) { float want = hx[i] + hw[(i * 7) % weights]; if (gotLarge[i] != want) throw new Exception($"large element {i}: {gotLarge[i]}, expected {want}"); }
+                long dropped = WasmAccelerator.HomedCopyInsWhere(why => why.StartsWith("packed layout (homes dropped")) - before;
+                Console.WriteLine($"[report] candidate not pipelined: homed copy-ins after a drop of every home {dropped}; {((WasmAccelerator)accelerator).ResidencyDiagnostic}");
+                int homesAfter = ((WasmAccelerator)accelerator).HomeCountForTests;
+                // dropped, the homes never come back here: candidates make no new homes
+                if (homesAfter < homes) throw new Exception($"homes {homes} -> {homesAfter}: a candidate that ran serialized laid out packed and dropped them");
+                if (dropped != 0) throw new Exception($"{dropped} copy-ins of homed buffers after every home was dropped: a candidate that ran serialized laid out packed");
+            }
+            finally { WasmAccelerator.KeepBuffersResident = resident; WasmAccelerator.EnablePipelinedDispatch = pipelining; }
+        });
+
         static void ResidentReadMany(Index1D i, ArrayView<float> w, ArrayView<float> x, ArrayView<float> y) => y[i] = x[i] + w[(i * 7) % (int)w.Length];
 
         /// <summary>

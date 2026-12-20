@@ -7,6 +7,11 @@ Gates: GATES_PENDING
 
 - Wasm buffer homes (off by default): `ResidencyDiagnostic` names which test laid a dispatch out packed and dropped every home (over the budget, past
   1 GB, a pipeline candidate past the memory end or before a memory exists, then not pipelined).
+- Wasm buffer homes (off by default): a pipeline candidate that does not join the pipeline (not worth one, a busy gate, a snapshot) is laid out
+  again as the serialized dispatch it becomes. Laid out packed, because its homes reached past the memory, it dropped every home: SpawnDev.ILGPU.ML's
+  qwen2.5 with homes on copied its weights in again ~3,200 times a block of 8 tokens (Tuvok run 239). Planned as a candidate, it also never made new
+  homes, so a stream of small launches never gave its buffers one. Test `ResidentBuffers_CandidateNotPipelined_KeepsHomes` (without the second layout:
+  homes 2 -> 0); Wasm lane 1084 / 0 with homes on and off.
 
 ## 5.4.90 (forks 2.4.50) - 2026-12-20
 

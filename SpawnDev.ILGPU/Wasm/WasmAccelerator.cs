@@ -1534,6 +1534,12 @@ namespace SpawnDev.ILGPU.Wasm
                 }
                 // Homes (KeepBuffersResident): each buffer at its own place in this memory, kept across serialized dispatches. Planned here
                 // (nothing written), committed under the memory's gate before the copy-in.
+                int packedMemoryBytes = totalMemoryBytes;
+                bool usesCounted = false;
+            // back here, once, for a pipeline candidate laid out packed that then did not join the pipeline: as a serialized dispatch it keeps
+            // the homes (see below)
+            relayout:
+                totalMemoryBytes = packedMemoryBytes;
                 bool residentLayout = false;
                 long[]? homeOffsets = null;
                 bool[]? homeMask = null;
@@ -1547,11 +1553,12 @@ namespace SpawnDev.ILGPU.Wasm
                     homeOffsets = new long[homeBuffers.Count];
                     homeMask = new bool[homeBuffers.Count];
                     // reads since the last write: a weight counts up for good, a pooled intermediate (written at each reuse) starts over
-                    for (int hi = 0; hi < homeBuffers.Count; hi++)
+                    for (int hi = 0; hi < homeBuffers.Count && !usesCounted; hi++)
                     {
                         if (readViewBuffers.Contains(hi) && !maybeWrittenBuffers.Contains(hi)) homeBuffers[hi].DispatchUses++;
                         else homeBuffers[hi].DispatchUses = 0;
                     }
+                    usesCounted = true;
                     long budget = ResidentBudgetBytes > 0 ? ResidentBudgetBytes : (long)_maxLinearMemoryPages * 65536 / 2;
                     // A pipeline candidate joins only a memory that is already large enough (TryJoinPipeline): homes placed past the end of
                     // the memory would turn it serialized (VP9 encode's motion-search pyramid, 2026-12-18: 47 of 234 left the pipeline, +8 %).
@@ -1659,6 +1666,15 @@ namespace SpawnDev.ILGPU.Wasm
                 // in the finally after copy-OUT. Uncontended (zero cost) for a private memory or when
                 // only one accelerator of this max dispatches at a time (the PMT/production case).
                 bool pipelined = pipelineCandidate && WorthPipelining(bufferInfos) && TryJoinPipeline(wasmPages, argDispatchIntents, KeepHomesAcrossPipelines && residentLayout, bufferInfos, bufferOffsets);
+                // Homes on, a candidate that did not join (WorthPipelining, a busy gate, a snapshot ...) runs serialized, so it is planned again as
+                // a serialized dispatch: laid out packed because its homes reached past the memory, it dropped every home (qwen2.5: ~3,200 of ~3,800
+                // homed copy-ins a block, Tuvok run 239); planned as a candidate it made no new homes, so its buffers never got one. Nothing above
+                // has written anything yet (TryJoinPipeline returned false before touching the pipeline or the residency).
+                if (!pipelined && pipelineCandidate && homeBuffers != null)
+                {
+                    pipelineCandidate = false;
+                    goto relayout;
+                }
                 if (!pipelined)
                 {
                     if (pipelinePrior != null)
@@ -2591,10 +2607,21 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public static bool KeepBuffersResident { get; set; } = false;
 
+        /// <summary>Homes in this accelerator's linear memory now (diagnostic, for tests).</summary>
+        internal int HomeCountForTests => Residency.HomeCount;
+
         /// <summary>Pages of this accelerator's linear memory now (diagnostic, for tests).</summary>
         internal int LinearMemoryPages => CachedWasmPages;
 
         private static long s_memoryGrows, s_homedCopyIns;
+
+        /// <summary>Copy-ins of buffers that have a home so far whose last loss matches <paramref name="why"/> (diagnostic, for tests; process-wide).</summary>
+        internal static long HomedCopyInsWhere(Func<string, bool> why)
+        {
+            long n = 0;
+            lock (s_homedCopyInWhy) foreach (var kv in s_homedCopyInWhy) if (why(kv.Key)) n += kv.Value;
+            return n;
+        }
         private static readonly Dictionary<string, long> s_homedCopyInWhy = new();
 
         /// <summary>
