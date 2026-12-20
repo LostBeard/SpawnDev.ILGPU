@@ -81,7 +81,8 @@ namespace SpawnDev.ILGPU.Wasm
         public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, bool[] homed, out long end) => Plan(buffers, budget, offsets, homed, out end, out _, out _);
 
         /// <summary>As <see cref="Plan(IReadOnlyList{WasmMemoryBuffer}, long, long[], bool[], out long)"/>; <paramref name="homesTop"/>: the end of every home, where the packed buffers start.</summary>
-        public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, bool[] homed, out long end, out long homesTop, out bool newHomes)
+        public bool Plan(IReadOnlyList<WasmMemoryBuffer> buffers, long budget, long[] offsets, bool[] homed, out long end, out long homesTop, out bool newHomes,
+            bool allowNew = true)
         {
             end = 0; homesTop = 0; newHomes = false;
             // the common case once a model runs: every buffer already has its home (no list of homes to build and sort)
@@ -110,7 +111,7 @@ namespace SpawnDev.ILGPU.Wasm
             }
             for (int i = 0; i < buffers.Count; i++)
             {
-                if (placed[i] || buffers[i].DispatchUses < HomeFromUse) continue;
+                if (placed[i] || !allowNew || buffers[i].DispatchUses < HomeFromUse) continue;
                 long length = Math.Max(buffers[i].LengthInBytes, 8), at;
                 // this buffer's old home (another length) is free for the plan
                 taken.RemoveAll(t => t.Owner == buffers[i]);
@@ -296,6 +297,27 @@ namespace SpawnDev.ILGPU.Wasm
             if (!_items.TryGetValue(buffer, out var it)) return;
             WriteBack(it);
             if (drop) RemoveItem(it, why);
+        }
+
+        /// <summary>
+        /// A device copy is about to write [<paramref name="at"/>, +<paramref name="length"/>) of <paramref name="buffer"/>: when its held range
+        /// covers that, writes the range back (so the buffer is current) and keeps it, true; the caller then writes the same bytes to the buffer
+        /// and to the range (<see cref="CopyIntoHeld"/>). Dropping it instead copied the whole of qwen2.5's KV cache in again after each token's
+        /// append (homes on: ~64 copy-ins a token, 2026-12-18).
+        /// </summary>
+        public bool PrepareCopyInto(WasmMemoryBuffer buffer, long at, long length)
+        {
+            if (!_items.TryGetValue(buffer, out var it) || at < it.Source || at + length > (long)it.Source + it.Length || _memory() == null) return false;
+            WriteBack(it);
+            return true;
+        }
+
+        /// <summary>Writes <paramref name="bytes"/>, already in <paramref name="buffer"/> at <paramref name="at"/>, to its held range as well.</summary>
+        public void CopyIntoHeld(WasmMemoryBuffer buffer, long at, Uint8Array bytes)
+        {
+            var it = _items[buffer];
+            using var dst = new Uint8Array(_memory()!, it.Offset + (int)(at - it.Source), bytes.Length);
+            dst.JSRef!.CallVoid("set", bytes);
         }
 
         /// <summary>Forgets <paramref name="buffer"/> without writing it back (the buffer is being released).</summary>

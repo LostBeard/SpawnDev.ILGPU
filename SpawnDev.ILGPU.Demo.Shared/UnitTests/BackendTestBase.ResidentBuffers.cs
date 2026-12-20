@@ -89,6 +89,59 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; WasmAccelerator.ResidentBudgetBytes = budget; WasmAccelerator.KeepBuffersResident = resident; }
         });
 
+        /// <summary>
+        /// Wasm: a KV-cache-like append: each step copies a fresh slice into a cache buffer (device to device, at its own offset) that is otherwise only
+        /// read, so it gets a home; dispatches read the cache and a weight buffer. Homes on, pipelining on and off, a host read now and then: every
+        /// dispatch sees the appended bytes (the copy also writes the cache's range held in the linear memory, WasmResidency.CopyIntoHeld).
+        /// </summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task ResidentBuffers_DeviceCopyIntoHomedCache_MatchHost() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator) throw new UnsupportedTestException("Wasm linear memory");
+            const int slice = 1000, steps = 40, n = slice * steps;
+            var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(ResidentMix);
+            bool pipelining = WasmAccelerator.EnablePipelinedDispatch, resident = WasmAccelerator.KeepBuffersResident;
+            try
+            {
+                WasmAccelerator.KeepBuffersResident = true;
+                foreach (bool pipe in new[] { false, true })
+                {
+                    WasmAccelerator.EnablePipelinedDispatch = pipe;
+                    var rnd = new Random(2026 + (pipe ? 1 : 0));
+                    var hw = new float[n]; for (int i = 0; i < n; i++) hw[i] = rnd.Next(-64, 64);
+                    var hc = new float[n];
+                    using var w = accelerator.Allocate1D(hw);
+                    using var cache = accelerator.Allocate1D<float>(n); cache.MemSetToZero();
+                    using var src = accelerator.Allocate1D<float>(slice);
+                    using var output = accelerator.Allocate1D<float>(n);
+                    for (int step = 0; step < steps; step++)
+                    {
+                        var fresh = new float[slice]; for (int i = 0; i < slice; i++) fresh[i] = rnd.Next(-64, 64);
+                        src.CopyFromCPU(fresh);
+                        src.View.CopyTo(accelerator.DefaultStream, cache.View.SubView(step * slice, slice));
+                        Array.Copy(fresh, 0, hc, step * slice, slice);
+                        for (int r = 0; r < 3; r++)
+                            kernel(accelerator.DefaultStream, n, cache.View, w.View, output.View);
+                        if (step % 7 == 6 || step == steps - 1)
+                        {
+                            var got = await output.CopyToHostAsync();
+                            for (int i = 0; i < n; i++)
+                            {
+                                float want = hc[i] * 0.5f + hw[i] * 0.25f + 1f;
+                                if (Math.Abs(got[i] - want) > 1e-3f) throw new Exception($"pipelining {pipe}, step {step}, element {i}: {got[i]}, expected {want}");
+                            }
+                        }
+                        if (step % 11 == 10)
+                        {
+                            var gotCache = await cache.CopyToHostAsync(); // a host read of the cache between appends
+                            for (int i = 0; i < n; i++) if (gotCache[i] != hc[i]) throw new Exception($"pipelining {pipe}, step {step}, cache element {i}: {gotCache[i]}, expected {hc[i]}");
+                        }
+                    }
+                }
+            }
+            finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; WasmAccelerator.KeepBuffersResident = resident; }
+        });
+
         static void ResidentReadMany(Index1D i, ArrayView<float> w, ArrayView<float> x, ArrayView<float> y) => y[i] = x[i] + w[(i * 7) % (int)w.Length];
 
         /// <summary>

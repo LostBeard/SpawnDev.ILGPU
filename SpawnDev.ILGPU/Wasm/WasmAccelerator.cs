@@ -1554,8 +1554,10 @@ namespace SpawnDev.ILGPU.Wasm
                     long budget = ResidentBudgetBytes > 0 ? ResidentBudgetBytes : (long)_maxLinearMemoryPages * 65536 / 2;
                     // A pipeline candidate joins only a memory that is already large enough (TryJoinPipeline): homes placed past the end of
                     // the memory would turn it serialized (VP9 encode's motion-search pyramid, 2026-12-18: 47 of 234 left the pipeline, +8 %).
-                    // Pipelined dispatches do not keep homes anyway, so such a candidate is laid out packed instead.
-                    if (Residency.Plan(homeBuffers, budget, homeOffsets, homeMask, out long homesEnd, out long homesTop, out planNewHomes)
+                    // Pipelined dispatches do not keep homes anyway, so such a candidate is laid out packed instead. A candidate plans no new homes
+                    // (serialized dispatches make them): planning them pushed the layout past the memory, and the packed fallback dropped every
+                    // held range (qwen2.5, homes on: 2,020 homed copy-ins in the first run, 395 in the second, 2026-12-18).
+                    if (Residency.Plan(homeBuffers, budget, homeOffsets, homeMask, out long homesEnd, out long homesTop, out planNewHomes, allowNew: !pipelineCandidate)
                         && (homesEnd = KeepUnhomedInPlace(homeBuffers, homeOffsets, homeMask, homesTop, homesEnd)) <= int.MaxValue / 2
                         && !(pipelineCandidate && (CachedWasmMemory == null || homesEnd + (1L << 20) > (long)CachedWasmPages * 65536)))
                     {

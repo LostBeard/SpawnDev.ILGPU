@@ -16,6 +16,11 @@ Gates: GATES_PENDING
   apart, a planned dispatch whose buffers all have homes skips the plan, and overlaps are found in the sorted homes (qwen2.5's serialized dispatches
   took ~0.16 ms more to prepare with ~1,200 held ranges). With homes and this on: Reduce and the tiny-budget chains 11 / 0 (7 failures
   before), the Wasm lane 1082 / 0.
+- Homes on, a device copy into a buffer whose range is held in the linear memory (a KV-cache append) writes the same bytes to the held range and keeps it:
+  dropping it copied the whole cache in again after each token (qwen2.5: 509 of the last ~1,000 homed copy-ins a run). This applies with homes off too, where
+  a range is held between consecutive serialized dispatches. A pipeline candidate no longer plans new homes: they pushed its layout past the memory, and the
+  packed fallback dropped every held range (2,020 homed copy-ins in qwen's first run, 395 in the second). Test
+  `ResidentBuffers_DeviceCopyIntoHomedCache_MatchHost` (fails without the second write); Wasm lane 1083 / 0 with homes on and off.
 - **FIX (precompiler, Windows): an embedding build no longer leaves its copy of the assembly in the temp folder.** The tool loads a copy, which stays locked
   until it exits, so its own clean-up always failed: 3,024 folders, 16 GB on one machine (found by Tuvok). Each run now deletes the folders of ended runs
   (the folder name carries the process id; older ones without it after an hour), so at most the last run's stays. Test

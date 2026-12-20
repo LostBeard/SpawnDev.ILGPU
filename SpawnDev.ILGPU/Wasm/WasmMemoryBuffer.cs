@@ -58,7 +58,7 @@ namespace SpawnDev.ILGPU.Wasm
         internal void SyncForHostRead() => Residency?.Flush(this, drop: false);
 
         /// <summary>Brings <see cref="SharedBuffer"/> up to date and forgets the held range: the host is about to change it.</summary>
-        internal void SyncForHostWrite() => Residency?.Flush(this, drop: true);
+        internal void SyncForHostWrite(string why = "host write") => Residency?.Flush(this, drop: true, why);
 
         /// <summary>This buffer's id in the pipelined-dispatch helper (0 = never used by one). See
         /// WasmAccelerator.PostPipelined.</summary>
@@ -783,7 +783,10 @@ namespace SpawnDev.ILGPU.Wasm
             {
                 ValidateBufferCopyBounds(wasmSource, sourceOffsetInBytes, targetOffsetInBytes, lengthInBytes);
                 wasmSource.SyncForHostRead();
-                SyncForHostWrite();
+                // the target's range held in the linear memory (e.g. a KV cache at its home) takes the same bytes and stays
+                var held = Residency;
+                bool keepHeld = held != null && held.PrepareCopyInto(this, targetOffsetInBytes, lengthInBytes);
+                if (!keepHeld) SyncForHostWrite("device copy");
 
                 // Wasm-to-Wasm: copy between SharedArrayBuffers via JS TypedArray
                 using var srcView = new Uint8Array(
@@ -795,6 +798,7 @@ namespace SpawnDev.ILGPU.Wasm
                     (int)targetOffsetInBytes,
                     (int)lengthInBytes);
                 dstView.JSRef!.CallVoid("set", srcView);
+                if (keepHeld) held!.CopyIntoHeld(this, targetOffsetInBytes, dstView);
                 return;
             }
             // Non-Wasm source: fall back to default (via native pointer)
