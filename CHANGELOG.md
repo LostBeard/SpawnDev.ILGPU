@@ -1,6 +1,13 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.91 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- Wasm buffer homes (off by default): `ResidencyDiagnostic` names which test laid a dispatch out packed and dropped every home (over the budget, past
+  1 GB, a pipeline candidate past the memory end or before a memory exists, then not pipelined).
+
 ## 5.4.90 (forks 2.4.50) - 2026-12-20
 
 Gates: development machine (RTX 4070) 10980 / 0 / 1294; Wasm lane 1083 / 0 with the homes forced on; BrowserStack Mac (Apple GPU), WebGPU and WebGL lanes

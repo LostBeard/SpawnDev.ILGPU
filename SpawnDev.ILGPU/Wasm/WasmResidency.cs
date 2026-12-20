@@ -254,9 +254,9 @@ namespace SpawnDev.ILGPU.Wasm
         }
 
         /// <summary>Forgets every home, writing held ranges back first (a packed layout overlaps them).</summary>
-        public void DropHomes()
+        public void DropHomes(string why = "packed layout (homes dropped)")
         {
-            FlushAll(drop: true, "packed layout (homes dropped)");
+            FlushAll(drop: true, why);
             foreach (var h in _byOffset) if (h.Buffer.HomeOwner == this) h.Buffer.HomeOwner = null;
             _homes.Clear();
             _byOffset.Clear();

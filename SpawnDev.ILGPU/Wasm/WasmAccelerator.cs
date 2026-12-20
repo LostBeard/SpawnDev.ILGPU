@@ -1538,6 +1538,7 @@ namespace SpawnDev.ILGPU.Wasm
                 long[]? homeOffsets = null;
                 bool[]? homeMask = null;
                 bool planNewHomes = false;
+                string? packedWhy = null; // homes on, laid out packed: which test failed (ResidencyDiagnostic names it)
                 List<WasmMemoryBuffer>? homeBuffers = null;
                 if (EnableBufferResidency && KeepBuffersResident)
                 {
@@ -1557,9 +1558,15 @@ namespace SpawnDev.ILGPU.Wasm
                     // Pipelined dispatches do not keep homes anyway, so such a candidate is laid out packed instead. A candidate plans no new homes
                     // (serialized dispatches make them): planning them pushed the layout past the memory, and the packed fallback dropped every
                     // held range (qwen2.5, homes on: 2,020 homed copy-ins in the first run, 395 in the second, 2026-12-18).
-                    if (Residency.Plan(homeBuffers, budget, homeOffsets, homeMask, out long homesEnd, out long homesTop, out planNewHomes, allowNew: !pipelineCandidate)
-                        && (homesEnd = KeepUnhomedInPlace(homeBuffers, homeOffsets, homeMask, homesTop, homesEnd)) <= int.MaxValue / 2
-                        && !(pipelineCandidate && (CachedWasmMemory == null || homesEnd + (1L << 20) > (long)CachedWasmPages * 65536)))
+                    if (!Residency.Plan(homeBuffers, budget, homeOffsets, homeMask, out long homesEnd, out long homesTop, out planNewHomes, allowNew: !pipelineCandidate))
+                        packedWhy = "homes over the budget";
+                    else if ((homesEnd = KeepUnhomedInPlace(homeBuffers, homeOffsets, homeMask, homesTop, homesEnd)) > int.MaxValue / 2)
+                        packedWhy = "layout past 1 GB";
+                    else if (pipelineCandidate && CachedWasmMemory == null)
+                        packedWhy = "pipeline candidate, no memory yet";
+                    else if (pipelineCandidate && homesEnd + (1L << 20) > (long)CachedWasmPages * 65536)
+                        packedWhy = "pipeline candidate past the memory end";
+                    else
                     {
                         for (int bi = 0; bi < homeOffsets.Length; bi++) bufferOffsets[bi] = (int)homeOffsets[bi];
                         totalMemoryBytes = (int)homesEnd;
@@ -1819,7 +1826,8 @@ namespace SpawnDev.ILGPU.Wasm
                                     (fromSnapshot ??= new HashSet<int>()).Add(i);
                         // homes: under the gate now, so evictions (write-backs) cannot meet another dispatch in this memory
                         if (residentLayout) Residency.Commit(homeBuffers!, homeOffsets!, homeMask!);
-                        else if (Residency.HomeCount > 0) Residency.DropHomes(); // a packed layout overlaps them
+                        else if (Residency.HomeCount > 0) // a packed layout overlaps them
+                            Residency.DropHomes($"packed layout (homes dropped: {packedWhy ?? "homes off"}{(pipelineCandidate ? ", then not pipelined" : "")})");
                         inPlace = Residency.BeginDispatch(memBuffers, memRanges, fromSnapshot, keepOthers: residentLayout);
                     }
                     else
