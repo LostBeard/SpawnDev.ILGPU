@@ -1,9 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.94 (forks 2.4.50) - unreleased
+## 5.4.94 (forks 2.4.50) - 2026-12-21
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10984 / 0 / 1334; Wasm lane 1087 / 0 with homes on and off; SpawnDev.ILGPU.ML's AOT demo loads SD Turbo (Tuvok).
 
 - **FIX (Wasm, AOT): many host writes or device copies queued behind work in flight no longer overflow the stack** ("RangeError: Maximum
   call stack size exceeded"). Each was a task awaiting the one before; when the work ahead finished they completed as one chain of inline
