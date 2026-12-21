@@ -156,6 +156,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 var got = direct.ToArray();
                 for (int i = 0; i < n; i++)
                     if (got[i] != pool[i]) throw new Exception($"direct SharedBuffer read after SynchronizeAsync: [{i}] = {got[i]}, expected {pool[i]}");
+                // and through TypedArrayView (5.4.93: SynchronizeAsync no longer writes held ranges back; both public getters sync their buffer)
+                Big(4);
+                await accelerator.SynchronizeAsync();
+                var bytes = buffer.TypedArrayView.ReadBytes();
+                var viaView = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>(bytes);
+                for (int i = 0; i < n; i++)
+                    if (viaView[i] != pool[i]) throw new Exception($"direct TypedArrayView read after SynchronizeAsync: [{i}] = {viaView[i]}, expected {pool[i]}");
             }
         });
     }

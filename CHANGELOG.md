@@ -14,6 +14,10 @@ Gates: GATES_PENDING
   steps): write-backs 1,200 MB -> 6 MB a sentence, 4,799 of 4,800 dispatches find their buffers in place, 844-885 -> 737-757 ms a sentence
   (homes off 879-966). Red check: keeping every range regardless fails 3 Wasm tests. Design reviewed by Tuvok (ML) and Geordi (Codecs).
 - `ResidencyDiagnostic` counts write-backs by cause, with their bytes.
+- **PERF (Wasm): `SynchronizeAsync` no longer writes every range held in the linear memory back to its buffer.** Whatever reads a buffer syncs
+  that buffer first: ILGPU's copies, and now also the public `WasmMemoryBuffer.SharedBuffer` and `TypedArrayView` getters (ILGPU's own code
+  uses raw accessors that do not). It wrote back ranges nobody read: 13.2 GB across SpawnDev.Codecs' Wasm jobs, which sync once a frame
+  (Geordi, 5.4.93-local.1). Red check: getters without the sync fail `BufferResidency_EveryHostAccessSeesKernelResults` at its first host read.
 
 ## 5.4.92 (forks 2.4.50) - 2026-12-21
 

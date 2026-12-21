@@ -1950,7 +1950,7 @@ namespace SpawnDev.ILGPU.Wasm
                     // Falls back to SharedBuffer for buffers that weren't in args at
                     // queue time (e.g. struct-with-view fields discovered during the
                     // dispatcher's own iav extraction below).
-                    SharedArrayBuffer srcSab = buf.SharedBuffer;
+                    SharedArrayBuffer srcSab = buf.RawSharedBuffer;
                     if (argDispatchIntents != null
                         && argDispatchIntents.TryGetValue(buf, out var qhwc))
                     {
@@ -1991,7 +1991,7 @@ namespace SpawnDev.ILGPU.Wasm
                     if (sabLen >= 4 && wmLen >= 4)
                     {
                         // What's in the buffer's SharedArrayBuffer?
-                        using var sabView = new Uint8Array(bufferInfos[0].buffer.SharedBuffer, 0, sabLen);
+                        using var sabView = new Uint8Array(bufferInfos[0].buffer.RawSharedBuffer, 0, sabLen);
                         int sabVal = BitConverter.ToInt32(sabView.ReadBytes());
                         // What's in Wasm memory after copy-in?
                         using var wmView = new Uint8Array(memoryBuffer, bufferOffsets[0], wmLen);
@@ -2951,7 +2951,7 @@ namespace SpawnDev.ILGPU.Wasm
         {
             if (buf.PipeId != 0) return;
             buf.PipeId = Interlocked.Increment(ref s_nextPipeBufferId);
-            PipeJs.JSRef!.CallVoid("reg", buf.PipeId, buf.SharedBuffer);
+            PipeJs.JSRef!.CallVoid("reg", buf.PipeId, buf.RawSharedBuffer);
         }
 
         /// <summary>
@@ -3981,7 +3981,7 @@ namespace SpawnDev.ILGPU.Wasm
                 int rangeSize = rangeMax - rangeMin;
 
                 using var srcView = new Uint8Array(memoryBuffer, offset, rangeSize);
-                using var dstView = new Uint8Array(buf.SharedBuffer, rangeMin, rangeSize);
+                using var dstView = new Uint8Array(buf.RawSharedBuffer, rangeMin, rangeSize);
                 dstView.JSRef!.CallVoid("set", srcView);
                 copyOutCount++;
                 // (Obsolete after the lazy-snapshot refactor: the prior eager
@@ -4780,28 +4780,11 @@ namespace SpawnDev.ILGPU.Wasm
                     _pendingWork.RemoveAll(t => t.IsCompleted);
                 }
             }
-            FlushResidencyIfIdle();
+            // No write-back of every held range here (FlushResidencyIfIdle, until 5.4.92): whatever reads a buffer syncs that buffer first, ILGPU's
+            // copies (SyncForHostRead) and the public SharedBuffer / TypedArrayView getters alike. It wrote back ranges nobody read: 13 GB across
+            // SpawnDev.Codecs' Wasm jobs, which sync once a frame (Geordi, 5.4.93-local.1).
         }
 
-        /// <summary>
-        /// After a drain, the buffer ranges still held in the linear memory are written back (and stay, clean),
-        /// so code that reads a buffer's SharedArrayBuffer directly after SynchronizeAsync sees the results.
-        /// Only when no dispatch is using the memory: for the shared memory, only if its gate is free (another
-        /// accelerator's dispatch, or a running pipeline, holds it).
-        /// </summary>
-        private void FlushResidencyIfIdle()
-        {
-            if (UsesSharedMemory)
-            {
-                var entry = SharedEntry;
-                if (entry.Residency == null || entry.Residency.Count == 0 || !entry.Gate.Wait(0))
-                    return;
-                try { entry.Residency.FlushAll(drop: false); }
-                finally { entry.Gate.Release(); }
-            }
-            else if (_activeDispatchCount == 0)
-                _privateResidency?.FlushAll(drop: false);
-        }
 
         #endregion
 

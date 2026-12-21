@@ -310,7 +310,7 @@ namespace SpawnDev.ILGPU.Wasm
             if (memory == null) return;
             long prof = WasmDispatchProfile.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             using var src = new Uint8Array(memory, it.Offset, it.Length);
-            using var dst = new Uint8Array(it.Buffer.SharedBuffer, it.Source, it.Length);
+            using var dst = new Uint8Array(it.Buffer.RawSharedBuffer, it.Source, it.Length);
             dst.JSRef!.CallVoid("set", src);
             WriteBacks++;
             lock (s_writeBackWhy) { var c = s_writeBackWhy.GetValueOrDefault(why); s_writeBackWhy[why] = (c.Count + 1, c.Bytes + it.Length); }

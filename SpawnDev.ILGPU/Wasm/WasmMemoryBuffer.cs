@@ -29,7 +29,15 @@ namespace SpawnDev.ILGPU.Wasm
         /// <summary>
         /// The SharedArrayBuffer backing this buffer.
         /// </summary>
-        public SharedArrayBuffer SharedBuffer { get; private set; }
+        public SharedArrayBuffer SharedBuffer
+        {
+            // the buffer's bytes may still be held in the linear memory (WasmResidency, written back lazily): the caller sees them current
+            get { SyncForHostRead(); return RawSharedBuffer; }
+        }
+
+        /// <summary>The SharedArrayBuffer as is, for ILGPU's own code that syncs (or writes back) itself. Reading it does not write back a
+        /// range held in the linear memory (SynchronizeAsync no longer writes every held range back, 5.4.93).</summary>
+        internal SharedArrayBuffer RawSharedBuffer { get; private set; }
 
         /// <summary>
         /// The linear memory that still holds this buffer's bytes from the last serialized dispatch, or null
@@ -67,7 +75,13 @@ namespace SpawnDev.ILGPU.Wasm
         /// <summary>
         /// The typed array view for this buffer (e.g., Int32Array, Float32Array).
         /// </summary>
-        public TypedArray TypedArrayView { get; private set; }
+        public TypedArray TypedArrayView
+        {
+            get { SyncForHostRead(); return RawTypedArrayView; }
+        }
+
+        /// <summary>A Uint8Array over <see cref="RawSharedBuffer"/>, for ILGPU's own code (see <see cref="RawSharedBuffer"/>).</summary>
+        internal TypedArray RawTypedArrayView { get; private set; }
 
         /// <summary>
         /// Byte offset within the SharedArrayBuffer where this buffer starts.
@@ -127,7 +141,7 @@ namespace SpawnDev.ILGPU.Wasm
                 return;
             var fresh = new SharedArrayBuffer((int)LengthInBytes);
             using var dst = new Uint8Array(fresh);
-            using var src = new Uint8Array(SharedBuffer);
+            using var src = new Uint8Array(RawSharedBuffer);
             dst.JSRef!.CallVoid("set", src);
             _snapshotsByHWC[hwcKey] = fresh;
             _snapshotRefCounts[hwcKey] = _pendingSnapshotIntents; // every pending intent shares this tier
@@ -328,10 +342,10 @@ namespace SpawnDev.ILGPU.Wasm
                 throw new ArgumentOutOfRangeException(nameof(length),
                     $"Buffer size {totalBytesLong} bytes exceeds maximum SharedArrayBuffer capacity (2GB)");
             int totalBytes = (int)totalBytesLong;
-            SharedBuffer = new SharedArrayBuffer(totalBytes);
+            RawSharedBuffer = new SharedArrayBuffer(totalBytes);
 
             // Create a Uint8Array view for raw data access
-            TypedArrayView = new Uint8Array(SharedBuffer);
+            RawTypedArrayView = new Uint8Array(RawSharedBuffer);
 
             // Resident-count diagnostic (2026-06-14): RESIDENT live-buffer count + bytes (inc here,
             // dec on dispose — NOT cumulative), to attribute the ML Wasm late-lane JS-heap leak
@@ -366,7 +380,7 @@ namespace SpawnDev.ILGPU.Wasm
                 }, 0))
                 return;
             PrepareHostWrite();
-            TypedArrayView.Write(data);
+            RawTypedArrayView.Write(data);
             NotifyHostWrite();
         }
 
@@ -397,17 +411,17 @@ namespace SpawnDev.ILGPU.Wasm
         /// </remarks>
         internal void ApplyStagedHostWrite(Uint8Array staged, long targetByteOffset)
         {
-            if (TypedArrayView == null)
+            if (RawTypedArrayView == null)
                 throw new ObjectDisposedException(nameof(WasmMemoryBuffer));
             SyncForHostWrite();
-            TypedArrayView.Set(staged, targetByteOffset);
+            RawTypedArrayView.Set(staged, targetByteOffset);
             NotifyHostWrite();
         }
 
         /// <inheritdoc/>
         public void CopyFromJS(TypedArray source, long targetByteOffset = 0)
         {
-            if (TypedArrayView == null)
+            if (RawTypedArrayView == null)
                 throw new ObjectDisposedException(nameof(WasmMemoryBuffer));
             if (TryDeferHostWrite(() =>
                 {
@@ -420,14 +434,14 @@ namespace SpawnDev.ILGPU.Wasm
             PrepareHostWrite();
             // Use the typed Set(TypedArray, long) overload - zero .NET copy, JS-to-JS
             using var srcBytes = new Uint8Array(source.Buffer, (int)source.ByteOffset, (int)source.ByteLength);
-            TypedArrayView.Set(srcBytes, targetByteOffset);
+            RawTypedArrayView.Set(srcBytes, targetByteOffset);
             NotifyHostWrite();
         }
 
         /// <inheritdoc/>
         public void CopyFromJS(ArrayBuffer source, long targetByteOffset = 0)
         {
-            if (TypedArrayView == null)
+            if (RawTypedArrayView == null)
                 throw new ObjectDisposedException(nameof(WasmMemoryBuffer));
             if (TryDeferHostWrite(() =>
                 {
@@ -439,7 +453,7 @@ namespace SpawnDev.ILGPU.Wasm
                 return;
             PrepareHostWrite();
             using var srcBytes = new Uint8Array(source);
-            TypedArrayView.Set(srcBytes, targetByteOffset);
+            RawTypedArrayView.Set(srcBytes, targetByteOffset);
             NotifyHostWrite();
         }
 
@@ -451,7 +465,7 @@ namespace SpawnDev.ILGPU.Wasm
         {
             GuardHostBufferRace(nameof(CopyToHost));
             SyncForHostRead();
-            return TypedArrayView.Read<T>(0, length);
+            return RawTypedArrayView.Read<T>(0, length);
         }
 
         /// <summary>
@@ -488,7 +502,7 @@ namespace SpawnDev.ILGPU.Wasm
                 return System.Array.Empty<byte>();
             SyncForHostRead();
             using var u8 = new Uint8Array(
-                SharedBuffer, (int)sourceOffsetInBytes, (int)lengthInBytes);
+                RawSharedBuffer, (int)sourceOffsetInBytes, (int)lengthInBytes);
             return u8.ReadBytes();
         }
 
@@ -567,12 +581,12 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         internal async Task<Uint8Array> GetHostWindowAsync(long sourceByteOffset = 0, long? copyBytes = null)
         {
-            if (SharedBuffer == null) return new Uint8Array();
+            if (RawSharedBuffer == null) return new Uint8Array();
             // Implicit sync before readback - match desktop behavior
             if (Accelerator is WasmAccelerator wasmAccel)
                 await wasmAccel.SynchronizeAsync();
             SyncForHostRead();
-            long bufferSize = SharedBuffer.ByteLength;
+            long bufferSize = RawSharedBuffer.ByteLength;
             long actualCopyBytes = copyBytes ?? (bufferSize - sourceByteOffset);
             if (sourceByteOffset < 0 || sourceByteOffset > bufferSize)
                 throw new ArgumentOutOfRangeException(nameof(sourceByteOffset),
@@ -581,8 +595,8 @@ namespace SpawnDev.ILGPU.Wasm
                 throw new ArgumentOutOfRangeException(nameof(copyBytes),
                     $"Copy range [{sourceByteOffset}, {sourceByteOffset + actualCopyBytes}) exceeds buffer size {bufferSize}");
             return copyBytes == null ?
-                new Uint8Array(SharedBuffer, sourceByteOffset) :
-                new Uint8Array(SharedBuffer, sourceByteOffset, copyBytes.Value);
+                new Uint8Array(RawSharedBuffer, sourceByteOffset) :
+                new Uint8Array(RawSharedBuffer, sourceByteOffset, copyBytes.Value);
         }
 
         /// <summary>
@@ -642,7 +656,7 @@ namespace SpawnDev.ILGPU.Wasm
             }
             GuardHostBufferRace(nameof(MemSet));
             PrepareHostWrite();
-            using var view = new Uint8Array(SharedBuffer, offset, length);
+            using var view = new Uint8Array(RawSharedBuffer, offset, length);
             view.JSRef!.CallVoid("fill", (int)value);
             NotifyHostWrite();
         }
@@ -676,7 +690,7 @@ namespace SpawnDev.ILGPU.Wasm
 
             GuardHostBufferRace(nameof(CopyTo));
             SyncForHostRead();
-            using var srcUint8 = new Uint8Array(SharedBuffer, srcOffset, length);
+            using var srcUint8 = new Uint8Array(RawSharedBuffer, srcOffset, length);
             byte[] data = srcUint8.ReadBytes();
 
             unsafe
@@ -713,7 +727,7 @@ namespace SpawnDev.ILGPU.Wasm
 
             // Write to SharedArrayBuffer
             PrepareHostWrite();
-            using var dstUint8 = new Uint8Array(SharedBuffer, dstOffset, length);
+            using var dstUint8 = new Uint8Array(RawSharedBuffer, dstOffset, length);
 
             // ZERO-COPY host->device: the CPU source already lives in WASM linear memory (its native
             // address is a byte offset into Module.HEAPU8.buffer), so view it as a Uint8Array and JS->JS
@@ -790,11 +804,11 @@ namespace SpawnDev.ILGPU.Wasm
 
                 // Wasm-to-Wasm: copy between SharedArrayBuffers via JS TypedArray
                 using var srcView = new Uint8Array(
-                    wasmSource.SharedBuffer,
+                    wasmSource.RawSharedBuffer,
                     (int)sourceOffsetInBytes,
                     (int)lengthInBytes);
                 using var dstView = new Uint8Array(
-                    SharedBuffer,
+                    RawSharedBuffer,
                     (int)targetOffsetInBytes,
                     (int)lengthInBytes);
                 dstView.JSRef!.CallVoid("set", srcView);
@@ -820,12 +834,12 @@ namespace SpawnDev.ILGPU.Wasm
         private void ValidateBufferCopyBounds(
             WasmMemoryBuffer wasmSource, long sourceOffsetInBytes, long targetOffsetInBytes, long lengthInBytes)
         {
-            if (sourceOffsetInBytes + lengthInBytes > wasmSource.SharedBuffer.ByteLength)
+            if (sourceOffsetInBytes + lengthInBytes > wasmSource.RawSharedBuffer.ByteLength)
                 throw new ArgumentOutOfRangeException(nameof(sourceOffsetInBytes),
-                    $"Source copy range [{sourceOffsetInBytes}, {sourceOffsetInBytes + lengthInBytes}) exceeds source buffer size {wasmSource.SharedBuffer.ByteLength}");
-            if (targetOffsetInBytes + lengthInBytes > SharedBuffer.ByteLength)
+                    $"Source copy range [{sourceOffsetInBytes}, {sourceOffsetInBytes + lengthInBytes}) exceeds source buffer size {wasmSource.RawSharedBuffer.ByteLength}");
+            if (targetOffsetInBytes + lengthInBytes > RawSharedBuffer.ByteLength)
                 throw new ArgumentOutOfRangeException(nameof(targetOffsetInBytes),
-                    $"Target copy range [{targetOffsetInBytes}, {targetOffsetInBytes + lengthInBytes}) exceeds target buffer size {SharedBuffer.ByteLength}");
+                    $"Target copy range [{targetOffsetInBytes}, {targetOffsetInBytes + lengthInBytes}) exceeds target buffer size {RawSharedBuffer.ByteLength}");
         }
 
         // ── Resident-count diagnostics (2026-06-14) ──
@@ -886,8 +900,8 @@ namespace SpawnDev.ILGPU.Wasm
             HomeOwner?.Forget(this);
             IsReleased = true;
             if (PipeId != 0) { WasmAccelerator.UnregisterPipeBuffer(PipeId); PipeId = 0; }
-            TypedArrayView?.Dispose();
-            SharedBuffer?.Dispose();
+            RawTypedArrayView?.Dispose();
+            RawSharedBuffer?.Dispose();
             DisposeAllSnapshots();
             _snapshotsByHWC = null;
             _snapshotRefCounts = null;
