@@ -1,9 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.93 (forks 2.4.50) - unreleased
+## 5.4.93 (forks 2.4.50) - 2026-12-21
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10983 / 0 / 1324; Wasm lane 1086 / 0 with homes on and off.
 
 Measured with buffer homes on against off (5.4.93-local.3, settled): SpawnDev.ILGPU.ML's qwen2.5 decode 728-742 -> 400-405 ms a token (5.4.91:
 641-677), Kokoro even (~3.0 s a sentence; Tuvok run 257); SpawnDev.Codecs' Wasm jobs equal or faster, outputs identical: VP9 decode 358 -> 343 ms,
