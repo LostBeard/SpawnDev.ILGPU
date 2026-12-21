@@ -1852,7 +1852,7 @@ namespace SpawnDev.ILGPU.Wasm
                         else if (Residency.HomeCount > 0) // a packed layout overlaps them
                             Residency.DropHomes($"packed layout (homes dropped: {packedWhy ?? "homes off"}{(pipelineCandidate ? ", then not pipelined" : "")})");
                         if (WasmDispatchProfile.Enabled) profCommit = WasmDispatchProfile.Add(ref WasmDispatchProfile.CommitTicks, profCommit);
-                        inPlace = Residency.BeginDispatch(memBuffers, memRanges, fromSnapshot, keepOthers: residentLayout);
+                        inPlace = Residency.BeginDispatch(memBuffers, memRanges, fromSnapshot, keepOthers: residentLayout, writesFrom: buffersEnd, writesTo: totalWithBarriers);
                         if (WasmDispatchProfile.Enabled) WasmDispatchProfile.Add(ref WasmDispatchProfile.BeginTicks, profCommit);
                     }
                     else
@@ -2641,7 +2641,17 @@ namespace SpawnDev.ILGPU.Wasm
         public string ResidencyDiagnostic =>
             $"homes {Residency.HomeCount}, hits {WasmResidency.Hits}, write-backs {WasmResidency.WriteBacks}, evictions {WasmResidency.Evictions}, " +
             $"pages {CachedWasmPages} ({(long)CachedWasmPages * 65536 / (1 << 20)} MB), grows {s_memoryGrows}, pipelined {s_pipelinedDispatchCount}, " +
-            $"copy-ins of buffers that have a home {s_homedCopyIns}" + HomedCopyInReasons() + PipelineReasons();
+            $"copy-ins of buffers that have a home {s_homedCopyIns}" + HomedCopyInReasons() + PipelineReasons() + WriteBackReasons();
+
+        private static string WriteBackReasons()
+        {
+            var list = new List<KeyValuePair<string, (long Count, long Bytes)>>(WasmResidency.WriteBackWhyCounts());
+            if (list.Count == 0) return "";
+            list.Sort((a, b) => b.Value.Bytes.CompareTo(a.Value.Bytes));
+            var parts = new List<string>();
+            foreach (var kv in list) parts.Add($"{kv.Key} {kv.Value.Count} ({kv.Value.Bytes / (1 << 20)} MB)");
+            return "; write-backs: " + string.Join("; ", parts);
+        }
 
         private static string PipelineReasons()
         {
@@ -2699,16 +2709,24 @@ namespace SpawnDev.ILGPU.Wasm
                 place[i] = -1;
                 if (homed[i]) continue;
                 var b = buffers[i];
-                long length = Math.Max(b.LengthInBytes, 8);
-                if (last == 0 || b.LayoutId != last || b.LayoutLength != b.LengthInBytes || b.LengthInBytes < KeepInPlaceFromBytes || b.LayoutOffset < homesTop
+                long length = Math.Max(b.LengthInBytes, 8), at;
+                // its whole range still held in the memory (written by an earlier dispatch, not written back): back there, found in place
+                if (Residency.TryGetHeld(b, out int hs, out int ho, out int hl) && hs == 0 && hl == b.LengthInBytes && ho >= homesTop && (ho & 7) == 0)
+                    at = ho;
+                else if (last == 0 || b.LayoutId != last || b.LayoutLength != b.LengthInBytes || b.LengthInBytes < KeepInPlaceFromBytes || b.LayoutOffset < homesTop
                     || (b.LayoutOffset & 7) != 0) continue;
-                long at = b.LayoutOffset;
+                else at = b.LayoutOffset;
                 bool free = true;
                 foreach (var t in taken) if (at < t.To && t.From < at + length) { free = false; break; }
                 if (!free) continue;
                 place[i] = at; taken.Add((at, at + length)); end = Math.Max(end, at + length); anyKept = true;
             }
-            if (anyKept)
+            // the other held ranges stay unless this dispatch writes over them (WasmResidency.BeginDispatch): place the rest around them
+            int keptCount = taken.Count;
+            var inDispatch = new HashSet<WasmMemoryBuffer>(buffers);
+            Residency.AddLooseRanges(taken, inDispatch, homesTop);
+            bool avoid = taken.Count > keptCount;
+            if (anyKept || avoid)
             {
                 taken.Sort();
                 for (int i = 0; i < buffers.Count; i++)
@@ -2722,8 +2740,15 @@ namespace SpawnDev.ILGPU.Wasm
                     for (; slot < taken.Count && at + length > taken[slot].From; slot++) at = Math.Max(at, (taken[slot].To + 7) & ~7L);
                     place[i] = at; taken.Insert(slot, (at, at + length)); end = Math.Max(end, at + length);
                 }
-                // the gaps are zeroed past every home only when they lie past the buffers: keep the result only when it is not much larger
-                if (end <= packedEnd + (packedEnd - homesTop) / 4)
+                // the gaps are zeroed past every home only when they lie past the buffers: keep the result only when it is not much larger, or, laid
+                // out around held ranges, within the homes' budget (half the maximum memory): the memory grows once to hold the working set, instead
+                // of a packed layout writing those ranges back and copying them in again at every dispatch (a model's pooled intermediates: ~1.2 GB a
+                // sentence in ResidentBuffers_PooledSentence_Report, 2026-12-21)
+                long limit = ResidentBudgetBytes > 0 ? ResidentBudgetBytes : (long)_maxLinearMemoryPages * 65536 / 2;
+                // the dispatch's own regions (scratch, struct, shared, barrier) start where the buffers end: past every held range it lays out around,
+                // or they would cover (and write back) the ranges above its last buffer
+                if (avoid) foreach (var t in taken) end = Math.Max(end, (t.To + 7) & ~7L);
+                if (end <= packedEnd + (packedEnd - homesTop) / 4 || (avoid && end <= limit))
                 {
                     for (int i = 0; i < buffers.Count; i++) if (!homed[i]) offsets[i] = place[i];
                 }

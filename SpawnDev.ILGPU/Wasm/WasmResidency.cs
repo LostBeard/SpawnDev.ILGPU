@@ -233,7 +233,7 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public void FlushAllKeepHomed()
         {
-            foreach (var it in _items.Values) WriteBack(it);
+            foreach (var it in _items.Values) WriteBack(it, "pipeline start");
             foreach (var b in new List<WasmMemoryBuffer>(_loose)) RemoveItem(_items[b], "pipeline start (not at its home)");
         }
 
@@ -264,7 +264,7 @@ namespace SpawnDev.ILGPU.Wasm
             }
             if (drop == null) return;
             foreach (var it in drop)
-                if (_items.TryGetValue(it.Buffer, out var held) && held == it) { WriteBack(it); RemoveItem(it, "a pipelined dispatch overlapped it"); }
+                if (_items.TryGetValue(it.Buffer, out var held) && held == it) { WriteBack(it, "a pipelined dispatch overlapped it"); RemoveItem(it, "a pipelined dispatch overlapped it"); }
         }
 
         private int FirstHomeEndingAfter(long at)
@@ -293,7 +293,12 @@ namespace SpawnDev.ILGPU.Wasm
         /// <summary>Deferred copy-outs performed (diagnostic, process-wide).</summary>
         public static long WriteBacks;
 
-        private void WriteBack(Item it)
+        // Write-backs by cause: count and bytes (diagnostic, process-wide; WasmAccelerator.ResidencyDiagnostic). Which ones are needed is the
+        // question for writing back lazily (2026-12-21: ~75 % of "held ranges" time in a Kokoro-like chain)
+        private static readonly Dictionary<string, (long Count, long Bytes)> s_writeBackWhy = new();
+        internal static Dictionary<string, (long Count, long Bytes)> WriteBackWhyCounts() { lock (s_writeBackWhy) return new(s_writeBackWhy); }
+
+        private void WriteBack(Item it, string why)
         {
             if (!it.Dirty) return;
             it.Dirty = false;
@@ -308,6 +313,7 @@ namespace SpawnDev.ILGPU.Wasm
             using var dst = new Uint8Array(it.Buffer.SharedBuffer, it.Source, it.Length);
             dst.JSRef!.CallVoid("set", src);
             WriteBacks++;
+            lock (s_writeBackWhy) { var c = s_writeBackWhy.GetValueOrDefault(why); s_writeBackWhy[why] = (c.Count + 1, c.Bytes + it.Length); }
             if (prof != 0) { WasmDispatchProfile.Add(ref WasmDispatchProfile.WriteBackTicks, prof); WasmDispatchProfile.WriteBackBytes += it.Length; }
         }
 
@@ -318,7 +324,7 @@ namespace SpawnDev.ILGPU.Wasm
         public void Flush(WasmMemoryBuffer buffer, bool drop, string why = "host write or device copy")
         {
             if (!_items.TryGetValue(buffer, out var it)) return;
-            WriteBack(it);
+            WriteBack(it, drop ? why : "host read");
             if (drop) RemoveItem(it, why);
         }
 
@@ -331,7 +337,7 @@ namespace SpawnDev.ILGPU.Wasm
         public bool PrepareCopyInto(WasmMemoryBuffer buffer, long at, long length)
         {
             if (!_items.TryGetValue(buffer, out var it) || at < it.Source || at + length > (long)it.Source + it.Length || _memory() == null) return false;
-            WriteBack(it);
+            WriteBack(it, "device copy into it");
             return true;
         }
 
@@ -356,7 +362,7 @@ namespace SpawnDev.ILGPU.Wasm
         public void FlushAll(bool drop, string why = "all dropped")
         {
             foreach (var it in _items.Values)
-                WriteBack(it);
+                WriteBack(it, drop ? why : "after a sync (idle)");
             if (!drop) return;
             foreach (var it in _items.Values)
             {
@@ -375,7 +381,7 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public bool[] BeginDispatch(
             IReadOnlyList<WasmMemoryBuffer> buffers, IReadOnlyList<(int Source, int Offset, int Length)> ranges,
-            ISet<int>? forceMiss, bool keepOthers = false)
+            ISet<int>? forceMiss, bool keepOthers = false, long writesFrom = 0, long writesTo = long.MaxValue)
         {
             var hit = new bool[buffers.Count];
             var inDispatch = new HashSet<WasmMemoryBuffer>(buffers);
@@ -391,21 +397,49 @@ namespace SpawnDev.ILGPU.Wasm
                     Hits++;
                     continue;
                 }
-                WriteBack(it);
+                WriteBack(it, "own range not in place");
                 RemoveItem(it, r.Offset != it.Offset ? "laid out elsewhere" : r.Source != it.Source || r.Length != it.Length ? "another range of it"
                     : it.Buffer.HostWriteCounter != it.Hwc ? "host wrote it" : "read from a host-write snapshot");
             }
             // the others: laid out at homes (Commit evicted every home this dispatch overlaps, and the dispatch's own regions start past every home),
-            // a range held AT its buffer's home is untouched; one held elsewhere (left by a packed layout, or a buffer without a home) may lie under
-            // this dispatch's regions and goes back to its buffer now (tiny-budget test, 2026-12-18). Packed, every other held range goes.
+            // a range held AT its buffer's home is untouched. One held elsewhere (left by a packed layout, or a buffer without a home) goes back to its
+            // buffer only when this dispatch writes over it: its own ranges, or [writesFrom, writesTo) (scratch, struct, shared, barrier; with homes
+            // the gaps below are not zeroed). Writing back every such range at every dispatch was ~75 % of the residency time of a model-like chain:
+            // a pooled intermediate went back to its buffer at the next dispatch and was copied in again later (2026-12-21, 1,200 MB a sentence,
+            // ResidentBuffers_PooledSentence_Report). Packed, every other held range goes (the zeroing covers the gaps).
             var others = keepOthers ? new List<WasmMemoryBuffer>(_loose) : new List<WasmMemoryBuffer>(_items.Keys);
             foreach (var b in others)
             {
                 if (inDispatch.Contains(b) || !_items.TryGetValue(b, out var it)) continue;
-                WriteBack(it);
+                if (keepOthers && !WrittenOver(it.Offset, it.Length, ranges, writesFrom, writesTo)) continue;
+                WriteBack(it, keepOthers ? "serialized dispatch (other, not at its home)" : "serialized dispatch laid out packed (other)");
                 RemoveItem(it, keepOthers ? "serialized dispatch (not at its home)" : "serialized dispatch laid out packed");
             }
             return hit;
+        }
+
+        private static bool WrittenOver(long at, long length, IReadOnlyList<(int Source, int Offset, int Length)> ranges, long writesFrom, long writesTo)
+        {
+            if (at < writesTo && writesFrom < at + length) return true;
+            foreach (var r in ranges) if (r.Length > 0 && at < r.Offset + r.Length && r.Offset < at + length) return true;
+            return false;
+        }
+
+        /// <summary>The range of <paramref name="buffer"/> held in the memory, if any (where it sits and which part of the buffer it holds).</summary>
+        public bool TryGetHeld(WasmMemoryBuffer buffer, out int source, out int offset, out int length)
+        {
+            if (_items.TryGetValue(buffer, out var it)) { source = it.Source; offset = it.Offset; length = it.Length; return true; }
+            source = offset = length = 0; return false;
+        }
+
+        /// <summary>Adds the ranges held away from a home (loose), except those of <paramref name="skip"/>'s buffers, at or past <paramref name="from"/>.</summary>
+        public void AddLooseRanges(List<(long From, long To)> into, ISet<WasmMemoryBuffer> skip, long from)
+        {
+            foreach (var b in _loose)
+            {
+                if (skip.Contains(b) || !_items.TryGetValue(b, out var it) || it.Offset + it.Length <= from) continue;
+                into.Add((it.Offset, (long)it.Offset + it.Length));
+            }
         }
 
         /// <summary>

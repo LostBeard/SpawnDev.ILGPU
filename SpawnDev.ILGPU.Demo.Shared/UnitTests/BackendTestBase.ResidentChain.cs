@@ -56,6 +56,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     long hits = WasmResidency.Hits, wb = WasmResidency.WriteBacks, piped = WasmAccelerator.PipelinedDispatchCount;
                     long homed = WasmAccelerator.HomedCopyInsWhere(_ => true);
                     var whyBefore = WasmAccelerator.PipelineWhyCounts();
+                    var wbBefore = WasmResidency.WriteBackWhyCounts();
                     WasmDispatchProfile.Reset(); WasmDispatchProfile.Enabled = true;
                     for (int r = 0; r < 3; r++)
                     {
@@ -68,7 +69,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     WasmDispatchProfile.Enabled = false;
                     lines.Add($"{(on ? "on" : "off")} {string.Join(" ", ms)} ms (a sentence: hits {(WasmResidency.Hits - hits) / 3}, write-backs {(WasmResidency.WriteBacks - wb) / 3}, " +
                         $"pipelined {(WasmAccelerator.PipelinedDispatchCount - piped) / 3}, homed copy-ins {(WasmAccelerator.HomedCopyInsWhere(_ => true) - homed) / 3}, homes {wasm.HomeCountForTests}, " +
-                        $"pages {wasm.LinearMemoryPages}) | small dispatches a sentence: {PipelineWhyDelta(whyBefore)} | {WasmDispatchProfile.Summary()}");
+                        $"pages {wasm.LinearMemoryPages}) | small dispatches a sentence: {PipelineWhyDelta(whyBefore)} | write-backs a sentence: {WriteBackWhyDelta(wbBefore)} | {WasmDispatchProfile.Summary()}");
                 }
                 foreach (var l in lines) Console.WriteLine($"[report] pooled sentence (1200 steps, 576 x 16 KB weights, 6 x 1 MB pool), homes {l}");
             }
@@ -80,6 +81,19 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 foreach (var t in tiny) t?.Dispose();
             }
         });
+
+        static string WriteBackWhyDelta(Dictionary<string, (long Count, long Bytes)> before)
+        {
+            var parts = new List<string>();
+            foreach (var kv in WasmResidency.WriteBackWhyCounts())
+            {
+                var b0 = before.GetValueOrDefault(kv.Key);
+                long n = (kv.Value.Count - b0.Count) / 3, mb = (kv.Value.Bytes - b0.Bytes) / 3 / (1 << 20);
+                if (n != 0) parts.Add($"{kv.Key} {n} ({mb} MB)");
+            }
+            parts.Sort();
+            return parts.Count == 0 ? "none" : string.Join("; ", parts);
+        }
 
         static string PipelineWhyDelta(Dictionary<string, long> before)
         {

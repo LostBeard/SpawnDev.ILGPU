@@ -1,6 +1,20 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.93 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **PERF (Wasm, buffer homes on): a buffer's range stays in the linear memory until something needs it there or in the buffer.** Each serialized
+  dispatch wrote back and dropped the held range of every other buffer without a home (a model's pooled intermediates), although it did not
+  touch their memory; the next reader copied them in again. Now only a range the dispatch writes over (its own buffer ranges, or its scratch,
+  struct, shared and barrier regions) goes back; the layout puts a buffer whose range is still held back where it is, places the others around
+  the held ranges (growing the memory once, within the homes' budget) and starts the dispatch's own regions past them. Host reads, host writes
+  and device copies sync their buffer as before. Report `ResidentBuffers_PooledSentence_Report` (576 homed weights, a pool of 6 x 1 MB, 1,200
+  steps): write-backs 1,200 MB -> 6 MB a sentence, 4,799 of 4,800 dispatches find their buffers in place, 844-885 -> 737-757 ms a sentence
+  (homes off 879-966). Red check: keeping every range regardless fails 3 Wasm tests. Design reviewed by Tuvok (ML) and Geordi (Codecs).
+- `ResidencyDiagnostic` counts write-backs by cause, with their bytes.
+
 ## 5.4.92 (forks 2.4.50) - 2026-12-21
 
 Gates: development machine (RTX 4070) 10983 / 0 / 1324; Wasm lane 1086 / 0 with homes on and off; SpawnDev.Codecs' three trapping Wasm tests pass (Geordi).
