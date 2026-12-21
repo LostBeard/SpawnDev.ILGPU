@@ -18,6 +18,10 @@ Gates: GATES_PENDING
   that buffer first: ILGPU's copies, and now also the public `WasmMemoryBuffer.SharedBuffer` and `TypedArrayView` getters (ILGPU's own code
   uses raw accessors that do not). It wrote back ranges nobody read: 13.2 GB across SpawnDev.Codecs' Wasm jobs, which sync once a frame
   (Geordi, 5.4.93-local.1). Red check: getters without the sync fail `BufferResidency_EveryHostAccessSeesKernelResults` at its first host read.
+- PERF (Wasm): ranges held away from a home are kept sorted by place, so a dispatch finds the ones it writes over, and a free place around
+  them, by binary search instead of a pass over every held range. With lazy write-back a model keeps hundreds of them: SpawnDev.ILGPU.ML's Kokoro
+  ran 31 % slower with homes on (layout +0.33, held ranges +0.14 ms a dispatch; Tuvok run 256). Report `ResidentBuffers_LongChainWithoutWaits_Report`
+  (300 outputs alive, homes on): layout 0.22-0.25 -> 0.03-0.05 ms, held ranges 0.13 -> 0.01 ms a dispatch.
 
 ## 5.4.92 (forks 2.4.50) - 2026-12-21
 

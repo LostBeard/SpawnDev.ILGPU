@@ -2722,23 +2722,19 @@ namespace SpawnDev.ILGPU.Wasm
                 place[i] = at; taken.Add((at, at + length)); end = Math.Max(end, at + length); anyKept = true;
             }
             // the other held ranges stay unless this dispatch writes over them (WasmResidency.BeginDispatch): place the rest around them
-            int keptCount = taken.Count;
-            var inDispatch = new HashSet<WasmMemoryBuffer>(buffers);
-            Residency.AddLooseRanges(taken, inDispatch, homesTop);
-            bool avoid = taken.Count > keptCount;
+            long looseTop = Residency.LooseTop;
+            bool avoid = looseTop > homesTop;
             if (anyKept || avoid)
             {
-                taken.Sort();
                 for (int i = 0; i < buffers.Count; i++)
                 {
                     if (homed[i] || place[i] >= 0) continue;
                     // 8-byte aligned: the last home ends where its buffer ends (a byte buffer of odd length), and a view placed there started at an
                     // odd address, where an atomic traps ("operation does not support unaligned accesses"; SpawnDev.Codecs' WebP and weight-pack
                     // kernels on 5.4.91, Geordi 2026-12-21)
-                    long length = Math.Max(buffers[i].LengthInBytes, 8), at = (homesTop + 7) & ~7L;
-                    int slot = 0;
-                    for (; slot < taken.Count && at + length > taken[slot].From; slot++) at = Math.Max(at, (taken[slot].To + 7) & ~7L);
-                    place[i] = at; taken.Insert(slot, (at, at + length)); end = Math.Max(end, at + length);
+                    long length = Math.Max(buffers[i].LengthInBytes, 8);
+                    long at = Residency.FirstFitAroundLoose(homesTop, length, taken);
+                    place[i] = at; taken.Add((at, at + length)); end = Math.Max(end, at + length);
                 }
                 // the gaps are zeroed past every home only when they lie past the buffers: keep the result only when it is not much larger, or, laid
                 // out around held ranges, within the homes' budget (half the maximum memory): the memory grows once to hold the working set, instead
@@ -2747,7 +2743,7 @@ namespace SpawnDev.ILGPU.Wasm
                 long limit = ResidentBudgetBytes > 0 ? ResidentBudgetBytes : (long)_maxLinearMemoryPages * 65536 / 2;
                 // the dispatch's own regions (scratch, struct, shared, barrier) start where the buffers end: past every held range it lays out around,
                 // or they would cover (and write back) the ranges above its last buffer
-                if (avoid) foreach (var t in taken) end = Math.Max(end, (t.To + 7) & ~7L);
+                if (avoid) end = Math.Max(end, (looseTop + 7) & ~7L);
                 if (end <= packedEnd + (packedEnd - homesTop) / 4 || (avoid && end <= limit))
                 {
                     for (int i = 0; i < buffers.Count; i++) if (!homed[i]) offsets[i] = place[i];

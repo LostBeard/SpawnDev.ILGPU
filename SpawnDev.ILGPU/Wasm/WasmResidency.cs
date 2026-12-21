@@ -34,20 +34,56 @@ namespace SpawnDev.ILGPU.Wasm
         // on cost a serialized dispatch ~0.16 ms in qwen2.5)
         private readonly Dictionary<WasmMemoryBuffer, Item> _items = new();
         private readonly HashSet<WasmMemoryBuffer> _loose = new();
+        // the loose items again, sorted by offset: with lazy write-back a model keeps hundreds of them (SpawnDev.ILGPU.ML's Kokoro), and a layout or
+        // an overlap test that went through all of them at each dispatch cost ~0.45 ms a dispatch (+31 % a sentence, Tuvok run 256)
+        private readonly List<Item> _looseSorted = new();
+        private long _maxLooseLength;
+
+        private int LooseLowerBound(long offset)
+        {
+            int lo = 0, hi = _looseSorted.Count;
+            while (lo < hi) { int mid = (lo + hi) >> 1; if (_looseSorted[mid].Offset < offset) lo = mid + 1; else hi = mid; }
+            return lo;
+        }
+
+        private void LooseAdd(Item it)
+        {
+            if (!_loose.Add(it.Buffer)) return;
+            _looseSorted.Insert(LooseLowerBound(it.Offset), it);
+            _maxLooseLength = Math.Max(_maxLooseLength, it.Length);
+        }
+
+        private void LooseRemove(Item it)
+        {
+            if (!_loose.Remove(it.Buffer)) return;
+            for (int k = LooseLowerBound(it.Offset); k < _looseSorted.Count && _looseSorted[k].Offset == it.Offset; k++)
+                if (_looseSorted[k] == it) { _looseSorted.RemoveAt(k); return; }
+            _looseSorted.Remove(it); // not where its offset says (cannot happen: items do not move); keep the list consistent anyway
+        }
+
+        /// <summary>Calls <paramref name="add"/> for each loose item overlapping [<paramref name="at"/>, +<paramref name="length"/>).</summary>
+        private void LooseOverlapping(long at, long length, List<Item> into)
+        {
+            for (int k = LooseLowerBound(at - _maxLooseLength); k < _looseSorted.Count && _looseSorted[k].Offset < at + length; k++)
+            {
+                var it = _looseSorted[k];
+                if ((long)it.Offset + it.Length > at) into.Add(it);
+            }
+        }
 
         private bool AtHome(Item it) => _homes.TryGetValue(it.Buffer, out var home) && home.Offset == it.Offset && it.Length <= home.Length;
 
         private void AddItem(Item it)
         {
             _items[it.Buffer] = it;
-            if (AtHome(it)) _loose.Remove(it.Buffer); else _loose.Add(it.Buffer);
+            if (AtHome(it)) LooseRemove(it); else LooseAdd(it);
             it.Buffer.Residency = this;
         }
 
         private void RemoveItem(Item it, string why)
         {
             _items.Remove(it.Buffer);
-            _loose.Remove(it.Buffer);
+            LooseRemove(it);
             it.Buffer.Residency = null;
             it.Buffer.ResidencyLostWhy = why;
         }
@@ -203,7 +239,7 @@ namespace SpawnDev.ILGPU.Wasm
                 var home = new Home { Buffer = b, Offset = at, Length = length, LastUse = now };
                 _homes[b] = home;
                 b.HomeOwner = this;
-                if (_items.TryGetValue(b, out var heldThere) && AtHome(heldThere)) _loose.Remove(b);
+                if (_items.TryGetValue(b, out var heldThere) && AtHome(heldThere)) LooseRemove(heldThere);
                 int slot = 0;
                 while (slot < _byOffset.Count && _byOffset[slot].Offset < at) slot++;
                 _byOffset.Insert(slot, home);
@@ -234,7 +270,7 @@ namespace SpawnDev.ILGPU.Wasm
         public void FlushAllKeepHomed()
         {
             foreach (var it in _items.Values) WriteBack(it, "pipeline start");
-            foreach (var b in new List<WasmMemoryBuffer>(_loose)) RemoveItem(_items[b], "pipeline start (not at its home)");
+            foreach (var it in new List<Item>(_looseSorted)) RemoveItem(it, "pipeline start (not at its home)");
         }
 
         /// <summary>
@@ -255,11 +291,12 @@ namespace SpawnDev.ILGPU.Wasm
                     if (h.Buffer == buffers[i] && h.Offset == at) continue;
                     if (_items.TryGetValue(h.Buffer, out var it) && it.Offset < at + length && at < it.Offset + it.Length) (drop ??= new()).Add(it);
                 }
-                foreach (var b in _loose)
+                var hits = new List<Item>();
+                LooseOverlapping(at, length, hits);
+                foreach (var it in hits)
                 {
-                    var it = _items[b];
-                    if (b == buffers[i] && it.Offset == at) continue;
-                    if (it.Offset < at + length && at < it.Offset + it.Length) (drop ??= new()).Add(it);
+                    if (it.Buffer == buffers[i] && it.Offset == at) continue;
+                    (drop ??= new()).Add(it);
                 }
             }
             if (drop == null) return;
@@ -371,6 +408,7 @@ namespace SpawnDev.ILGPU.Wasm
             }
             _items.Clear();
             _loose.Clear();
+            _looseSorted.Clear();
         }
 
         /// <summary>
@@ -407,22 +445,24 @@ namespace SpawnDev.ILGPU.Wasm
             // the gaps below are not zeroed). Writing back every such range at every dispatch was ~75 % of the residency time of a model-like chain:
             // a pooled intermediate went back to its buffer at the next dispatch and was copied in again later (2026-12-21, 1,200 MB a sentence,
             // ResidentBuffers_PooledSentence_Report). Packed, every other held range goes (the zeroing covers the gaps).
-            var others = keepOthers ? new List<WasmMemoryBuffer>(_loose) : new List<WasmMemoryBuffer>(_items.Keys);
+            List<WasmMemoryBuffer> others;
+            if (keepOthers)
+            {
+                // only the loose items under what this dispatch writes (a binary search per region, not a pass over every held range)
+                var under = new List<Item>();
+                foreach (var r in ranges) if (r.Length > 0) LooseOverlapping(r.Offset, r.Length, under);
+                if (writesTo > writesFrom) LooseOverlapping(writesFrom, writesTo - writesFrom, under);
+                others = new List<WasmMemoryBuffer>(under.Count);
+                foreach (var it0 in under) others.Add(it0.Buffer);
+            }
+            else others = new List<WasmMemoryBuffer>(_items.Keys);
             foreach (var b in others)
             {
                 if (inDispatch.Contains(b) || !_items.TryGetValue(b, out var it)) continue;
-                if (keepOthers && !WrittenOver(it.Offset, it.Length, ranges, writesFrom, writesTo)) continue;
                 WriteBack(it, keepOthers ? "serialized dispatch (other, not at its home)" : "serialized dispatch laid out packed (other)");
                 RemoveItem(it, keepOthers ? "serialized dispatch (not at its home)" : "serialized dispatch laid out packed");
             }
             return hit;
-        }
-
-        private static bool WrittenOver(long at, long length, IReadOnlyList<(int Source, int Offset, int Length)> ranges, long writesFrom, long writesTo)
-        {
-            if (at < writesTo && writesFrom < at + length) return true;
-            foreach (var r in ranges) if (r.Length > 0 && at < r.Offset + r.Length && r.Offset < at + length) return true;
-            return false;
         }
 
         /// <summary>The range of <paramref name="buffer"/> held in the memory, if any (where it sits and which part of the buffer it holds).</summary>
@@ -432,13 +472,42 @@ namespace SpawnDev.ILGPU.Wasm
             source = offset = length = 0; return false;
         }
 
-        /// <summary>Adds the ranges held away from a home (loose), except those of <paramref name="skip"/>'s buffers, at or past <paramref name="from"/>.</summary>
-        public void AddLooseRanges(List<(long From, long To)> into, ISet<WasmMemoryBuffer> skip, long from)
+        /// <summary>The end of the highest range held away from a home (0: none).</summary>
+        public long LooseTop
         {
-            foreach (var b in _loose)
+            get
             {
-                if (skip.Contains(b) || !_items.TryGetValue(b, out var it) || it.Offset + it.Length <= from) continue;
-                into.Add((it.Offset, (long)it.Offset + it.Length));
+                long top = 0;
+                // sorted by offset: the highest end is among the last items (any item starting within the longest length of the last)
+                for (int k = _looseSorted.Count - 1; k >= 0; k--)
+                {
+                    var it = _looseSorted[k];
+                    top = Math.Max(top, (long)it.Offset + it.Length);
+                    if (it.Offset + _maxLooseLength <= top) break;
+                }
+                return top;
+            }
+        }
+
+        /// <summary>
+        /// The first 8-aligned place at or past <paramref name="from"/> for <paramref name="length"/> bytes that overlaps neither a range held away from a
+        /// home nor one of <paramref name="taken"/>; after <paramref name="maxScan"/> held ranges in the way, past all of them.
+        /// </summary>
+        public long FirstFitAroundLoose(long from, long length, List<(long From, long To)> taken, int maxScan = 64)
+        {
+            long at = (from + 7) & ~7L;
+            int k = LooseLowerBound(at - _maxLooseLength), scanned = 0;
+            while (true)
+            {
+                bool moved = false;
+                foreach (var t in taken) if (at < t.To && t.From < at + length) { at = (t.To + 7) & ~7L; moved = true; }
+                while (k < _looseSorted.Count && (long)_looseSorted[k].Offset + _looseSorted[k].Length <= at) k++;
+                if (k < _looseSorted.Count && _looseSorted[k].Offset < at + length)
+                {
+                    if (++scanned > maxScan) { at = Math.Max(at, (LooseTop + 7) & ~7L); k = _looseSorted.Count; moved = true; }
+                    else { at = Math.Max(at, ((long)_looseSorted[k].Offset + _looseSorted[k].Length + 7) & ~7L); k++; moved = true; }
+                }
+                if (!moved) return at;
             }
         }
 

@@ -135,6 +135,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     var live = new Queue<MemoryBuffer1D<float, Stride1D.Dense>>();
                     var x0 = accelerator.Allocate1D<float>(1 << 18); x0.MemSetToZero(); live.Enqueue(x0);
                     var last = x0;
+                    bool prof = WasmDispatchProfile.Enabled; WasmDispatchProfile.Reset(); WasmDispatchProfile.Enabled = true;
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     for (int step = 0; step < 600; step++)
                     {
@@ -146,6 +147,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     }
                     var got = await last.CopyToHostAsync();
                     double ms = sw.Elapsed.TotalMilliseconds;
+                    WasmDispatchProfile.Enabled = prof;
+                    Console.WriteLine($"[report] long chain keep {keep}, homes {on}: {ms:F0} ms | {WasmDispatchProfile.Summary()}");
                     if (first == null) first = got;
                     else for (int i = 0; i < got.Length; i++) if (got[i] != first[i]) throw new Exception($"homes {on}: element {i} = {got[i]}, expected {first[i]}");
                     line.Add($"keep {keep}, {(on ? "on" : "off")} {ms:F0} ms (evictions {WasmResidency.Evictions - ev}, write-backs {WasmResidency.WriteBacks - wb}, hits {WasmResidency.Hits - hits}, pipelined {WasmAccelerator.PipelinedDispatchCount - piped}, pages {pagesBefore} -> {wasm.LinearMemoryPages})");
