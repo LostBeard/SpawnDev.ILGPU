@@ -1584,6 +1584,10 @@ namespace SpawnDev.ILGPU.Wasm
                 else if (EnableBufferResidency && KeepBuffersInPlace)
                     totalMemoryBytes = KeepLayout(bufferInfos, bufferOffsets, totalMemoryBytes);
                 if (WasmDispatchProfile.Enabled) WasmDispatchProfile.Add(ref WasmDispatchProfile.LayoutTicks, profHomes);
+                // every layout above places views at multiples of 8; one that does not would trap in the worker on an atomic, far from the cause
+                for (int bi = 0; bi < bufferOffsets.Count; bi++)
+                    if ((bufferOffsets[bi] & 7) != 0)
+                        throw new InvalidOperationException($"Wasm internal error: buffer {bi} of '{compiledKernel.EntryPoint?.Name}' laid out at {bufferOffsets[bi]}, not a multiple of 8 (homes {residentLayout}, packed reason {packedWhy ?? "-"}).");
                 int buffersEnd = totalMemoryBytes; // everything at or past here is this dispatch's own (zeroed); below, buffers
                 // Grid-stride padding: kernels with KernelConfig (groupSize > 1) use
                 // grid-stride loops that may access up to one stride past buffer boundaries.
@@ -2696,7 +2700,8 @@ namespace SpawnDev.ILGPU.Wasm
                 if (homed[i]) continue;
                 var b = buffers[i];
                 long length = Math.Max(b.LengthInBytes, 8);
-                if (last == 0 || b.LayoutId != last || b.LayoutLength != b.LengthInBytes || b.LengthInBytes < KeepInPlaceFromBytes || b.LayoutOffset < homesTop) continue;
+                if (last == 0 || b.LayoutId != last || b.LayoutLength != b.LengthInBytes || b.LengthInBytes < KeepInPlaceFromBytes || b.LayoutOffset < homesTop
+                    || (b.LayoutOffset & 7) != 0) continue;
                 long at = b.LayoutOffset;
                 bool free = true;
                 foreach (var t in taken) if (at < t.To && t.From < at + length) { free = false; break; }
@@ -2709,7 +2714,10 @@ namespace SpawnDev.ILGPU.Wasm
                 for (int i = 0; i < buffers.Count; i++)
                 {
                     if (homed[i] || place[i] >= 0) continue;
-                    long length = Math.Max(buffers[i].LengthInBytes, 8), at = homesTop;
+                    // 8-byte aligned: the last home ends where its buffer ends (a byte buffer of odd length), and a view placed there started at an
+                    // odd address, where an atomic traps ("operation does not support unaligned accesses"; SpawnDev.Codecs' WebP and weight-pack
+                    // kernels on 5.4.91, Geordi 2026-12-21)
+                    long length = Math.Max(buffers[i].LengthInBytes, 8), at = (homesTop + 7) & ~7L;
                     int slot = 0;
                     for (; slot < taken.Count && at + length > taken[slot].From; slot++) at = Math.Max(at, (taken[slot].To + 7) & ~7L);
                     place[i] = at; taken.Insert(slot, (at, at + length)); end = Math.Max(end, at + length);

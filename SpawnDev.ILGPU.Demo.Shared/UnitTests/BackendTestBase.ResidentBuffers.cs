@@ -193,6 +193,44 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             finally { WasmAccelerator.KeepBuffersResident = resident; WasmAccelerator.EnablePipelinedDispatch = pipelining; }
         });
 
+        static void ResidentOddBytesAtomic(Index1D i, ArrayView<byte> b, ArrayView<int> c, ArrayView<float> x)
+        {
+            x[i] = b[i % (int)b.Length];
+            if (i < 64) Atomic.Add(ref c[0], 1);
+        }
+
+        /// <summary>
+        /// Wasm, homes on: a read-only byte buffer of odd length gets a home at 0, so the homes end at an odd address; a large written buffer stays
+        /// in place past it; a small counter that takes atomics goes into the gap. It must start at a multiple of 8: placed right after the
+        /// home, the atomic trapped ("operation does not support unaligned accesses"; SpawnDev.Codecs on 5.4.91, Geordi 2026-12-21).
+        /// </summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task ResidentBuffers_OddLengthHome_NextViewAligned() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator) throw new UnsupportedTestException("Wasm linear memory");
+            const int odd = 15133, n = 1 << 17; // the large buffer: 512 KB, kept in place (KeepInPlaceFromBytes 64 KB); n threads: not a pipeline candidate
+            bool resident = WasmAccelerator.KeepBuffersResident;
+            try
+            {
+                WasmAccelerator.KeepBuffersResident = true;
+                var hb = new byte[odd]; for (int i = 0; i < odd; i++) hb[i] = (byte)(i * 7);
+                using var b = accelerator.Allocate1D(hb);
+                using var c = accelerator.Allocate1D<int>(16);
+                using var x = accelerator.Allocate1D<float>(n);
+                c.MemSetToZero();
+                var k = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<byte>, ArrayView<int>, ArrayView<float>>(ResidentOddBytesAtomic);
+                const int rounds = 10; // the byte buffer gets its home after 4 read-only dispatches
+                for (int r = 0; r < rounds; r++) { k(accelerator.DefaultStream, n, b.View, c.View, x.View); await accelerator.SynchronizeAsync(); }
+                int homes = ((WasmAccelerator)accelerator).HomeCountForTests;
+                if (homes < 1) throw new Exception("the odd-length byte buffer got no home: the test does not reach the case");
+                var got = await c.CopyToHostAsync();
+                if (got[0] != 64 * rounds) throw new Exception($"counter {got[0]}, expected {64 * rounds}");
+                var gx = await x.CopyToHostAsync();
+                for (int i = 0; i < n; i++) if (gx[i] != hb[i % odd]) throw new Exception($"x[{i}] = {gx[i]}, expected {hb[i % odd]}");
+            }
+            finally { WasmAccelerator.KeepBuffersResident = resident; }
+        });
+
         static void ResidentReadMany(Index1D i, ArrayView<float> w, ArrayView<float> x, ArrayView<float> y) => y[i] = x[i] + w[(i * 7) % (int)w.Length];
 
         /// <summary>

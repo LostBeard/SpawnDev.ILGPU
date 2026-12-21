@@ -1,6 +1,18 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.92 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **FIX (Wasm, buffer homes, the default since 5.4.91): a view could be laid out at an odd address, and an atomic on it trapped** ("operation does
+  not support unaligned accesses"; SpawnDev.Codecs' WebP encoder and weight-pack kernels, Geordi). When a large buffer stayed in place, the others
+  were placed from the end of the last home, which is odd after a byte buffer of odd length; such a place could then also be kept. The start is now
+  rounded up to 8, an unaligned place is never kept, and every layout is checked: a view not at a multiple of 8 throws a clear error instead of a trap
+  in a worker. Test `ResidentBuffers_OddLengthHome_NextViewAligned` (without the rounding: buffer 1 at 15133). Workaround on 5.4.91:
+  `WasmAccelerator.KeepBuffersResident = false`.
+- `WasmDispatchProfile` times write-backs (deferred copy-outs) and counts their bytes.
+
 ## 5.4.91 (forks 2.4.50) - 2026-12-20
 
 Gates: development machine (RTX 4070) 10982 / 0 / 1314; Wasm lane 1085 / 0 with homes on and off.
