@@ -5,6 +5,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 
 Gates: GATES_PENDING
 
+Measured with buffer homes on against off (5.4.93-local.3, settled): SpawnDev.ILGPU.ML's qwen2.5 decode 728-742 -> 400-405 ms a token (5.4.91:
+641-677), Kokoro even (~3.0 s a sentence; Tuvok run 257); SpawnDev.Codecs' Wasm jobs equal or faster, outputs identical: VP9 decode 358 -> 343 ms,
+VP9 encode 513 -> 520 (within the runs' ranges), AV1+Opus decode 1526 -> 1347, FLAC decode 33 -> 20, WebP lossy decode 50 -> 43 (Geordi).
+
 - **PERF (Wasm, buffer homes on): a buffer's range stays in the linear memory until something needs it there or in the buffer.** Each serialized
   dispatch wrote back and dropped the held range of every other buffer without a home (a model's pooled intermediates), although it did not
   touch their memory; the next reader copied them in again. Now only a range the dispatch writes over (its own buffer ranges, or its scratch,
