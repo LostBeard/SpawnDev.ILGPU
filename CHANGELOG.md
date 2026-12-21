@@ -1,9 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.92 (forks 2.4.50) - unreleased
+## 5.4.92 (forks 2.4.50) - 2026-12-21
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070) 10983 / 0 / 1324; Wasm lane 1086 / 0 with homes on and off; SpawnDev.Codecs' three trapping Wasm tests pass (Geordi).
 
 - **FIX (Wasm, buffer homes, the default since 5.4.91): a view could be laid out at an odd address, and an atomic on it trapped** ("operation does
   not support unaligned accesses"; SpawnDev.Codecs' WebP encoder and weight-pack kernels, Geordi). When a large buffer stayed in place, the others
