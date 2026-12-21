@@ -1017,12 +1017,7 @@ namespace SpawnDev.ILGPU.Wasm
                     (double)targetOffsetInBytes, source.PipeId, (double)sourceOffsetInBytes, (double)lengthInBytes));
                 return;
             }
-            Task[] prior = _pendingWork.Count > 0 ? _pendingWork.ToArray() : System.Array.Empty<Task>();
-            var copyTask = OrderedDeviceCopyAsync(
-                prior, target, source, sourceOffsetInBytes, targetOffsetInBytes, lengthInBytes);
-            RequestPipelineAck();
-            _pendingWork.Clear();
-            _pendingWork.Add(copyTask);
+            EnqueueOrderedOp(() => target.CopyFromBufferCoreImmediate(source, sourceOffsetInBytes, targetOffsetInBytes, lengthInBytes), null);
         }
 
         /// <summary>True while any queued dispatch / ordered copy / ordered host write has not completed.</summary>
@@ -1073,41 +1068,76 @@ namespace SpawnDev.ILGPU.Wasm
                 target.NotifyHostWrite();
                 return;
             }
-            Task[] prior = _pendingWork.Count > 0 ? _pendingWork.ToArray() : System.Array.Empty<Task>();
-            var writeTask = OrderedHostWriteAsync(prior, target, staged, targetByteOffset);
-            RequestPipelineAck();
-            _pendingWork.Clear();
-            _pendingWork.Add(writeTask);
+            EnqueueOrderedOp(() => target.ApplyStagedHostWrite(staged, targetByteOffset), staged.Dispose);
         }
 
-        private static async Task OrderedHostWriteAsync(
-            Task[] prior, WasmMemoryBuffer target, Uint8Array staged, long targetByteOffset)
+        // Ordered host writes and device copies queued behind work in flight, applied in order by ONE loop per batch. They used to be one task
+        // each, awaiting the one before: when the work ahead finished, N queued operations completed as an N-deep chain of inline continuations
+        // (each SetResult ran the next MoveNext). The interpreter keeps those frames on its own heap; AOT keeps them on the Wasm stack and
+        // overflowed ("Maximum call stack size exceeded": SpawnDev.ILGPU.ML's SD Turbo UNet, hundreds of streamed CopyFromJS chunks, found by
+        // Tuvok 2026-12-21). An operation queued right behind a batch that has not started yet joins it.
+        private sealed class OrderedOpBatch
+        {
+            public readonly Queue<(Action Run, Action? Cleanup)> Ops = new();
+            public bool Started;
+            public Task Task = Task.CompletedTask;
+        }
+        private OrderedOpBatch? _openOrderedOps;
+
+        /// <summary>Deepest managed stack an ordered operation ran at (diagnostic, for tests; set <see cref="OrderedOpStackProbe"/> first).</summary>
+        internal static int OrderedOpMaxStackFrames;
+        /// <summary>When true, each ordered operation records the managed stack depth it runs at (slow; tests only).</summary>
+        internal static bool OrderedOpStackProbe;
+
+        private void EnqueueOrderedOp(Action run, Action? cleanup)
+        {
+            if (_openOrderedOps is { Started: false } open && _pendingWork.Count == 1 && _pendingWork[0] == open.Task)
+            {
+                open.Ops.Enqueue((run, cleanup));
+                return;
+            }
+            Task[] prior = _pendingWork.Count > 0 ? _pendingWork.ToArray() : System.Array.Empty<Task>();
+            var batch = new OrderedOpBatch();
+            batch.Ops.Enqueue((run, cleanup));
+            _openOrderedOps = batch;
+            batch.Task = DrainOrderedOpsAsync(prior, batch);
+            RequestPipelineAck();
+            _pendingWork.Clear();
+            _pendingWork.Add(batch.Task);
+        }
+
+        private static async Task DrainOrderedOpsAsync(Task[] prior, OrderedOpBatch batch)
         {
             try
             {
                 if (prior.Length > 0)
                     await Task.WhenAll(prior);
-                target.ApplyStagedHostWrite(staged, targetByteOffset);
             }
-            finally
+            catch
             {
-                staged.Dispose();
+                batch.Started = true;
+                while (batch.Ops.TryDequeue(out var skipped)) skipped.Cleanup?.Invoke();
+                throw;
             }
-        }
-
-        private static async Task OrderedDeviceCopyAsync(
-            Task[] prior,
-            WasmMemoryBuffer target,
-            WasmMemoryBuffer source,
-            long sourceOffsetInBytes,
-            long targetOffsetInBytes,
-            long lengthInBytes)
-        {
-            if (prior.Length > 0)
-                await Task.WhenAll(prior);
-            // Producer(s) done -> the source SharedArrayBuffer now holds final data. Immediate SAB copy.
-            target.CopyFromBufferCoreImmediate(
-                source, sourceOffsetInBytes, targetOffsetInBytes, lengthInBytes);
+            batch.Started = true;
+            try
+            {
+                while (batch.Ops.TryDequeue(out var op))
+                {
+                    try
+                    {
+                        if (OrderedOpStackProbe) OrderedOpMaxStackFrames = Math.Max(OrderedOpMaxStackFrames, new System.Diagnostics.StackTrace().FrameCount);
+                        // a device copy: the producers are done, so the source SharedArrayBuffer holds final data; a host write: the staged bytes
+                        op.Run();
+                    }
+                    finally { op.Cleanup?.Invoke(); }
+                }
+            }
+            catch
+            {
+                while (batch.Ops.TryDequeue(out var skipped)) skipped.Cleanup?.Invoke();
+                throw;
+            }
         }
 
         [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]

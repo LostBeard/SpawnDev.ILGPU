@@ -1,6 +1,17 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.94 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- **FIX (Wasm, AOT): many host writes or device copies queued behind work in flight no longer overflow the stack** ("RangeError: Maximum
+  call stack size exceeded"). Each was a task awaiting the one before; when the work ahead finished they completed as one chain of inline
+  continuations, as deep as the queue. The interpreter keeps those frames on its own heap; AOT keeps them on the Wasm stack. SpawnDev.ILGPU.ML's
+  SD Turbo died at 86 % of its UNet upload (hundreds of streamed `CopyFromJS` chunks; found and traced by Tuvok). Queued operations now join one
+  batch that a single loop applies in order. Test `OrderedHostWrites_ManyQueued_InOrderAtShallowStack` (2,000 writes behind a dispatch:
+  47 frames deep; the old chain, 12,937). Wasm lane 1087 / 0 with homes on and off.
+
 ## 5.4.93 (forks 2.4.50) - 2026-12-21
 
 Gates: development machine (RTX 4070) 10983 / 0 / 1324; Wasm lane 1086 / 0 with homes on and off.
