@@ -1,6 +1,12 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.95 (forks 2.4.50) - unreleased
+
+Gates: GATES_PENDING
+
+- Wasm: `ResidencyDiagnostic` names why a pipelined dispatch was laid out packed with homes on ("pipelined laid out packed: <reason>").
+
 ## 5.4.94 (forks 2.4.50) - 2026-12-21
 
 Gates: development machine (RTX 4070) 10984 / 0 / 1334; Wasm lane 1087 / 0 with homes on and off; SpawnDev.ILGPU.ML's AOT demo loads SD Turbo (Tuvok).

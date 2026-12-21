@@ -1711,6 +1711,9 @@ namespace SpawnDev.ILGPU.Wasm
                     pipelineCandidate = false;
                     goto relayout;
                 }
+                // homes on, a pipelined dispatch laid out packed: why (a packed pipeline start writes back and drops every held range; SpawnDev.ILGPU.ML's
+                // Kokoro: "pipeline start laid out packed", 548 MB a sentence, Tuvok run 257)
+                if (pipelined && homeBuffers != null && !residentLayout) PipelineWhy($"pipelined laid out packed: {packedWhy ?? "-"}", true);
                 if (!pipelined)
                 {
                     if (pipelinePrior != null)
