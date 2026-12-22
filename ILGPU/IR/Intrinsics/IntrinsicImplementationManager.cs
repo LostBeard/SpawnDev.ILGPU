@@ -192,6 +192,16 @@ namespace ILGPU.IR.Intrinsics
                 for (int i = 0, e = matchers.Length; i < e; ++i)
                     matchers[i].TransformTo(transformer, otherMatchers[i]);
             }
+
+            /// <summary>
+            /// Visits all registered implementations.
+            /// </summary>
+            /// <param name="visitor">The visitor.</param>
+            public void VisitEntries(Action<string, ImplementationEntry> visitor)
+            {
+                foreach (var matcher in matchers)
+                    matcher.VisitEntries(visitor);
+            }
         }
 
         #endregion
@@ -285,6 +295,31 @@ namespace ILGPU.IR.Intrinsics
                 this[backend.BackendType],
                 backend)
             : throw new ArgumentNullException(nameof(backend));
+
+        /// <summary>
+        /// Describes every implementation registered for a backend type, one line each,
+        /// in an order that does not depend on the registration order of different
+        /// operations. Several implementations of one operation keep their order (the
+        /// first one that can handle the backend is used).
+        /// </summary>
+        /// <param name="backendType">The backend type.</param>
+        /// <param name="describe">Describes a single implementation.</param>
+        /// <returns>The sorted lines.</returns>
+        internal List<string> DescribeImplementations(
+            BackendType backendType,
+            Func<IntrinsicImplementation, string> describe)
+        {
+            var lines = new List<string>();
+            this[backendType].VisitEntries((name, entry) =>
+            {
+                var line = new System.Text.StringBuilder(name);
+                foreach (var implementation in entry)
+                    line.Append('|').Append(describe(implementation));
+                lines.Add(line.ToString());
+            });
+            lines.Sort(StringComparer.Ordinal);
+            return lines;
+        }
 
         #endregion
     }

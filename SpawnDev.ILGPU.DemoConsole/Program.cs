@@ -16,6 +16,10 @@ try
     if (args.Length > 0 && args[0] == "wasm-size-ext")
         return await WasmSizeProbe.Run(args);
 
+    // one start of a program for CudaKernelStoreTests, which starts it twice: `cuda-kernel-store-start <folder>`
+    if (args.Length > 1 && args[0] == "cuda-kernel-store-start")
+        return await CudaKernelStoreTests.StartOnceAsync(args[1]);
+
     if (args.Length > 0 && args[0] == "cl-max-alloc-probe")
         return await ClMaxAllocProbe.Run(args);
 
@@ -257,6 +261,7 @@ try
         // typeof(VelocityVector512Tests),   // Velocity with 512-bit vectors (sixteen lanes per warp)
         typeof(CudaTests),
         typeof(CudaNoLibDeviceTests),   // the same suite on CUDA without the toolkit's LibDevice (driver-only machines; NV1080 gate 2026-12-13)
+        typeof(CudaKernelStoreTests),   // PTX kept on disk between two starts
         typeof(OpenCLTests),
         typeof(AcceleratorRequirementsTests),
         typeof(PrecompileWorkFolderTests),
@@ -295,6 +300,22 @@ try
     // are unaffected; real - WebRTC tests use LocalTrackerFixture.GetTrackerUrl() which
     // falls back to hub.spawndev.com when the local tracker isn't available.
     //await LocalTrackerFixture.InitAsync();
+
+    // PMT_CUDA_STORE=<folder>: every CUDA test takes its kernels from CudaKernelStore in that folder. Run the Cuda lanes twice: the
+    // second run executes stored kernels only. What each process loaded and compiled goes into <folder>-runs.
+    if (Environment.GetEnvironmentVariable("PMT_CUDA_STORE") is { Length: > 0 } storeFolder && !args.Any(a => a.Contains("CudaKernelStore")))
+    {
+        SpawnDev.ILGPU.CudaKernelStore.Directory = storeFolder;
+        SpawnDev.ILGPU.CudaKernelStore.Enabled = true;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            SpawnDev.ILGPU.CudaKernelStore.FlushAsync().Wait(5000);
+            var (hits, misses) = (SpawnDev.ILGPU.CudaKernelStore.Hits, SpawnDev.ILGPU.CudaKernelStore.Misses);
+            Directory.CreateDirectory(storeFolder + "-runs");
+            File.WriteAllText(Path.Combine(storeFolder + "-runs", $"{DateTime.UtcNow:HHmmssfff}-{Environment.ProcessId}.txt"),
+                $"{string.Join(" ", args)}\t{hits}\t{misses}\t{SpawnDev.ILGPU.CudaKernelStore.Saved}\t{SpawnDev.ILGPU.CudaKernelStore.Failures}\t{SpawnDev.ILGPU.CudaKernelStore.LastFailure}");
+        };
+    }
 
     await ConsoleRunner.Run(args, runner);
 }

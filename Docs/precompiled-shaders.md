@@ -346,6 +346,30 @@ using var accelerator = await context.CreatePreferredAcceleratorAsync();   // We
 - Diagnostics: `LastImported`, `LastImportBytes`, `LastImportMs`, `LastExportBytes`; `await FlushAsync()` waits for a pending export;
   `await ClearAsync()` deletes the store.
 
+## Desktop CUDA: CudaKernelStore
+
+A CUDA kernel is compiled from IL to PTX in every start of a program. `CudaKernelStore` keeps the PTX on disk, one file per kernel,
+and the next start loads it without the compiler:
+
+```csharp
+using SpawnDev.ILGPU;
+
+CudaKernelStore.Enabled = true;                // opt-in, off by default; before the first kernel is loaded
+```
+
+- **Where:** `SpawnDev.ILGPU/cuda-kernels` in the user's local application data; `CudaKernelStore.Directory` changes it. Each library
+  build has its own folder there. `MaxBytes` (512 MB) bounds it: past it the kernels unused for the longest time go first. The folder
+  of another build that nothing has written to for `OtherBuildsMaxAge` (30 days) is deleted.
+- **When a file is used:** only when everything the PTX depends on is the same: the kernel, its launch kind and specialization, the
+  build of every assembly its code comes from, the values of the static fields it reads, the context's settings, the intrinsics
+  registered on it (`EnableAlgorithms`), the PTX backend mode, the GPU's architecture, the PTX version, and LibDevice when the context
+  uses it. A damaged file fails its checksum. In every other case the kernel is compiled as before and its file replaced.
+- **Not stored:** kernels with a `SpecializedValue<T>` parameter, contexts with `StaticFieldMode.MutableStaticFields` or
+  `EnableKernelInformation`.
+- **Writes** run on a background thread, one at a time. `await CudaKernelStore.FlushAsync()` waits for them, `await ClearAsync()`
+  deletes the store. `Hits`, `Misses`, `Saved`, `Failures` and `LastFailure` tell what it did.
+- The driver still turns PTX into machine code. It keeps its own cache for that.
+
 ## Pipelines: built ahead, and in the background
 
 A shader (WGSL) is only half of a first dispatch; the browser still builds its pipeline. Built synchronously, that happens inside

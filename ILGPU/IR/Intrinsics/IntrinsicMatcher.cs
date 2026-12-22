@@ -86,6 +86,14 @@ namespace ILGPU.IR.Intrinsics
             where TOther : class, IIntrinsicImplementation
             where TTransformer : struct, IIntrinsicImplementationTransformer<T, TOther>;
 
+        /// <summary>
+        /// Visits all registered implementations together with a text that names what
+        /// each one is registered for. The order is not defined.
+        /// </summary>
+        /// <param name="visitor">The visitor.</param>
+        internal virtual void VisitEntries(Action<string, T> visitor) =>
+            throw new NotSupportedException(GetType().ToString());
+
         #endregion
     }
 
@@ -184,6 +192,16 @@ namespace ILGPU.IR.Intrinsics
                 otherMatcher.entries[entry.Key] = transformer.Transform(entry.Value);
         }
 
+        /// <summary cref="IntrinsicMatcher{T}.VisitEntries(Action{string, T})"/>
+        internal override void VisitEntries(Action<string, T> visitor)
+        {
+            foreach (var entry in entries)
+            {
+                if (entry.Value != null)
+                    visitor($"{entry.Key.DeclaringType}:{entry.Key}", entry.Value);
+            }
+        }
+
         #endregion
     }
 
@@ -279,6 +297,19 @@ namespace ILGPU.IR.Intrinsics
             {
                 for (int j = 0, e2 = entries.GetLength(1); j < e2; ++j)
                     otherMatcher.entries[i, j] = transformer.Transform(entries[i, j]);
+            }
+        }
+
+        /// <summary cref="IntrinsicMatcher{T}.VisitEntries(Action{string, T})"/>
+        internal sealed override void VisitEntries(Action<string, T> visitor)
+        {
+            for (int i = 0, e = entries.GetLength(0); i < e; ++i)
+            {
+                for (int j = 0, e2 = entries.GetLength(1); j < e2; ++j)
+                {
+                    if (entries[i, j] is { } entry)
+                        visitor($"{ValueKind}:{i}:{j}", entry);
+                }
             }
         }
 

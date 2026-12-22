@@ -188,9 +188,93 @@ namespace ILGPU.Backends.PTX
         /// </summary>
         public NvvmAPI? NvvmAPI { get; private set; }
 
+        /// <summary>
+        /// The store asked for a finished kernel before the compiler runs, and offered
+        /// each kernel it compiled. Null (the default) means no store. Kernels
+        /// specialized by a runtime value, contexts with
+        /// <see cref="ContextProperties.EnableKernelInformation"/> and compiles with a
+        /// backend hook never reach it.
+        /// </summary>
+        public static IPTXKernelStore? KernelStore { get; set; }
+
+        private string? intrinsicsFingerprint;
+
+        /// <summary>
+        /// A hash of all intrinsic implementations registered for PTX on this context:
+        /// what each one is registered for, its target method and that method's build,
+        /// and the architectures it covers. Two contexts with the same value replace the
+        /// same operations by the same code (EnableAlgorithms, for example, registers
+        /// more). Computed on first use.
+        /// </summary>
+        public string IntrinsicsFingerprint =>
+            intrinsicsFingerprint ??= ComputeIntrinsicsFingerprint();
+
         #endregion
 
         #region Methods
+
+        private string ComputeIntrinsicsFingerprint()
+        {
+            var lines = Context.IntrinsicManager.DescribeImplementations(
+                BackendType.PTX,
+                implementation =>
+                {
+                    var target = implementation.TargetMethod;
+                    var text =
+                        $"{implementation.Mode},{target.DeclaringType}:{target}," +
+                        $"{target.Module.ModuleVersionId}";
+                    return implementation is PTXIntrinsic ptx
+                        ? $"{text},{ptx.MinArchitecture},{ptx.MaxArchitecture}," +
+                            $"{ptx.LibDeviceRequired}"
+                        : text;
+                });
+            using var hash = System.Security.Cryptography.SHA256.Create();
+            var bytes = hash.ComputeHash(
+                Encoding.UTF8.GetBytes(string.Join("\n", lines)));
+            return BitConverter.ToString(bytes).Replace(
+                "-",
+                string.Empty,
+                StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Compiles a kernel, or takes the finished one from <see cref="KernelStore"/>.
+        /// </summary>
+        public override CompiledKernel Compile<TBackendHook>(
+            in EntryPointDescription entry,
+            in KernelSpecialization specialization,
+            TBackendHook backendHook)
+        {
+            var store = KernelStore;
+            if (store == null ||
+                Context.Properties.EnableKernelInformation ||
+                typeof(TBackendHook) != typeof(NoHook))
+            {
+                return base.Compile(entry, specialization, backendHook);
+            }
+
+            if (store.TryLoad(this, entry, specialization, out var stored))
+            {
+                return new PTXCompiledKernel(
+                    Context,
+                    new EntryPoint(entry, stored.SharedMemory, specialization),
+                    null,
+                    stored.PTXAssembly);
+            }
+
+            var compiled = base.Compile(entry, specialization, backendHook);
+            if (compiled is PTXCompiledKernel ptxKernel)
+            {
+                store.Save(
+                    this,
+                    entry,
+                    specialization,
+                    new PTXStoredKernel(
+                        ptxKernel.PTXAssembly,
+                        ptxKernel.EntryPoint.SharedMemory));
+            }
+            return compiled;
+        }
 
         /// <summary>
         /// Creates a new PTX-compatible kernel builder and initializes a

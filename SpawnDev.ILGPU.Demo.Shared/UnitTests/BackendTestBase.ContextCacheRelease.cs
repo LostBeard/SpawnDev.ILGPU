@@ -235,6 +235,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 || accelerator is SpawnDev.ILGPU.WebGL.WebGLAccelerator;
             if (browser && !ShaderArtifactCache.Enabled)
                 throw new Exception("ShaderArtifactCache.Enabled is false in this lane; this test needs the default (true)");
+            // CUDA with the kernel store on (off by default): the reload takes the PTX from the store
+            bool stored = accelerator is global::ILGPU.Runtime.Cuda.CudaAccelerator && CudaKernelStore.Enabled;
             var report = new List<string>();
             foreach (bool release in new[] { false, true })
             {
@@ -249,6 +251,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
                 long loaded0 = accelerator.LoadedKernelCount, compiled0 = accelerator.CompiledKernelCount;
                 long irSkipped0 = ShaderArtifactCache.IrSkippedHits;
+                if (stored) await CudaKernelStore.FlushAsync();
+                int storeHits0 = CudaKernelStore.Hits;
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 await CacheRelease_LoadRunAndDrop(accelerator, load, salt); // checks the output again
                 double ms = sw.Elapsed.TotalMilliseconds;
@@ -264,6 +268,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     // rebuilt from the artifact before any IR was built: no compile at all
                     if (compiled != 0 || irSkipped != 1)
                         throw new Exception($"{accelerator.AcceleratorType} ({mode}): expected a pre-IR artifact rebuild (compiled 0, IR-skipped hits 1), got compiled {compiled}, IR-skipped hits {irSkipped}");
+                }
+                else if (stored)
+                {
+                    if (compiled != 0 || CudaKernelStore.Hits - storeHits0 != 1)
+                        throw new Exception($"{accelerator.AcceleratorType} ({mode}): expected the reload to come from CudaKernelStore (compiled 0, hits 1), got compiled {compiled}, hits {CudaKernelStore.Hits - storeHits0}");
                 }
                 else if (compiled != 1)
                     throw new Exception($"{accelerator.AcceleratorType} ({mode}): expected the reload to compile once, compiled {compiled}");

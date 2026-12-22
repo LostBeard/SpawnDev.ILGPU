@@ -26,6 +26,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   18-20 us with the reuse switched off in the same run. Kernels with a struct argument (view fields, for example) keep working the layout out.
   About 1 us of the gain is smaller things: a kernel remembers the shader of its last launch, and the buffer overlap check does less.
   `WebGPUBackend.ReuseArgumentLayout = false` switches it off, `WebGPUAccelerator.ArgumentLayoutReuses` counts. Test `ArgumentLayout_RelaunchesUseTheirOwnViewsAndScalars`.
+- **NEW (CUDA): `CudaKernelStore.Enabled = true` keeps the PTX of compiled kernels on disk**, and the next start of the program loads them without
+  running the compiler (off by default). A stored kernel is used only while its code, the static values it reads, the context's settings, the
+  registered intrinsics and the device's architecture are unchanged. Docs: `Docs/precompiled-shaders.md`. ILGPU core: `PTXBackend.KernelStore`
+  (`IPTXKernelStore`), `PTXBackend.IntrinsicsFingerprint`. Tests `CudaKernelStoreTests`.
 - **CHANGE (WebGPU profiling): `WebGPUBackend.ProfileBatchSubmitCallers` needs `ProfileSubmitCallers = true` now.** `EnableDispatchProfiling` alone took a stack
   trace at every submit, and its time counted for the code around the submit (Tuvok saw D-FINE-S's heavy nodes much slower with the counters on).
 - PMT: `PMT_WEBGPU_VERIFY=on` checks the packed scalars and the argument layout of every WebGPU launch against the reference code. The WebGPU lane passes

@@ -117,7 +117,7 @@ namespace ILGPU.Backends
         /// <summary>
         /// No backend hook.
         /// </summary>
-        private readonly struct NoHook : IBackendHook
+        private protected readonly struct NoHook : IBackendHook
         {
             /// <summary>
             /// Performs no operation.

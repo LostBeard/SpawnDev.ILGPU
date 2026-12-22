@@ -109,6 +109,10 @@ PMT_FILTER=AcceleratorRequirements dotnet test PlaywrightMultiTest/PlaywrightMul
 
 # Scope by backend: PMT_LANES matches test CLASS names (WebGPUTests, WasmTests, CudaTests, ...)
 PMT_LANES=WebGPUTests PMT_FILTER=Scan dotnet test PlaywrightMultiTest/PlaywrightMultiTest.csproj
+
+# CUDA with CudaKernelStore on: PMT_CUDA_STORE = the store's folder. Run it twice: the first run fills the store, the second takes
+# every kernel from it. Each test process writes its counters into <folder>-runs (test, hits, misses, saved, failures, last failure).
+PMT_LANES=Cuda PMT_CUDA_PARALLELISM=4 PMT_CUDA_STORE=/tmp/kernels dotnet test PlaywrightMultiTest/PlaywrightMultiTest.csproj
 ```
 
 See the project's CLAUDE.md files for more detailed conventions per directory.
