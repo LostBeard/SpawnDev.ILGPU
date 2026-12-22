@@ -122,6 +122,14 @@ public static class ShaderPrecompiler
                 : null;
             var entryPointName = global::ILGPU.Backends.EntryPoints.KernelNameAttribute.GetKernelName(method);
 
+            // Static field values are constants in the shader, and a static readonly one can differ on the machine that runs it: the
+            // runtime compares them (ShaderArtifact.StaticValues). Without them it could not, so such a kernel is not shipped.
+            if (KernelSourceStamps.TryCompute(method, out var staticValues) is null)
+            {
+                result.Warnings.Add($"{KernelLabel(method)}: not precompiled, its source cannot be recorded ({KernelSourceStamps.LastFailure}); devices generate it at run time");
+                continue;
+            }
+
             // Explicit per-kernel targets, plus any global profiles applied to this kernel.
             var targets = new List<CapabilityProfile>();
             foreach (var attr in attrs)
@@ -207,6 +215,7 @@ public static class ShaderPrecompiler
                 var metaRel = $"{profile.Name}/{safe}.{hash}.meta.json";
 
                 var meta = ShaderArtifactSerializer.ToMeta(gen, kernelId, rel, hash);
+                meta.StaticValues = staticValues;
                 if (writeContent)
                 {
                     Directory.CreateDirectory(Path.Combine(outputDir, profile.Name));

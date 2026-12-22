@@ -1,8 +1,26 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.96 - unreleased
+## 5.4.96 (forks 2.4.52) - unreleased
 
+- **FIX (all backends): an array of more than 32 elements used in the block it is created in did not compile** (`var t = new float[64];` and `t[0] = 1f;`
+  right after it, or a short loop that unrolls there): `InternalCompilerException` / `NullReferenceException` in `LoadArrayElementAddress` (Tuvok,
+  SpawnDev.ILGPU.ML's attention heads of 64). The loop that zeroes a large array was inserted while the values behind the array were still to be lowered.
+  Test `LocalArray_LargeArrayUsedInItsOwnBlock_MatchesDotNet` (10 shapes; 8 of them failed on every desktop backend and on Wasm).
+- **FIX (WebGPU, WebGL): arrays with several dimensions created in a kernel (`new float[3, 5]`) used only their first index**, so all elements of a row were
+  one element: wrong numbers without an error. `Length` and `GetLength(constant)` of an array did not compile. A length that is not a compile-time
+  constant is refused now, as on the other backends (it gave an array of one element).
+- **FIX (WebGL; WebGPU in `[NoInlining]` helpers): an array created in a loop kept what the last pass had written.** It starts at zero in every pass now.
+- **FIX (WebGL): a field of an element of an array created in a kernel (`t[i].B = 7`)** was lost when stored and 0 when read, and so was a struct inside an
+  element or inside a local struct (`t[i].Inner = p`).
+- **FIX (Wasm): the elements of an array of structs created in a kernel did not start at zero** but with the bytes at the start of the linear memory.
+  Test for these four: `LocalArray_RanksLengthsLoopsAndStructs_MatchDotNet`.
+- **FIX (stored WebGPU / WebGL / Wasm kernels): a `static readonly` value computed at startup can differ in the next session, and the stored shader still had
+  the old one** compiled in. A stored shader records the values of the static fields its kernel reads now, and one with other values is generated again
+  (`ShaderArtifactCache.StaleRejected`). With `StaticFieldMode.MutableStaticFields` kernels are not stored at all: a second accelerator in the same session
+  could get the values of the first. Tests `ShaderStore_ChangedStaticReadonlyValue_IsGeneratedAgain`, `ShaderCache_MutableStaticField_NewContextGetsTheCurrentValue`.
+- **Shader schema version 5** (`CapabilityProfile.CurrentSchemaVersion`): shader bundles built with an older version count as stale, and their kernels compile
+  at run time until the library is rebuilt with this version.
 - **PERF (WebGPU): a kernel launch costs over a third less host time.** Which argument goes to which binding or scalar slot was worked out again at every
   launch, although it never changes for a kernel; the first launch's result is kept now. 7 views + 2 ints, interpreted .NET in Chrome: 12-13 us a launch,
   18-20 us with the reuse switched off in the same run. Kernels with a struct argument (view fields, for example) keep working the layout out.

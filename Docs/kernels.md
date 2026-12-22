@@ -108,7 +108,7 @@ These rules apply to all kernel code — they come from ILGPU's design and the c
 | Value types only | No classes, no `string`, no reference types |
 | No `throw` | No backend supports exception handling in kernels |
 | No recursion | GPU hardware doesn't support call stacks |
-| No heap allocation | No `new` of classes or strings inside kernels. Structs are fine, and so is a device-local array with a compile-time-constant length (`var acc = new float[16];`), indexed by constants or runtime values, on all 6 backends (4.16.0+) |
+| No heap allocation | No `new` of classes or strings inside kernels. Structs are fine, and so is a device-local array with a compile-time-constant length (`var acc = new float[16];`, `new float[3, 5]`), indexed by constants or runtime values, on all 6 backends (4.16.0+; several dimensions, `Length` and arrays created in a loop: 5.4.96+). It starts at zero every time it is created |
 
 > **`ref` / `out` parameters are supported in helper methods** called from a kernel — see "Helper Methods and Inlining" below. They are NOT supported on the kernel's own top-level signature (the entry point itself).
 

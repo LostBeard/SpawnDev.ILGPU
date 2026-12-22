@@ -2799,38 +2799,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             }
         }
 
-        /// <summary>
-        /// Override NewArray to declare local arrays at function scope (not inside switch/case).
-        /// NewArray is the IR value for inline array initializations like BVHNode[] nodes = [...].
-        /// </summary>
-        public override void GenerateCode(global::ILGPU.IR.Values.NewArray value)
-        {
-            var arrayType = value.Type;
-            string elementType = TypeGenerator[arrayType.ElementType];
-            int arraySize = 1;
-            foreach (var dim in value.Nodes)
-            {
-                if (dim.Resolve() is PrimitiveValue pv)
-                    arraySize *= pv.Int32Value;
-            }
-            string arrayName = $"local_arr_{_localArrayCounter++}";
-            var target = Load(value);
-            _allocaArrayNames[target.Name] = arrayName;
-            bool firstPtrDecl = declaredVariables.Add(target.Name);
-            if (HoistDeclarations)
-            {
-                VariableBuilder.AppendLine($"    {elementType} {arrayName}[{arraySize}];");
-                if (firstPtrDecl)
-                    VariableBuilder.AppendLine($"    int {target.Name} = 0;");
-            }
-            else
-            {
-                AppendLine($"{elementType} {arrayName}[{arraySize}];");
-                if (firstPtrDecl)
-                    AppendLine($"int {target.Name} = 0;");
-            }
-        }
-
         #endregion
 
         #region Kernel Body Generation
@@ -3362,6 +3330,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
 
         public override void GenerateCode(global::ILGPU.IR.Values.Load loadVal)
         {
+            if (TryLoadLocalFieldSpan(loadVal)) return;
             var target = Load(loadVal);
             var source = Load(loadVal.Source);
 
@@ -3713,6 +3682,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
 
         public override void GenerateCode(global::ILGPU.IR.Values.Store storeVal)
         {
+            if (TryStoreLocalFieldSpan(storeVal)) return;
             var address = Load(storeVal.Target);
             var val = Load(storeVal.Value);
 

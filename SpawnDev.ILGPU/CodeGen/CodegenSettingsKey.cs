@@ -16,6 +16,9 @@ namespace SpawnDev.ILGPU;
 /// </remarks>
 internal static class CodegenSettingsKey
 {
+    /// <summary>The entry of a context whose <see cref="StaticFieldMode"/> is not the default.</summary>
+    public const string StaticFieldsPrefix = "ctx:static=";
+
     /// <summary>
     /// Adds the context properties that change the IR, and so the generated code, of every kernel: optimization level,
     /// inlining, math mode, floating-point contraction, static field and array modes, debug symbols, assertions and IO.
@@ -29,7 +32,7 @@ internal static class CodegenSettingsKey
         if (p.InliningMode != InliningMode.Default) features.Add("ctx:inline=" + p.InliningMode);
         if (p.MathMode != MathMode.Default) features.Add("ctx:math=" + p.MathMode);
         if (p.FloatingPointContraction) features.Add("ctx:fpcontract");
-        if (p.StaticFieldMode != StaticFieldMode.Default) features.Add("ctx:static=" + p.StaticFieldMode);
+        if (p.StaticFieldMode != StaticFieldMode.Default) features.Add(StaticFieldsPrefix + p.StaticFieldMode);
         if (p.ArrayMode != ArrayMode.Default) features.Add("ctx:array=" + p.ArrayMode);
         if (p.DebugSymbolsMode != DebugSymbolsMode.Disabled) features.Add("ctx:debugsym=" + p.DebugSymbolsMode);
         if (p.EnableAssertions) features.Add("ctx:assert");

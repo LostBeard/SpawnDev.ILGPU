@@ -379,8 +379,23 @@ namespace ILGPU.IR.Transformations
             builder.UpdateParameterTypes(typeConverter);
 
             // Apply the lowering logic
-            return canRewriteBody && rewriting.Rewrite();
+            if (!canRewriteBody || !rewriting.Rewrite())
+                return false;
+            FinishTransformation(builder, typeConverter);
+            return true;
         }
+
+        /// <summary>
+        /// Invoked after all values have been lowered. The rewriter visits the blocks the
+        /// method had when it started: a lowering that has to split a block must do it
+        /// here, since the values moved to the new block would never be visited.
+        /// </summary>
+        /// <param name="builder">The current method builder.</param>
+        /// <param name="typeConverter">The type converter of this transformation.</param>
+        protected virtual void FinishTransformation(
+            Method.Builder builder,
+            TypeLowering<TType> typeConverter)
+        { }
 
         #endregion
     }

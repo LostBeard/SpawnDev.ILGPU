@@ -1246,6 +1246,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 case global::ILGPU.IR.Values.LoadArrayElementAddress v:
                     GenerateCode(v);
                     break;
+                case global::ILGPU.IR.Values.GetArrayLength v:
+                    GenerateCode(v);
+                    break;
                 case global::ILGPU.IR.Values.NewView v:
                     GenerateCode(v);
                     break;
@@ -3011,25 +3014,33 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public virtual void GenerateCode(global::ILGPU.IR.Values.NewArray value)
         {
             // NewArray creates a local array — declare it
-            var arrayType = value.Type;
-            string elementType = TypeGenerator[arrayType.ElementType];
-            int arraySize = 1;
-            foreach (var dim in value.Nodes)
-            {
-                if (dim.Resolve() is PrimitiveValue pv)
-                    arraySize *= pv.Int32Value;
-            }
+            string arrayType = $"array<{TypeGenerator[value.Type.ElementType]}, {SpawnDev.ILGPU.CodeGen.LocalArrays.DeclaredLength(value)}>";
             string arrayName = $"local_arr_{_localArrayCounter++}";
             var target = Load(value);
             _allocaArrayNames[target.Name] = arrayName;
             if (IsStateMachineActive)
             {
-                VariableBuilder.AppendLine($"    var {arrayName} : array<{elementType}, {arraySize}>;");
+                VariableBuilder.AppendLine($"    var {arrayName} : {arrayType};");
+                // declared once for the whole function: a new array in every pass of a loop starts at zero
+                if (_localArrays.IsCreatedInLoop(value))
+                    AppendLine($"{arrayName} = {arrayType}();");
             }
             else
             {
-                AppendLine($"var {arrayName} : array<{elementType}, {arraySize}>;");
+                // zero every time the declaration is reached, also in a loop
+                AppendLine($"var {arrayName} : {arrayType};");
             }
+        }
+
+        private readonly SpawnDev.ILGPU.CodeGen.LocalArrays _localArrays = new();
+
+        /// <summary>Emits the length of an array created in the kernel, a compile-time constant.</summary>
+        /// <param name="value">The IR value.</param>
+        public virtual void GenerateCode(global::ILGPU.IR.Values.GetArrayLength value)
+        {
+            var target = Load(value);
+            Declare(target);
+            AppendLine($"{target} = {SpawnDev.ILGPU.CodeGen.LocalArrays.Length(value)};");
         }
 
         /// <summary>
@@ -3041,7 +3052,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         {
             var target = Load(value);
             var arraySource = Load(value.ArrayValue);
-            var indexVar = Load(value.Dimensions[0]);
+            string indexVar = SpawnDev.ILGPU.CodeGen.LocalArrays.Index(value, index => Load(index).ToString());
             string arrayName = _allocaArrayNames.TryGetValue(arraySource.Name, out var name)
                 ? name : arraySource.Name;
 

@@ -39,6 +39,14 @@ public sealed record ShaderArtifact
     /// </summary>
     public System.Collections.Generic.IReadOnlyList<SourceAssemblyStamp>? SourceAssemblies { get; init; }
 
+    /// <summary>
+    /// A hash of the values of the static fields the kernel's code reads, for an artifact that another process generated (a store
+    /// of an earlier session, a build-time manifest or bundle): they are constants in the shader, and a <c>static readonly</c>
+    /// value can be computed at startup. A lookup uses the artifact only while the fields hold the same values. Null when the
+    /// kernel reads no static field, and for an artifact of this session.
+    /// </summary>
+    public string? StaticValues { get; init; }
+
     /// <summary>The kernel a runtime-generated artifact came from: <see cref="ShaderArtifactSerializer.ExportCache"/> stamps
     /// the export from it.</summary>
     internal MethodBase? SourceMethod { get; init; }
@@ -123,18 +131,31 @@ public static class ShaderArtifactCache
     /// </summary>
     public static long StaleRejected => Interlocked.Read(ref _staleRejected);
 
-    /// <summary>False when <paramref name="artifact"/> came from another session and an assembly it was generated from has
-    /// changed since; then it is removed from the cache.</summary>
-    private static bool IsCurrent(string key, ShaderArtifact artifact)
+    /// <summary>False when <paramref name="artifact"/> came from another process and an assembly it was generated from, or the
+    /// value of a static field its kernel reads, has changed since; then it is removed from the cache.</summary>
+    private static bool IsCurrent(string key, ShaderArtifact artifact, MethodInfo method)
     {
-        if (artifact.SourceAssemblies is not { } stamps || s_verified.TryGetValue(artifact, out _)) return true;
-        if (KernelSourceStamps.Match(stamps))
+        if ((artifact.SourceAssemblies is null && artifact.StaticValues is null) || s_verified.TryGetValue(artifact, out _)) return true;
+        if ((artifact.SourceAssemblies is not { } stamps || KernelSourceStamps.Match(stamps))
+            && (artifact.StaticValues is not { } values || KernelSourceStamps.StaticValuesMatch(method, values)))
         {
             s_verified.AddOrUpdate(artifact, true);
             return true;
         }
         Cache.TryRemove(new System.Collections.Generic.KeyValuePair<string, ShaderArtifact>(key, artifact));
         Interlocked.Increment(ref _staleRejected);
+        return false;
+    }
+
+    /// <summary>
+    /// True for a context that compiles the current values of MUTABLE static fields into its kernels
+    /// (<see cref="StaticFieldMode"/> other than the default). They can change between two loads of one session, so no key and no
+    /// one-time check covers them: such a context neither reads nor writes the cache.
+    /// </summary>
+    private static bool CompilesMutableStatics(CapabilityProfile profile)
+    {
+        foreach (var feature in profile.EnabledFeatures)
+            if (feature.StartsWith(CodegenSettingsKey.StaticFieldsPrefix, StringComparison.Ordinal)) return true;
         return false;
     }
 
@@ -201,12 +222,14 @@ public static class ShaderArtifactCache
     public static bool TryPeek(MethodInfo method, CapabilityProfile profile, in KernelSpecialization specialization, bool explicitIndexFirst, out ShaderArtifact artifact)
     {
         if (method is null) throw new ArgumentNullException(nameof(method));
+        artifact = null!;
+        if (CompilesMutableStatics(profile)) return false;
         var profileKey = profile.ToCacheKeyString();
         EmbeddedShaderBundles.EnsureRegistered(method, profileKey);   // the kernel's own library may ship it precompiled
         var kernelId = KernelId(method);
         var specKey = SpecKey(specialization, explicitIndexFirst);
         var key = Key(kernelId, profileKey, specKey);
-        bool found = Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact);
+        bool found = Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact, method);
         if (found) NoteEmbeddedUse(kernelId, profileKey, specKey, artifact);
         return found;
     }
@@ -359,6 +382,7 @@ public static class ShaderArtifactCache
     {
         if (method is null) throw new ArgumentNullException(nameof(method));
         if (profile is null) throw new ArgumentNullException(nameof(profile));
+        if (CompilesMutableStatics(profile)) return;
         Cache[Key(KernelId(method), profile.ToCacheKeyString(), SpecKey(specialization, explicitIndexFirst))] =
             artifact ?? throw new ArgumentNullException(nameof(artifact));
     }
@@ -397,7 +421,7 @@ public static class ShaderArtifactCache
     {
         if (method is null) throw new ArgumentNullException(nameof(method));
         artifact = null!;
-        if (!Enabled)
+        if (!Enabled || CompilesMutableStatics(profile))
         {
             Interlocked.Increment(ref _misses);
             return false;
@@ -407,7 +431,7 @@ public static class ShaderArtifactCache
         var kernelId = KernelId(method);
         var specKey = SpecKey(specialization, explicitIndexFirst);
         var key = Key(kernelId, profileKey, specKey);
-        bool found = Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact);
+        bool found = Cache.TryGetValue(key, out artifact!) && IsCurrent(key, artifact, method);
         if (found) { Interlocked.Increment(ref _hits); NoteEmbeddedUse(kernelId, profileKey, specKey, artifact); }
         else
         {

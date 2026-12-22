@@ -394,6 +394,9 @@ int registered = ShaderArtifactSerializer.ImportCache(await LoadAsync());
   The cache key alone (kernel signature, device profile, library version) does not see a kernel's body, so without this an
   app rebuilt with a changed kernel would have loaded the old shader. Framework assemblies are stamped as a whole (a .NET
   update regenerates); a kernel whose closure cannot be walked is not exported.
+- It also records the values of the static fields the kernel's code reads (5.4.96): ILGPU compiles a `static readonly` value into the
+  kernel as a constant, and one that is computed at startup can differ in the next session. A shader with other values is dropped and
+  generated again. Kernels of a context with `StaticFieldMode.MutableStaticFields` are neither stored nor read from the store.
 - Entries are keyed by device profile; an entry for a different profile than the active device simply never matches, and the runtime transpiler stays the fallback.
 - Kernels whose identity changes every session are left out (`ShaderArtifactSerializer.IsExportable(kernelId)` tells which identities export: static kernels and `DelegateSpecialization` kernels).
 - MEASURED: the store for two depth models (131 kernels) is about 3 MB of WGSL.

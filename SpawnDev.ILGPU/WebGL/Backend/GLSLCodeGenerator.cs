@@ -2091,6 +2091,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 case global::ILGPU.IR.Values.LoadElementAddress v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.LoadArrayElementAddress v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.NewArray v: GenerateCode(v); break;
+                case global::ILGPU.IR.Values.GetArrayLength v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.LoadFieldAddress v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.Alloca v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.NewView v: GenerateCode(v); break;
@@ -3188,6 +3189,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <param name="loadVal">The IR load.</param>
         public virtual void GenerateCode(global::ILGPU.IR.Values.Load loadVal)
         {
+            if (TryLoadLocalFieldSpan(loadVal)) return;
             var target = Load(loadVal);
             var source = Load(loadVal.Source);
             Declare(target);
@@ -3205,6 +3207,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <param name="storeVal">The IR store.</param>
         public virtual void GenerateCode(global::ILGPU.IR.Values.Store storeVal)
         {
+            if (TryStoreLocalFieldSpan(storeVal)) return;
             var address = Load(storeVal.Target);
             var val = Load(storeVal.Value);
             // If the address is a LAEA pointer, use the array[index] expression
@@ -3279,12 +3282,55 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // loads and stores through this address are that field. Before, they read and wrote the int-typed address
             // variable itself - SpawnDev.Codecs' FLAC bit writer (int, int, long state) failed GLSL compilation with
             // "cannot convert from 'highp 2-component vector of uint' to 'highp int'" at every field access
-            // (FlacFrameHeaderKernel: 498 of them, 2026-10-26). One leaf only: a nested sub-struct span is not one lvalue.
+            // (FlacFrameHeaderKernel: 498 of them, 2026-10-26).
             // The source is the struct alloca itself, or a value the generator gave the alloca's variable (170 of the
             // 411 field addresses of the FLAC-shaped test kernel): decided by the GLSL variable as well.
-            if (value.FieldSpan.Span == 1 &&
-                (IsLocalStructAlloca(value.Source.Resolve()) || _localStructVariables.Contains(source.Name)))
-                _leaArrayExprs[target.Name] = $"{source}.{fieldName}";
+            string? local = null;
+            int first = value.FieldSpan.Index;
+            if (IsLocalStructAlloca(value.Source.Resolve()) || _localStructVariables.Contains(source.Name))
+                local = source.ToString();
+            // An element of a local array (t[i].B = 7), and a struct inside a local struct or element (t[i].Inner): until
+            // 2026-12-22 such stores were lost and the loads read 0.
+            else if (_leaArrayExprs.TryGetValue(source.Name, out var element))
+                local = element;
+            else if (_localFieldSpans.TryGetValue(source.Name, out var outer))
+            {
+                local = outer.Struct;
+                first += outer.First;
+                fieldName = $"field_{first}";
+            }
+            if (local is null) return;
+            if (value.FieldSpan.Span == 1)
+                _leaArrayExprs[target.Name] = $"{local}.{fieldName}";
+            else
+                _localFieldSpans[target.Name] = (local, first, value.FieldSpan.Span);
+        }
+
+        /// <summary>
+        /// Addresses of a struct INSIDE a local struct or inside an element of a local array. GLSL structs are flat (every leaf
+        /// is a field_N), so the inner struct is not one lvalue but <c>Count</c> fields of the outer one, starting at <c>First</c>.
+        /// </summary>
+        protected readonly Dictionary<string, (string Struct, int First, int Count)> _localFieldSpans = new();
+
+        /// <summary>Emits the load of a struct inside a local struct field by field; false for any other address.</summary>
+        protected bool TryLoadLocalFieldSpan(global::ILGPU.IR.Values.Load loadVal)
+        {
+            if (!_localFieldSpans.TryGetValue(Load(loadVal.Source).Name, out var span)) return false;
+            var target = Load(loadVal);
+            Declare(target);
+            for (int i = 0; i < span.Count; i++)
+                AppendLine($"{target}.field_{i} = {span.Struct}.field_{span.First + i};");
+            return true;
+        }
+
+        /// <summary>Emits the store of a struct inside a local struct field by field; false for any other address.</summary>
+        protected bool TryStoreLocalFieldSpan(global::ILGPU.IR.Values.Store storeVal)
+        {
+            if (!_localFieldSpans.TryGetValue(Load(storeVal.Target).Name, out var span)) return false;
+            var source = Load(storeVal.Value);
+            for (int i = 0; i < span.Count; i++)
+                AppendLine($"{span.Struct}.field_{span.First + i} = {source}.field_{i};");
+            return true;
         }
 
         /// <summary>Names of the GLSL variables that hold a local struct (a scalar struct alloca).</summary>
@@ -3334,25 +3380,49 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             }
         }
 
-        /// <summary>Declares a GLSL local array sized by the product of the constant dimensions.</summary>
+        /// <summary>
+        /// Declares a GLSL local array sized by the product of the constant dimensions (at function scope while
+        /// <see cref="HoistDeclarations"/> is set) and an int variable that stands for its address.
+        /// </summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(global::ILGPU.IR.Values.NewArray value)
         {
-            // NewArray creates a local array — declare it as a GLSL array
-            var arrayType = value.Type;
-            string elementType = TypeGenerator[arrayType.ElementType];
-            // Get array size from the dimension node
-            int arraySize = 1;
-            foreach (var dim in value.Nodes)
-            {
-                if (dim.Resolve() is PrimitiveValue pv)
-                    arraySize *= pv.Int32Value;
-            }
+            string elementType = TypeGenerator[value.Type.ElementType];
+            int arraySize = SpawnDev.ILGPU.CodeGen.LocalArrays.DeclaredLength(value);
             string arrayName = $"local_arr_{_localArrayCounter++}";
             var target = Load(value);
             _allocaArrayNames[target.Name] = arrayName;
-            declaredVariables.Add(target.Name);
-            AppendLine($"{elementType} {arrayName}[{arraySize}];");
+            bool firstPtrDecl = declaredVariables.Add(target.Name);
+            if (HoistDeclarations)
+            {
+                VariableBuilder.AppendLine($"    {elementType} {arrayName}[{arraySize}];");
+                if (firstPtrDecl)
+                    VariableBuilder.AppendLine($"    int {target.Name} = 0;");
+                // declared once for the whole function: a new array in every pass of a loop starts at zero
+                if (_localArrays.IsCreatedInLoop(value))
+                {
+                    string zero = value.Type.ElementType is StructureType structType
+                        ? GetStructDefaultInitializer(structType) : GetDefaultValue(elementType);
+                    AppendLine($"for (int _z = 0; _z < {arraySize}; _z++) {arrayName}[_z] = {zero};");
+                }
+            }
+            else
+            {
+                AppendLine($"{elementType} {arrayName}[{arraySize}];");
+                if (firstPtrDecl)
+                    AppendLine($"int {target.Name} = 0;");
+            }
+        }
+
+        private readonly SpawnDev.ILGPU.CodeGen.LocalArrays _localArrays = new();
+
+        /// <summary>Emits the length of an array created in the kernel, a compile-time constant.</summary>
+        /// <param name="value">The IR value.</param>
+        public virtual void GenerateCode(global::ILGPU.IR.Values.GetArrayLength value)
+        {
+            var target = Load(value);
+            Declare(target);
+            AppendLine($"{target} = {SpawnDev.ILGPU.CodeGen.LocalArrays.Length(value)};");
         }
 
         /// <summary>
@@ -3364,8 +3434,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         {
             var target = Load(value);
             var arraySource = Load(value.ArrayValue);
-            // value.Dimensions[0] is the index expression
-            var indexVar = Load(value.Dimensions[0]);
+            string indexVar = SpawnDev.ILGPU.CodeGen.LocalArrays.Index(value, index => Load(index).ToString());
             // Map from the Alloca variable to the actual array name
             string arrayName = _allocaArrayNames.TryGetValue(arraySource.Name, out var name)
                 ? name : arraySource.Name;

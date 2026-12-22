@@ -132,6 +132,9 @@ public sealed class ShaderCacheExportEntry
     /// <summary>The assemblies the shader was generated from (name + build id): an import uses the entry only while all of
     /// them are still the same build (5.4.54).</summary>
     public List<ShaderSourceAssemblyDto>? SourceAssemblies { get; set; }
+    /// <summary>A hash of the static field values compiled into the shader (<see cref="ShaderArtifact.StaticValues"/>); absent when
+    /// the kernel reads none (5.4.96).</summary>
+    public string? StaticValues { get; set; }
     /// <summary>Visits in a row that ended without using the shader (0 when the exporting session used it). An export with
     /// a max-unused-visits limit leaves out the shaders past it, so kernels an app no longer uses age out (5.4.71).</summary>
     public int UnusedVisits { get; set; }
@@ -175,6 +178,9 @@ public sealed class ShaderArtifactMeta
     public string ContentHash { get; set; } = "";
     /// <summary>WebGPU codegen metadata. Null for backends without reconstruct metadata (v1: Wasm/WebGL).</summary>
     public WebGpuKernelMetadataDto? WebGpu { get; set; }
+    /// <summary>A hash of the static field values compiled into the shader on the build machine
+    /// (<see cref="ShaderArtifact.StaticValues"/>); absent when the kernel reads none (5.4.96).</summary>
+    public string? StaticValues { get; set; }
 }
 
 /// <summary>One manifest row: a kernel/profile artifact and where its files live.</summary>
@@ -387,8 +393,9 @@ public static class ShaderArtifactSerializer
             if (!IsExportable(kernelId)) continue;
             // what the shader was generated from: carried over for an imported artifact, walked from the kernel's IL for one of
             // this session. A kernel whose code cannot be accounted for is not exported (an import could not tell it is stale).
+            string? staticValues = artifact.StaticValues;
             var stamps = artifact.SourceAssemblies
-                ?? (artifact.SourceMethod is { } sourceMethod ? KernelSourceStamps.TryCompute(sourceMethod) : null);
+                ?? (artifact.SourceMethod is { } sourceMethod ? KernelSourceStamps.TryCompute(sourceMethod, out staticValues) : null);
             if (stamps is null) continue;
             // a shader this session used starts over; an imported one it did not use is one visit older (from the imported
             // count, so repeated exports within one session agree)
@@ -402,6 +409,7 @@ public static class ShaderArtifactSerializer
                 Source = artifact.Source,
                 WebGpu = ToDto(meta),
                 SourceAssemblies = stamps.Select(s => new ShaderSourceAssemblyDto { Name = s.Name, Mvid = s.Mvid.ToString("N") }).ToList(),
+                StaticValues = staticValues,
                 UnusedVisits = unused,
                 EntryPointName = artifact.EntryPointName,
                 GroupSizes = ToJsonSizes(ShaderArtifactCache.DispatchedGroupSizes(artifact.Source, artifact.DispatchedGroupSizes)),
@@ -493,6 +501,7 @@ public static class ShaderArtifactSerializer
                 Source = e.Source,
                 CodegenMetadata = FromDto(e.WebGpu),
                 SourceAssemblies = stamps,
+                StaticValues = e.StaticValues,
                 UnusedVisits = Math.Max(0, e.UnusedVisits),
                 EntryPointName = e.EntryPointName,
                 DispatchedGroupSizes = FromJsonSizes(e.GroupSizes),
@@ -543,6 +552,7 @@ public static class ShaderArtifactSerializer
             Source = source,
             Binary = binary,
             CodegenMetadata = meta.WebGpu is { } dto ? FromDto(dto) : null,
+            StaticValues = meta.StaticValues,
         };
     }
 }

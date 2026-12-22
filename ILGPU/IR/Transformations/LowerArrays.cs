@@ -15,6 +15,7 @@ using ILGPU.IR.Types;
 using ILGPU.IR.Values;
 using ILGPU.Resources;
 using ILGPU.Util;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 
 namespace ILGPU.IR.Transformations
@@ -38,6 +39,21 @@ namespace ILGPU.IR.Transformations
 
         #region Nested Types
 
+        /// <summary>
+        /// A loop that sets all elements of an array to their default value.
+        /// </summary>
+        /// <param name="Marker">
+        /// An unused value at the position of the loop (removed by the block split).
+        /// </param>
+        /// <param name="View">The view of all array elements.</param>
+        /// <param name="DefaultElement">The value of each element.</param>
+        /// <param name="Length">The number of elements.</param>
+        private readonly record struct InitializationLoop(
+            Value Marker,
+            Value View,
+            Value DefaultElement,
+            int Length);
+
         private sealed class ArrayTypeLowering : TypeLowering<ArrayType>
         {
             /// <summary>
@@ -57,6 +73,12 @@ namespace ILGPU.IR.Transformations
             /// Returns the target address space for all array values.
             /// </summary>
             public MemoryAddressSpace TargetAddressSpace { get; }
+
+            /// <summary>
+            /// The zero-initialization loops to insert once all values are lowered.
+            /// </summary>
+            public List<InitializationLoop> InitializationLoops { get; } =
+                new List<InitializationLoop>();
 
             /// <summary>
             /// Returns true if the given type depends on an array type.
@@ -127,19 +149,13 @@ namespace ILGPU.IR.Transformations
                 .TargetAddressSpace;
 
             // Insert all of the values we are about to create (the length math, the
-            // alloca, the view, and the defaultElement) BEFORE `value` instead of
-            // after it. The rewriter positions us at value.Index + 1, so by default
-            // our setup lands AFTER the NewArray. That matters for the N > 32 path:
-            // SplitBlock(value) below moves everything after the split point into the
-            // loop's exit block AND removes the split point itself - so with the
-            // default position our own alloca/view/defaultElement would be pushed into
-            // the exit block, leaving the array view defined in the loop EXIT while the
-            // zero-init loop body uses it (an SSA dominance violation). GPU codegen
-            // tolerated it by rematerializing the static alloca address at each use,
-            // but the Wasm state machine ran the zero-init loop with an unset (0) view
-            // and clobbered low memory (read back 0). Creating the setup before `value`
-            // keeps it in the dominating current block; SplitBlock(value) then only
-            // exports the user code that followed the NewArray.
+            // alloca, the view, the defaultElement and the loop marker) BEFORE `value`,
+            // in this order. The block is split at the marker later, which moves
+            // everything after it to the exit block of the zero-init loop: the setup has
+            // to stay in front of the loop that uses it. (Defined in the exit block, it
+            // violated SSA dominance: GPU codegen tolerated that by rematerializing the
+            // static alloca address at each use, but the Wasm state machine ran the loop
+            // with an unset (0) view and clobbered low memory.)
             builder.SetupInsertPosition(value);
 
             // Compute array length
@@ -223,95 +239,90 @@ namespace ILGPU.IR.Transformations
             }
             else
             {
-                // Large array: emit a loop in the IR to avoid O(N) nodes.
-                // Structure: currentBlock → loopHeader → loopBody → loopHeader
-                //                                      ↘ exitBlock
-                var methodBuilder = builder.MethodBuilder;
-                var int32Type = builder.CreateType(typeof(int));
-
-                // Split the current block at the NewArray value. This removes
-                // `value` (it is replaced by the array structure below) and moves
-                // all values that came after it - the user code following the
-                // NewArray - into a new "exit" block, leaving the current block
-                // (which now holds our alloca/view/defaultElement, created before
-                // `value` above) open for us to redirect into the loop. Because the
-                // setup precedes the split point it stays in this dominating block.
-                var exitBlock = builder.SplitBlock(value);
-
-                // Create the loop header and body blocks
-                var loopHeader = methodBuilder.CreateBasicBlock(location);
-                var loopBody = methodBuilder.CreateBasicBlock(location);
-
-                // --- Current block: branch to loop header ---
-                // SplitBlock already set a branch to exitBlock; replace it
-                // with a branch to our loop header instead.
-                builder.Terminator = null;
-                // The loop-counter phi's initial value (0) is the argument for the
-                // current-block -> loopHeader edge, so it MUST be defined in this
-                // predecessor block. Creating it in loopHeader (the edge's successor)
-                // breaks SSA dominance: the PTX phi-copy is emitted at the end of this
-                // predecessor and would find no register for a constant defined in the
-                // header it has not entered yet ("No register allocated for
-                // PrimitiveValue 0"). Only surfaces when the array stays in memory
-                // (dynamic indexing) - static indexing scalar-replaces the array and
-                // this init loop never reaches the register allocator.
-                var zeroVal = builder.CreatePrimitiveValue(location, 0);
-                builder.CreateBranch(location, loopHeader);
-
-                // --- Loop header: phi(i), compare, conditional branch ---
-                var phiBuilder = loopHeader.CreatePhi(
-                    location,
-                    int32Type,
-                    2);
-                // Add the initial value (0 from the current block)
-                phiBuilder.AddArgument(builder.BasicBlock, zeroVal);
-                // Note: the back-edge argument from loopBody is added below
-
-                var lengthVal = loopHeader.CreatePrimitiveValue(
-                    location, arraySize);
-                // We need the phi value for the comparison, seal it after
-                // adding the back-edge argument. For now, get a reference:
-                // We'll add the loopBody argument and seal after creating it.
-
-                // --- Loop body: store, increment, branch back ---
-                // We need to create the increment value in the body first so
-                // we can add it to the phi before sealing.
-                var phiRef = phiBuilder.PhiValue;
-                var bodyAddress = loopBody.CreateLoadElementAddress(
-                    location,
-                    view,
-                    phiRef);
-                loopBody.CreateStore(location, bodyAddress, defaultElement);
-
-                var oneVal = loopBody.CreatePrimitiveValue(location, 1);
-                var nextI = loopBody.CreateArithmetic(
-                    location,
-                    phiRef,
-                    oneVal,
-                    BinaryArithmeticKind.Add);
-
-                // Add the back-edge argument to the phi and seal it
-                phiBuilder.AddArgument(loopBody, nextI);
-                var loopCounter = phiBuilder.Seal();
-
-                // Now create the comparison in the header
-                var cmp = loopHeader.CreateCompare(
-                    location,
-                    loopCounter,
-                    lengthVal,
-                    CompareKind.LessThan);
-                loopHeader.CreateIfBranch(
-                    location,
-                    cmp,
-                    loopBody,      // true: continue loop
-                    exitBlock);    // false: done
-
-                // Loop body branches back to header
-                loopBody.CreateBranch(location, loopHeader);
+                // Large array: a loop, inserted once all values are lowered. Splitting
+                // the block here would move the values behind the array to a block the
+                // rewriter never visits: a LoadArrayElementAddress among them (an array
+                // used in the block it is created in, as an unrolled loop leaves it)
+                // reached the backends and failed there with a NullReferenceException.
+                typeLowering
+                    .AsNotNullCast<ArrayTypeLowering>()
+                    .InitializationLoops
+                    .Add(new InitializationLoop(
+                        builder.CreatePrimitiveValue(location, arraySize),
+                        view,
+                        defaultElement,
+                        arraySize));
             }
 
             // Replace the current value with a new structure instance
             context.ReplaceAndRemove(value, result.Seal());
+        }
+
+        /// <summary>
+        /// Inserts a zero-initialization loop at its marker:
+        /// currentBlock -> loopHeader -> loopBody -> loopHeader, loopHeader -> exitBlock.
+        /// </summary>
+        private static void InsertLoop(
+            Method.Builder methodBuilder,
+            in InitializationLoop loop)
+        {
+            var location = loop.Marker.Location;
+            var builder = methodBuilder[loop.Marker.BasicBlock];
+            var int32Type = builder.CreateType(typeof(int));
+
+            // Everything behind the marker moves to the exit block. The marker itself is
+            // removed, and the current block ends with a branch to the exit block.
+            var exitBlock = builder.SplitBlock(loop.Marker);
+            var loopHeader = methodBuilder.CreateBasicBlock(location);
+            var loopBody = methodBuilder.CreateBasicBlock(location);
+
+            // --- Current block: branch to the loop header instead ---
+            builder.SetupInsertPositionToEnd();
+            builder.Terminator = null;
+            // The loop-counter phi's initial value (0) is the argument for the
+            // current-block -> loopHeader edge, so it MUST be defined in this
+            // predecessor block. Creating it in loopHeader (the edge's successor)
+            // breaks SSA dominance: the PTX phi-copy is emitted at the end of this
+            // predecessor and would find no register for a constant defined in the
+            // header it has not entered yet ("No register allocated for
+            // PrimitiveValue 0"). Only surfaces when the array stays in memory
+            // (dynamic indexing) - static indexing scalar-replaces the array and
+            // this init loop never reaches the register allocator.
+            var zeroVal = builder.CreatePrimitiveValue(location, 0);
+            builder.CreateBranch(location, loopHeader);
+
+            // --- Loop header: phi(i), compare, conditional branch ---
+            var phiBuilder = loopHeader.CreatePhi(location, int32Type, 2);
+            phiBuilder.AddArgument(builder.BasicBlock, zeroVal);
+            var lengthVal = loopHeader.CreatePrimitiveValue(location, loop.Length);
+
+            // --- Loop body: store, increment, branch back. Created before the phi is
+            // sealed, because its increment is the phi's second argument. ---
+            var phiRef = phiBuilder.PhiValue;
+            var bodyAddress = loopBody.CreateLoadElementAddress(
+                location,
+                loop.View,
+                phiRef);
+            loopBody.CreateStore(location, bodyAddress, loop.DefaultElement);
+            var nextI = loopBody.CreateArithmetic(
+                location,
+                phiRef,
+                loopBody.CreatePrimitiveValue(location, 1),
+                BinaryArithmeticKind.Add);
+            phiBuilder.AddArgument(loopBody, nextI);
+            var loopCounter = phiBuilder.Seal();
+
+            var cmp = loopHeader.CreateCompare(
+                location,
+                loopCounter,
+                lengthVal,
+                CompareKind.LessThan);
+            loopHeader.CreateIfBranch(
+                location,
+                cmp,
+                loopBody,      // true: continue loop
+                exitBlock);    // false: done
+            loopBody.CreateBranch(location, loopHeader);
         }
 
         /// <summary>
@@ -519,6 +530,18 @@ namespace ILGPU.IR.Transformations
         /// </summary>
         protected override bool PerformTransformation(Method.Builder builder) =>
             PerformTransformation(builder, Rewriter);
+
+        /// <summary>
+        /// Inserts the zero-initialization loops of all large arrays.
+        /// </summary>
+        protected override void FinishTransformation(
+            Method.Builder builder,
+            TypeLowering<ArrayType> typeConverter)
+        {
+            var lowering = typeConverter.AsNotNullCast<ArrayTypeLowering>();
+            foreach (var loop in lowering.InitializationLoops)
+                InsertLoop(builder, loop);
+        }
 
         #endregion
     }

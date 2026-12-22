@@ -2,7 +2,11 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using ILGPU.Frontend;
 using ILGPU.Frontend.DebugInformation;
 
@@ -28,6 +32,11 @@ public sealed record SourceAssemblyStamp(string Name, Guid Mvid);
 /// assemblies are stamped but not walked (they change with the .NET runtime, as a whole). Dynamic assemblies are walked but
 /// not stamped: their build id is new on every emit, and DelegateSpecialization kernels name theirs by a stable hash already;
 /// the code they call is stamped through the walk.
+/// <para>Static fields: a kernel that reads one gets its VALUE compiled in as a constant, and a <c>static readonly</c> value may
+/// be computed at startup (a setting, the environment), so the same assemblies can stand for another shader in the next
+/// session. The walk therefore also collects the static fields the kernel's code reads, and a hash of their values is stored
+/// beside the assemblies (<see cref="StaticValuesMatch"/>). Fields read inside the assemblies that are not walked are not
+/// collected: the generator's own are the same in every session of one build.</para>
 /// </remarks>
 internal static class KernelSourceStamps
 {
@@ -58,12 +67,16 @@ internal static class KernelSourceStamps
     /// The assemblies <paramref name="kernel"/>'s shader is generated from, or null when its closure cannot be walked
     /// (then the artifact is not exported: an unverifiable shader is never persisted).
     /// </summary>
+    /// <param name="kernel">The kernel method.</param>
+    /// <param name="staticValues">A hash of the values of the static fields the kernel's code reads; null when it reads none.</param>
     [UnconditionalSuppressMessage("Trimming", "IL2026",
         Justification = "Reads the IL of methods ILGPU already compiled into this kernel; their bodies are kept because they were compiled.")]
     [UnconditionalSuppressMessage("Trimming", "IL2072",
         Justification = "Only names and assemblies of types the kernel already uses are read; nothing is instantiated.")]
-    public static IReadOnlyList<SourceAssemblyStamp>? TryCompute(MethodBase kernel)
+    public static IReadOnlyList<SourceAssemblyStamp>? TryCompute(MethodBase kernel, out string? staticValues)
     {
+        staticValues = null;
+        var staticFields = new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
         var assemblies = new HashSet<Assembly>
         {
             typeof(global::ILGPU.Context).Assembly,     // the ILGPU fork (IR, optimizer)
@@ -110,10 +123,30 @@ internal static class KernelSourceStamps
                 switch (instruction.Argument)
                 {
                     case MethodBase callee: AddMethod(callee); break;
-                    case FieldInfo field: AddType(field.DeclaringType); AddType(field.FieldType); break;
+                    case FieldInfo field:
+                        AddType(field.DeclaringType); AddType(field.FieldType);
+                        if (instruction.InstructionType is ILInstructionType.Ldsfld or ILInstructionType.Ldsflda)
+                            staticFields[field.DeclaringType + "." + field.Name] = field;
+                        break;
                     case Type type: AddType(type); break;
                 }
             }
+        }
+
+        if (staticFields.Count > 0)
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var names = new List<string>(staticFields.Keys);
+            names.Sort(StringComparer.Ordinal);
+            foreach (var name in names)
+            {
+                AppendText(hash, name);
+                object? value;
+                try { value = staticFields[name].GetValue(null); }
+                catch (Exception ex) { return Fail($"{kernel.Name}: static field {name}: {ex.GetType().Name} {ex.Message}"); }
+                if (!AppendValue(hash, value)) return Fail($"{kernel.Name}: static field {name} holds a value that cannot be compared between sessions");
+            }
+            staticValues = Convert.ToHexString(hash.GetHashAndReset());
         }
 
         var stamps = new List<SourceAssemblyStamp>(assemblies.Count);
@@ -127,6 +160,53 @@ internal static class KernelSourceStamps
 
         static IReadOnlyList<SourceAssemblyStamp>? Fail(string why) { LastFailure = why; return null; }
     }
+
+    private static void AppendText(IncrementalHash hash, string text) => hash.AppendData(Encoding.UTF8.GetBytes(text + "\n"));
+
+    /// <summary>Adds a value to the hash, by content: primitives, enums, arrays of them and structs. False for anything else
+    /// (a class instance, a pointer), which cannot be a constant of a kernel either.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2075",
+        Justification = "Reads the fields of a value the frontend compiled into the kernel through the same reflection. A trimmed field would only be left out of the hash on both sides.")]
+    private static bool AppendValue(IncrementalHash hash, object? value)
+    {
+        if (value is null) { AppendText(hash, "null"); return true; }
+        var type = value.GetType();
+        AppendText(hash, type.ToString());
+        switch (value)
+        {
+            case float f: AppendText(hash, BitConverter.SingleToInt32Bits(f).ToString(CultureInfo.InvariantCulture)); return true;
+            case double d: AppendText(hash, BitConverter.DoubleToInt64Bits(d).ToString(CultureInfo.InvariantCulture)); return true;
+            case char c: AppendText(hash, ((int)c).ToString(CultureInfo.InvariantCulture)); return true;
+            case Enum e: AppendText(hash, e.ToString("D")); return true;
+            case Array array:
+                for (int i = 0; i < array.Rank; i++) AppendText(hash, array.GetLength(i).ToString(CultureInfo.InvariantCulture));
+                if (type.GetElementType()!.IsPrimitive)
+                {
+                    // the bytes at once: a table of thousands of numbers is common
+                    hash.AppendData(MemoryMarshal.CreateReadOnlySpan(ref MemoryMarshal.GetArrayDataReference(array), Buffer.ByteLength(array)));
+                    return true;
+                }
+                foreach (var element in array) if (!AppendValue(hash, element)) return false;
+                return true;
+        }
+        if (type.IsPrimitive) { AppendText(hash, ((IFormattable)(value is bool b ? (b ? 1 : 0) : value)).ToString(null, CultureInfo.InvariantCulture)); return true; }
+        if (!type.IsValueType || type.IsPointer) return false;
+        var fields = type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        Array.Sort(fields, static (x, y) => string.CompareOrdinal(x.Name, y.Name));
+        foreach (var field in fields)
+        {
+            AppendText(hash, field.Name);
+            if (!AppendValue(hash, field.GetValue(value))) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// True when the static fields <paramref name="kernel"/>'s code reads hold, in this process, the values the shader was generated
+    /// with. Walks the kernel's IL again, so call it only for a shader that recorded values (most kernels read no static field).
+    /// </summary>
+    public static bool StaticValuesMatch(MethodBase kernel, string recorded) =>
+        TryCompute(kernel, out var current) is not null && current == recorded;
 
     private static readonly ConcurrentDictionary<string, Guid?> s_currentMvids = new(StringComparer.Ordinal);
 

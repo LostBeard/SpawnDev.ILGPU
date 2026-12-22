@@ -3829,6 +3829,41 @@ EmitSaveAllLocals();
         }
 
         /// <summary>
+        /// The null value of a structure: zeroed per-thread scratch memory, because a structure is the address of its fields.
+        /// It was the address 0 until 2026-12-22, so a store of it copied the bytes at the start of the linear memory (the
+        /// first buffer). Most of these stores are split into fields before they get here, but not the ones that initialize
+        /// an array of structures created in the kernel (<c>LowerArrays</c> runs later).
+        /// </summary>
+        /// <param name="value">The null value.</param>
+        public override void GenerateCode(NullValue value)
+        {
+            if (value.Type is not StructureType structType)
+            {
+                base.GenerateCode(value);
+                return;
+            }
+
+            var target = AllocateLocal(value, WasmOpCodes.I32);
+            int baseOffset = _scratchNextOffset;
+            int size = (structType.Size + 7) & ~7;
+            _scratchNextOffset += size;
+
+            WasmModuleBuilder.EmitLocalGet(Code, _scratchBaseLocal);
+            if (baseOffset > 0)
+            {
+                WasmModuleBuilder.EmitI32Const(Code, baseOffset);
+                Code.Add(WasmOpCodes.I32Add);
+            }
+            WasmModuleBuilder.EmitLocalSet(Code, target);
+            for (int offset = 0; offset < size; offset += 8)
+            {
+                WasmModuleBuilder.EmitLocalGet(Code, target);
+                WasmModuleBuilder.EmitI64Const(Code, 0);
+                WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I64Store, 3, (uint)offset);
+            }
+        }
+
+        /// <summary>
         /// Materializes a structure in per-thread scratch memory: reserves its IR size (8-byte
         /// aligned), stores each field at its IR offset, and sets the result local to the base address.
         /// </summary>
