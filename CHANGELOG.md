@@ -1,9 +1,9 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.95 (forks 2.4.51) - unreleased
+## 5.4.95 (forks 2.4.51) - 2026-12-22
 
-Gates: GATES_PENDING
+Gates: development machine (RTX 4070), all lanes, 11133 / 0 / 1364; SpawnDev.ILGPU.ML's expert and quantized tests on all seven lanes 510 / 0 / 66 (Tuvok, on 5.4.95-local.5: the same code).
 
 - **FIX (WebGPU): a view of structs that does not start on a multiple of 256 bytes read and wrote the wrong elements.** A binding starts on such a multiple;
   the rest of the view's start travels as an offset the shader adds to its index. For elements the shader reads as a whole (16-byte structs bound as `vec4`,
