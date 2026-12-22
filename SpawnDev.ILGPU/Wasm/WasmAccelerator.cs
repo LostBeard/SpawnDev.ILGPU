@@ -1017,7 +1017,7 @@ namespace SpawnDev.ILGPU.Wasm
                     (double)targetOffsetInBytes, source.PipeId, (double)sourceOffsetInBytes, (double)lengthInBytes));
                 return;
             }
-            EnqueueOrderedOp(() => target.CopyFromBufferCoreImmediate(source, sourceOffsetInBytes, targetOffsetInBytes, lengthInBytes), null);
+            EnqueueOrderedOp(() => target.CopyFromBufferCoreImmediate(source, sourceOffsetInBytes, targetOffsetInBytes, lengthInBytes), null, 0);
         }
 
         /// <summary>True while any queued dispatch / ordered copy / ordered host write has not completed.</summary>
@@ -1068,7 +1068,8 @@ namespace SpawnDev.ILGPU.Wasm
                 target.NotifyHostWrite();
                 return;
             }
-            EnqueueOrderedOp(() => target.ApplyStagedHostWrite(staged, targetByteOffset), staged.Dispose);
+            long stagedBytes = staged.ByteLength;
+            EnqueueOrderedOp(() => target.ApplyStagedHostWrite(staged, targetByteOffset), () => { staged.Dispose(); s_stagedBytesQueued -= stagedBytes; }, stagedBytes);
         }
 
         // Ordered host writes and device copies queued behind work in flight, applied in order by ONE loop per batch. They used to be one task
@@ -1089,8 +1090,16 @@ namespace SpawnDev.ILGPU.Wasm
         /// <summary>When true, each ordered operation records the managed stack depth it runs at (slow; tests only).</summary>
         internal static bool OrderedOpStackProbe;
 
-        private void EnqueueOrderedOp(Action run, Action? cleanup)
+        // Bytes of staged host writes waiting in ordered batches, and the most at once (diagnostic, process-wide; ResidencyDiagnostic): each
+        // staged copy lives until its write is applied after the work ahead (SpawnDev.ILGPU.ML's SD Turbo UNet streams hundreds of chunks).
+        private static long s_stagedBytesQueued, s_stagedBytesQueuedPeak;
+        /// <summary>The most bytes of staged host writes that waited at once (diagnostic).</summary>
+        public static long StagedHostWriteBytesPeak => s_stagedBytesQueuedPeak;
+
+        private void EnqueueOrderedOp(Action run, Action? cleanup, long stagedBytes)
         {
+            s_stagedBytesQueued += stagedBytes;
+            if (s_stagedBytesQueued > s_stagedBytesQueuedPeak) s_stagedBytesQueuedPeak = s_stagedBytesQueued;
             if (_openOrderedOps is { Started: false } open && _pendingWork.Count == 1 && _pendingWork[0] == open.Task)
             {
                 open.Ops.Enqueue((run, cleanup));
@@ -1600,10 +1609,15 @@ namespace SpawnDev.ILGPU.Wasm
                         packedWhy = "homes over the budget";
                     else if ((homesEnd = KeepUnhomedInPlace(homeBuffers, homeOffsets, homeMask, homesTop, homesEnd)) > int.MaxValue / 2)
                         packedWhy = "layout past 1 GB";
-                    else if (pipelineCandidate && CachedWasmMemory == null)
-                        packedWhy = "pipeline candidate, no memory yet";
-                    else if (pipelineCandidate && homesEnd + (1L << 20) > (long)CachedWasmPages * 65536)
-                        packedWhy = "pipeline candidate past the memory end";
+                    // A candidate whose homes (and the held ranges it lays out around) end past the memory runs serialized at its homes instead: laid
+                    // out packed it would start a pipeline that writes back and drops every held range (SpawnDev.ILGPU.ML's Kokoro: one such start a
+                    // sentence wrote back 419 ranges, 549 MB; Tuvok run 259). Serialized, the memory grows once and the next candidates fit.
+                    else if (pipelineCandidate && (CachedWasmMemory == null || homesEnd + (1L << 20) > (long)CachedWasmPages * 65536))
+                    {
+                        PipelineWhy(CachedWasmMemory == null ? "candidate serialized: no memory yet" : "candidate serialized: homes past the memory end", false);
+                        pipelineCandidate = false;
+                        goto relayout;
+                    }
                     else
                     {
                         for (int bi = 0; bi < homeOffsets.Length; bi++) bufferOffsets[bi] = (int)homeOffsets[bi];
@@ -2674,7 +2688,8 @@ namespace SpawnDev.ILGPU.Wasm
         public string ResidencyDiagnostic =>
             $"homes {Residency.HomeCount}, hits {WasmResidency.Hits}, write-backs {WasmResidency.WriteBacks}, evictions {WasmResidency.Evictions}, " +
             $"pages {CachedWasmPages} ({(long)CachedWasmPages * 65536 / (1 << 20)} MB), grows {s_memoryGrows}, pipelined {s_pipelinedDispatchCount}, " +
-            $"copy-ins of buffers that have a home {s_homedCopyIns}" + HomedCopyInReasons() + PipelineReasons() + WriteBackReasons();
+            $"copy-ins of buffers that have a home {s_homedCopyIns}, staged host writes waiting at most {s_stagedBytesQueuedPeak / (1 << 20)} MB, " +
+            $"live buffers {WasmMemoryBuffer.LiveBufferCount} ({WasmMemoryBuffer.LiveBufferBytes / (1 << 20)} MB), host-write snapshots {WasmMemoryBuffer.LiveSnapshotBytes / (1 << 20)} MB" + HomedCopyInReasons() + PipelineReasons() + WriteBackReasons();
 
         private static string WriteBackReasons()
         {

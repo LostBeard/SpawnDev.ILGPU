@@ -428,6 +428,19 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             ArrayView<byte> destination, GPUBuffer dstGpuBuffer, long dstStart, long dstBufferBytes)
         {
             long length = destination.Length;
+            if (length == 0) return;
+            // One buffer to itself: WebGPU rejects copyBufferToBuffer with source == destination, and the byte kernel cannot bind one buffer
+            // twice with a write. Through a scratch buffer, which is also right when the ranges overlap (SpawnDev.Codecs' VP8 encoder copying
+            // between two SubViews of one buffer, Geordi 2026-12-21). Disposing the scratch submits the pending work first.
+            if (ReferenceEquals(srcGpuBuffer, dstGpuBuffer))
+            {
+                using var scratch = accelerator.Allocate1D<byte>(WebGPUAlignment.AlignTo4(length));
+                var scratchView = scratch.View.BaseView.SubView(0, length);
+                var scratchGpu = ((WebGPUMemoryBuffer)((IContiguousArrayView)scratchView).Buffer).NativeBuffer.NativeBuffer!;
+                CopyDeviceRange(accelerator, stream, source, srcGpuBuffer, srcStart, scratchView, scratchGpu, 0, scratch.LengthInBytes);
+                CopyDeviceRange(accelerator, stream, scratchView, scratchGpu, 0, destination, dstGpuBuffer, dstStart, dstBufferBytes);
+                return;
+            }
             if ((srcStart & 3) == 0 && IsNativeAddressable(dstStart, length, dstBufferBytes))
             {
                 accelerator.RecordCopyBuffer(stream,

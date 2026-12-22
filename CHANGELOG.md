@@ -5,7 +5,14 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 
 Gates: GATES_PENDING
 
+- **FIX (WebGPU): `ArrayView.CopyTo` between two SubViews of one buffer.** It threw ("Source and destination are the same buffer": WebGPU's
+  copyBufferToBuffer forbids it, and the byte-copy kernel cannot bind one buffer twice with a write); SpawnDev.Codecs' VP8 encoder hit it (Geordi). Such a
+  copy now goes through a scratch buffer, which also makes overlapping ranges right (memmove). Test `CopyTo_SubViewsOfOneBuffer_LikeMemmove` on every backend.
+- **PERF (Wasm, buffer homes): a pipeline candidate whose layout ends past the memory runs serialized at its homes** instead of starting a packed pipeline,
+  which wrote back and dropped every held range: SpawnDev.ILGPU.ML's Kokoro did that once a sentence, 419 ranges / 549 MB (Tuvok run 259). Test
+  `ResidentBuffers_CandidatePastMemoryEnd_NoPackedPipelineStart` (without the change: 6 ranges written back). Wasm lane 1089 / 0 with homes on and off.
 - Wasm: `ResidencyDiagnostic` names why a pipelined dispatch was laid out packed with homes on ("pipelined laid out packed: <reason>").
+- Wasm: `WasmAccelerator.StagedHostWriteBytesPeak` (also in `ResidencyDiagnostic`): the most bytes of staged host writes that waited behind work in flight at once; it also shows live buffers (count, MB) and host-write snapshots (MB).
 
 ## 5.4.94 (forks 2.4.50) - 2026-12-21
 

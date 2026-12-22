@@ -231,6 +231,57 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             finally { WasmAccelerator.KeepBuffersResident = resident; }
         });
 
+        /// <summary>
+        /// Wasm, homes on: outputs of serialized dispatches stay held above the homes; then small launches worth a pipeline come. Laid out around
+        /// those held ranges their layout ends past the memory, while a packed one would fit: a packed pipeline start wrote back and dropped every
+        /// held range (SpawnDev.ILGPU.ML's Kokoro: 549 MB a sentence, Tuvok run 259). Such a candidate now runs serialized at its homes.
+        /// </summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task ResidentBuffers_CandidatePastMemoryEnd_NoPackedPipelineStart() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator) throw new UnsupportedTestException("Wasm linear memory");
+            const int weights = 1 << 20, big = 1 << 17, act = 4096, outs = 6;
+            bool resident = WasmAccelerator.KeepBuffersResident, pipelining = WasmAccelerator.EnablePipelinedDispatch;
+            var o = new MemoryBuffer1D<float, Stride1D.Dense>[outs];
+            try
+            {
+                WasmAccelerator.KeepBuffersResident = true; WasmAccelerator.EnablePipelinedDispatch = true;
+                var rnd = new Random(1221);
+                var hw = new float[weights]; for (int i = 0; i < weights; i++) hw[i] = rnd.Next(-8, 8);
+                var hx = new float[big]; for (int i = 0; i < big; i++) hx[i] = rnd.Next(-8, 8);
+                using var w = accelerator.Allocate1D(hw);
+                using var x = accelerator.Allocate1D(hx);
+                using var small = accelerator.Allocate1D<float>(act);
+                for (int j = 0; j < outs; j++) o[j] = accelerator.Allocate1D<float>(big);
+                var k = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(ResidentReadMany);
+                // serialized dispatches (too many threads for a candidate): the weight and the input get homes, the outputs stay held above them
+                for (int r = 0; r < 12; r++) k(accelerator.DefaultStream, big, w.View, x.View, o[r % outs].View);
+                await accelerator.SynchronizeAsync();
+                var before = WasmResidency.WriteBackWhyCounts().GetValueOrDefault("pipeline start laid out packed").Count;
+                // small launches, many between waits: worth a pipeline
+                for (int round = 0; round < 3; round++)
+                {
+                    for (int r = 0; r < 40; r++) k(accelerator.DefaultStream, act, w.View, x.View.SubView(0, act), small.View);
+                    await accelerator.SynchronizeAsync();
+                }
+                long packedStarts = WasmResidency.WriteBackWhyCounts().GetValueOrDefault("pipeline start laid out packed").Count - before;
+                var got = await small.CopyToHostAsync();
+                for (int i = 0; i < act; i++) { float want = hx[i] + hw[(i * 7) % weights]; if (got[i] != want) throw new Exception($"small[{i}] = {got[i]}, expected {want}"); }
+                for (int j = 0; j < outs; j++)
+                {
+                    var go = await o[j].CopyToHostAsync();
+                    for (int i = 0; i < big; i += 997) { float want = hx[i] + hw[(i * 7) % weights]; if (go[i] != want) throw new Exception($"o{j}[{i}] = {go[i]}, expected {want}"); }
+                }
+                Console.WriteLine($"[report] candidate past the memory end: write-backs at packed pipeline starts {packedStarts}; {((WasmAccelerator)accelerator).ResidencyDiagnostic}");
+                if (packedStarts != 0) throw new Exception($"{packedStarts} held ranges written back at packed pipeline starts: a candidate past the memory end started a packed pipeline");
+            }
+            finally
+            {
+                WasmAccelerator.KeepBuffersResident = resident; WasmAccelerator.EnablePipelinedDispatch = pipelining;
+                foreach (var b in o) b?.Dispose();
+            }
+        });
+
         static void ResidentReadMany(Index1D i, ArrayView<float> w, ArrayView<float> x, ArrayView<float> y) => y[i] = x[i] + w[(i * 7) % (int)w.Length];
 
         /// <summary>
