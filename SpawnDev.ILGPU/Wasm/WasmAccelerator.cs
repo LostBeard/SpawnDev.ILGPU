@@ -4123,7 +4123,7 @@ namespace SpawnDev.ILGPU.Wasm
                 ? new[] { numGroups, groupSize, gridDimX, gridDimY, scratchBase, scratchPerThread, sharedMemBase,
                           barrierBase, dynamicSharedLength, zeroRegionSize, workerCount, fenceSlot,
                           realGroupDimX, realGroupDimY, maxYieldIters }
-                : new[] { gridDimX, gridDimY, groupSize, realGroupDimX, realGroupDimY };
+                : new[] { gridDimX, gridDimY, groupSize, realGroupDimX, realGroupDimY, WasmBackend.KernelLoopInModule ? 1 : 0 };
 
         /// <summary>
         /// Builds the JS script that runs inside each Wasm worker, for one kernel SHAPE.
@@ -4215,6 +4215,10 @@ namespace SpawnDev.ILGPU.Wasm
                 // sharedMemBase, barrierBase, dynamicSharedLen, phase.
                 sb.AppendLine("    const kt0 = performance.now();"); // the loop's own time, for WorkersFor
                 string callTail = ", gridDimX, gridDimY, myScratch, groupSize, i % groupSize, 0, 0, 0, 0, realGroupDimX, realGroupDimY" + argList;
+                // the loop inside the module (WasmBackend.KernelLoopInModule); the thread index parameter carries the end
+                sb.AppendLine("    const range = P[5] ? d._instance.exports.kernel_range : null;");
+                sb.AppendLine($"    if (range) range(startIdx{callTail.Replace("i % groupSize", "endIdx")});");
+                sb.AppendLine("    else {");
                 if (hasSimd)
                 {
                     // SIMD by-4 over this worker's own contiguous [startIdx,endIdx) range, then the scalar tail.
@@ -4232,6 +4236,7 @@ namespace SpawnDev.ILGPU.Wasm
                     sb.AppendLine($"      kernel(i{callTail});");
                     sb.AppendLine("    }");
                 }
+                sb.AppendLine("    }");
             }
 
             sb.AppendLine();

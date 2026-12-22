@@ -38,8 +38,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// </summary>
         public static bool WithinThreadSimd { get; set; } = true;
 
-        /// <summary>The same kernel with and without the joined statements is two kernels.</summary>
-        public override int KernelCacheVariant => WithinThreadSimd ? 0 : 1;
+        /// <summary>The same kernel with and without the joined statements, or the item loop in its module, is two kernels.</summary>
+        public override int KernelCacheVariant => (WithinThreadSimd ? 0 : 1) | (KernelLoopInModule ? 0 : 2);
 
         /// <summary>How many groups of four were joined so far (all compiled functions, for tests).</summary>
         public static int WithinThreadSimdPackCount { get; internal set; }

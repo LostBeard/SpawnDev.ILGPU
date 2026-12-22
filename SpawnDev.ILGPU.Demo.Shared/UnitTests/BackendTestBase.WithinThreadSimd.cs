@@ -366,6 +366,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (accelerator.AcceleratorType != AcceleratorType.Wasm) throw new UnsupportedTestException("Wasm worker sizing");
             int saved = global::SpawnDev.ILGPU.Wasm.WasmAccelerator.NonBarrierMinItemsPerWorker;
             bool byCost = global::SpawnDev.ILGPU.Wasm.WasmAccelerator.SizeWorkersByCost;
+            bool inModule = global::SpawnDev.ILGPU.Wasm.Backend.WasmBackend.KernelLoopInModule;
             var rnd = new Random(821);
             try
             {
@@ -376,33 +377,40 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     for (int i = 0; i < b.Length; i++) b[i] = (float)(rnd.NextDouble() * 2 - 1);
                     using var da = accelerator.Allocate1D(a); using var db = accelerator.Allocate1D(b); using var dc = accelerator.Allocate1D<float>(M * N);
                     var k = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int>(SlpMatMul32);
-                    int items = M * (N / 32); float[]? first = null; var line = new List<string>();
-                    foreach (int workers in new[] { 0, 1, 2, 4, 6, 8, 10 })
+                    int items = M * (N / 32); float[]? first = null;
+                    foreach (bool module in new[] { true, false, true, false }) // the item loop in the module and in the worker's JS
                     {
-                        global::SpawnDev.ILGPU.Wasm.WasmAccelerator.SizeWorkersByCost = workers == 0 && byCost;
-                        global::SpawnDev.ILGPU.Wasm.WasmAccelerator.NonBarrierMinItemsPerWorker = workers == 0 ? saved : (items + workers - 1) / workers;
-                        double best = double.MaxValue;
-                        for (int rep = 0; rep < 25; rep++)
+                        global::SpawnDev.ILGPU.Wasm.Backend.WasmBackend.KernelLoopInModule = module;
+                        var line = new List<string>();
+                        foreach (int workers in new[] { 0, 1, 2, 4, 6, 8, 10 })
                         {
-                            var sw = System.Diagnostics.Stopwatch.StartNew();
-                            k(accelerator.DefaultStream, items, da.View, db.View, dc.View, K, N);
-                            await accelerator.SynchronizeAsync();
-                            if (rep >= 5) best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+                            global::SpawnDev.ILGPU.Wasm.WasmAccelerator.SizeWorkersByCost = workers == 0 && byCost;
+                            global::SpawnDev.ILGPU.Wasm.WasmAccelerator.NonBarrierMinItemsPerWorker = workers == 0 ? saved : (items + workers - 1) / workers;
+                            double best = double.MaxValue;
+                            for (int rep = 0; rep < 25; rep++)
+                            {
+                                var sw = System.Diagnostics.Stopwatch.StartNew();
+                                k(accelerator.DefaultStream, items, da.View, db.View, dc.View, K, N);
+                                await accelerator.SynchronizeAsync();
+                                if (rep >= 5) best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+                            }
+                            var got = await dc.CopyToHostAsync();
+                            first ??= got;
+                            for (int i = 0; i < got.Length; i++)
+                                if (BitConverter.SingleToInt32Bits(first[i]) != BitConverter.SingleToInt32Bits(got[i]))
+                                    throw new Exception($"{M}x{K}x{N}, {workers} workers, element {i}: {got[i]:R} instead of {first[i]:R}");
+                            line.Add($"{(workers == 0 ? "default" : workers.ToString())}: {best:F2}");
                         }
-                        var got = await dc.CopyToHostAsync();
-                        first ??= got;
-                        for (int i = 0; i < got.Length; i++)
-                            if (BitConverter.SingleToInt32Bits(first[i]) != BitConverter.SingleToInt32Bits(got[i]))
-                                throw new Exception($"{M}x{K}x{N}, {workers} workers, element {i}: {got[i]:R} instead of {first[i]:R}");
-                        line.Add($"{(workers == 0 ? "default" : workers.ToString())}: {best:F2}");
+                        Console.WriteLine($"[report] workers, matmul {M}x{K}x{N}, {items} threads, ms by workers, loop in {(module ? "the module" : "JS")}: {string.Join(", ", line)}");
                     }
-                    Console.WriteLine($"[report] workers, matmul {M}x{K}x{N}, {items} threads, ms by workers: {string.Join(", ", line)}");
+                    global::SpawnDev.ILGPU.Wasm.Backend.WasmBackend.KernelLoopInModule = inModule; // the next shape loads its kernel with it
                 }
             }
             finally
             {
                 global::SpawnDev.ILGPU.Wasm.WasmAccelerator.NonBarrierMinItemsPerWorker = saved;
                 global::SpawnDev.ILGPU.Wasm.WasmAccelerator.SizeWorkersByCost = byCost;
+                global::SpawnDev.ILGPU.Wasm.Backend.WasmBackend.KernelLoopInModule = inModule;
             }
         });
 

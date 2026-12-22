@@ -20,6 +20,12 @@ Gates: GATES_PENDING
   runs with a small window and with host writes of a part of a buffer.
 - **PERF (Wasm, buffer homes): small dispatches whose layout ended just past the memory ran serialized forever.** Such a dispatch now grows the memory
   enough for the next ones to run as a pipeline.
+- **PERF (Wasm): the item loop of a kernel without barriers runs inside its module** (exported as `kernel_range`) instead of in the worker's JS. The JS loop is
+  one function for all kernels of an argument count: once a page had run several, every item cost a generic call. A light kernel after others: 15 -> 2 ns an item
+  (one worker); 1200 small dispatches like a pooled TTS sentence: 1515 -> 970 ms; a chain of 600: 950 -> 600 ms. Kernels with much work an item are unchanged
+  (matrix multiply, both loops in one page). `WasmBackend.KernelLoopInModule` (default on) is read when a kernel is compiled and at every dispatch, so loaded
+  kernels can be measured both ways. Tests `ModuleLoop_OnAndOff_MatchHost` (red with one item too many, and with a wrong thread index),
+  `ModuleLoop_OnAndOff_Report`; `WasmWorkers_HeavyThreads_Report` times both loops. Wasm lane 1093 / 0, and 1090 / 0 with homes and SIMD off.
 - PMT: `PMT_WASM_HOMES=off` runs a sweep with buffer homes off. Wasm lane with the three changes above: 1091 / 0 with homes on and off.
 - Wasm: `ResidencyDiagnostic` names why a pipelined dispatch was laid out packed with homes on ("pipelined laid out packed: <reason>").
 - Wasm: `WasmAccelerator.StagedHostWriteBytesPeak` (also in `ResidencyDiagnostic`): the most bytes of staged host writes that waited behind work in flight at once; it also shows live buffers (count, MB) and host-write snapshots (MB).

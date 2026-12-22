@@ -160,6 +160,14 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         public static bool CompactLocals { get; set; } = true;
 
         /// <summary>
+        /// Emit the item loop of a kernel without barriers into its module (<c>kernel_range</c>). Default on: the worker's JS loop is one function
+        /// for all kernels of an argument count, so once two kernels ran through it V8 calls each item through a generic wrapper and can inline
+        /// none (Node, a 3-view kernel: 13 ns an item in JS, 1.2 ns in the module). Off only for an A/B check: read when a kernel is compiled
+        /// (off: the module has no loop) and at every dispatch, so a kernel compiled with it on can be measured both ways.
+        /// </summary>
+        public static bool KernelLoopInModule { get; set; } = true;
+
+        /// <summary>
         /// Emit a multi-block function that never yields (no barrier-like value, no phase mode, reducible control
         /// flow) with wasm's own block / loop / if and direct branches instead of the loop + br_table state machine
         /// (see WasmStructuredControlFlow.cs: in a large function every branch through the state machine cost
@@ -889,6 +897,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             if (EffectiveWasmSimd && WithinThreadSimd) features.Add("wasm:slp");
             if (UseWaitNotifyBarriers) features.Add("wasm:waitnotify");
             if (!CompactLocals) features.Add("wasm:nocompactlocals");
+            if (KernelLoopInModule) features.Add("wasm:moduleloop");
             if (!StructuredControlFlow) features.Add("wasm:unstructured");
             if (Options.EnableYieldEscape ?? false) features.Add("wasm:yieldescape");
             features.Add("wasm:maxpages=" + Options.MaxLinearMemoryPages);
@@ -1037,6 +1046,55 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         }
 
         #endregion
+
+        /// <summary>
+        /// <c>kernel_range</c>: runs a kernel without barriers for the items [parameter 0, parameter 5). It has the kernel's own signature;
+        /// parameter 5, the thread index, carries the end, and each item gets item % group size there, as the worker's JS loop passed it.
+        /// With a SIMD kernel: four items a call, then the scalar kernel for the rest.
+        /// </summary>
+        private static byte[] BuildRangeLoop(uint kernelFunc, int simdFunc, int paramCount)
+        {
+            const uint item = 0, groupSize = 4, end = 5;
+            uint size = (uint)paramCount; // the one local: the group size, at least 1 (JS: i % 0 is NaN, passed as 0; i32.rem_s traps)
+            var c = new List<byte>();
+            WasmModuleBuilder.EmitLocalGet(c, groupSize);
+            WasmModuleBuilder.EmitI32Const(c, 1);
+            WasmModuleBuilder.EmitLocalGet(c, groupSize);
+            WasmModuleBuilder.EmitI32Const(c, 0);
+            c.Add(WasmOpCodes.I32GtS);
+            c.Add(WasmOpCodes.Select);
+            WasmModuleBuilder.EmitLocalSet(c, size);
+            void Loop(uint func, int step)
+            {
+                c.Add(WasmOpCodes.Block); c.Add(WasmOpCodes.Void);
+                c.Add(WasmOpCodes.Loop); c.Add(WasmOpCodes.Void);
+                WasmModuleBuilder.EmitLocalGet(c, end); // end - item < step: done (item + step could overflow)
+                WasmModuleBuilder.EmitLocalGet(c, item);
+                c.Add(WasmOpCodes.I32Sub);
+                WasmModuleBuilder.EmitI32Const(c, step);
+                c.Add(WasmOpCodes.I32LtS);
+                c.Add(WasmOpCodes.BrIf); WasmModuleBuilder.EmitU32Leb128(c, 1);
+                for (uint p = 0; p < paramCount; p++)
+                {
+                    if (p != end) { WasmModuleBuilder.EmitLocalGet(c, p); continue; }
+                    WasmModuleBuilder.EmitLocalGet(c, item);
+                    WasmModuleBuilder.EmitLocalGet(c, size);
+                    c.Add(WasmOpCodes.I32RemS);
+                }
+                WasmModuleBuilder.EmitCall(c, func);
+                c.Add(WasmOpCodes.Drop);
+                WasmModuleBuilder.EmitLocalGet(c, item);
+                WasmModuleBuilder.EmitI32Const(c, step);
+                c.Add(WasmOpCodes.I32Add);
+                WasmModuleBuilder.EmitLocalSet(c, item);
+                c.Add(WasmOpCodes.Br); WasmModuleBuilder.EmitU32Leb128(c, 0);
+                c.Add(WasmOpCodes.End); c.Add(WasmOpCodes.End);
+            }
+            if (simdFunc >= 0) Loop((uint)simdFunc, 4);
+            Loop(kernelFunc, 1);
+            WasmModuleBuilder.EmitI32Const(c, 0);
+            return c.ToArray();
+        }
 
         protected override CompiledKernel CreateKernel(
             EntryPoint entryPoint,
@@ -1198,13 +1256,24 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             // definedFuncIndex is just past the kernel (+ any helpers). The dispatch path runs it
             // by-4 with a scalar tail only when present; absent ⇒ pure scalar path (no regression).
             // Reuses the kernel's func-type (typeIdx) — kernel_simd has the same ABI signature.
+            int simdKernelFuncIdx = -1;
             if (EffectiveWasmSimd && kernelGen.TryGenerateSimdKernel() && kernelGen.HasSimdKernel)
             {
                 int simdFuncIdx = moduleBuilder.AddFunction(typeIdx);
+                simdKernelFuncIdx = simdFuncIdx;
                 moduleBuilder.ExportFunction("kernel_simd", simdFuncIdx);
                 moduleBuilder.SetFunctionBody(definedFuncIndex, kernelGen.SimdKernelLocals!, kernelGen.SimdKernelCode!);
                 definedFuncIndex++;
                 if (VerboseLogging) Log($"[Wasm-SIMD] kernel_simd emitted: funcIdx={simdFuncIdx}, definedIdx={definedFuncIndex - 1}, locals={kernelGen.SimdKernelLocals!.Count}, code={kernelGen.SimdKernelCode!.Length}b");
+            }
+
+            if (KernelLoopInModule && !data.HasBarriers)
+            {
+                int rangeFuncIdx = moduleBuilder.AddFunction(typeIdx);
+                moduleBuilder.ExportFunction("kernel_range", rangeFuncIdx);
+                moduleBuilder.SetFunctionBody(definedFuncIndex, new List<WasmLocal> { new WasmLocal { Type = WasmOpCodes.I32, Count = 1 } },
+                    BuildRangeLoop((uint)funcIdx, simdKernelFuncIdx, paramTypes.Length));
+                definedFuncIndex++;
             }
 
             // Emit binary
