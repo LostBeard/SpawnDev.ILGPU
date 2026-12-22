@@ -308,9 +308,55 @@ namespace SpawnDev.ILGPU.WebGPU
         [ThreadStatic]
         private static Dictionary<int, ScalarPackingEntry>? _reusablePackedScalarLookup;
         [ThreadStatic]
-        private static Dictionary<int, int>? _reusableViewElementOffsets;
+        private static BindingIntMap? _reusableViewElementOffsets;
         [ThreadStatic]
-        private static Dictionary<int, int>? _reusableViewElementCounts;
+        private static BindingIntMap? _reusableViewElementCounts;
+        [ThreadStatic]
+        private static GPUBuffer?[]? _reusableBoundBuffers;
+
+        /// <summary>
+        /// Values by small integer key (a binding index, or -(parameter index + 1)): two arrays instead of a hash table, for the
+        /// per-view values every launch writes and reads back. <see cref="Clear"/> is O(1): an entry counts only with the current stamp.
+        /// </summary>
+        private sealed class BindingIntMap
+        {
+            private int[] _values = new int[32];
+            private int[] _stamps = new int[32];
+            private int _stamp = 1;
+
+            private static int Slot(int key) => key >= 0 ? key << 1 : (-key << 1) - 1;
+
+            public void Clear()
+            {
+                if (++_stamp != int.MaxValue) return;
+                Array.Clear(_stamps);
+                _stamp = 1;
+            }
+
+            public int this[int key]
+            {
+                set
+                {
+                    int slot = Slot(key);
+                    if (slot >= _values.Length)
+                    {
+                        int size = Math.Max(slot + 1, _values.Length * 2);
+                        Array.Resize(ref _values, size);
+                        Array.Resize(ref _stamps, size);
+                    }
+                    _values[slot] = value;
+                    _stamps[slot] = _stamp;
+                }
+            }
+
+            public bool TryGetValue(int key, out int value)
+            {
+                int slot = Slot(key);
+                if (slot < _values.Length && _stamps[slot] == _stamp) { value = _values[slot]; return true; }
+                value = 0;
+                return false;
+            }
+        }
 
         #endregion
 
@@ -618,6 +664,9 @@ namespace SpawnDev.ILGPU.WebGPU
         // (measured 2026-11-22, the kernel-lifetime diagnostic; ML saw 18 of an LLM's 44 kernels survive a GC).
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<WebGPUCompiledKernel, Dictionary<ShaderResolveKey, WebGPUComputeShader>> _shaderResolveCache = new();
         private long _shaderResolveCacheHits;
+        // Counts every removal from the cache. A kernel remembers the shader of its last launch (WebGPUKernel.LastShader), which skips
+        // both table lookups for the usual relaunch with the same configuration; it is only used while this number is unchanged.
+        private int _shaderResolveEpoch = 1;
         private long _argumentLayoutReuses;
         /// <summary>Launches that reused their kernel's argument layout (<see cref="WebGPUBackend.ReuseArgumentLayout"/>).</summary>
         public long ArgumentLayoutReuses => _argumentLayoutReuses;
@@ -633,7 +682,7 @@ namespace SpawnDev.ILGPU.WebGPU
         // fixes the WGSL, entry point, dynamic-shared overrides and IsExplicitlyGrouped): the dispatch-config inputs
         // that change the resolved shader - the explicit GroupDim (drives the @workgroup_size patch) and the
         // dynamic-shared-memory element count/size. Value equality on the config fields.
-        private readonly struct ShaderResolveKey : IEquatable<ShaderResolveKey>
+        internal readonly struct ShaderResolveKey : IEquatable<ShaderResolveKey>
         {
             public readonly uint UserDim;
             public readonly int GroupX, GroupY, GroupZ, SmNumElements, SmElementSize;
@@ -687,6 +736,7 @@ namespace SpawnDev.ILGPU.WebGPU
         /// </summary>
         public void ClearShaderResolveCache()
         {
+            _shaderResolveEpoch++;
             _shaderResolveCache.Clear();
             _shaderResolveCacheHits = 0;
             _shaderResolveCacheMisses = 0;
@@ -706,6 +756,7 @@ namespace SpawnDev.ILGPU.WebGPU
         /// </summary>
         private void OnShaderEvicting(WebGPUComputeShader shader)
         {
+            _shaderResolveEpoch++;   // kernels forget the shader of their last launch (WebGPUKernel.LastShader)
             // A record batch names this shader's pipeline and layout by SpawnJS id and only resolves them at
             // submit; the legacy encoder captured the JS objects when the pass was encoded. Submit first, so the
             // Dispose that follows this callback cannot release a pipeline a recorded dispatch still needs.
@@ -1405,7 +1456,7 @@ namespace SpawnDev.ILGPU.WebGPU
         [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
         private static byte[] PackScalarsLegacy(int totalBytes, Dictionary<int, ScalarPackingEntry> packedScalarLookup,
             List<object?> expandedArgs, IReadOnlyList<ScalarPackingEntry> manifest, WebGPUAccelerator webGpuAccel,
-            Dictionary<int, int> viewElementOffsets, Dictionary<int, int> viewElementCounts,
+            BindingIntMap viewElementOffsets, BindingIntMap viewElementCounts,
             Dictionary<(int paramIdx, int fieldIdx), int>? coalesceFieldElementOffsets,
             uint dispatchUserDim, uint dispatchUserDimY, uint dispatchUserDimZ)
         {
@@ -1681,7 +1732,7 @@ namespace SpawnDev.ILGPU.WebGPU
         /// <param name="dispatchUserDimZ">The user dispatch size in Z (0 writes <see cref="uint.MaxValue"/>).</param>
         private static void PackScalarsInto(Span<byte> data, int scalarBytes, Dictionary<int, ScalarPackingEntry> packedScalarLookup,
             List<object?> expandedArgs, ScalarPackingEntry[] manifest, bool f64Emulation,
-            Dictionary<int, int> viewElementOffsets, Dictionary<int, int> viewElementCounts,
+            BindingIntMap viewElementOffsets, BindingIntMap viewElementCounts,
             Dictionary<(int paramIdx, int fieldIdx), int>? coalesceFieldElementOffsets,
             uint dispatchUserDim, uint dispatchUserDimY, uint dispatchUserDimZ)
         {
@@ -1950,18 +2001,29 @@ namespace SpawnDev.ILGPU.WebGPU
             if (WebGPUBackend.EnableShaderResolveCache)
             {
                 var resolveKey = BuildShaderResolveKey(compiledKernel, dimension);
-                var resolvedForKernel = webGpuAccel._shaderResolveCache.GetValue(compiledKernel, static _ => new());
-                if (resolvedForKernel.TryGetValue(resolveKey, out var cachedShader))
+                if (webGpuKernel.LastShaderEpoch == webGpuAccel._shaderResolveEpoch && webGpuKernel.LastShaderKey.Equals(resolveKey))
                 {
-                    shader = cachedShader;
+                    shader = webGpuKernel.LastShader!;
                     webGpuAccel._shaderResolveCacheHits++;
                 }
                 else
                 {
-                    shader = nativeAccel.GetOrCreateComputeShader(ResolveSource(), "main", overrideConstants,
-                        compiledKernel.EntryPoint?.Name, deferBuild: WebGPUBackend.DeferPipelineBuilds && webGpuAccel.RecordingPlan == null);
-                    resolvedForKernel[resolveKey] = shader;
-                    webGpuAccel._shaderResolveCacheMisses++;
+                    var resolvedForKernel = webGpuAccel._shaderResolveCache.GetValue(compiledKernel, static _ => new());
+                    if (resolvedForKernel.TryGetValue(resolveKey, out var cachedShader))
+                    {
+                        shader = cachedShader;
+                        webGpuAccel._shaderResolveCacheHits++;
+                    }
+                    else
+                    {
+                        shader = nativeAccel.GetOrCreateComputeShader(ResolveSource(), "main", overrideConstants,
+                            compiledKernel.EntryPoint?.Name, deferBuild: WebGPUBackend.DeferPipelineBuilds && webGpuAccel.RecordingPlan == null);
+                        resolvedForKernel[resolveKey] = shader;
+                        webGpuAccel._shaderResolveCacheMisses++;
+                    }
+                    webGpuKernel.LastShader = shader;
+                    webGpuKernel.LastShaderKey = resolveKey;
+                    webGpuKernel.LastShaderEpoch = webGpuAccel._shaderResolveEpoch;   // read after resolving, which can evict other shaders
                 }
             }
             else
@@ -1992,12 +2054,12 @@ namespace SpawnDev.ILGPU.WebGPU
                 // Track element offsets per binding index for view offset packing.
                 // When binding at offset=0 for sub-views, the element offset needs
                 // to be packed into the scalar buffer so the WGSL can read it.
-                _reusableViewElementOffsets ??= new Dictionary<int, int>();
+                _reusableViewElementOffsets ??= new BindingIntMap();
                 _reusableViewElementOffsets.Clear();
                 var viewElementOffsets = _reusableViewElementOffsets;
                 // For packed-struct views, the element COUNT is also sent to the GPU since
                 // arrayLength() returns CPU-allocation-size/4, not the logical element count.
-                _reusableViewElementCounts ??= new Dictionary<int, int>();
+                _reusableViewElementCounts ??= new BindingIntMap();
                 _reusableViewElementCounts.Clear();
                 var viewElementCounts = _reusableViewElementCounts;
 
@@ -2148,7 +2210,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 // Strategy: track which effectiveArgs indices are non-view backing fields of body structs.
                 // bodyStructScalarEffectiveIdx[argsIdx][nthNonViewField] = effectiveArgsIdx
                 _reusableBodyStructMap ??= new Dictionary<int, List<int>>();
-                _reusableBodyStructMap.Clear();
+                if (_reusableBodyStructMap.Count != 0) _reusableBodyStructMap.Clear();
                 var bodyStructScalarEffectiveIdxMap = _reusableBodyStructMap;   // stays empty on a layout hit: no struct arguments
                 if (!layoutHit) for (int i = 0; i < args.Length; i++)
                 {
@@ -2180,7 +2242,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 }
 
                 _reusableBodyStructScalarSet ??= new HashSet<int>();
-                _reusableBodyStructScalarSet.Clear();
+                if (_reusableBodyStructScalarSet.Count != 0) _reusableBodyStructScalarSet.Clear();
                 var allBodyStructScalarEffectiveIdxSet = _reusableBodyStructScalarSet;
                 foreach (var kvp in bodyStructScalarEffectiveIdxMap)
                     foreach (var idx in kvp.Value)
@@ -2422,7 +2484,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 }
 
                 _reusablePackedScalarLookup ??= new Dictionary<int, ScalarPackingEntry>();
-                _reusablePackedScalarLookup.Clear();
+                if (_reusablePackedScalarLookup.Count != 0) _reusablePackedScalarLookup.Clear();
                 var packedScalarLookup = layoutHit ? layout!.PackedScalars : _reusablePackedScalarLookup;   // only read below
                 if (!layoutHit && compiledKernel.HasScalarPacking)
                 {
@@ -3093,19 +3155,21 @@ namespace SpawnDev.ILGPU.WebGPU
                 // silently producing zeros.
                 {
                     var entryArr = entries;
-                    for (int ei = 0; ei < entryArr.Count; ei++)
+                    // The buffers first, once each: every pair is compared, and nearly all pairs are two different buffers.
+                    int boundCount = entryArr.Count;
+                    var bound = _reusableBoundBuffers;
+                    if (bound == null || bound.Length < boundCount) _reusableBoundBuffers = bound = new GPUBuffer?[Math.Max(boundCount, 16)];
+                    for (int ei = 0; ei < boundCount; ei++) bound[ei] = (entryArr[ei].Resource?.Value as GPUBufferBinding)?.Buffer;
+                    for (int ei = 0; ei < boundCount; ei++)
                     {
-                        var bindA = entryArr[ei].Resource?.Value as GPUBufferBinding;
-                        if (bindA == null) continue;
+                        var bufferA = bound[ei];
+                        if (bufferA == null) continue;
 
-                        for (int ej = ei + 1; ej < entryArr.Count; ej++)
+                        for (int ej = ei + 1; ej < boundCount; ej++)
                         {
-                            var bindB = entryArr[ej].Resource?.Value as GPUBufferBinding;
-                            if (bindB == null) continue;
-
-                            // Same underlying GPU buffer?
-                            if (bindA.Buffer == null || bindB.Buffer == null) continue;
-                            if (!ReferenceEquals(bindA.Buffer, bindB.Buffer)) continue;
+                            if (!ReferenceEquals(bufferA, bound[ej])) continue;   // different GPU buffers
+                            var bindA = (GPUBufferBinding)entryArr[ei].Resource!.Value!;
+                            var bindB = (GPUBufferBinding)entryArr[ej].Resource!.Value!;
 
                             // Check for overlapping ranges
                             ulong startA = bindA.Offset ?? 0;
@@ -3126,6 +3190,7 @@ namespace SpawnDev.ILGPU.WebGPU
                             }
                         }
                     }
+                    Array.Clear(bound, 0, boundCount);   // a disposed buffer must not stay reachable from here
                 }
 
                 if (_prof)
@@ -4154,7 +4219,7 @@ namespace SpawnDev.ILGPU.WebGPU
 
                 if (_batchLen > 0)
                 {
-                    if (WebGPUBackend.EnableDispatchProfiling)
+                    if (WebGPUBackend.EnableDispatchProfiling && WebGPUBackend.ProfileSubmitCallers)
                     {
                         var st = new System.Diagnostics.StackTrace(1, false);
                         var parts = new List<string>();
@@ -4266,6 +4331,14 @@ namespace SpawnDev.ILGPU.WebGPU
         /// Gets the WebGPU-specific compiled kernel.
         /// </summary>
         public new WebGPUCompiledKernel CompiledKernel => (WebGPUCompiledKernel)base.CompiledKernel;
+
+        /// <summary>The shader of this kernel's last launch, for the configuration <see cref="LastShaderKey"/>. Valid only while
+        /// <see cref="LastShaderEpoch"/> equals the accelerator's: an evicted shader is disposed.</summary>
+        internal WebGPUComputeShader? LastShader;
+        /// <summary>The launch configuration <see cref="LastShader"/> was resolved for.</summary>
+        internal WebGPUAccelerator.ShaderResolveKey LastShaderKey;
+        /// <summary>The accelerator's shader-cache epoch at that time; 0 = no shader yet.</summary>
+        internal int LastShaderEpoch;
 
         /// <inheritdoc/>
         public override void LaunchBoxed(AcceleratorStream stream, object dimension, object[] args) =>

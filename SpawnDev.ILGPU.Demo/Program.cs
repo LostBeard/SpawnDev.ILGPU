@@ -98,6 +98,12 @@ var host = builder.Build();
         SpawnDev.ILGPU.Wasm.WasmAccelerator.KeepBuffersResident = false;
         Console.WriteLine("[Wasm-Homes-Mode] PMT_WASM_HOMES=off -> WasmAccelerator.KeepBuffersResident=false (homes-off sweep engaged)");
     }
+    // PMT_WEBGPU_VERIFY=on: every WebGPU launch checks its packed scalars and argument layout (WebGPUBackend.VerifyScalarPacking)
+    if (nav.Uri.Contains("webgpuverify=on", StringComparison.OrdinalIgnoreCase))
+    {
+        SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.VerifyScalarPacking = true;
+        Console.WriteLine("[WebGPU-Verify-Mode] PMT_WEBGPU_VERIFY=on -> WebGPUBackend.VerifyScalarPacking=true (verifying sweep engaged)");
+    }
 }
 
 await host.Services.StartBackgroundServices();

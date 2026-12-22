@@ -415,7 +415,7 @@ namespace PlaywrightMultiTest
                                 // Log WGSL/Wasm traces, errors, and P2P-layer diagnostic lines so
                                 // multi-popup WebRTC flows (P2P two-tab test) leave a trail for
                                 // offline diagnosis.
-                                if (text.Contains("WGSL") || text.Contains("@compute") || text.Contains("@workgroup_size") || text.Contains("WGSL_DUMP") || text.Contains("GLSL_DUMP") || text.Contains("[WasmWorker]") || text.Contains("[Wasm") || text.Contains("[report]") || text.Contains("CONV2D_TRACE") || text.Contains("TEX_UNIT") || text.Contains("PREPROCESS_TRACE") || text.Contains("LAYER_TRACE") || text.Contains("LOGITS_TRACE") || text.Contains("CPU_LOGITS") || text.Contains("DISP_TRACE") || text.Contains("TF_OFFSET") || text.Contains("[Peer]") || text.Contains("[RtcPeer]") || text.Contains("[sd_compute]") || text.Contains("[P2PCompute") || text.Contains("[P2P ") || text.Contains("[Torrent") || msg.Type == "error" || ConsoleAll)
+                                if (text.Contains("WGSL") || text.Contains("@compute") || text.Contains("@workgroup_size") || text.Contains("WGSL_DUMP") || text.Contains("GLSL_DUMP") || text.Contains("[WasmWorker]") || text.Contains("[Wasm") || text.Contains("-Mode] PMT_") || text.Contains("[report]") || text.Contains("CONV2D_TRACE") || text.Contains("TEX_UNIT") || text.Contains("PREPROCESS_TRACE") || text.Contains("LAYER_TRACE") || text.Contains("LOGITS_TRACE") || text.Contains("CPU_LOGITS") || text.Contains("DISP_TRACE") || text.Contains("TF_OFFSET") || text.Contains("[Peer]") || text.Contains("[RtcPeer]") || text.Contains("[sd_compute]") || text.Contains("[P2PCompute") || text.Contains("[P2P ") || text.Contains("[Torrent") || msg.Type == "error" || ConsoleAll)
                                 {
                                     try
                                     {
@@ -468,6 +468,13 @@ namespace PlaywrightMultiTest
                         {
                             testPageUrl += (testPageUrl.Contains('?') ? "&" : "?") + "wasmhomes=off";
                             LogStatus("PMT_WASM_HOMES=off -> Wasm buffer homes off for this sweep");
+                        }
+                        // PMT_WEBGPU_VERIFY=on appends ?webgpuverify=on: WebGPUBackend.VerifyScalarPacking, every launch of every test checks its
+                        // packed scalars and its argument layout against the reference code. Run the WebGPU lane with it after touching either.
+                        if (string.Equals(Environment.GetEnvironmentVariable("PMT_WEBGPU_VERIFY"), "on", StringComparison.OrdinalIgnoreCase))
+                        {
+                            testPageUrl += (testPageUrl.Contains('?') ? "&" : "?") + "webgpuverify=on";
+                            LogStatus("PMT_WEBGPU_VERIFY=on -> WebGPU scalar packing and argument layouts verified at every launch");
                         }
                         LogStatus($"Navigating to {testPageUrl}...");
                         await testableProject.Page.GotoAsync(testPageUrl).ConfigureAwait(false);
@@ -1695,6 +1702,8 @@ namespace PlaywrightMultiTest
                     testPageUrl += (testPageUrl.Contains('?') ? "&" : "?") + "wasmscf=off";
                 if (string.Equals(Environment.GetEnvironmentVariable("PMT_WASM_HOMES"), "off", StringComparison.OrdinalIgnoreCase))
                     testPageUrl += (testPageUrl.Contains('?') ? "&" : "?") + "wasmhomes=off";
+                if (string.Equals(Environment.GetEnvironmentVariable("PMT_WEBGPU_VERIFY"), "on", StringComparison.OrdinalIgnoreCase))
+                    testPageUrl += (testPageUrl.Contains('?') ? "&" : "?") + "webgpuverify=on";
                 LogStatus($"Recycling browser page (memory hygiene) -> {testPageUrl}");
                 await newPage.GotoAsync(testPageUrl).ConfigureAwait(false);
                 await newPage.WaitForSelectorAsync("table.unit-test-ready", new() { Timeout = 30000 }).ConfigureAwait(false);

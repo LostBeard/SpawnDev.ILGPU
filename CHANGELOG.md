@@ -3,10 +3,15 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.96 - unreleased
 
-- **PERF (WebGPU): a kernel launch costs a third less host time.** Which argument goes to which binding or scalar slot was worked out again at every launch,
-  although it never changes for a kernel; the first launch's result is kept now. 7 views + 2 ints, interpreted .NET in Chrome: 13.4 us a launch, 19-21 us with
-  the reuse switched off in the same run. Kernels with a struct argument (view fields, for example) work as before.
+- **PERF (WebGPU): a kernel launch costs over a third less host time.** Which argument goes to which binding or scalar slot was worked out again at every
+  launch, although it never changes for a kernel; the first launch's result is kept now. 7 views + 2 ints, interpreted .NET in Chrome: 12-13 us a launch,
+  18-20 us with the reuse switched off in the same run. Kernels with a struct argument (view fields, for example) keep working the layout out.
+  About 1 us of the gain is smaller things: a kernel remembers the shader of its last launch, and the buffer overlap check does less.
   `WebGPUBackend.ReuseArgumentLayout = false` switches it off, `WebGPUAccelerator.ArgumentLayoutReuses` counts. Test `ArgumentLayout_RelaunchesUseTheirOwnViewsAndScalars`.
+- **CHANGE (WebGPU profiling): `WebGPUBackend.ProfileBatchSubmitCallers` needs `ProfileSubmitCallers = true` now.** `EnableDispatchProfiling` alone took a stack
+  trace at every submit, and its time counted for the code around the submit (Tuvok saw D-FINE-S's heavy nodes much slower with the counters on).
+- PMT: `PMT_WEBGPU_VERIFY=on` checks the packed scalars and the argument layout of every WebGPU launch against the reference code. The WebGPU lane passes
+  with it and without it (1090 / 0 / 44 each).
 - **FIX (Wasm): a dispatch queued behind one that failed never let go of its buffers.** It does not run, and it kept its claim on the buffers' contents, so
   every later host write to one of them made a full copy that stayed in memory until the buffer was disposed. Only after a failed dispatch (a trap). Test
   `Wasm_Serialized_FailedDispatch_LaterOnesReleaseTheirBuffers`.

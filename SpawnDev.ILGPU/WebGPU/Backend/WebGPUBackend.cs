@@ -518,8 +518,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>Profiling: the "args" phase split [expand + scalar-manifest lookup, view bindings, scalar pack + upload + checks].</summary>
         public static readonly double[] ProfileCpuArgsSplitMs = new double[3];
         /// <summary>Profiling: WHO submitted each record batch (a short caller chain), counted - small batches mean
-        /// something is flushing the stream between dispatches.</summary>
+        /// something is flushing the stream between dispatches. Filled only with <see cref="ProfileSubmitCallers"/>.</summary>
         public static readonly Dictionary<string, int> ProfileBatchSubmitCallers = new();
+        /// <summary>
+        /// Profiling: also record the caller of every submit (<see cref="ProfileBatchSubmitCallers"/>). Off by default: it takes a stack trace
+        /// per submit, which is slow in interpreted .NET and lands in the time of whatever code submitted, not in
+        /// <see cref="ProfileBatchSubmitMs"/>. Do not read times from a run with this on.
+        /// </summary>
+        public static bool ProfileSubmitCallers { get; set; }
 
         /// <summary>Number of dispatches that recorded CPU-prologue phase timings while <see cref="EnableDispatchProfiling"/> is on.</summary>
         public static long ProfileCpuDispatchCount;
