@@ -22,7 +22,8 @@ Gates: GATES_PENDING
   enough for the next ones to run as a pipeline.
 - **PERF (Wasm): the item loop of a kernel without barriers runs inside its module** (exported as `kernel_range`) instead of in the worker's JS. The JS loop is
   one function for all kernels of an argument count: once a page had run several, every item cost a generic call. A light kernel after others: 15 -> 2 ns an item
-  (one worker); 1200 small dispatches like a pooled TTS sentence: 1515 -> 970 ms; a chain of 600: 950 -> 600 ms. Kernels with much work an item are unchanged
+  (one worker); 1200 small dispatches like a pooled TTS sentence: 1515 -> 970 ms; a chain of 600: 950 -> 600 ms;
+  a sentence of SpawnDev.ILGPU.ML's Kokoro: 2862 -> 2582 ms, the same audio bit for bit (Tuvok run 285). Kernels with much work an item are unchanged
   (matrix multiply, both loops in one page). `WasmBackend.KernelLoopInModule` (default on) is read when a kernel is compiled and at every dispatch, so loaded
   kernels can be measured both ways. Tests `ModuleLoop_OnAndOff_MatchHost` (red with one item too many, and with a wrong thread index),
   `ModuleLoop_OnAndOff_Report`; `WasmWorkers_HeavyThreads_Report` times both loops. Wasm lane 1093 / 0, and 1090 / 0 with homes and SIMD off.
