@@ -432,7 +432,7 @@ Wasm compilation backend.
 |--------|------|-------------|
 | `VerboseLogging` | `static bool` | Enable/disable debug output |
 | `ForceScalar` / `ForceSimd` | `static bool` | Force the scalar or the SIMD128 kernel path (testing; default both `false`) |
-| `RuntimeSupportsWasmSimd` | `static bool` | Whether the running engine accepts `v128` |
+| `RuntimeSupportsWasmSimd` | `static bool` | Whether the browser accepts `v128`, which the Wasm backend requires |
 | `ModuleCacheFlushThreshold` | `static int` | Kernels compiled before persistent workers drop old modules (default 256, 0 = never) |
 
 ### WasmBackendOptions

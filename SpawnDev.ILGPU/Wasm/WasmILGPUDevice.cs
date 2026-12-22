@@ -43,7 +43,8 @@ namespace SpawnDev.ILGPU.Wasm
         /// <c>WebAssembly.Memory</c>, which needs <c>SharedArrayBuffer</c>, and browsers expose that only to a
         /// cross-origin isolated page. False in such a browser page without it (for example a host without
         /// the COOP / COEP headers, or a page where a cross-origin-isolation service worker did not take
-        /// effect, as on an iPad in BrowserStack, 2026-12-15); always true outside a browser.
+        /// effect, as on an iPad in BrowserStack, 2026-12-15), and false in a browser without WebAssembly SIMD
+        /// (<see cref="WasmBackend.RuntimeSupportsWasmSimd"/>); always true outside a browser.
         /// </summary>
         public static bool IsSupported => UnsupportedReason == null;
 
@@ -60,6 +61,8 @@ namespace SpawnDev.ILGPU.Wasm
             try
             {
                 var js = SpawnJSRuntime.Instance;
+                if (!WasmBackend.RuntimeSupportsWasmSimd)
+                    return "The Wasm backend needs WebAssembly SIMD (128-bit), which this browser does not have; WebGPU, WebGL and the CPU accelerator do not need it.";
                 if (js.TypeOf("SharedArrayBuffer") == "function") return null;
                 string isolated = js.TypeOf("crossOriginIsolated") == "boolean" ? (js.Get<bool>("crossOriginIsolated") ? "true" : "false") : "not reported";
                 return "The Wasm backend needs SharedArrayBuffer, which this page does not have (crossOriginIsolated: " + isolated + "). "
@@ -68,7 +71,7 @@ namespace SpawnDev.ILGPU.Wasm
             }
             catch (Exception e)
             {
-                return "The Wasm backend could not check for SharedArrayBuffer: " + e.Message;
+                return "The Wasm backend could not check for WebAssembly SIMD and SharedArrayBuffer: " + e.Message;
             }
         }
 

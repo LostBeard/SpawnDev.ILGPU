@@ -177,7 +177,7 @@ No longer a limitation, with one condition for AOT and one exclusion:
 > build of an older version throws `MissingMethodException` / "Not supported intrinsic type", upgrade; do not
 > disable trimming.
 
-## SharedArrayBuffer Requirements (Wasm Backend)
+## SharedArrayBuffer and SIMD Requirements (Wasm Backend)
 
 The Wasm backend uses Web Workers for parallel dispatch. `SharedArrayBuffer` is required for zero-copy data sharing between workers.
 
@@ -194,9 +194,13 @@ Cross-Origin-Embedder-Policy: require-corp
 
 The demo includes `coi-serviceworker.js` which auto-injects these headers via a service worker — no server configuration needed for development.
 
-### Fallback
+### SIMD
 
-Without `SharedArrayBuffer`, the Wasm backend still works but falls back to a single off-thread worker (no multi-worker parallelism).
+The browser must have WebAssembly SIMD (since 5.4.96). Every current browser does, and Blazor WebAssembly's default build does not start without it.
+
+### Without them
+
+Without `SharedArrayBuffer` or SIMD there is no Wasm device: `WasmILGPUDevice.IsSupported` is false, `UnsupportedReason` says why, and backend selection goes on to WebGPU, WebGL or the CPU accelerator.
 
 ## Backend Feature Availability
 

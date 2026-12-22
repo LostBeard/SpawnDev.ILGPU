@@ -122,32 +122,37 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         public static int PreGrowPages { get; set; } = 0;
 
         // ── Wasm SIMD128 capability + test overrides (Phase 1, 2026-06-14) ──────────────
-        // HARD REQUIREMENT (Captain): non-SIMD devices stay FIRST-CLASS forever. Real hardware
-        // runs without wasm SIMD (AMD Phenom II X6 on Win10; Firefox 118 on Android 9 has no
-        // SIMD while Chrome on the same device does — support is fractured). The scalar path is
-        // a supported mode, not a fallback to deprecate. See Captain's BlazorWASMSIMDDetectExample
-        // for the app-level dual-build technique; the backend half is simpler because we compile
-        // kernels at runtime — detect once, then per-kernel codegen selects the path.
+        // SIMD IS REQUIRED (Captain, 2026-12-22; until then non-SIMD devices were supported): Blazor WASM's default build
+        // needs it too, so only an app with a build of its own for such devices got here without it. A browser without v128
+        // has no Wasm device (WasmILGPUDevice.UnsupportedReason). New features may use v128 without a non-SIMD version.
+        // The scalar kernel stays: it runs the items left over by the by-4 dispatch and every kernel the vectorizer cannot
+        // take, and it is what the tests compare with (ForceScalar).
 
         /// <summary>
-        /// True when the running Blazor WASM runtime build has SIMD enabled
-        /// (<see cref="System.Runtime.Intrinsics.Wasm.PackedSimd.IsSupported"/>). This is the
-        /// in-process equivalent of the app-level <c>wasmFeatureDetect.simd</c> check in Captain's
-        /// BlazorWASMSIMDDetectExample: if the SIMD runtime build loaded and is executing, the
-        /// browser (and its Web Workers — same engine) accept v128 opcodes, so our worker-side
-        /// kernel modules can use them. The compat (non-SIMD) build, or a SIMD-less browser running
-        /// the default build, reports <c>false</c> → we emit the scalar path. On the desktop CLR
-        /// (offline <c>wasm-dump</c> path) this is <c>false</c> too; use <see cref="ForceSimd"/> to
-        /// exercise the SIMD emitter offline.
+        /// True when the browser accepts v128 opcodes, which the Wasm backend requires. A running Blazor WASM build with SIMD
+        /// (<see cref="System.Runtime.Intrinsics.Wasm.PackedSimd.IsSupported"/>) proves it for the page and its Web Workers, the
+        /// same engine. A build without SIMD (<c>WasmEnableSIMD=false</c>) says nothing about the browser, so there the browser
+        /// is asked with a small v128 module. False on the desktop CLR (offline <c>wasm-dump</c> path); use
+        /// <see cref="ForceSimd"/> to exercise the SIMD emitter offline.
         /// </summary>
-        public static bool RuntimeSupportsWasmSimd
+        public static bool RuntimeSupportsWasmSimd => s_runtimeSupportsWasmSimd.Value;
+
+        private static readonly Lazy<bool> s_runtimeSupportsWasmSimd = new(() =>
         {
-            get { try { return System.Runtime.Intrinsics.Wasm.PackedSimd.IsSupported; } catch { return false; } }
+            try { if (System.Runtime.Intrinsics.Wasm.PackedSimd.IsSupported) return true; } catch { }
+            return OperatingSystem.IsBrowser() && EngineAcceptsWasmSimd();
+        });
+
+        /// <summary>Asks the browser whether it accepts a module with v128 opcodes (i8x16.splat, i8x16.popcnt).</summary>
+        internal static bool EngineAcceptsWasmSimd()
+        {
+            using var module = new global::SpawnDev.SpawnJS.JSObjects.Uint8Array(new byte[] { 0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11 });
+            return global::SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Call<global::SpawnDev.SpawnJS.JSObjects.Uint8Array, bool>("WebAssembly.validate", module);
         }
 
         /// <summary>
-        /// Forces the SCALAR (non-SIMD) codegen path even on SIMD-capable hardware, so the scalar
-        /// path stays testable on the dev machine (mirrors <see cref="WebGPU.Backend.WebGPUBackend.ForceEmulatedF16"/>).
+        /// Forces the SCALAR (non-SIMD) codegen path, for tests and comparisons: the scalar kernel is what a
+        /// vectorized one must match (mirrors <see cref="WebGPU.Backend.WebGPUBackend.ForceEmulatedF16"/>).
         /// Wins over <see cref="ForceSimd"/>. Default false.
         /// </summary>
         public static bool ForceScalar { get; set; } = false;
@@ -166,12 +171,6 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// (off: the module has no loop) and at every dispatch, so a kernel compiled with it on can be measured both ways.
         /// </summary>
         public static bool KernelLoopInModule { get; set; } = true;
-
-        /// <summary>
-        /// A dispatch reads its arguments while the workers still run the ones before it (default). False: after them, as until 5.4.95 (to compare;
-        /// acts per dispatch).
-        /// </summary>
-        public static bool ArgumentsAhead { get; set; } = true;
 
         /// <summary>
         /// Emit a multi-block function that never yields (no barrier-like value, no phase mode, reducible control
@@ -2436,7 +2435,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// <summary>
         /// True when this accelerator may emit wasm SIMD128 (v128) kernel codegen — i.e. the
         /// running Blazor WASM build has SIMD enabled (or it was force-enabled for testing). False
-        /// means the scalar path is used (the FIRST-CLASS non-SIMD mode, never deprecated). Snapshot
+        /// on the desktop CLR (offline compilation) and with <see cref="WasmBackend.ForceScalar"/>. Snapshot
         /// of <see cref="WasmBackend.EffectiveWasmSimd"/> at construction.
         /// </summary>
         public bool WasmSimd { get; }

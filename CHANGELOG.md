@@ -6,7 +6,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (Wasm): a dispatch queued behind one that failed never let go of its buffers.** It does not run, and it kept its claim on the buffers' contents, so
   every later host write to one of them made a full copy that stayed in memory until the buffer was disposed. Only after a failed dispatch (a trap). Test
   `Wasm_Serialized_FailedDispatch_LaterOnesReleaseTheirBuffers`.
-- **Wasm: a dispatch reads its arguments while the workers still run the one before it** (`WasmBackend.ArgumentsAhead`, default on; off to compare).
+- **The Wasm backend requires WebAssembly SIMD now.** Every current browser has it, and Blazor's default build does not start without it. In a browser
+  without it there is no Wasm device: `WasmILGPUDevice.UnsupportedReason` says so, and backend selection goes on to the next backend. An app published
+  with `WasmEnableSIMD=false` keeps the Wasm backend where the browser has SIMD, and its kernels use it there. Test `WasmSimd_IsRequiredAndDetected`.
 
 ## 5.4.95 (forks 2.4.51) - 2026-12-22
 

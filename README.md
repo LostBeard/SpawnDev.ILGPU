@@ -167,7 +167,7 @@ The browser runs .NET on a single thread, so a blocking wait would deadlock the 
 |---------|---------|------------------------|-------|
 | **WebGPU** | GPU | WGSL compute shaders | Browser |
 | **WebGL** | GPU | GLSL ES 3.0 vertex shaders with Transform Feedback | Browser |
-| **Wasm** | Web Workers | WebAssembly binary, with a SIMD128 variant when the engine has it | Browser |
+| **Wasm** | Web Workers | WebAssembly binary with SIMD128 (required) | Browser |
 | **CUDA** | NVIDIA GPU | PTX | Desktop |
 | **OpenCL** | Any OpenCL GPU (2.0 and 3.0) | OpenCL C | Desktop |
 | **Velocity** | CPU cores | Vectorized IL over `Vector128<T>` (`Vector256` and `Vector512` are opt-in) | Desktop |
@@ -195,7 +195,7 @@ WebGL has no shared memory, barriers or atomics, so in-kernel group and warp ope
 | **WebGL** | Every modern browser, including phones and tablets |
 | **Wasm** | Every browser that runs Blazor WebAssembly |
 
-The Wasm backend uses all cores through a `SharedArrayBuffer`, which needs a cross-origin-isolated page (COOP and COEP headers). The demo includes a service worker (`coi-serviceworker.js`) that provides that. Without it the backend falls back to one off-thread worker.
+The Wasm backend uses all cores through a `SharedArrayBuffer`, which needs a cross-origin-isolated page (COOP and COEP headers). The demo includes a service worker (`coi-serviceworker.js`) that provides that. It also needs WebAssembly SIMD, which every current browser has. Without either there is no Wasm device, and backend selection goes on to the next backend.
 
 ## What is in the box
 

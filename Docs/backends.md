@@ -290,15 +290,15 @@ if (devices.Count > 0)
 - **Persistent workers** - the worker pool and the shared linear memory are created once per tab and reused across accelerators, so compiled modules stay warm
 - **Atomics** — supported via `SharedArrayBuffer`
 - **ILGPU Algorithms** — RadixSort, Scan, Reduce, and Histogram are fully supported with full `hardwareConcurrency` multi-worker barrier synchronization. The Wasm backend uses fiber-based phase dispatch with pure spin barriers, per-thread scratch memory, and an in-Wasm phase dispatcher that eliminates JS-Wasm boundary crossings between phases
-- **SIMD128 (v128) auto-vectorization** *(4.15.0+)* — per-lane kernels are automatically vectorized to WebAssembly SIMD128 and selected at runtime when the engine supports it, with a byte-identical scalar fallback. Covers the full numeric tier (f32/i32/f64/i64) across elementwise code, loops, divergent control flow (diamonds, masked stores, chained/nested selects, divergent loops), gather/scatter, and the full f32/f64 math surface. Additive and bit-exact to the scalar path. See **[Wasm SIMD128](wasm-simd.md)**.
+- **SIMD128 (v128) auto-vectorization** *(4.15.0+)* — per-lane kernels are automatically vectorized to WebAssembly SIMD128, which the backend requires *(since 5.4.96)*; a kernel that cannot be vectorized runs its scalar version. Covers the full numeric tier (f32/i32/f64/i64) across elementwise code, loops, divergent control flow (diamonds, masked stores, chained/nested selects, divergent loops), gather/scatter, and the full f32/f64 math surface. Additive and bit-exact to the scalar path. See **[Wasm SIMD128](wasm-simd.md)**.
 
 ### Limitations
 
 - **No sync GPU->CPU** - `CopyToCPU`/`GetAsArray1D` (and `CopyTo` into host memory) throw `NotSupportedException`. Use `CopyToHostAsync`. GPU->GPU `CopyFrom` / `CopyTo` work and are queued behind the kernels that produce the source.
 
-### SharedArrayBuffer Requirement
+### Requirements: SharedArrayBuffer and SIMD
 
-For multi-worker mode, the page must be cross-origin isolated (COOP/COEP headers). The demo includes `coi-serviceworker.js` which handles this automatically. Without SharedArrayBuffer, the Wasm backend falls back to a single off-thread worker.
+The page must be cross-origin isolated (COOP/COEP headers), because the workers share memory through `SharedArrayBuffer`. The demo includes `coi-serviceworker.js` which handles this automatically. The browser must have WebAssembly SIMD (every current one does). Where one of them is missing there is no Wasm device: `WasmILGPUDevice.UnsupportedReason` says which, and backend selection goes on to the next backend.
 
 ### Browser Support
 

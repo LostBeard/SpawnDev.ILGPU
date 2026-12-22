@@ -122,12 +122,9 @@ namespace SpawnDev.ILGPU.Wasm
         public int MaxLinearMemoryPages => _maxLinearMemoryPages;
 
         /// <summary>
-        /// True when this accelerator may emit wasm SIMD128 (v128) kernel codegen — the running
-        /// Blazor WASM build has SIMD enabled (<see cref="WasmBackend.RuntimeSupportsWasmSimd"/>),
-        /// or it was force-enabled via <see cref="WasmBackend.ForceSimd"/>; <see cref="WasmBackend.ForceScalar"/>
-        /// forces it off. False = the FIRST-CLASS non-SIMD scalar path (never deprecated; required for
-        /// SIMD-less hardware/browsers — see Captain's BlazorWASMSIMDDetectExample). Phase 1 surfaces
-        /// this; production codegen begins consulting it in Phase 2/3 of the SIMD port.
+        /// True when kernels may use wasm SIMD128 (v128). Always so in a browser, where the backend requires it
+        /// (<see cref="WasmILGPUDevice.UnsupportedReason"/>), unless <see cref="WasmBackend.ForceScalar"/> is set for a
+        /// comparison. False on the desktop CLR (offline compilation) without <see cref="WasmBackend.ForceSimd"/>.
         /// </summary>
         public bool SupportsSimd => WasmBackend.EffectiveWasmSimd;
 
@@ -1184,9 +1181,8 @@ namespace SpawnDev.ILGPU.Wasm
                 _pendingWork.RemoveAll(t => t.IsCompletedSuccessfully);
                 if (_pendingWork.Count > 0) pipelinePrior = _pendingWork.ToArray();
             }
-            // Serialize kernel execution: a dispatch starts when all previous ones have completed, which prevents
-            // data races in multi-kernel algorithms. Its arguments are walked first, while the workers still run the
-            // ones before it; it waits right before its memory layout, the first thing that depends on them.
+            // Serialize kernel execution: a dispatch starts when all previous ones have completed (the wait is inside the
+            // try below), which prevents data races in multi-kernel algorithms.
             else if (_pendingWork.Count > 0)
             {
                 serializedPrior = _pendingWork.ToArray();
@@ -1202,16 +1198,21 @@ namespace SpawnDev.ILGPU.Wasm
             SemaphoreSlim? heldSharedGate = null;
             try
             {
-                if (serializedPrior != null && !WasmBackend.ArgumentsAhead)
+                // Inside the try, so a dispatch that never runs because one before it failed still gives back its dispatch count and
+                // its buffers' snapshot intents (it kept both until 5.4.95: every later host write to such a buffer made a full copy).
+                // Reading the arguments below before this wait, while the workers run, was tried (2026-12-22) and left out: at most 3 %
+                // of Kokoro to gain, and no gain seen in the Wasm lane.
+                if (serializedPrior != null)
                 {
                     waitingForPrior = true;
                     await Task.WhenAll(serializedPrior);
                     waitingForPrior = false;
-                    serializedPrior = null;
-                    if (_disposed)
-                        throw new ObjectDisposedException(nameof(WasmAccelerator));
                     if (profStart != 0) profStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 }
+                // A Dispose could have happened while we awaited above. Bail out before
+                // re-creating the worker pool below, which would resurrect a disposed accelerator.
+                if (_disposed)
+                    throw new ObjectDisposedException(nameof(WasmAccelerator));
                 var js = SpawnJSRuntime.Instance;
                 var (gridDimX, gridDimY, gridDimZ) = GetGridDimensions(dimension);
                 int totalItems = gridDimX * gridDimY * gridDimZ;
@@ -1560,26 +1561,6 @@ namespace SpawnDev.ILGPU.Wasm
 
                 if (profStart != 0) WasmDispatchProfile.Add(ref WasmDispatchProfile.ArgsTicks, profStart);
 
-                // Inside the try, so a dispatch that never runs because one before it failed still gives back its dispatch count and
-                // its buffers' snapshot intents (it kept both until 5.4.95: every later host write to such a buffer made a full copy).
-                if (serializedPrior != null)
-                {
-                    long walked = 0;
-                    if (profStart != 0)
-                    {
-                        walked = System.Diagnostics.Stopwatch.GetTimestamp() - profStart;
-                        WasmDispatchProfile.ArgsAheadTicks += walked;
-                    }
-                    waitingForPrior = true;
-                    await Task.WhenAll(serializedPrior);
-                    waitingForPrior = false;
-                    // A Dispose could have happened while we awaited above. Bail out before
-                    // re-creating the worker pool below, which would resurrect a disposed accelerator.
-                    if (_disposed)
-                        throw new ObjectDisposedException(nameof(WasmAccelerator));
-                    // the profile counts this dispatch's own work, not the wait for the ones before it
-                    if (profStart != 0) profStart = System.Diagnostics.Stopwatch.GetTimestamp() - walked;
-                }
                 // Calculate total memory needed for all buffers.
                 // For deduped buffers (SubViews of the same parent), allocate only the
                 // union of SubView ranges — NOT the full parent buffer. This prevents

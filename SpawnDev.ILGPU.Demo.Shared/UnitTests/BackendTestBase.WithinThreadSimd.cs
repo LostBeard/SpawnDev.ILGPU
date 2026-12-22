@@ -151,6 +151,21 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         /// <summary>
+        /// Wasm requires SIMD: the question put to the browser, for a .NET build that has no SIMD itself, gets the answer of this build,
+        /// which has it; and kernels use it. A wrong "no" would take the Wasm backend away.
+        /// </summary>
+        [TestMethod]
+        public async Task WasmSimd_IsRequiredAndDetected() => await RunTest(accelerator =>
+        {
+            if (accelerator.AcceleratorType != AcceleratorType.Wasm) throw new UnsupportedTestException("the Wasm backend's requirement");
+            if (!System.Runtime.Intrinsics.Wasm.PackedSimd.IsSupported) throw new Exception("this Blazor build has no SIMD");
+            if (!WasmBackend.EngineAcceptsWasmSimd()) throw new Exception("the browser runs a SIMD build but refused the v128 module of the check");
+            if (!WasmBackend.RuntimeSupportsWasmSimd) throw new Exception("RuntimeSupportsWasmSimd is false in a browser with v128");
+            if (!WasmBackend.ForceScalar && !WasmBackend.EffectiveWasmSimd) throw new Exception("kernels are compiled without v128");
+            return Task.CompletedTask;
+        });
+
+        /// <summary>
         /// Wasm: the joined code gives the bits of the scalar code, for ordinary values and for NaN, infinities, signed zeros and subnormals; it
         /// is used for the matrix loop, and not where a store stands between the loads.
         /// </summary>

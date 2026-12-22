@@ -2,7 +2,7 @@
 
 *(Since 4.15.0.)*
 
-The Wasm backend automatically vectorizes kernels to **WebAssembly SIMD128** (the 128-bit `v128` instruction set). You write an ordinary ILGPU kernel; the backend generates a vectorized version alongside the scalar one and runs it when the engine supports SIMD. **No API change and no kernel change are required.**
+The Wasm backend automatically vectorizes kernels to **WebAssembly SIMD128** (the 128-bit `v128` instruction set). You write an ordinary ILGPU kernel; the backend generates a vectorized version alongside the scalar one and runs it wherever it can. **No API change and no kernel change are required.**
 
 ## How it works
 
@@ -11,9 +11,10 @@ For every kernel, the Wasm backend emits **two** functions into the module:
 - `kernel` — the scalar kernel (one thread-id per call). Unchanged, **byte-identical** to pre-4.15.0.
 - `kernel_simd` — an additive vectorized variant that processes **four thread-ids per call** with `v128` instructions, plus a scalar tail for the remainder.
 
-At dispatch the accelerator selects `kernel_simd` when the running engine supports SIMD, detected in-process via `System.Runtime.Intrinsics.Wasm.PackedSimd.IsSupported` (mirroring the app-level `wasmFeatureDetect.simd` build picker). Otherwise it runs the scalar `kernel`. So:
+At dispatch the accelerator runs `kernel_simd` for every kernel that has one, and the scalar `kernel` for the rest.
 
-- **SIMD-less browsers, older devices, and the desktop CLR run the scalar path unchanged** — it is a supported, first-class mode, never a deprecated fallback.
+- **SIMD is required** *(since 5.4.96)*. Every current browser has it, and Blazor WebAssembly's default build does not start without it. In a browser without it there is no Wasm device: `WasmILGPUDevice.IsSupported` is false, `UnsupportedReason` says why, and backend selection goes on to the next backend. An app published with `WasmEnableSIMD=false` can still use the Wasm backend in a browser that has SIMD: the browser is asked, not the .NET build.
+
 - The vectorizer is **purely additive**: the emitter bails to the scalar path on anything outside its supported class, so it can never make a kernel slower-to-compile-or-wrong. A kernel either vectorizes cleanly or runs exactly as it did before.
 
 Inside `kernel_simd`, values are classified as **lane-variant** (they differ per thread-id — e.g. `view[i]` indexed by the thread index) or **lane-invariant** (uniform across the 4 lanes — e.g. a kernel scalar parameter). Lane-variant values become `v128` lanes; lane-invariant values are computed once and `splat`-broadcast. `f64`/`i64` pack two lanes per `v128`, so they are *double-pumped* (two `v128` registers, each op runs twice).
@@ -38,7 +39,7 @@ Data-dependent branches are handled by **if-conversion**: both sides execute spe
 - `f32 → i32` conversion stays scalar (WebAssembly SIMD only has *saturating* `trunc_sat`, while the scalar conversion traps — different observable behavior, so it is not vectorized).
 - The per-lane Math fallbacks call the **identical** import the scalar path calls, so transcendentals match to the last bit.
 
-Every SIMD feature ships with a gate asserting `kernel_simd` is emitted **and** `simd == scalar == reference` bit-exact, and the whole test suite is run a second time with SIMD forced off as a permanent cross-mode oracle.
+Every SIMD feature ships with a gate asserting `kernel_simd` is emitted **and** `simd == scalar == reference` bit-exact. `ForceScalar` runs any test with the scalar kernel for a comparison.
 
 ## What stays on the scalar / multi-worker path (out of class by design)
 
@@ -54,9 +55,9 @@ These are not gaps to be "fixed" — they fall outside the per-lane v128 class a
 ```csharp
 using SpawnDev.ILGPU.Wasm.Backend;
 
-// Is the SIMD path active for new compilations? (true when the engine supports v128)
+// Is the SIMD path active for new compilations? (true in a browser unless ForceScalar is set)
 bool active = accelerator.SupportsSimd;              // == WasmCapabilityContext.WasmSimd
-bool engine = WasmBackend.RuntimeSupportsWasmSimd;   // raw PackedSimd.IsSupported
+bool engine = WasmBackend.RuntimeSupportsWasmSimd;   // does the browser accept v128?
 
 // Test/verification overrides (mirror WebGPUBackend.ForceEmulatedF16):
 WasmBackend.ForceScalar = true;   // force the scalar kernel (disable SIMD selection)
