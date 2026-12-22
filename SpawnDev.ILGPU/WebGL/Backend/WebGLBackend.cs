@@ -197,6 +197,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     // As on WebGPU: Accelerator.CurrentType -> WebGL with its compares folded, so the
                     // UnreachableCodeElimination below drops `if (CudaAsm.IsSupported)` branches.
                     new BrowserAcceleratorSpecializer(global::ILGPU.Runtime.AcceleratorType.WebGL, PointerType),
+                    // Transform feedback takes one element per store and thread, so a loop that stores works only when each
+                    // round has its own store. The optimizer leaves a loop around a large call a loop; here, before the calls
+                    // that store are inlined, those loops are unrolled (RefStructState_ThroughNestedHelpers_MatchesHost).
+                    new LoopUnrolling(LoopUnrolling.DefaultMaxUnrollFactor, storingCallsOnly: true),
                     new InlineAddressParameterCalls(),
                     // As on WebGPU: a call inlined here ran past SSA construction, so a struct whose address it took is
                     // still an alloca, and a struct alloca holding a view became a GLSL struct local built from an

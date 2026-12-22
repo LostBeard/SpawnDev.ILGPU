@@ -13,10 +13,12 @@ using ILGPU.IR.Analyses;
 using ILGPU.IR.Analyses.ControlFlowDirection;
 using ILGPU.IR.Analyses.TraversalOrders;
 using ILGPU.IR.Construction;
+using ILGPU.IR.Types;
 using ILGPU.IR.Values;
 using ILGPU.Util;
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Loop = ILGPU.IR.Analyses.Loops<
     ILGPU.IR.Analyses.TraversalOrders.ReversePostOrder,
     ILGPU.IR.Analyses.ControlFlowDirection.Forwards>.Node;
@@ -42,12 +44,12 @@ namespace ILGPU.IR.Transformations
         public const int DefaultMaxUnrollFactor = 64;
 
         /// <summary>
-        /// Soft cap on the product <c>bodyCost × unrolls</c>. ONLY applied for
-        /// <c>tripCount &gt; <see cref="DefaultMaxUnrollFactor"/></c> — small
-        /// loops (tripCount ≤ 64) always full-unroll regardless of body size
-        /// because eliminating the loop-wrapper overhead is unambiguously
-        /// faster on every backend (observed Chrome 3 s vs 31 s for the same
-        /// 64-iter kernel between full-unroll vs partial-unroll-with-loop).
+        /// Soft cap on the product <c>bodyCost × unrolls</c>, applied to every loop. A
+        /// loop that fits it at its full trip count is unrolled completely: without the
+        /// loop around it the code is faster on every backend (observed Chrome 3 s vs
+        /// 31 s for the same 64-iter kernel between full-unroll vs
+        /// partial-unroll-with-loop). The body cost is the number of IR values in the
+        /// body; a call that was not inlined counts as its whole target.
         ///
         /// Cap forces large-tripCount loops with heavy bodies to partial-unroll
         /// at a smaller factor instead of the default 64x, keeping the
@@ -90,6 +92,26 @@ namespace ILGPU.IR.Transformations
         #endregion
 
         #region Nested Types
+
+        /// <summary>
+        /// Runs this transformation on one method with the measured call targets.
+        /// </summary>
+        private readonly struct Executor : ITransformExecutor
+        {
+            private readonly LoopUnrolling parent;
+            private readonly Dictionary<Method, CallTarget>? callTargets;
+
+            public Executor(
+                LoopUnrolling loopUnrolling,
+                Dictionary<Method, CallTarget>? targets)
+            {
+                parent = loopUnrolling;
+                callTargets = targets;
+            }
+
+            public bool Execute(Method.Builder builder) =>
+                parent.PerformTransformation(builder, callTargets);
+        }
 
         /// <summary>
         /// Remaps loop-specific target blocks and phi-value arguments.
@@ -568,13 +590,77 @@ namespace ILGPU.IR.Transformations
         }
 
         /// <summary>
+        /// What a call brings along: the IR values of its target and of the calls
+        /// inside it (at most one more than <see cref="MaxTotalUnrolledBodyCost"/>), and
+        /// whether one of them stores through a view.
+        /// </summary>
+        private readonly record struct CallTarget(int Size, bool Stores);
+
+        /// <summary>
+        /// Returns true if the given value stores to memory that may outlive the thread.
+        /// </summary>
+        private static bool StoresThroughView(Value value) =>
+            value is Store store &&
+            (store.Target.Type as AddressSpaceType)?.AddressSpace is not
+                (MemoryAddressSpace.Local or MemoryAddressSpace.Shared);
+
+        /// <summary>
+        /// Measures the target of every call in the given methods. Null without any
+        /// call.
+        /// </summary>
+        private static Dictionary<Method, CallTarget>? MeasureCallTargets(
+            in MethodCollection methods)
+        {
+            Dictionary<Method, CallTarget>? targets = null;
+            foreach (var method in methods)
+            {
+                foreach (Value value in method.Blocks.Values)
+                {
+                    if (value is MethodCall call)
+                    {
+                        targets ??= new Dictionary<Method, CallTarget>();
+                        MeasureCallTarget(call.Target, targets);
+                    }
+                }
+            }
+            return targets;
+        }
+
+        private static CallTarget MeasureCallTarget(
+            Method target,
+            Dictionary<Method, CallTarget> targets)
+        {
+            if (targets.TryGetValue(target, out var known))
+                return known;
+
+            // Also what a method that calls itself finds
+            var result = targets[target] = new CallTarget(1, false);
+            if (!target.HasImplementation)
+                return result;
+
+            int size = 0;
+            bool stores = false;
+            foreach (Value value in target.Blocks.Values)
+            {
+                var part = value is MethodCall call
+                    ? MeasureCallTarget(call.Target, targets)
+                    : new CallTarget(1, StoresThroughView(value));
+                size = Math.Min(size + part.Size, MaxTotalUnrolledBodyCost + 1);
+                stores |= part.Stores;
+            }
+            return targets[target] = new CallTarget(Math.Max(size, 1), stores);
+        }
+
+        /// <summary>
         /// Tries to unroll the given loop.
         /// </summary>
         private static bool TryUnroll(
             Method.Builder builder,
             Loop loop,
             LoopInfos loopInfos,
-            int maxUnrollFactor)
+            int maxUnrollFactor,
+            Dictionary<Method, CallTarget>? callTargets,
+            bool storingCallsOnly)
         {
             // Try to find a loop information entry and ensure a simple loop for now
             if (!loopInfos.TryGetInfo(loop, out var loopInfo) ||
@@ -622,6 +708,35 @@ namespace ILGPU.IR.Transformations
             foreach (var block in bodyBlocks)
                 bodyCost += block.Count;
 
+            // A call that is still here was not inlined, but a browser inlines it when
+            // it builds the pipeline: each copy of the body costs the whole target. It
+            // used to count as one value, and a loop around a large helper became 16
+            // copies of that helper (Geordi, SpawnDev.Codecs VP8, 2026-12-22).
+            int callCost = 0;
+            bool calls = false;
+            bool stores = false;
+            foreach (Value value in bodyBlocks.Values)
+            {
+                if (value is MethodCall call)
+                {
+                    calls = true;
+                    if (callTargets != null &&
+                        callTargets.TryGetValue(call.Target, out var callTarget))
+                    {
+                        callCost += callTarget.Size - 1;
+                        stores |= callTarget.Stores;
+                    }
+                }
+                else
+                {
+                    stores |= StoresThroughView(value);
+                }
+            }
+            if (!storingCallsOnly)
+                bodyCost += callCost;
+            else if (!calls || !stores)
+                return false;
+
             // Compute the unroll factor and the number of iterations to use.
             // bodyCost feeds the body-size cap in ComputeUnrollFactor so kernels
             // with large per-iteration bodies are partial-unrolled to a smaller
@@ -648,14 +763,11 @@ namespace ILGPU.IR.Transformations
         /// <summary>
         /// Computes the unroll factor and the number of iterations, capping
         /// the product <c>bodyCost × unrolls</c> at
-        /// <see cref="MaxTotalUnrolledBodyCost"/> for large-tripCount loops
-        /// so kernels with heavy per-iteration bodies don't explode shader
-        /// size on backends with per-kernel compile-time budgets (Chrome WGSL
-        /// validator, V8 Wasm worker-script compiler). Falls back to the
-        /// pre-cap behavior when <paramref name="bodyCost"/> is unknown
-        /// (≤ 0). Loops with <c>tripCount ≤ maxUnrollFactor</c> always
-        /// full-unroll regardless of body size; the cap only applies to the
-        /// divisor probe for larger trip counts.
+        /// <see cref="MaxTotalUnrolledBodyCost"/> so kernels with heavy
+        /// per-iteration bodies don't explode shader size on backends with
+        /// per-kernel compile-time budgets (Chrome WGSL validator, V8 Wasm
+        /// worker-script compiler). No cap when <paramref name="bodyCost"/> is
+        /// unknown (≤ 0).
         /// </summary>
         private static (int unrolls, int iterations) ComputeUnrollFactor(
             int tripCount,
@@ -713,10 +825,22 @@ namespace ILGPU.IR.Transformations
         /// </summary>
         /// <param name="maxUnrollFactor">The maximum unroll factor.</param>
         public LoopUnrolling(int maxUnrollFactor)
+            : this(maxUnrollFactor, storingCallsOnly: false)
+        { }
+
+        /// <summary>
+        /// Constructs a new loop unrolling transformation.
+        /// </summary>
+        /// <param name="maxUnrollFactor">The maximum unroll factor.</param>
+        /// <param name="storingCallsOnly">
+        /// True to unroll only the loops described at <see cref="StoringCallsOnly"/>.
+        /// </param>
+        public LoopUnrolling(int maxUnrollFactor, bool storingCallsOnly)
         {
             if (maxUnrollFactor < 1)
                 throw new ArgumentOutOfRangeException(nameof(maxUnrollFactor));
             MaxUnrollFactor = maxUnrollFactor;
+            StoringCallsOnly = storingCallsOnly;
         }
 
         #endregion
@@ -728,14 +852,44 @@ namespace ILGPU.IR.Transformations
         /// </summary>
         public int MaxUnrollFactor { get; }
 
+        /// <summary>
+        /// True, if only loops are unrolled that contain a call and store through a
+        /// view (themselves or in the call), and a call counts as one value. For a
+        /// backend that can write one element per store and thread (WebGL): there such
+        /// a loop works only when every round has a store of its own.
+        /// </summary>
+        public bool StoringCallsOnly { get; }
+
         #endregion
 
         #region Methods
 
         /// <summary>
+        /// Applies the loop unrolling transformation to all methods in parallel. The
+        /// call targets are measured first, while no method is changing.
+        /// </summary>
+        public override void Transform(in MethodCollection methods)
+        {
+            var callTargets = MeasureCallTargets(methods);
+            if (StoringCallsOnly && callTargets == null)
+                return;
+            Parallel.ForEach(methods, method =>
+            {
+                using var builder = method.CreateBuilder();
+                ExecuteTransform(builder, new Executor(this, callTargets));
+                builder.Complete();
+            });
+        }
+
+        /// <summary>
         /// Applies the loop unrolling transformation.
         /// </summary>
-        protected override bool PerformTransformation(Method.Builder builder)
+        protected override bool PerformTransformation(Method.Builder builder) =>
+            PerformTransformation(builder, null);
+
+        private bool PerformTransformation(
+            Method.Builder builder,
+            Dictionary<Method, CallTarget>? callTargets)
         {
             var cfg = builder.SourceBlocks.CreateCFG();
             var loops = cfg.CreateLoops();
@@ -752,7 +906,9 @@ namespace ILGPU.IR.Transformations
                     builder,
                     loop,
                     loopInfos,
-                    MaxUnrollFactor);
+                    MaxUnrollFactor,
+                    callTargets,
+                    StoringCallsOnly);
             });
             return applied;
         }

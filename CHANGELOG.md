@@ -26,6 +26,13 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   18-20 us with the reuse switched off in the same run. Kernels with a struct argument (view fields, for example) keep working the layout out.
   About 1 us of the gain is smaller things: a kernel remembers the shader of its last launch, and the buffer overlap check does less.
   `WebGPUBackend.ReuseArgumentLayout = false` switches it off, `WebGPUAccelerator.ArgumentLayoutReuses` counts. Test `ArgumentLayout_RelaunchesUseTheirOwnViewsAndScalars`.
+- **FIX (all backends): a loop with a constant number of rounds around a helper that stays a call was unrolled as if the call cost nothing**, up to 64
+  copies of it. A helper stays a call when it is `NoInlining`, or when its kernel is already too large for more inlining. A browser inlines every one of
+  those calls when it builds the pipeline (Geordi, SpawnDev.Codecs: a VP8 encoder's kernels were 250,043 lines of WGSL that way, 145,610 with those
+  helpers inlined by hand). A call counts as its whole target now, so such a loop stays a loop; one around a small helper still unrolls.
+  WebGL keeps unrolling the ones that store through a view, because it can write one element per store and thread
+  (`LoopUnrolling.StoringCallsOnly`). Tests `UnrollCallCost_LargeHelperStaysInALoop_SmallHelperUnrolls`,
+  `UnrollCallCost_StoreInALoopAroundALargeHelper_WritesEveryElement`.
 - **NEW (CUDA): `CudaKernelStore.Enabled = true` keeps the PTX of compiled kernels on disk**, and the next start of the program loads them without
   running the compiler (off by default). A stored kernel is used only while its code, the static values it reads, the context's settings, the
   registered intrinsics and the device's architecture are unchanged. Docs: `Docs/precompiled-shaders.md`. ILGPU core: `PTXBackend.KernelStore`
