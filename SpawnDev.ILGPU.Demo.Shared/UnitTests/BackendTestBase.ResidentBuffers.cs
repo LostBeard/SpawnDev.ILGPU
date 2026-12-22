@@ -23,14 +23,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             int[] sizes = { 20000, 33000, 70001, 20000, 1000, 131072, 16384, 40000 };
             var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(ResidentMix);
             bool pipelining = WasmAccelerator.EnablePipelinedDispatch, resident = WasmAccelerator.KeepBuffersResident;
-            long budget = WasmAccelerator.ResidentBudgetBytes;
+            long budget = WasmAccelerator.ResidentBudgetBytes, window = WasmAccelerator.HeldRangeWindowBytes;
             try
             {
                 WasmAccelerator.KeepBuffersResident = true; // the default again since 5.4.91; set here so the test holds whatever the default
-                for (int round = 0; round < 6; round++)
+                for (int round = 0; round < 10; round++)
                 {
                     WasmAccelerator.EnablePipelinedDispatch = (round & 1) == 0;
-                    // rounds 0-1 a budget of about three buffers, 2-3 of about one and a half, 4-5 the default
+                    // rounds 0-1 a budget of about three buffers, 2-3 of about one and a half, then the default; 6-9 a small window for the held ranges
+                    WasmAccelerator.HeldRangeWindowBytes = round < 6 ? window : 1 << 16;
                     WasmAccelerator.ResidentBudgetBytes = round < 2 ? 700_000 : round < 4 ? 350_000 : 0;
                     var rnd = new Random(1900 + round);
                     var host = new float[sizes.Length][]; var device = new MemoryBuffer1D<float, Stride1D.Dense>[sizes.Length];
@@ -50,7 +51,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                             if (what == 0)
                             {
                                 var fresh = new float[sizes[z]]; for (int i = 0; i < fresh.Length; i++) fresh[i] = rnd.Next(-64, 64);
-                                device[z].CopyFromCPU(fresh); host[z] = fresh;
+                                if (rnd.Next(2) == 0) { device[z].CopyFromCPU(fresh); host[z] = fresh; }
+                                else
+                                {
+                                    // a part of it: the rest, maybe still held in the linear memory, must survive
+                                    int from = rnd.Next(sizes[z] / 2), count = 1 + rnd.Next(sizes[z] / 2 - 1); var some = fresh.AsSpan(from, count).ToArray();
+                                    device[z].View.SubView(from, count).CopyFromCPU(some); Array.Copy(some, 0, host[z], from, count);
+                                }
                             }
                             else if (what == 1 && x != z)
                             {
@@ -86,7 +93,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     finally { foreach (var d in device) d?.Dispose(); }
                 }
             }
-            finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; WasmAccelerator.ResidentBudgetBytes = budget; WasmAccelerator.KeepBuffersResident = resident; }
+            finally { WasmAccelerator.EnablePipelinedDispatch = pipelining; WasmAccelerator.ResidentBudgetBytes = budget; WasmAccelerator.HeldRangeWindowBytes = window; WasmAccelerator.KeepBuffersResident = resident; }
         });
 
         /// <summary>
@@ -280,6 +287,95 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 WasmAccelerator.KeepBuffersResident = resident; WasmAccelerator.EnablePipelinedDispatch = pipelining;
                 foreach (var b in o) b?.Dispose();
             }
+        });
+
+        /// <summary>
+        /// Wasm, homes on: outputs of serialized dispatches stay held in the linear memory, not written back; then small launches run as a pipeline on
+        /// other buffers. The pipeline start wrote back every held range (SpawnDev.ILGPU.ML's Kokoro: 587 MB a sentence, Tuvok run 262); now only what
+        /// the pipeline reads or covers. While it runs, the host writes a PART of one held output (the rest must survive), a device copy reads another,
+        /// and a pipelined launch reads a third. Once with the normal window for held ranges and once with a tiny one, where the pipeline's buffers
+        /// and regions lie over held outputs.
+        /// </summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task ResidentBuffers_PipelineStart_WritesBackOnlyWhatItTouches() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WasmAccelerator) throw new UnsupportedTestException("Wasm linear memory");
+            const int big = 1 << 17, act = 4096, outs = 8, part = 1000;
+            bool resident = WasmAccelerator.KeepBuffersResident, pipelining = WasmAccelerator.EnablePipelinedDispatch;
+            long window = WasmAccelerator.HeldRangeWindowBytes, budget = WasmAccelerator.ResidentBudgetBytes;
+            var k = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(ResidentMix);
+            var rnd = new Random(1587);
+            var lines = new List<string>();
+            try
+            {
+                WasmAccelerator.KeepBuffersResident = true; WasmAccelerator.EnablePipelinedDispatch = true;
+                // The first pass may find the memory too small for a pipeline: its first small launch then runs serialized, the others of that burst wait
+                // behind it, and it grows the memory so that every later burst fits (before 2026-12-21 it did not, and no burst ever did).
+                foreach (var (w, first) in new[] { (window, true), (window, false), (1L << 16, false) })
+                {
+                    WasmAccelerator.HeldRangeWindowBytes = w;
+                    var o = new MemoryBuffer1D<float, Stride1D.Dense>[outs];
+                    var hx = new float[outs][]; var hy = new float[big]; var hs = new float[act]; var fresh = new float[part];
+                    for (int i = 0; i < big; i++) hy[i] = rnd.Next(-64, 64);
+                    for (int i = 0; i < act; i++) hs[i] = rnd.Next(-64, 64);
+                    for (int i = 0; i < part; i++) fresh[i] = rnd.Next(1000, 2000);
+                    using var y = accelerator.Allocate1D(hy);
+                    using var s0 = accelerator.Allocate1D(hs); using var s1 = accelerator.Allocate1D<float>(act); using var s2 = accelerator.Allocate1D<float>(act);
+                    using var copied = accelerator.Allocate1D<float>(big);
+                    try
+                    {
+                        // small launches first: the memory is large enough for the pipeline below, and the kernel's cost is known
+                        for (int round = 0; round < 3; round++)
+                        {
+                            for (int i = 0; i < 40; i++) k(accelerator.DefaultStream, act, s0.View, s0.View, s1.View);
+                            await accelerator.SynchronizeAsync();
+                        }
+                        for (int j = 0; j < outs; j++)
+                        {
+                            hx[j] = new float[big]; for (int i = 0; i < big; i++) hx[j][i] = rnd.Next(-64, 64);
+                            o[j] = accelerator.Allocate1D<float>(big);
+                            using var x = accelerator.Allocate1D(hx[j]);
+                            k(accelerator.DefaultStream, big, x.View, y.View, o[j].View);
+                            await accelerator.SynchronizeAsync();
+                        }
+                        long Bytes() { long n = 0; foreach (var kv in WasmResidency.WriteBackWhyCounts()) n += kv.Value.Bytes; return n; }
+                        long before = Bytes(), piped = WasmAccelerator.PipelinedDispatchCount;
+                        for (int i = 0; i < 40; i++) k(accelerator.DefaultStream, act, s0.View, s0.View, s1.View);
+                        long backAtStart = Bytes() - before, joined = WasmAccelerator.PipelinedDispatchCount - piped;
+                        // on the running pipeline: a part of o0 from the host, a copy of o1, a launch reading o2
+                        o[0].View.SubView(5000, part).CopyFromCPU(fresh);
+                        o[1].View.CopyTo(accelerator.DefaultStream, copied.View);
+                        k(accelerator.DefaultStream, act, o[2].View, s1.View, s2.View);
+                        await accelerator.SynchronizeAsync();
+                        void Check(string what, float[] got, Func<int, float> want)
+                        {
+                            for (int i = 0; i < got.Length; i++) { float e = want(i); if (got[i] != e) throw new Exception($"window {w}, {what}[{i}] = {got[i]}, expected {e}"); }
+                        }
+                        float Out(int j, int i) => hx[j][i] * 0.5f + hy[i] * 0.25f + 1f;
+                        Check("copy of o1", await copied.CopyToHostAsync(), i => Out(1, i));
+                        Check("s2", await s2.CopyToHostAsync(), i => Out(2, i) * 0.5f + (hs[i] * 0.75f + 1f) * 0.25f + 1f);
+                        for (int j = 0; j < outs; j++) { int jj = j; Check("o" + j, await o[j].CopyToHostAsync(), i => jj == 0 && i >= 5000 && i < 5000 + part ? fresh[i - 5000] : Out(jj, i)); }
+                        // o5 is held at its place; with a budget too small for that place a pipelined launch puts it elsewhere and writes its start; at the
+                        // normal budget the next serialized launch lays it out at the old place again, whose bytes are now older than the buffer
+                        k(accelerator.DefaultStream, big, y.View, y.View, o[5].View);
+                        for (int j = 6; j < outs; j++) k(accelerator.DefaultStream, big, y.View, y.View, o[j].View);
+                        await accelerator.SynchronizeAsync();
+                        long pipedBefore = WasmAccelerator.PipelinedDispatchCount; bool elsewhere;
+                        try { WasmAccelerator.ResidentBudgetBytes = 1; k(accelerator.DefaultStream, act, s0.View, s0.View, o[5].View); elsewhere = WasmAccelerator.PipelinedDispatchCount > pipedBefore; }
+                        finally { WasmAccelerator.ResidentBudgetBytes = budget; }
+                        await accelerator.SynchronizeAsync();
+                        k(accelerator.DefaultStream, big, o[5].View, y.View, copied.View);
+                        if (!elsewhere && !first) throw new Exception($"window {w}: the launch into o5 was not pipelined: this step tests nothing");
+                        Check("read of o5", await copied.CopyToHostAsync(), i => (i < act ? hs[i] * 0.75f + 1f : hy[i] * 0.75f + 1f) * 0.5f + hy[i] * 0.25f + 1f);
+                        lines.Add($"{(first ? "first pass, " : "")}window {w >> 10} KB: {joined} of 40 small launches pipelined, {backAtStart >> 10} KB written back");
+                        if (joined < 40 && !first) throw new Exception($"window {w}: only {joined} of 40 small launches were pipelined: this test does not reach a pipeline start");
+                        if (w == window && backAtStart != 0) throw new Exception($"window {w}: {backAtStart} bytes written back by a pipeline that touches none of the held outputs");
+                    }
+                    finally { foreach (var d in o) d?.Dispose(); }
+                }
+                foreach (var l in lines) Console.WriteLine($"[report] pipeline start with 8 x 512 KB held outputs, {l}");
+            }
+            finally { WasmAccelerator.KeepBuffersResident = resident; WasmAccelerator.EnablePipelinedDispatch = pipelining; WasmAccelerator.HeldRangeWindowBytes = window; }
         });
 
         static void ResidentReadMany(Index1D i, ArrayView<float> w, ArrayView<float> x, ArrayView<float> y) => y[i] = x[i] + w[(i * 7) % (int)w.Length];

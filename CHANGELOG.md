@@ -11,6 +11,16 @@ Gates: GATES_PENDING
 - **PERF (Wasm, buffer homes): a pipeline candidate whose layout ends past the memory runs serialized at its homes** instead of starting a packed pipeline,
   which wrote back and dropped every held range: SpawnDev.ILGPU.ML's Kokoro did that once a sentence, 419 ranges / 549 MB (Tuvok run 259). Test
   `ResidentBuffers_CandidatePastMemoryEnd_NoPackedPipelineStart` (without the change: 6 ranges written back). Wasm lane 1089 / 0 with homes on and off.
+- **FIX (Wasm, buffer homes, since 5.4.93): the linear memory no longer creeps up to its limit.** Buffer contents kept in the linear memory between
+  dispatches may use a window above the homes: `WasmAccelerator.HeldRangeWindowBytes` (64 MB), or 4 x the bytes of the dispatch at hand. Before, a buffer
+  that found no gap went past the highest one kept: SpawnDev.ILGPU.ML's Kokoro went from ~330 MB to the 1 GB limit, where small dispatches no longer
+  ran as a pipeline (Tuvok run 262). Test `ResidentBuffers_ManyHeldRanges_MemoryStaysInWindow` (200 live outputs: 1130 pages, 3174 without the window).
+- **PERF (Wasm, buffer homes): a pipeline start writes back only the buffers the pipeline reads and what its layout covers**, not every buffer kept in the
+  linear memory (Kokoro: 587 MB a sentence, Tuvok run 262). Test `ResidentBuffers_PipelineStart_WritesBackOnlyWhatItTouches`; the random-chain test also
+  runs with a small window and with host writes of a part of a buffer.
+- **PERF (Wasm, buffer homes): small dispatches whose layout ended just past the memory ran serialized forever.** Such a dispatch now grows the memory
+  enough for the next ones to run as a pipeline.
+- PMT: `PMT_WASM_HOMES=off` runs a sweep with buffer homes off. Wasm lane with the three changes above: 1091 / 0 with homes on and off.
 - Wasm: `ResidencyDiagnostic` names why a pipelined dispatch was laid out packed with homes on ("pipelined laid out packed: <reason>").
 - Wasm: `WasmAccelerator.StagedHostWriteBytesPeak` (also in `ResidencyDiagnostic`): the most bytes of staged host writes that waited behind work in flight at once; it also shows live buffers (count, MB) and host-write snapshots (MB).
 

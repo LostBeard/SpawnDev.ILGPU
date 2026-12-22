@@ -263,14 +263,28 @@ namespace SpawnDev.ILGPU.Wasm
         }
 
         /// <summary>
-        /// Writes every held range back; keeps only those held AT their buffer's home. A pipeline laid out at homes places its other buffers past
-        /// the homes, where ranges of earlier dispatches may be held: kept, a later serialized dispatch found one "in place" and read another
-        /// buffer's bytes (ILGPU's Reduce with homes on: a minimum of 0 instead of 1, 2026-12-18).
+        /// A dispatch laid out at homes is about to go on the pipeline (as its first, or joining it). The worker reads the dispatch's buffers from
+        /// their SharedArrayBuffers, copies them to <paramref name="offsets"/> and zeroes [<paramref name="writesFrom"/>, <paramref name="writesTo"/>)
+        /// (its own regions, past its buffers): the ranges held for those buffers are written back, and every other held range one of these
+        /// places covers is written back and dropped. The rest stay held, dirty: no dispatch of the pipeline touches them, or they would have
+        /// been handled when it was posted; whatever else reads or writes a buffer while the pipeline runs flushes that buffer first (host reads,
+        /// ordered host writes, device copies). Until 5.4.94 a pipeline start wrote back EVERY held range (SpawnDev.ILGPU.ML's Kokoro: 587 MB a
+        /// sentence, Tuvok run 262).
         /// </summary>
-        public void FlushAllKeepHomed()
+        public void BeginPipelined(IReadOnlyList<WasmMemoryBuffer> buffers, IReadOnlyList<int> offsets, long writesFrom, long writesTo)
         {
-            foreach (var it in _items.Values) WriteBack(it, "pipeline start");
-            foreach (var it in new List<Item>(_looseSorted)) RemoveItem(it, "pipeline start (not at its home)");
+            for (int i = 0; i < buffers.Count; i++)
+            {
+                if (!_items.TryGetValue(buffers[i], out var it)) continue;
+                WriteBack(it, "a pipelined dispatch reads it");
+                // at the same place the worker leaves the buffer's new bytes in the range as well; elsewhere the range would be older than the buffer
+                if (it.Offset != offsets[i]) RemoveItem(it, "a pipelined dispatch placed it elsewhere");
+            }
+            DropOverlapping(buffers, offsets);
+            if (writesTo <= writesFrom) return;
+            var under = new List<Item>();
+            LooseOverlapping(writesFrom, writesTo - writesFrom, under);
+            foreach (var it in under) { WriteBack(it, "a pipelined dispatch's regions overlapped it"); RemoveItem(it, "a pipelined dispatch's regions overlapped it"); }
         }
 
         /// <summary>

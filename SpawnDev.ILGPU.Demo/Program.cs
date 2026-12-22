@@ -92,6 +92,12 @@ var host = builder.Build();
         SpawnDev.ILGPU.Wasm.Backend.WasmBackend.StructuredControlFlow = false;
         Console.WriteLine("[Wasm-SCF-Mode] PMT_WASM_SCF=off -> WasmBackend.StructuredControlFlow=false (state-machine sweep engaged)");
     }
+    // PMT_WASM_HOMES=off: no buffer homes in the Wasm linear memory (WasmAccelerator.KeepBuffersResident)
+    if (nav.Uri.Contains("wasmhomes=off", StringComparison.OrdinalIgnoreCase))
+    {
+        SpawnDev.ILGPU.Wasm.WasmAccelerator.KeepBuffersResident = false;
+        Console.WriteLine("[Wasm-Homes-Mode] PMT_WASM_HOMES=off -> WasmAccelerator.KeepBuffersResident=false (homes-off sweep engaged)");
+    }
 }
 
 await host.Services.StartBackgroundServices();

@@ -463,6 +463,12 @@ namespace PlaywrightMultiTest
                             testPageUrl += (testPageUrl.Contains('?') ? "&" : "?") + "wasmscf=off";
                             LogStatus("PMT_WASM_SCF=off -> Wasm structured control flow off for this sweep");
                         }
+                        // PMT_WASM_HOMES=off appends ?wasmhomes=off: WasmAccelerator.KeepBuffersResident = false, the lane with buffer homes off
+                        if (string.Equals(Environment.GetEnvironmentVariable("PMT_WASM_HOMES"), "off", StringComparison.OrdinalIgnoreCase))
+                        {
+                            testPageUrl += (testPageUrl.Contains('?') ? "&" : "?") + "wasmhomes=off";
+                            LogStatus("PMT_WASM_HOMES=off -> Wasm buffer homes off for this sweep");
+                        }
                         LogStatus($"Navigating to {testPageUrl}...");
                         await testableProject.Page.GotoAsync(testPageUrl).ConfigureAwait(false);
                         LogStatus("Page loaded, waiting for test table...");
@@ -1687,6 +1693,8 @@ namespace PlaywrightMultiTest
                     testPageUrl += (testPageUrl.Contains('?') ? "&" : "?") + "wasmsimd=off";
                 if (string.Equals(Environment.GetEnvironmentVariable("PMT_WASM_SCF"), "off", StringComparison.OrdinalIgnoreCase))
                     testPageUrl += (testPageUrl.Contains('?') ? "&" : "?") + "wasmscf=off";
+                if (string.Equals(Environment.GetEnvironmentVariable("PMT_WASM_HOMES"), "off", StringComparison.OrdinalIgnoreCase))
+                    testPageUrl += (testPageUrl.Contains('?') ? "&" : "?") + "wasmhomes=off";
                 LogStatus($"Recycling browser page (memory hygiene) -> {testPageUrl}");
                 await newPage.GotoAsync(testPageUrl).ConfigureAwait(false);
                 await newPage.WaitForSelectorAsync("table.unit-test-ready", new() { Timeout = 30000 }).ConfigureAwait(false);

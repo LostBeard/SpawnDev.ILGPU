@@ -1009,8 +1009,10 @@ namespace SpawnDev.ILGPU.Wasm
             {
                 EnsurePipeId(target);
                 EnsurePipeId(source);
-                // the worker copies buffer to buffer: a range of the target held at its home (kept by a pipeline laid out at homes, clean) would
-                // then be older than its buffer, and a later serialized dispatch would read it in place (ILGPU's Reduce, homes on: min 0 instead of 1)
+                // the worker copies buffer to buffer: the source's bytes may still be held in the linear memory, and a held range of the target
+                // would be older than its buffer afterwards (a later serialized dispatch read it in place: ILGPU's Reduce, homes on, min 0
+                // instead of 1). No operation already on the pipeline touches a range that is still dirty (WasmResidency.BeginPipelined).
+                Residency.Flush(source, drop: false);
                 Residency.Flush(target, drop: true, "pipelined device copy");
                 PostPipelinedOp("(device copy)", (worker, seq) => PipeJs.JSRef!.CallVoid("copy", worker,
                     _pipelineEpoch, (int)(seq >> 32), (int)(seq & 0xFFFFFFFF), target.PipeId,
@@ -1057,6 +1059,9 @@ namespace SpawnDev.ILGPU.Wasm
             {
                 // The pipeline worker applies it in its turn; the staged bytes are TRANSFERRED to it.
                 EnsurePipeId(target);
+                // before NotifyHostWrite below: a dirty held range whose buffer the host wrote since is not written back, and a write of a part
+                // of the buffer would lose the rest of it
+                Residency.Flush(target, drop: true, "pipelined host write");
                 try
                 {
                     PostPipelinedOp("(host write)", (worker, seq) => PipeJs.JSRef!.CallVoid("write", worker,
@@ -1575,6 +1580,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // (nothing written), committed under the memory's gate before the copy-in.
                 int packedMemoryBytes = totalMemoryBytes;
                 bool usesCounted = false;
+                int candidatePages = 0; // the memory a pipeline candidate that ended past it needs to join next time
             // back here, once, for a pipeline candidate laid out packed that then did not join the pipeline: as a serialized dispatch it keeps
             // the homes (see below)
             relayout:
@@ -1611,9 +1617,12 @@ namespace SpawnDev.ILGPU.Wasm
                         packedWhy = "layout past 1 GB";
                     // A candidate whose homes (and the held ranges it lays out around) end past the memory runs serialized at its homes instead: laid
                     // out packed it would start a pipeline that writes back and drops every held range (SpawnDev.ILGPU.ML's Kokoro: one such start a
-                    // sentence wrote back 419 ranges, 549 MB; Tuvok run 259). Serialized, the memory grows once and the next candidates fit.
-                    else if (pipelineCandidate && (CachedWasmMemory == null || homesEnd + (1L << 20) > (long)CachedWasmPages * 65536))
+                    // sentence wrote back 419 ranges, 549 MB; Tuvok run 259). Serialized, it grows the memory by what this test asks for, so the next
+                    // candidates fit: grown only to its own layout (one page of margin), none ever did (ResidentBuffers_PipelineStart_... run alone:
+                    // 0 of 40 small launches pipelined, 2026-12-21).
+                    else if (pipelineCandidate && (CachedWasmMemory == null || homesEnd + CandidateMarginBytes > (long)CachedWasmPages * 65536))
                     {
+                        candidatePages = (int)Math.Min(_maxLinearMemoryPages, (homesEnd + CandidateMarginBytes + 65535) / 65536);
                         PipelineWhy(CachedWasmMemory == null ? "candidate serialized: no memory yet" : "candidate serialized: homes past the memory end", false);
                         pipelineCandidate = false;
                         goto relayout;
@@ -1715,7 +1724,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // SharedMemEntry.Gate). Acquired BEFORE any shared-memory read/create/grow and released
                 // in the finally after copy-OUT. Uncontended (zero cost) for a private memory or when
                 // only one accelerator of this max dispatches at a time (the PMT/production case).
-                bool pipelined = pipelineCandidate && (WorthPipelining(bufferInfos) || PipelineWhy("not started: not worth a pipeline", false)) && TryJoinPipeline(wasmPages, argDispatchIntents, KeepHomesAcrossPipelines && residentLayout, bufferInfos, bufferOffsets);
+                bool pipelined = pipelineCandidate && (WorthPipelining(bufferInfos) || PipelineWhy("not started: not worth a pipeline", false)) && TryJoinPipeline(wasmPages, argDispatchIntents, KeepHomesAcrossPipelines && residentLayout, bufferInfos, bufferOffsets, buffersEnd, totalWithBarriers);
                 // Homes on, a candidate that did not join (WorthPipelining, a busy gate, a snapshot ...) runs serialized, so it is planned again as
                 // a serialized dispatch: laid out packed because its homes reached past the memory, it dropped every home (qwen2.5: ~3,200 of ~3,800
                 // homed copy-ins a block, Tuvok run 239); planned as a candidate it made no new homes, so its buffers never got one. Nothing above
@@ -1730,6 +1739,7 @@ namespace SpawnDev.ILGPU.Wasm
                 if (pipelined && homeBuffers != null && !residentLayout) PipelineWhy($"pipelined laid out packed: {packedWhy ?? "-"}", true);
                 if (!pipelined)
                 {
+                    wasmPages = Math.Max(wasmPages, candidatePages);
                     if (pipelinePrior != null)
                     {
                         RequestPipelineAck();
@@ -2725,10 +2735,13 @@ namespace SpawnDev.ILGPU.Wasm
         }
 
         /// <summary>
-        /// Keep the ranges held at homes when a pipeline laid out at homes starts (only those AT their home: WasmResidency.FlushAllKeepHomed). Acts
+        /// Keep the ranges held at homes when a pipeline laid out at homes starts (WasmResidency.BeginPipelined). Acts
         /// only with <see cref="KeepBuffersResident"/> on. Off, a pipeline start drops them all and homed weights are copied in again after each one.
         /// </summary>
         internal static bool KeepHomesAcrossPipelines { get; set; } = true;
+
+        // What a pipeline candidate's own regions (scratch, structs) may need past its buffers: checked before they are laid out
+        private const long CandidateMarginBytes = 1L << 20;
 
         /// <summary>The bytes the homes may take (0: half the maximum linear memory). For tests: a small budget forces evictions.</summary>
         internal static long ResidentBudgetBytes { get; set; }
@@ -2737,6 +2750,25 @@ namespace SpawnDev.ILGPU.Wasm
         private const int KeepInPlaceFromBytes = 65536;
         private static long s_layoutCounter;
         private long _lastLayoutId;
+
+        /// <summary>
+        /// The bytes above the homes that buffers without a home may keep using between dispatches (or 4 x the bytes of the dispatch at hand, when that
+        /// is more): their contents stay in the linear memory, written back to their buffers only when something needs them or their place. A larger
+        /// window saves copies for a program with many live intermediates and costs that much linear memory, which never shrinks.
+        /// </summary>
+        public static long HeldRangeWindowBytes { get; set; } = 64L << 20;
+
+        // The first 8-aligned place at or past `from` that overlaps none of `taken`
+        private static long FirstFitAround(long from, long length, List<(long From, long To)> taken)
+        {
+            long at = (from + 7) & ~7L;
+            for (bool moved = true; moved;)
+            {
+                moved = false;
+                foreach (var t in taken) if (at < t.To && t.From < at + length) { at = (t.To + 7) & ~7L; moved = true; }
+            }
+            return at;
+        }
 
         /// <summary>
         /// Homes on: the buffers without a home (packed past the homes by WasmResidency.Plan) keep the place the previous dispatch gave them when it
@@ -2750,7 +2782,7 @@ namespace SpawnDev.ILGPU.Wasm
             _lastLayoutId = id;
             var taken = new List<(long From, long To)>();
             var place = new long[buffers.Count];
-            long end = homesTop;
+            long end = homesTop, keptEnd = homesTop;
             bool anyKept = false;
             for (int i = 0; i < buffers.Count; i++)
             {
@@ -2767,11 +2799,16 @@ namespace SpawnDev.ILGPU.Wasm
                 bool free = true;
                 foreach (var t in taken) if (at < t.To && t.From < at + length) { free = false; break; }
                 if (!free) continue;
-                place[i] = at; taken.Add((at, at + length)); end = Math.Max(end, at + length); anyKept = true;
+                place[i] = at; taken.Add((at, at + length)); end = Math.Max(end, at + length); keptEnd = end; anyKept = true;
             }
             // the other held ranges stay unless this dispatch writes over them (WasmResidency.BeginDispatch): place the rest around them
             long looseTop = Residency.LooseTop;
             bool avoid = looseTop > homesTop;
+            // Held ranges may use only a bounded window above the homes: max(64 MB, 4 x this dispatch's own bytes). A buffer that does not fit
+            // around them inside it goes from the bottom, and BeginDispatch writes back what it covers, so their space is reused. Unbounded, each
+            // buffer without a gap went past the highest held range and the memory crept to its 1 GB cap during SpawnDev.ILGPU.ML's Kokoro load
+            // (757 grows; then every pipeline candidate's layout ended past the memory: no pipelining at all; Tuvok run 262).
+            long heldLimit = homesTop + Math.Max(HeldRangeWindowBytes, 4 * Math.Max(packedEnd - homesTop, 0));
             if (anyKept || avoid)
             {
                 for (int i = 0; i < buffers.Count; i++)
@@ -2782,6 +2819,10 @@ namespace SpawnDev.ILGPU.Wasm
                     // kernels on 5.4.91, Geordi 2026-12-21)
                     long length = Math.Max(buffers[i].LengthInBytes, 8);
                     long at = Residency.FirstFitAroundLoose(homesTop, length, taken);
+                    // no place inside the window: over held ranges, from the bottom. Always the same few places, so the other ranges stay until
+                    // their buffers go away, never written back (going around the window instead, oldest first: 1.5 x the bytes written back at
+                    // the same hits, ResidentBuffers_ManyHeldRanges_MemoryStaysInWindow, 2026-12-21)
+                    if (at + length > heldLimit) at = FirstFitAround(homesTop, length, taken);
                     place[i] = at; taken.Add((at, at + length)); end = Math.Max(end, at + length);
                 }
                 // the gaps are zeroed past every home only when they lie past the buffers: keep the result only when it is not much larger, or, laid
@@ -2791,8 +2832,8 @@ namespace SpawnDev.ILGPU.Wasm
                 long limit = ResidentBudgetBytes > 0 ? ResidentBudgetBytes : (long)_maxLinearMemoryPages * 65536 / 2;
                 // the dispatch's own regions (scratch, struct, shared, barrier) start where the buffers end: past every held range it lays out around,
                 // or they would cover (and write back) the ranges above its last buffer
-                if (avoid) end = Math.Max(end, (looseTop + 7) & ~7L);
-                if (end <= packedEnd + (packedEnd - homesTop) / 4 || (avoid && end <= limit))
+                if (avoid) end = Math.Max(end, (Math.Min(looseTop, heldLimit) + 7) & ~7L);
+                if (end <= packedEnd + (packedEnd - homesTop) / 4 || (avoid && end <= Math.Min(limit, Math.Max(Math.Max(heldLimit, packedEnd), keptEnd))))
                 {
                     for (int i = 0; i < buffers.Count; i++) if (!homed[i]) offsets[i] = place[i];
                 }
@@ -3003,7 +3044,7 @@ namespace SpawnDev.ILGPU.Wasm
         /// pages. False means take the serialized path.
         /// </summary>
         private bool TryJoinPipeline(int wasmPages, Dictionary<WasmMemoryBuffer, int>? argDispatchIntents, bool atHomes,
-            List<(WasmMemoryBuffer buffer, int byteOffset)> buffers, List<int> offsets)
+            List<(WasmMemoryBuffer buffer, int byteOffset)> buffers, List<int> offsets, int writesFrom, int writesTo)
         {
             List<WasmMemoryBuffer>? placed = null;
             if (atHomes) { placed = new List<WasmMemoryBuffer>(buffers.Count); foreach (var (b, _) in buffers) placed.Add(b); }
@@ -3019,9 +3060,8 @@ namespace SpawnDev.ILGPU.Wasm
                 // The pipeline holds the gate, so nobody else can have grown or replaced the memory.
                 if (CachedWasmMemory == null || wasmPages > CachedWasmPages) return PipelineWhy($"not joined: memory too small for a running pipeline ({(atHomes ? "at homes" : "packed")})", false);
                 PipelineWhy($"joined a running pipeline ({(atHomes ? "at homes" : "packed")})", true);
-                // the ranges held where this dispatch places other buffers go (clean: written back when the pipeline started); laid out
-                // packed, it may overwrite any of them
-                if (atHomes) Residency.DropOverlapping(placed!, offsets);
+                // laid out at homes: its own buffers' held ranges and those it covers; laid out packed, it may overwrite any of them
+                if (atHomes) Residency.BeginPipelined(placed!, offsets, writesFrom, writesTo);
                 else Residency.FlushAll(drop: true, "pipelined dispatch laid out packed");
                 return true;
             }
@@ -3052,10 +3092,10 @@ namespace SpawnDev.ILGPU.Wasm
             // The pipeline worker reads the buffers' SharedArrayBuffers and overwrites the linear memory: the
             // ranges a serialized dispatch left here go back to their buffers first (under the gate just taken).
             // Laid out at homes (homed buffers at their homes, the rest past every home; the worker zeroes only past them), the pipeline leaves
-            // the other homes alone: their held ranges stay, written back first so the worker, which reads the buffers, sees them, and so clean
-            // for the whole pipeline. Without that, every pipeline start dropped them and the weights were copied in again after each one
-            // (qwen2.5 on Wasm with homes on: no copy-in saved, 2026-12-18).
-            if (atHomes) { Residency.FlushAllKeepHomed(); Residency.DropOverlapping(placed!, offsets); }
+            // the other held ranges alone: only those of its own buffers and those it covers go back (WasmResidency.BeginPipelined), here and at
+            // each dispatch that joins. Dropping them all copied the weights in again after each pipeline (qwen2.5 on Wasm with homes on: no
+            // copy-in saved, 2026-12-18).
+            if (atHomes) Residency.BeginPipelined(placed!, offsets, writesFrom, writesTo);
             else Residency.FlushAll(drop: true, "pipeline start laid out packed");
             _pipelineEpoch = Interlocked.Increment(ref s_pipelineEpochCounter);
             _pipelineLastProgress = System.Diagnostics.Stopwatch.GetTimestamp();

@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using ILGPU;
 using ILGPU.Runtime;
 using SpawnDev.ILGPU.Wasm;
+using SpawnDev.ILGPU.Wasm.Backend;
 using SpawnDev.UnitTesting;
 
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
@@ -79,6 +80,76 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 foreach (var w in weights) w?.Dispose();
                 foreach (var p in pool) p?.Dispose();
                 foreach (var t in tiny) t?.Dispose();
+            }
+        });
+
+        /// <summary>
+        /// Wasm, homes on: a long chain keeping 200 outputs alive (a model's buffer pool, ~120 MB). The ranges they leave held in the linear memory may
+        /// use only the window above the homes: laid out past the highest held range, they crept up to the memory's limit (SpawnDev.ILGPU.ML's Kokoro:
+        /// ~330 MB before lazy write-back, then 1 GB, 757 grows, and no pipelining at the cap; Tuvok run 262). On its own accelerator with its own
+        /// maximum: a linear memory is shared by every accelerator with the same maximum and never shrinks, so in a lane the default one is already
+        /// large. The last arm lifts the window and must pass the bound, or this test does not reach the case.
+        /// </summary>
+        [TestMethod(Timeout = 300000)]
+        public async Task ResidentBuffers_ManyHeldRanges_MemoryStaysInWindow() => await RunTest(async shared =>
+        {
+            if (shared is not WasmAccelerator) throw new UnsupportedTestException("Wasm linear memory");
+            using var context = Context.Create().Wasm().ToContext();
+            using var accelerator = await context.CreateWasmAcceleratorAsync(new WasmBackendOptions { MaxLinearMemoryPages = 8190 });
+            var wasm = (WasmAccelerator)accelerator;
+            var k = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(ChainStep);
+            var weights = new MemoryBuffer1D<float, Stride1D.Dense>[16];
+            var fill = new Random(2262);
+            bool resident = WasmAccelerator.KeepBuffersResident; long window = WasmAccelerator.HeldRangeWindowBytes;
+            try
+            {
+                for (int l = 0; l < weights.Length; l++) { var h = new float[1 << 17]; for (int i = 0; i < h.Length; i++) h[i] = fill.Next(-3, 4); weights[l] = accelerator.Allocate1D(h); }
+                // one round: 400 steps, a new 0.25-1 MB output each, every 4th step reads one of the outputs still alive instead of a weight
+                async Task<float[]> Round()
+                {
+                    var rnd = new Random(77);
+                    var live = new List<MemoryBuffer1D<float, Stride1D.Dense>>();
+                    var last = accelerator.Allocate1D<float>(1 << 18); last.MemSetToZero(); live.Add(last);
+                    for (int step = 0; step < 400; step++)
+                    {
+                        int n = (1 << 16) << (step % 3);
+                        var y = accelerator.Allocate1D<float>(n);
+                        var w = step % 4 == 3 ? live[rnd.Next(live.Count)] : weights[step % weights.Length];
+                        k(accelerator.DefaultStream, Math.Min(n, (int)last.Length), last.View, w.View, y.View);
+                        live.Add(y); last = y;
+                        if (live.Count > 200) { live[0].Dispose(); live.RemoveAt(0); }
+                    }
+                    var got = await last.CopyToHostAsync();
+                    foreach (var b in live) b.Dispose();
+                    return got;
+                }
+                WasmAccelerator.KeepBuffersResident = false;
+                var expected = await Round();
+                WasmAccelerator.KeepBuffersResident = true;
+                // homes, window, the regions of one dispatch
+                long bound = weights.Length * (4L << 17) + window + (1L << 20);
+                foreach (var (arm, bytes) in new[] { ("window", window), ("no window", long.MaxValue / 4) })
+                {
+                    WasmAccelerator.HeldRangeWindowBytes = bytes;
+                    var pages = new List<int>(); var ms = new List<string>();
+                    long hits = WasmResidency.Hits; var wb = WasmResidency.WriteBackWhyCounts();
+                    for (int round = 0; round < 6; round++)
+                    {
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        var got = await Round();
+                        ms.Add($"{sw.Elapsed.TotalMilliseconds:F0}"); pages.Add(wasm.LinearMemoryPages);
+                        for (int i = 0; i < got.Length; i++) if (got[i] != expected[i]) throw new Exception($"{arm}, round {round}: element {i} = {got[i]}, expected {expected[i]}");
+                    }
+                    Console.WriteLine($"[report] many held ranges, {arm}: {string.Join(" ", ms)} ms, pages by round {string.Join(" ", pages)} (bound {bound >> 16}), hits a round {(WasmResidency.Hits - hits) / 6}, " +
+                        $"write-backs in two rounds: {WriteBackWhyDelta(wb)}");
+                    if (bytes == window && pages[5] * 65536L > bound) throw new Exception($"{arm}: the held ranges left their window: {pages[5]} pages, at most {bound >> 16} (by round {string.Join(" ", pages)})");
+                    if (bytes != window && pages[5] * 65536L <= bound) throw new Exception($"{arm}: only {pages[5]} pages, within the bound of {bound >> 16}: this chain does not test the window");
+                }
+            }
+            finally
+            {
+                WasmAccelerator.KeepBuffersResident = resident; WasmAccelerator.HeldRangeWindowBytes = window;
+                foreach (var w in weights) w?.Dispose();
             }
         });
 
