@@ -311,6 +311,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     case NewView nv: v = nv.Pointer.Resolve(); break;
                     case AddressSpaceCast asc: v = asc.Value.Resolve(); break;
                     case SubViewValue sv: v = sv.Source.Resolve(); break;
+                    case AsAligned aligned: v = aligned.Source.Resolve(); break;
                     case global::ILGPU.IR.Values.Load ld: v = ld.Source.Resolve(); break;
                     default: return null;
                 }

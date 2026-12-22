@@ -2224,6 +2224,23 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
         }
 
+        private int[]? _viewElementWords;
+        /// <summary><see cref="ScalarPackingEntry.ViewElementWords"/> of the view at a binding; 1 for a binding without an offset slot.</summary>
+        internal int ViewElementWordsAt(int bindingIndex)
+        {
+            var words = _viewElementWords;
+            if (words == null)
+            {
+                int count = 0;
+                foreach (var e in ScalarPackingManifest) if (e.IsViewOffset) count = Math.Max(count, e.ViewBindingIndex + 1);
+                words = new int[count];
+                Array.Fill(words, 1);
+                foreach (var e in ScalarPackingManifest) if (e.IsViewOffset && e.ViewBindingIndex >= 0) words[e.ViewBindingIndex] = Math.Max(1, e.ViewElementWords);
+                _viewElementWords = words;
+            }
+            return bindingIndex < words.Length ? words[bindingIndex] : 1;
+        }
+
         /// <summary>
         /// The number of @group(0) bindings emitted in the WGSL. Used to validate
         /// that the bind group entry count matches the shader layout.
@@ -2434,6 +2451,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// This lets the runtime correlate the packed scalar slot with the correct buffer binding.
         /// </summary>
         public int ViewBindingIndex { get; set; } = -1;
+
+        /// <summary>
+        /// For IsViewOffset entries: the u32 words of one element of the WGSL array when the shader indexes whole elements wider than a
+        /// word (<c>array&lt;vec4&lt;f32&gt;&gt;</c>, <c>array&lt;struct&gt;</c>); the runtime then packs the offset in such elements. 1: the offset is
+        /// in u32 words (or in elements, for elements that are not whole words).
+        /// </summary>
+        public int ViewElementWords { get; set; } = 1;
 
         /// <summary>
         /// True if this entry represents the element COUNT of a packed-struct body-struct view.

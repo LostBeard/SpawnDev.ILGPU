@@ -40,8 +40,10 @@ public sealed record CapabilityProfile
     /// would otherwise serve its old vec4 shaders under the new one; at 2 they are stale and those kernels compile at
     /// run time until the library is rebuilt.
     /// 3 (5.4.79): a float <c>1f / x</c> is correctly rounded on WebGPU and WebGL (it used the GPU's own division, 1 ulp off for
-    /// 14 % of random x), so an older bundle would give results that differ from the same kernel compiled at run time.</remarks>
-    public const int CurrentSchemaVersion = 3;
+    /// 14 % of random x), so an older bundle would give results that differ from the same kernel compiled at run time.
+    /// 4 (5.4.95): a WebGPU artifact says how many words one element of each view has (ScalarPackingEntry.ViewElementWords). An older one
+    /// does not, and a struct view not starting on a 256-byte boundary would read the wrong elements.</remarks>
+    public const int CurrentSchemaVersion = 4;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's

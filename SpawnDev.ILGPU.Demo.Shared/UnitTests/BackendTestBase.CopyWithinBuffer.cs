@@ -40,5 +40,30 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     if (got[i] != host[i]) throw new Exception($"copy {count} bytes {from} -> {to}: byte {i} = {got[i]}, expected {host[i]}");
             }
         });
+
+        /// <summary>
+        /// The same with 2 MB: a copy done in blocks or by several engines at once shows an overlap it does not handle only when it is large.
+        /// </summary>
+        [TestMethod]
+        public async Task CopyTo_LargeOverlappingRanges_LikeMemmove() => await RunTest(async accelerator =>
+        {
+            const int length = 1 << 21;
+            var host = new byte[length];
+            for (int i = 0; i < length; i++) host[i] = (byte)(i * 31 + (i >> 8) * 17 + (i >> 16));
+            using var buffer = accelerator.Allocate1D(host);
+            foreach (var (from, to) in new[] { (0, 4096), (4096, 0), (0, 4), (4, 0), (0, 1), (1, 0), (0, 1000003), (65536, 4096) })
+            {
+                int count = length - Math.Max(from, to);
+                buffer.View.SubView(from, count).CopyTo(buffer.View.SubView(to, count));
+                Buffer.BlockCopy(host, from, host, to, count); // a memmove
+                var got = await buffer.CopyToHostAsync();
+                if (!got.AsSpan().SequenceEqual(host))
+                {
+                    int i = 0;
+                    while (got[i] == host[i]) i++;
+                    throw new Exception($"copy {from} -> {to} ({count} bytes) on {BackendName}: byte {i} = {got[i]}, expected {host[i]}");
+                }
+            }
+        });
     }
 }

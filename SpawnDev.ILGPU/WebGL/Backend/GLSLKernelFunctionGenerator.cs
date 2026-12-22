@@ -157,6 +157,15 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         private static string StoreSiteKey(Value target) =>
             target is LoadElementAddress lea ? $"{lea.Source}[{lea.Offset}]" : target.ToString();
 
+        /// <summary>The view under any alignment hints (<c>AsAligned</c>): the same view.</summary>
+        private static Value StripAlignmentHints(Value view)
+        {
+            var current = view.Resolve();
+            while (current is AsAligned aligned)
+                current = aligned.Source.Resolve();
+            return current;
+        }
+
         /// <summary>
         /// Splits a store target's element address (the element index plus every sub-view offset of its chain) into
         /// its dynamic part, as a signature of the IR values it adds and subtracts, and a constant.
@@ -168,11 +177,11 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             if (target is LoadElementAddress lea)
             {
                 SplitAffine(lea.Offset, 1, dyn, ref constant, 0);
-                var source = lea.Source.Resolve();
+                var source = StripAlignmentHints(lea.Source);
                 while (source is SubViewValue sv)
                 {
                     SplitAffine(sv.Offset, 1, dyn, ref constant, 0);
-                    source = sv.Source.Resolve();
+                    source = StripAlignmentHints(sv.Source);
                 }
             }
             else
@@ -251,11 +260,11 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             target = target.Resolve();
             if (target is not LoadElementAddress lea) return false;
             if (!IsThreadInvariant(lea.Offset, 0)) return false;
-            var source = lea.Source.Resolve();
+            var source = StripAlignmentHints(lea.Source);
             while (source is SubViewValue sv)
             {
                 if (!IsThreadInvariant(sv.Offset, 0)) return false;
-                source = sv.Source.Resolve();
+                source = StripAlignmentHints(sv.Source);
             }
             return true;
         }
@@ -360,6 +369,25 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         private readonly Dictionary<int, int> _structFieldCounts = new();
         // Struct buffer field GLSL types + emulated-64-bit shape: paramIndex → [(fieldType0, isEmu64, isF64), ...]
         private readonly Dictionary<int, List<(string GlslType, bool IsEmulated64, bool IsF64)>> _structFieldTypes = new();
+        /// <summary>Struct buffers -> their element type, by buffer key: a view parameter's index, or the synthetic index of a view
+        /// inside a struct parameter.</summary>
+        private readonly Dictionary<int, StructureType> _structElementTypes = new();
+
+        /// <summary>
+        /// Registers buffer <paramref name="key"/> as a struct buffer (its texture is the elements' raw bytes, see
+        /// <see cref="StructLeafFetchExpr"/>) when its element is a struct with no GLSL vector form.
+        /// </summary>
+        private bool TryRegisterStructBuffer(int key, TypeNode? elementType)
+        {
+            if (elementType is not StructureType structType) return false;
+            string name = TypeGenerator[structType];
+            if (name.StartsWith("vec") || name.StartsWith("ivec") || name.StartsWith("uvec")) return false;
+            var flatFields = FlattenStructFields(structType);
+            _structFieldCounts[key] = flatFields.Count;
+            _structFieldTypes[key] = flatFields;
+            _structElementTypes[key] = structType;
+            return true;
+        }
         // Sub-word element tracking: paramIndex → elementByteSize (1=byte, 2=short/half)
         private readonly Dictionary<int, int> _subWordParams = new();
         // Float16 sub-word params need f16-to-f32 conversion instead of sign extension
@@ -1551,23 +1579,15 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 {
                     // Array-like parameter: use a highp sampler or SSBO-like mechanism
                     // In WebGL2, we use a uniform sampler for input and TF varying for output
-                    // Multi-dim views (ArrayView2D/3D) are NOT struct buffers even though
-                    // their IR param type is StructureType — they're container structs
-                    // holding a ViewType + stride info, not user-defined struct element types
-                    bool isStructBuffer = !isMultiDim
-                        && elementType is StructureType structElType
-                        && !TypeGenerator[elementType].StartsWith("vec")
-                        && !TypeGenerator[elementType].StartsWith("ivec")
-                        && !TypeGenerator[elementType].StartsWith("uvec");
-                    
+                    // The element decides (UnwrapType looks through the container struct of an ArrayView2D/3D, itself a StructureType
+                    // in the IR). A 2D / 3D view of structs was excluded here and its element load was one texel (invalid GLSL).
+                    bool isStructBuffer = TryRegisterStructBuffer(param.Index, elementType);
+
                     string glslType;
                     if (isStructBuffer)
                     {
                         // Struct element buffer: flatten to per-field layout
                         // All data stored as R32I texture, reinterpret float fields with intBitsToFloat
-                        var flatFields = FlattenStructFields(elementType);
-                        _structFieldCounts[param.Index] = flatFields.Count;
-                        _structFieldTypes[param.Index] = flatFields;
                         glslType = "int"; // R32I texture for raw bit access
                     }
                     else
@@ -1770,6 +1790,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 if (f.IsViewMetadata) continue;
 
                 int synth = f.SyntheticParamIndex;
+                if (f.IsView && TryRegisterStructBuffer(synth, f.ViewElementType))
+                    f.GlslElementType = "int"; // R32I texture for raw bit access, as for a view parameter of structs
 
                 // Add manifest entry for runtime dispatch decomposition.
                 bool isOutputForManifest = _outputParamIndices.Contains(synth);
@@ -1840,7 +1862,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         bindingIndex: bindingIndex++,
                         kind: KernelParamKind.Buffer,
                         glslType: glslType,
-                        structFieldCount: 0);
+                        structFieldCount: _structFieldCounts.GetValueOrDefault(synth));
                     _parameterBindings.Add(binding);
                     _generatorArgs.ParameterBindings.Add(binding);
                 }
@@ -1969,6 +1991,51 @@ namespace SpawnDev.ILGPU.WebGL.Backend
 
         #region Output Varyings (Transform Feedback)
 
+        /// <summary>
+        /// The varyings of an output struct buffer, one per leaf field. A 64-bit emulated field (Int64 / Float64) needs TWO uint
+        /// varyings (lo / hi), as a plain 64-bit buffer does: its register type (uvec2 / vec2 / vec4) does not fit a scalar one.
+        /// </summary>
+        private void EmitStructOutputVaryings(int key, string namePrefix, int fieldCount, ref int outIndex)
+        {
+            var fieldTypes = _structFieldTypes[key];
+            // The real byte layout travels with each varying so glWorker.js places every
+            // field where the managed struct has it (padding included).
+            var structElemType = _structElementTypes[key];
+            var structLeaves = GenerateStructFieldPaths(structElemType);
+            int structByteSize = structElemType.Size;
+            for (int fi = 0; fi < fieldCount; fi++)
+            {
+                var (fieldGlslType, isFieldEmu64, _) = fieldTypes[fi];
+                var layout = (Offset: structLeaves[fi].ByteOffset, Size: structLeaves[fi].ByteSize);
+                if (isFieldEmu64)
+                {
+                    string loName = $"{namePrefix}_f{fi}_lo";
+                    string hiName = $"{namePrefix}_f{fi}_hi";
+                    Builder.AppendLine($"flat out highp uint {loName}; // TF output for param[{key}] field {fi} (emu 64-bit lo)");
+                    Builder.AppendLine($"flat out highp uint {hiName}; // TF output for param[{key}] field {fi} (emu 64-bit hi)");
+                    var loInfo = new OutputVaryingInfo(key, outIndex++, loName, "uint",
+                        isEmulated: true, emulatedSuffix: "lo", fieldIndex: fi)
+                    { FieldByteOffset = layout.Offset, FieldByteSize = layout.Size, StructByteSize = structByteSize };
+                    var hiInfo = new OutputVaryingInfo(key, outIndex++, hiName, "uint",
+                        isEmulated: true, emulatedSuffix: "hi", fieldIndex: fi)
+                    { FieldByteOffset = layout.Offset, FieldByteSize = layout.Size, StructByteSize = structByteSize };
+                    _outputVaryings.Add(loInfo);
+                    _outputVaryings.Add(hiInfo);
+                    _generatorArgs.OutputVaryings.Add(loInfo);
+                    _generatorArgs.OutputVaryings.Add(hiInfo);
+                    continue;
+                }
+                bool needsFlat = fieldGlslType != "float";
+                string flatPrefix = needsFlat ? "flat " : "";
+                string varyingName = $"{namePrefix}_f{fi}";
+                Builder.AppendLine($"{flatPrefix}out highp {fieldGlslType} {varyingName}; // TF output for param[{key}] field {fi}");
+                var varyingInfo = new OutputVaryingInfo(key, outIndex++, varyingName, fieldGlslType, fieldIndex: fi)
+                { FieldByteOffset = layout.Offset, FieldByteSize = layout.Size, StructByteSize = structByteSize };
+                _outputVaryings.Add(varyingInfo);
+                _generatorArgs.OutputVaryings.Add(varyingInfo);
+            }
+        }
+
         private void EmitOutputVaryings()
         {
             // For Transform Feedback, output buffers must be declared as 'out' varyings
@@ -1994,6 +2061,11 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         bool needsFlat = fieldGlslType != "float";
                         string flatPrefix = needsFlat ? "flat " : "";
                         string varyingName = $"tf_out_{param.Index}_f{f.FieldIndex}";
+                        if (_structFieldCounts.TryGetValue(f.SyntheticParamIndex, out int structFields) && structFields > 0)
+                        {
+                            EmitStructOutputVaryings(f.SyntheticParamIndex, varyingName, structFields, ref outIndex);
+                            continue;
+                        }
 
                         int storeCount = _outputStoreCount.GetValueOrDefault(f.SyntheticParamIndex, 1);
                         if (storeCount > 1)
@@ -2098,47 +2170,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     }
                     else if (_structFieldCounts.TryGetValue(param.Index, out var fieldCount) && fieldCount > 0)
                     {
-                        // Struct element buffer: emit per-field TF varyings. A 64-bit
-                        // emulated field (Int64/Float64) needs TWO uint TF outputs (lo/hi)
-                        // exactly like the non-struct emulated-64-bit path above - its true
-                        // register type (uvec2/vec2/vec4) doesn't fit a scalar "uint" varying.
-                        var fieldTypes = _structFieldTypes[param.Index];
-                        // The real byte layout travels with each varying so glWorker.js places every
-                        // field where the managed struct has it (padding included).
-                        var structElemType = UnwrapType(param.ParameterType);
-                        var structLeaves = GenerateStructFieldPaths(structElemType);
-                        int structByteSize = structElemType.Size;
-                        for (int fi = 0; fi < fieldCount; fi++)
-                        {
-                            var (fieldGlslType, isFieldEmu64, _) = fieldTypes[fi];
-                            var layout = (Offset: structLeaves[fi].ByteOffset, Size: structLeaves[fi].ByteSize);
-                            if (isFieldEmu64)
-                            {
-                                string loName = $"tf_out_{param.Index}_f{fi}_lo";
-                                string hiName = $"tf_out_{param.Index}_f{fi}_hi";
-                                Builder.AppendLine($"flat out highp uint {loName}; // TF output for param[{param.Index}] field {fi} (emu 64-bit lo)");
-                                Builder.AppendLine($"flat out highp uint {hiName}; // TF output for param[{param.Index}] field {fi} (emu 64-bit hi)");
-                                var loInfo = new OutputVaryingInfo(param.Index, outIndex++, loName, "uint",
-                                    isEmulated: true, emulatedSuffix: "lo", fieldIndex: fi)
-                                { FieldByteOffset = layout.Offset, FieldByteSize = layout.Size, StructByteSize = structByteSize };
-                                var hiInfo = new OutputVaryingInfo(param.Index, outIndex++, hiName, "uint",
-                                    isEmulated: true, emulatedSuffix: "hi", fieldIndex: fi)
-                                { FieldByteOffset = layout.Offset, FieldByteSize = layout.Size, StructByteSize = structByteSize };
-                                _outputVaryings.Add(loInfo);
-                                _outputVaryings.Add(hiInfo);
-                                _generatorArgs.OutputVaryings.Add(loInfo);
-                                _generatorArgs.OutputVaryings.Add(hiInfo);
-                                continue;
-                            }
-                            bool needsFlat = fieldGlslType != "float";
-                            string flatPrefix = needsFlat ? "flat " : "";
-                            string varyingName = $"tf_out_{param.Index}_f{fi}";
-                            Builder.AppendLine($"{flatPrefix}out highp {fieldGlslType} {varyingName}; // TF output for param[{param.Index}] field {fi}");
-                            var varyingInfo = new OutputVaryingInfo(param.Index, outIndex++, varyingName, fieldGlslType, fieldIndex: fi)
-                            { FieldByteOffset = layout.Offset, FieldByteSize = layout.Size, StructByteSize = structByteSize };
-                            _outputVaryings.Add(varyingInfo);
-                            _generatorArgs.OutputVaryings.Add(varyingInfo);
-                        }
+                        EmitStructOutputVaryings(param.Index, $"tf_out_{param.Index}", fieldCount, ref outIndex);
                     }
                     else
                     {
@@ -3109,7 +3141,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // (every path below resolves THROUGH sub-views to their parameter). The offset used to be dropped:
             // `input.SubView(4, 8)[i]` read input[i] (silent wrong values; SubViewLoad_InKernelOffset_ReadsTheOffsetElements).
             string offsetExpr = offset.ToString();
-            var effectiveSource = value.Source.Resolve();
+            var effectiveSource = StripAlignmentHints(value.Source);
             while (effectiveSource is SubViewValue sv)
             {
                 var svOffset = Load(sv.Offset);
@@ -3117,7 +3149,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     && sv.Offset.Resolve().BasicValueType == BasicValueType.Int64;
                 string svOffsetExpr = svOffsetIsEmuI64 ? $"i64_to_i32({svOffset})" : $"int({svOffset})";
                 offsetExpr = $"(({svOffsetExpr}) + int({offsetExpr}))";
-                effectiveSource = sv.Source.Resolve();
+                effectiveSource = StripAlignmentHints(sv.Source);
             }
 
             // Body-struct view-field LEA: when LEA's source resolves (possibly through
@@ -3132,7 +3164,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 int synth = bsViewInfo.SyntheticParamIndex;
                 string bindingName = bsViewInfo.BindingName;
 
-                if (_crossBlockPointers.Contains(value))
+                if (_crossBlockPointers.Contains(value) && !_structFieldCounts.ContainsKey(synth))
                 {
                     _crossBlockPointerExprs[target.Name] = $"texelFetch({bindingName}, ivec2((int({offsetExpr}) + {bindingName}_offset) % {bindingName}_tileW, (int({offsetExpr}) + {bindingName}_offset) / {bindingName}_tileW), 0)";
                     _crossBlockIndexExprs[target.Name] = offsetExpr;
@@ -3161,7 +3193,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         return;
                     }
 
-                    if (_crossBlockPointers.Contains(value))
+                    // A struct element is read texel by texel through its index variable (hoisted), here and in another block.
+                    if (_crossBlockPointers.Contains(value) && !_structFieldCounts.ContainsKey(param.Index))
                     {
                         string cbBn = GetParamBindingName(param.Index);
                         _crossBlockPointerExprs[target.Name] = $"texelFetch({cbBn}, ivec2((int({offsetExpr}) + {cbBn}_offset) % {cbBn}_tileW, (int({offsetExpr}) + {cbBn}_offset) / {cbBn}_tileW), 0)";
@@ -3188,7 +3221,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             var sourceVal = Load(effectiveSource);
             if (_leaParamMap.TryGetValue(sourceVal.ToString(), out var sourceParamIdx))
             {
-                if (_crossBlockPointers.Contains(value))
+                if (_crossBlockPointers.Contains(value) && !_structFieldCounts.ContainsKey(sourceParamIdx))
                 {
                     string srcBn = GetParamBindingName(sourceParamIdx);
                     _crossBlockPointerExprs[target.Name] = $"texelFetch({srcBn}, ivec2((int({offsetExpr}) + {srcBn}_offset) % {srcBn}_tileW, (int({offsetExpr}) + {srcBn}_offset) / {srcBn}_tileW), 0)";
@@ -3345,9 +3378,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // Load of one field (or a nested sub-struct) of a struct-buffer element via its field address.
             if (_lfaBufferFields.TryGetValue(source.ToString(), out var lfa))
             {
-                var lfaParam = Method.Parameters.FirstOrDefault(p => p.Index == lfa.ParamIdx)
-                    ?? throw new InvalidOperationException($"WebGL: struct buffer param{lfa.ParamIdx} not found for a field load");
-                var lfaElemType = UnwrapType(lfaParam.ParameterType);
+                var lfaElemType = _structElementTypes[lfa.ParamIdx];
                 var lfaLeaves = GenerateStructFieldPaths(lfaElemType);
                 string lfaBn = GetParamBindingName(lfa.ParamIdx);
                 Declare(target);
@@ -3551,10 +3582,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     // fieldOffset - ILGPU's real layout, padding included. A 64-bit emulated field is
                     // TWO texels (lo, hi). u_paramN_offset is the SubView's first ELEMENT, so it is
                     // scaled by the element's texel count like the index.
-                    var leaParam = Method.Parameters.FirstOrDefault(p => p.Index == leaParamIdx);
-                    if (leaParam != null)
+                    if (_structElementTypes.TryGetValue(leaParamIdx, out var elemType))
                     {
-                        var elemType = UnwrapType(leaParam.ParameterType);
                         var leaves = GenerateStructFieldPaths(elemType);
                         int elemSize = elemType.Size;
                         Declare(target);
@@ -3761,10 +3790,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         .Where(o => o.ParamIndex == leaParamIdx && o.FieldIndex >= 0)
                         .GroupBy(o => o.FieldIndex)
                         .ToDictionary(g => g.Key, g => g.ToList());
-                    var leaParam = Method.Parameters.FirstOrDefault(p => p.Index == leaParamIdx);
-                    if (leaParam != null && structOutputsByField.Count > 0)
+                    if (_structElementTypes.TryGetValue(leaParamIdx, out var elemType) && structOutputsByField.Count > 0)
                     {
-                        var elemType = UnwrapType(leaParam.ParameterType);
                         var fieldPaths = GenerateStructFieldPaths(elemType);
                         for (int fi = 0; fi < fieldPaths.Count; fi++)
                         {
@@ -3901,6 +3928,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     case LoadArrayElementAddress laea: v = laea.Source.Resolve(); break;
                     case LoadFieldAddress lfa: v = lfa.Source.Resolve(); break;
                     case SubViewValue sub: v = sub.Source.Resolve(); break;
+                    case AsAligned aligned: v = aligned.Source.Resolve(); break;
                     case ViewCast vc: v = vc.Value.Resolve(); break;
                     case PointerCast pc: v = pc.Value.Resolve(); break;
                     case AddressSpaceCast asc: v = asc.Value.Resolve(); break;
@@ -3993,8 +4021,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         private static NewView? LocalArrayViewOf(Value view)
         {
             var current = view.Resolve();
-            while (current is AddressSpaceCast cast)
-                current = cast.Value.Resolve();
+            while (current is AddressSpaceCast or AsAligned)
+                current = current is AddressSpaceCast cast ? cast.Value.Resolve() : ((AsAligned)current).Source.Resolve();
             if (current is not NewView newView) return null;
             var pointer = newView.Pointer.Resolve();
             while (pointer is AddressSpaceCast pointerCast)

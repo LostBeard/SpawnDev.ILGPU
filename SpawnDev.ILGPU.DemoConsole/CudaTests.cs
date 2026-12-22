@@ -313,6 +313,51 @@ public class CudaTests : BackendTestBase
 
     static void ForkJoinSumKernel(Index1D i, ArrayView<int> a, ArrayView<int> b, ArrayView<int> sum) => sum[i] = a[i] + b[i];
 
+    // A copy between overlapping ranges of one buffer is several copies on the stream (one Cuda copy is undefined for them: 2 MB came
+    // out wrong). A capture must record all of them: first without the stream's scratch buffer (it cannot be allocated mid-capture),
+    // then with it (a copy before the capture allocated it).
+    [TestMethod]
+    public async Task CudaGraph_OverlappingCopies_ReplayLikeMemmove() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture)
+            throw new UnsupportedTestException("The CUDA driver has no graph API");
+        const int length = 100_000, replays = 3;
+        var host = new byte[length];
+        for (int i = 0; i < length; i++) host[i] = (byte)(i * 31 + (i >> 8) * 17);
+        using var buffer = accelerator.Allocate1D(host);
+        using var stream = (CudaStream)accelerator.CreateStream();
+        void Copy(int from, int to) => buffer.View.SubView(from, length - Math.Max(from, to)).CopyTo(stream, buffer.View.SubView(to, length - Math.Max(from, to)));
+        void HostCopy(int from, int to) => Buffer.BlockCopy(host, from, host, to, length - Math.Max(from, to));
+        void Check(string what)
+        {
+            stream.Synchronize();
+            var got = buffer.GetAsArray1D();
+            for (int i = 0; i < length; i++)
+                if (got[i] != host[i]) throw new Exception($"{what}: byte {i} = {got[i]}, expected {host[i]}");
+        }
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string how = pass == 0 ? "no scratch buffer" : "scratch buffer";
+            stream.BeginCapture();
+            Copy(0, 700);
+            Copy(1500, 0);
+            using var graph = stream.EndCapture();
+            Check($"after the capture, {how}"); // nothing ran
+            using var exec = graph.Instantiate();
+            for (int r = 0; r < replays; r++)
+            {
+                exec.Launch(stream);
+                HostCopy(0, 700);
+                HostCopy(1500, 0);
+            }
+            Check($"{replays} replays, {how}");
+            Copy(0, 300); // allocates the scratch buffer for the second pass
+            HostCopy(0, 300);
+            Check("outside a capture");
+        }
+        await Task.CompletedTask;
+    });
+
     // CudaStream.WaitFor as fork / join inside a graph capture (Tuvok 2026-11-10: two independent GEMVs of a decode
     // layer as parallel graph branches). Fork: the side stream waits on the capturing stream and joins its capture.
     // Join: the capturing stream waits on the side stream before EndCapture. Each replay must run BOTH branches and then

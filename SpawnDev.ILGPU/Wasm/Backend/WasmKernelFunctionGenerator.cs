@@ -2175,6 +2175,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                                 global::ILGPU.IR.Values.AddressSpaceCast asc => asc.Value.Resolve(),
                                 global::ILGPU.IR.Values.PointerCast pc => pc.Value.Resolve(),
                                 global::ILGPU.IR.Values.SubViewValue sv => sv.Source.Resolve(),
+                                global::ILGPU.IR.Values.AsAligned aligned => aligned.Source.Resolve(),
                                 _ => null
                             };
                         }
@@ -2535,7 +2536,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             for (int depth = 0; cur != null && depth < 8; depth++)
             {
                 if (_packedNibbleAddresses.Contains(cur)) return true;
-                cur = cur is AddressSpaceCast asc ? asc.Value.Resolve() : null;
+                cur = cur is AddressSpaceCast asc ? asc.Value.Resolve() : cur is AsAligned aligned ? aligned.Source.Resolve() : null;
             }
             return false;
         }
@@ -4647,6 +4648,8 @@ EmitSaveAllLocals();
                     current = aliased.Resolve();
                 else if (current is AddressSpaceCast asc)
                     current = asc.Value.Resolve();
+                else if (current is AsAligned aligned)
+                    current = aligned.Source.Resolve();
                 else
                     break;
             }
@@ -4669,6 +4672,8 @@ EmitSaveAllLocals();
                     current = aliased.Resolve();
                 else if (current is AddressSpaceCast asc)
                     current = asc.Value.Resolve();
+                else if (current is AsAligned aligned)
+                    current = aligned.Source.Resolve();
                 else
                     break;
             }
@@ -4790,6 +4795,8 @@ EmitSaveAllLocals();
                     current = aliased.Resolve();
                 else if (current is AddressSpaceCast asc)
                     current = asc.Value.Resolve();
+                else if (current is AsAligned aligned)
+                    current = aligned.Source.Resolve();
                 else
                     break;
             }
@@ -4904,6 +4911,8 @@ EmitSaveAllLocals();
                     current = cv.Value.Resolve();
                 else if (current is AddressSpaceCast asc)
                     current = asc.Value.Resolve();
+                else if (current is AsAligned aligned)
+                    current = aligned.Source.Resolve();
                 else
                     return current;
             }
@@ -4943,6 +4952,8 @@ EmitSaveAllLocals();
                     current = nv.Pointer.Resolve();
                 else if (current is AddressSpaceCast asc)
                     current = asc.Value.Resolve();
+                else if (current is AsAligned aligned)
+                    current = aligned.Source.Resolve();
                 else if (current is PointerCast pc)
                     current = pc.Value.Resolve();
                 else
@@ -4982,6 +4993,8 @@ EmitSaveAllLocals();
                     current = nv.Pointer.Resolve();
                 else if (current is AddressSpaceCast asc)
                     current = asc.Value.Resolve();
+                else if (current is AsAligned aligned)
+                    current = aligned.Source.Resolve();
                 else if (current is PointerCast pc)
                     current = pc.Value.Resolve();
                 else if (current is LoadElementAddress lea)

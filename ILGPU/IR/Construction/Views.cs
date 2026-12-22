@@ -93,6 +93,12 @@ namespace ILGPU.IR.Construction
                     lengthType);
             }
 
+            // An alignment hint is the same view: its length is its source's. Without
+            // this fold WebGPU emitted arrayLength(&let) (invalid WGSL), and WebGL
+            // took the length of the whole parameter for an aligned sub view.
+            if (view is AsAligned aligned)
+                return CreateGetViewLength(location, aligned.Source, lengthType);
+
             return Append(new GetViewLength(
                 GetInitializer(location),
                 view,

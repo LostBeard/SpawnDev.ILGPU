@@ -9,7 +9,7 @@
 		<!-- This is the text nuget.org shows on the listing page. It MUST lead with the version being shipped:
 		     Directory.Build.targets (SDPKG001) fails the build when the leading version differs from <Version>.
 		     It sat at "v5.4.16" through 5.4.29 because nothing checked it. -->
-		<PackageReleaseNotes>v5.4.95 (forks 2.4.50) - Wasm: diagnostics. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v5.4.95 (forks 2.4.51) - Fixes: struct and AsAligned views on WebGPU / WebGL, overlapping CopyTo on CUDA / OpenCL. Wasm: buffer homes. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>
@@ -73,8 +73,8 @@
 		<ProjectReference Include="..\ILGPU.Algorithms\ILGPU.Algorithms.csproj" />
 	</ItemGroup>
 	<ItemGroup Condition="!Exists('$(MSBuildThisFileDirectory)..\ILGPU\ILGPU.csproj')">
-		<PackageReference Include="SpawnDev.ILGPU.Fork" Version="2.4.50" />
-		<PackageReference Include="SpawnDev.ILGPU.Algorithms.Fork" Version="2.4.50" />
+		<PackageReference Include="SpawnDev.ILGPU.Fork" Version="2.4.51" />
+		<PackageReference Include="SpawnDev.ILGPU.Algorithms.Fork" Version="2.4.51" />
 	</ItemGroup>
 
 	<ItemGroup>

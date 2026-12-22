@@ -2651,6 +2651,19 @@ namespace SpawnDev.ILGPU.WebGPU
                             ulong unit = MinStorageBufferOffsetAlignment * elemBytes / Gcd(MinStorageBufferOffsetAlignment, elemBytes);
                             alignedOffset = rawOffset - rawOffset % unit;
                         }
+                        // Whole elements wider than a word (a 16-byte struct bound as vec4, a plain struct): the shader adds the offset to
+                        // an ELEMENT index, so the binding must start a whole number of elements before the view. 256 is one for 8 or
+                        // 16 bytes; a 12-byte element may need an earlier boundary.
+                        int elementWords = compiledKernel.ViewElementWordsAt(currentBindingIndex);
+                        ulong indexedBytes = (ulong)elementWords * 4UL;
+                        for (int step = 0; elementWords > 1 && (rawOffset - alignedOffset) % indexedBytes != 0; step++)
+                        {
+                            if (alignedOffset < MinStorageBufferOffsetAlignment || step >= elementWords)
+                                throw new NotSupportedException(
+                                    $"WebGPU: argument {i} is a view of {indexedBytes}-byte elements that starts at byte {rawOffset} of its buffer. " +
+                                    $"The shader reads such an element as a whole, so the view must start on a multiple of {indexedBytes} bytes.");
+                            alignedOffset -= MinStorageBufferOffsetAlignment;
+                        }
                         ulong padding = rawOffset - alignedOffset;
                         ulong bindingSize = (ulong)WebGPUAlignment.AlignTo4((long)(padding + (ulong)contiguous.LengthInBytes));
                         // Clamp to actual GPU buffer size (which was allocated with AlignTo4)
@@ -2692,12 +2705,14 @@ namespace SpawnDev.ILGPU.WebGPU
                         // because the WGSL formula is: base_idx = u32Offset + i * packed_stride
                         // This correctly handles packed structs where CPU element size != GPU packed size.
                         // For regular 4-byte views: u32Offset == elementOffset (no change in behavior).
+                        // A view the shader indexes by whole wider elements (elementWords > 1) gets it in those elements: padding / 4
+                        // made a float4 view at byte 192 read element 48 + i instead of 12 + i (Tuvok, 2026-12-22).
                         // For emu_f64/i64 (8-byte CPU, 2 u32s): formulas are mathematically equivalent.
                         // Sub-word views used to get padding / 4 too, which the shader adds to an ELEMENT
                         // index: a byte SubView(5) read from element 1 (SubWordView_SubViewAtOddOffset_*).
                         // For them the offset is exact from Index (IndexInBytes floors a 4-bit index).
                         int elementOffset = wholeWords
-                            ? (int)(padding / 4UL)
+                            ? (int)(padding / indexedBytes)
                             : (int)(contiguous.Index - (long)(alignedOffset * 8UL / (ulong)bitsPerElement));
                         viewElementOffsets[currentBindingIndex] = elementOffset;
                         // Record the logical element count for packed-struct views.

@@ -85,6 +85,19 @@ namespace ILGPU.Runtime.Cuda
             // b) Copy from GPU to CPU
             // c) Copy from GPU to GPU
             using var binding = stream?.Accelerator.BindScoped();
+            if (sourceType == AcceleratorType.Cuda &&
+                targetType == AcceleratorType.Cuda &&
+                Math.Abs(sourceAddress.ToInt64() - targetAddress.ToInt64()) <
+                    targetView.LengthInBytes)
+            {
+                // The default stream is the NULL stream a null stream stands for
+                (stream ?? (CudaStream)sourceView.Buffer.Accelerator.DefaultStream)
+                    .CopyOverlapping(
+                        sourceAddress.ToInt64(),
+                        targetAddress.ToInt64(),
+                        targetView.LengthInBytes);
+                return;
+            }
             CudaException.ThrowIfFailed(
                 CurrentAPI.MemcpyAsync(
                     targetAddress,

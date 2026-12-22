@@ -1,10 +1,28 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.95 (forks 2.4.50) - unreleased
+## 5.4.95 (forks 2.4.51) - unreleased
 
 Gates: GATES_PENDING
 
+- **FIX (WebGPU): a view of structs that does not start on a multiple of 256 bytes read and wrote the wrong elements.** A binding starts on such a multiple;
+  the rest of the view's start travels as an offset the shader adds to its index. For elements the shader reads as a whole (16-byte structs bound as `vec4`,
+  and every other struct of 32-bit fields) the host sent that offset in 32-bit words: a 4-float view at byte 192 used element 48 + i instead of 12 + i
+  (Tuvok, SpawnDev.ILGPU.ML's Qwen4 experts). The kernel's metadata now says how many words an element has. Structs with 64-bit or 8/16-bit fields, primitive
+  elements and whole buffers were right. Tests `StructSubView_*` (direct, in a struct argument, 2D, through a helper; read and write; 8, 12, 16 and 20 bytes).
+- **FIX (WebGPU, WebGL, Wasm): `AsAligned` on a view inside a kernel (`AsAligned16()` and the like) is the same view everywhere now.** On WebGPU it hid the
+  view it was made from: the shader indexed the bare binding, without the view's start and packing (silent wrong elements), and its `Length` was invalid
+  WGSL. On WebGL the `Length` of an aligned sub-view was the whole parameter's, and two stores through different aligned sub-views could count as one
+  address; on Wasm the length of an aligned view chosen at run time was refused. Tests `AsAligned16_*`.
+- **FIX (WebGPU): `Length` of a view chosen at run time (`c ? a : a.SubView(..)`) when the choice is a whole kernel parameter.** It counted the padding
+  before a view that does not start on a multiple of 256 bytes. Test `AsAligned16_ChosenAtRunTime_StartsAtTheChosenView`.
+- **FIX (WebGL): whole elements of a 2D / 3D view of structs, and of a view of structs inside a struct argument,** can be read and written. The shader did
+  not compile. Tests `StructSubView_2D_StartsAtTheView`, `StructSubView_InStructArgument_*`.
+- **FIX (CUDA): `ArrayView.CopyTo` between overlapping ranges of one buffer gave wrong bytes for large ranges, without an error** (2 MB moved by 4 KB; 1000
+  bytes came out right): one CUDA copy is undefined for them. **OpenCL** refused such a copy (`CL_MEM_COPY_OVERLAP`). Both behave like memmove now, on CUDA
+  also inside a graph capture. Tests `CopyTo_LargeOverlappingRanges_LikeMemmove`, `CudaGraph_OverlappingCopies_ReplayLikeMemmove`.
+- **Shader schema version 4** (`CapabilityProfile.CurrentSchemaVersion`): embedded shader bundles built with an older version lack the element size, so they
+  count as stale and those kernels compile at run time until the library is rebuilt with this version.
 - **FIX (WebGPU): `ArrayView.CopyTo` between two SubViews of one buffer.** It threw ("Source and destination are the same buffer": WebGPU's
   copyBufferToBuffer forbids it, and the byte-copy kernel cannot bind one buffer twice with a write); SpawnDev.Codecs' VP8 encoder hit it (Geordi). Such a
   copy now goes through a scratch buffer, which also makes overlapping ranges right (memmove). Test `CopyTo_SubViewsOfOneBuffer_LikeMemmove` on every backend.

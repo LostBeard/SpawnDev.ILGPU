@@ -75,13 +75,20 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return type;
         }
 
-        /// <summary>A view through address-space casts (which keep the element type and the length).</summary>
+        /// <summary>
+        /// A view through address-space casts and alignment hints (<c>AsAligned16()</c>): both are the same view, with its
+        /// elements and length. A walk that stopped at the hint lost the parameter behind it, and with it the view's own start
+        /// (every element read from the beginning of the binding), its packing and its length.
+        /// </summary>
         private static Value StripViewCasts(Value value)
         {
             value = value.Resolve();
-            while (value is AddressSpaceCast cast)
-                value = cast.Value.Resolve();
-            return value;
+            while (true)
+            {
+                if (value is AddressSpaceCast cast) value = cast.Value.Resolve();
+                else if (value is AsAligned { IsViewOperation: true } aligned) value = aligned.Source.Resolve();
+                else return value;
+            }
         }
 
         /// <summary>The view parameters of <paramref name="helper"/> whose length it reads, with the length type.</summary>
@@ -122,13 +129,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         private Value ViewArgumentRoot(Value argument, Method helper)
         {
-            var value = argument.Resolve();
+            var value = StripViewCasts(argument);
             while (true)
             {
-                if (value is AddressSpaceCast cast) value = cast.Value.Resolve();
-                else if (value is SubViewValue sv) value = sv.Source.Resolve();
+                if (value is SubViewValue sv) value = StripViewCasts(sv.Source);
                 else if (value is Parameter hp && hp.Method != Method && _chosenViewRoots.TryGetValue(hp, out var hpRoot))
-                    value = hpRoot.Resolve();
+                    value = StripViewCasts(hpRoot);
                 else break;
             }
             // a local array (LocalMemory) of the kernel or a forwarded local-array view parameter
@@ -153,15 +159,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>The element offset of view argument <paramref name="argument"/> relative to its root (<see cref="ViewArgumentRoot"/>).</summary>
         private string ViewArgumentOffsetExpr(Value argument)
         {
-            var value = argument.Resolve();
+            var value = StripViewCasts(argument);
             var parts = new List<string>();
             while (true)
             {
-                if (value is AddressSpaceCast cast) value = cast.Value.Resolve();
-                else if (value is SubViewValue sv)
+                if (value is SubViewValue sv)
                 {
                     parts.Add($"({SubViewOffsetExpr(sv)})");
-                    value = sv.Source.Resolve();
+                    value = StripViewCasts(sv.Source);
                 }
                 else if (IsHelperViewParam(value))
                 {

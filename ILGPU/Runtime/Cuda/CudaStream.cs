@@ -98,6 +98,81 @@ namespace ILGPU.Runtime.Cuda
 
         #endregion
 
+        #region Overlapping Copies
+
+        /// <summary>
+        /// The size in bytes of <see cref="copyScratch"/>.
+        /// </summary>
+        private const long CopyScratchSize = 1 << 20;
+
+        private readonly object copyScratchLock = new object();
+        private IntPtr copyScratch;
+
+        /// <summary>
+        /// Copies between two overlapping device ranges like memmove. The result of a
+        /// single Cuda copy is undefined for them: 1000 bytes came out right, 2 MB did
+        /// not, without an error.
+        /// </summary>
+        /// <param name="source">The source address.</param>
+        /// <param name="target">The target address.</param>
+        /// <param name="length">The number of bytes to copy.</param>
+        /// <remarks>
+        /// The range moves in chunks, starting at the end the copy moves towards, so that
+        /// no chunk overwrites source bytes that are still needed. A chunk not larger
+        /// than the distance of the ranges does not overlap its target and is copied
+        /// directly, any other one goes through a scratch buffer of this stream. No device
+        /// memory can be allocated while a stream captures a graph: without a scratch
+        /// buffer the chunks then have the size of the distance.
+        /// </remarks>
+        internal void CopyOverlapping(long source, long target, long length)
+        {
+            if (source == target)
+                return;
+
+            using var binding = Accelerator.BindScoped();
+            // Holds the copies into and out of the scratch buffer together
+            lock (copyScratchLock)
+            {
+                long distance = Math.Abs(source - target);
+                bool direct = distance >= CopyScratchSize ||
+                    copyScratch == IntPtr.Zero &&
+                    Volatile.Read(ref Accelerator.ActiveStreamCaptures) > 0;
+                if (!direct && copyScratch == IntPtr.Zero)
+                {
+                    CudaException.ThrowIfFailed(
+                        CurrentAPI.AllocateMemory(
+                            out copyScratch,
+                            new IntPtr(CopyScratchSize)));
+                }
+
+                long chunkSize = direct ? distance : CopyScratchSize;
+                for (long done = 0; done < length; done += chunkSize)
+                {
+                    long size = Math.Min(chunkSize, length - done);
+                    long offset = target > source ? length - done - size : done;
+                    if (direct)
+                    {
+                        CopyChunk(target + offset, source + offset, size);
+                    }
+                    else
+                    {
+                        CopyChunk(copyScratch.ToInt64(), source + offset, size);
+                        CopyChunk(target + offset, copyScratch.ToInt64(), size);
+                    }
+                }
+            }
+        }
+
+        private void CopyChunk(long target, long source, long size) =>
+            CudaException.ThrowIfFailed(
+                CurrentAPI.MemcpyAsync(
+                    new IntPtr(target),
+                    new IntPtr(source),
+                    new IntPtr(size),
+                    this));
+
+        #endregion
+
         #region Graph Capture
 
         /// <summary>
@@ -239,6 +314,13 @@ namespace ILGPU.Runtime.Cuda
             {
                 CurrentAPI.DestroyEvent(_waitEvent);
                 _waitEvent = IntPtr.Zero;
+            }
+            if (copyScratch != IntPtr.Zero)
+            {
+                // The copies issued last may still use it
+                CurrentAPI.SynchronizeStream(streamPtr);
+                CurrentAPI.FreeMemory(copyScratch);
+                copyScratch = IntPtr.Zero;
             }
             if (!responsibleForHandle || streamPtr == IntPtr.Zero)
                 return;

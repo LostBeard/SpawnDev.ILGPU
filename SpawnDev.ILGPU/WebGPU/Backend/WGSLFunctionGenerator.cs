@@ -612,7 +612,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         public override void GenerateCode(LoadElementAddress value)
         {
-            if (value.Source.Resolve() is Parameter param
+            var viewSource = value.Source.Resolve();
+            while (viewSource is AsAligned { IsViewOperation: true } aligned) // a hint: the same view
+                viewSource = aligned.Source.Resolve();
+            if (viewSource is Parameter param
                 && param.ParameterType is ViewType)
             {
                 var target = Load(value);

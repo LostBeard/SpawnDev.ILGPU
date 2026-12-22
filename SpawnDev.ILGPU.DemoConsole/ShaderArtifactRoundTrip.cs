@@ -44,7 +44,7 @@ public static class ShaderArtifactRoundTrip
                 new()
                 {
                     ParamIndex = 3, ByteOffset = 4, ByteSize = 8, WgslType = "u32",
-                    IsEmulatedF64 = true, IsViewOffset = true, ViewBindingIndex = 5,
+                    IsEmulatedF64 = true, IsViewOffset = true, ViewBindingIndex = 5, ViewElementWords = 4,
                 },
             },
             I64SpinlockParamIndices = new List<(int, int)> { (1, 0), (4, 2) },
@@ -90,6 +90,7 @@ public static class ShaderArtifactRoundTrip
               && rt.ScalarPackingManifest[1].IsEmulatedF64
               && rt.ScalarPackingManifest[1].IsViewOffset
               && rt.ScalarPackingManifest[1].ViewBindingIndex == 5
+              && rt.ScalarPackingManifest[1].ViewElementWords == 4 && rt.ScalarPackingManifest[0].ViewElementWords == 1
               && rt.ScalarPackingManifest[1].ByteSize == 8,
               "ScalarPackingEntry round-trip");
         Check(rt.I64SpinlockParamIndices.Count == 2

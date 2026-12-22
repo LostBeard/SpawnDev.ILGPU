@@ -1682,6 +1682,18 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return $"{wordRef} = {asU32};";
         }
 
+        // Binding index -> ScalarPackingEntry.ViewElementWords, set where the binding is declared
+        private readonly Dictionary<int, int> _bindingElementWords = new();
+
+        /// <summary>
+        /// The u32 words of one element of a view the shader indexes by whole elements (<c>array&lt;vec4&lt;f32&gt;&gt;</c>, <c>array&lt;struct&gt;</c>,
+        /// <c>array&lt;vec2&lt;i32&gt;&gt;</c>): the address is offset slot + index, so the host must send that view's offset in elements. 1 for every other
+        /// view: 32-bit elements, and emulated 64-bit and packed struct elements, whose shader code multiplies the index alone.
+        /// </summary>
+        private int WordsPerIndexedElement(TypeNode elementType, string bindingWgslType) =>
+            elementType is StructureType && elementType.Size > 4 && elementType.Size % 4 == 0 && bindingWgslType == TypeGenerator[elementType]
+                ? elementType.Size / 4 : 1;
+
         /// <summary>
         /// Computes the packed u32 layout for a struct type whose fields include emulated 64-bit types.
         /// Returns null if the struct does not contain any emulated 64-bit fields, or if any field
@@ -1813,6 +1825,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     current = subView.Source.Resolve();
                     continue;
                 }
+                // an alignment hint is the same view or pointer
+                if (current is AsAligned aligned)
+                {
+                    current = aligned.Source.Resolve();
+                    continue;
+                }
                 break;
             }
             // Fallback: use original ResolveToParameter
@@ -1851,8 +1869,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         private static void CollectViewRoots(Value value, HashSet<Value> visiting, Dictionary<object, Value> roots)
         {
-            value = value.Resolve();
-            while (value is global::ILGPU.IR.Values.SubViewValue sv) value = sv.Source.Resolve();
+            value = StripViewCasts(value);
+            while (value is global::ILGPU.IR.Values.SubViewValue sv) value = StripViewCasts(sv.Source);
             if (IsChosenViewCandidate(value))
             {
                 if (!visiting.Add(value)) return; // a loop passing the view to itself adds no root
@@ -1899,10 +1917,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 foreach (var entry in block)
                 {
-                    if (entry.Value is global::ILGPU.IR.Values.GetViewLength gvl && _chosenViewRoots.ContainsKey(gvl.View.Resolve()))
+                    if (entry.Value is global::ILGPU.IR.Values.GetViewLength gvl && _chosenViewRoots.ContainsKey(StripViewCasts(gvl.View)))
                     {
                         _chosenViewLengthType = TypeGenerator[gvl.Type];
-                        MarkChosenViewNeedsLength(gvl.View.Resolve());
+                        MarkChosenViewNeedsLength(gvl.View);
                     }
                 }
             }
@@ -1910,7 +1928,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         private void MarkChosenViewNeedsLength(Value value)
         {
-            value = value.Resolve();
+            value = StripViewCasts(value);
             if (!_chosenViewRoots.ContainsKey(value) || !_chosenViewNeedsLength.Add(value)) return;
             if (value is global::ILGPU.IR.Values.Predicate pred)
             {
@@ -1939,7 +1957,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>The element offset of <paramref name="view"/> relative to its chosen-view root, as an i32 expression.</summary>
         private string ChosenViewOffsetExpr(Value view)
         {
-            view = view.Resolve();
+            view = StripViewCasts(view);
             if (view is global::ILGPU.IR.Values.SubViewValue sv)
                 return $"(({SubViewOffsetExpr(sv)}) + ({ChosenViewOffsetExpr(sv.Source)}))";
             if (_chosenViewRoots.ContainsKey(view))
@@ -1950,7 +1968,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>The element count of <paramref name="view"/> (an arm of a chosen view) as a WGSL expression.</summary>
         private string ChosenViewLengthExpr(Value view)
         {
-            view = view.Resolve();
+            view = StripViewCasts(view);
             if (view is global::ILGPU.IR.Values.SubViewValue sv)
             {
                 // SubView(int, int) and SubView(long, long) give an i32 or a 64-bit length operand
@@ -2808,6 +2826,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                     builder.AppendLine($"// Body struct field {fi}: {fieldType} (view)");
                                 }
                                 builder.AppendLine($"@group(0) @binding({bindingIdx}) var<storage, read_write> {bindingName} : array<{bindingWgslType}>;");
+                                if (!isCoalesceLeader) _bindingElementWords[bindingIdx] = WordsPerIndexedElement(GetBufferElementType(fieldType), bindingWgslType);
                                 recordedBindingIdx = bindingIdx;
                                 bindingIdx++;
                             }
@@ -3023,6 +3042,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
                     var bindingDecl = $"@group(0) @binding({bindingIdx}) var<storage, {accessMode}> param{param.Index} : array<{bindingWgslType}>;";
                     builder.AppendLine(bindingDecl);
+                    if (isView) _bindingElementWords[bindingIdx] = WordsPerIndexedElement(GetBufferElementType(param.ParameterType), bindingWgslType);
                     viewParamBindingIndices.Add((param.Index, bindingIdx));
                     bindingIdx++;
 
@@ -3117,6 +3137,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     IsViewOffset = !isCoalesceMemberOffset,
                     IsCoalesceFieldOffset = isCoalesceMemberOffset,
                     ViewBindingIndex = viewBindIdx,
+                    ViewElementWords = _bindingElementWords.TryGetValue(viewBindIdx, out int elementWords) ? elementWords : 1,
                     CoalesceBodyStructParamIndex = coalesceParamIdx,
                     CoalesceFieldIndex = coalesceFieldIdx,
                 };
@@ -6552,6 +6573,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     offsetExpr = $"(({ChosenViewVar(effectiveSourceValue, "vo")}) + ({offsetExpr}))";
                     effectiveSourceValue = chosenRoot;
                 }
+                else if (effectiveSourceValue is AsAligned { IsViewOperation: true } alignedView)
+                    effectiveSourceValue = alignedView.Source.Resolve();
                 else if (effectiveSourceValue is AddressSpaceCast helperViewCast && IsHelperViewParam(StripViewCasts(helperViewCast)))
                     effectiveSourceValue = StripViewCasts(helperViewCast);
                 else if (effectiveSourceValue is global::ILGPU.IR.Values.Parameter localViewParam
@@ -8515,6 +8538,29 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         private HashSet<int>? _lengthReadParams;
 
+        /// <summary>
+        /// Adds every kernel view parameter that is, as a WHOLE, one of the views <paramref name="view"/> is chosen from at run time (a
+        /// select or phi of views): the length of the chosen view is that parameter's. Without it the arm's length was arrayLength(), which
+        /// counts the padding below a view that does not start on a multiple of 256 bytes.
+        /// </summary>
+        private void AddWholeParameterArms(Value view, HashSet<int> parameters, HashSet<Value> visited)
+        {
+            view = StripViewCasts(view);
+            if (!visited.Add(view)) return;
+            if (view is global::ILGPU.IR.Values.Predicate pred)
+            {
+                AddWholeParameterArms(pred.TrueValue, parameters, visited);
+                AddWholeParameterArms(pred.FalseValue, parameters, visited);
+            }
+            else if (view is PhiValue phi)
+            {
+                foreach (var node in phi.Nodes)
+                    AddWholeParameterArms(node.Resolve(), parameters, visited);
+            }
+            else if (view is global::ILGPU.IR.Values.Parameter param && visited.Count > 1)
+                parameters.Add(param.Index);
+        }
+
         /// <summary>True when the kernel reads the length of kernel view parameter <paramref name="paramIndex"/> itself.</summary>
         private bool ParamLengthIsRead(int paramIndex)
         {
@@ -8524,18 +8570,24 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 foreach (var block in Method.Blocks)
                     foreach (var entry in block)
                     {
-                        if (entry.Value is global::ILGPU.IR.Values.GetViewLength gvl
-                            && ResolveToParameter(gvl.View) is global::ILGPU.IR.Values.Parameter p)
-                            _lengthReadParams.Add(p.Index);
+                        if (entry.Value is global::ILGPU.IR.Values.GetViewLength gvl)
+                        {
+                            if (ResolveToParameter(gvl.View) is global::ILGPU.IR.Values.Parameter p)
+                                _lengthReadParams.Add(p.Index);
+                            AddWholeParameterArms(gvl.View, _lengthReadParams, new HashSet<Value>());
+                        }
                         // A helper emitted per binding tuple reads the length of the view it was passed: the WHOLE
                         // parameter when the argument is the parameter itself (a sub-view argument passes its own length).
                         if (entry.Value is MethodCall call && WGSLFunctionGenerator.IsMonomorphizedViewHelper(call.Target))
                         {
                             var lengthTypes = HelperViewLengthTypes(call.Target);
                             for (int i = 0; i < call.Count && i < call.Target.Parameters.Count; i++)
-                                if (lengthTypes.ContainsKey(call.Target.Parameters[i])
-                                    && ResolveToParameter(call[i].Resolve()) is global::ILGPU.IR.Values.Parameter ap)
-                                    _lengthReadParams.Add(ap.Index);
+                                if (lengthTypes.ContainsKey(call.Target.Parameters[i]))
+                                {
+                                    if (ResolveToParameter(call[i].Resolve()) is global::ILGPU.IR.Values.Parameter ap)
+                                        _lengthReadParams.Add(ap.Index);
+                                    AddWholeParameterArms(call[i], _lengthReadParams, new HashSet<Value>());
+                                }
                         }
                     }
             }
@@ -9041,6 +9093,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (value is LoadElementAddress lea) return ResolveToParameter(lea.Source, throughSubViews);
             if (value is LoadFieldAddress lfa) return ResolveToParameter(lfa.Source, throughSubViews);
             if (value is global::ILGPU.IR.Values.NewView nv) return ResolveToParameter(nv.Pointer, throughSubViews);
+            // an alignment hint is the same view (same start and length) or pointer
+            if (value is AsAligned aligned) return ResolveToParameter(aligned.Source.Resolve(), throughSubViews);
             if (throughSubViews && value is global::ILGPU.IR.Values.SubViewValue sv) return ResolveToParameter(sv.Source, throughSubViews);
 
             if (_indexParameterAddress != null && value == _indexParameterAddress)
@@ -9215,6 +9269,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         break;
                     case SubViewValue sv:
                         value = sv.Source;
+                        break;
+                    case AsAligned aligned:
+                        value = aligned.Source;
                         break;
                     case NewView nv:
                         value = nv.Pointer;

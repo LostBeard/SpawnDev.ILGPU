@@ -124,6 +124,20 @@ namespace ILGPU.Runtime.OpenCL
                         return;
                     case AcceleratorType.OpenCL:
                         // Copy from GPU to GPU
+                        if (source.NativePtr == target.NativePtr &&
+                            RangesOverlap(
+                                sourceView.GetIndexInBytes(),
+                                targetView.GetIndexInBytes(),
+                                targetView.LengthInBytes))
+                        {
+                            CLCopyOverlapping(
+                                stream,
+                                source.NativePtr,
+                                sourceView.GetIndexInBytes(),
+                                targetView.GetIndexInBytes(),
+                                targetView.LengthInBytes);
+                            return;
+                        }
                         CLException.ThrowIfFailed(
                             CurrentAPI.CopyBuffer(
                                 stream,
@@ -137,6 +151,60 @@ namespace ILGPU.Runtime.OpenCL
             }
             throw new NotSupportedException(
                 RuntimeErrorMessages.NotSupportedTargetAccelerator);
+        }
+
+        /// <summary>
+        /// Returns true if two ranges of the given length (in bytes) overlap.
+        /// </summary>
+        private static bool RangesOverlap(long first, long second, long length) =>
+            Math.Abs(first - second) < length;
+
+        /// <summary>
+        /// Copies between two overlapping ranges of one buffer like memmove, through a
+        /// scratch buffer: OpenCL refuses such a copy (CL_MEM_COPY_OVERLAP).
+        /// </summary>
+        private static void CLCopyOverlapping(
+            CLStream stream,
+            IntPtr buffer,
+            long sourceOffset,
+            long targetOffset,
+            long lengthInBytes)
+        {
+            if (sourceOffset == targetOffset)
+                return;
+
+            var length = new IntPtr(lengthInBytes);
+            CLException.ThrowIfFailed(
+                CurrentAPI.CreateBuffer(
+                    stream.Accelerator.NativePtr,
+                    CLBufferFlags.CL_MEM_READ_WRITE,
+                    length,
+                    IntPtr.Zero,
+                    out IntPtr scratch));
+            try
+            {
+                CLException.ThrowIfFailed(
+                    CurrentAPI.CopyBuffer(
+                        stream,
+                        buffer,
+                        scratch,
+                        new IntPtr(sourceOffset),
+                        IntPtr.Zero,
+                        length));
+                CLException.ThrowIfFailed(
+                    CurrentAPI.CopyBuffer(
+                        stream,
+                        scratch,
+                        buffer,
+                        IntPtr.Zero,
+                        new IntPtr(targetOffset),
+                        length));
+            }
+            finally
+            {
+                // OpenCL deletes the buffer once the queued commands that use it are done
+                CLException.ThrowIfFailed(CurrentAPI.ReleaseBuffer(scratch));
+            }
         }
 
         #endregion
