@@ -241,6 +241,14 @@ namespace SpawnDev.ILGPU.WebGPU
                     : v.ElementSize * 8;
             }, view);
 
+        /// <summary>Keeps what the launch code worked out for a launch without struct arguments (see <see cref="WebGPUArgumentLayout"/>).</summary>
+        private static WebGPUArgumentLayout BuildArgumentLayout(object[] args, Dictionary<int, ScalarPackingEntry> packedScalars, int[] argsToEffectiveOffset)
+        {
+            var oneD = new Func<object, IContiguousArrayView>?[args.Length];
+            for (int i = 0; i < args.Length; i++) oneD[i] = args[i] is { } a ? GetOneDViewAccessor(a.GetType()) : null;
+            return new WebGPUArgumentLayout(args, packedScalars, argsToEffectiveOffset, oneD);
+        }
+
         private static ulong Gcd(ulong a, ulong b) { while (b != 0) (a, b) = (b, a % b); return a; }
 
         /// <summary>
@@ -610,6 +618,9 @@ namespace SpawnDev.ILGPU.WebGPU
         // (measured 2026-11-22, the kernel-lifetime diagnostic; ML saw 18 of an LLM's 44 kernels survive a GC).
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<WebGPUCompiledKernel, Dictionary<ShaderResolveKey, WebGPUComputeShader>> _shaderResolveCache = new();
         private long _shaderResolveCacheHits;
+        private long _argumentLayoutReuses;
+        /// <summary>Launches that reused their kernel's argument layout (<see cref="WebGPUBackend.ReuseArgumentLayout"/>).</summary>
+        public long ArgumentLayoutReuses => _argumentLayoutReuses;
         private long _shaderResolveCacheMisses;
 
         /// <summary>Number of dispatches that reused a cached resolved shader (skipped GetOrCreateComputeShader + its O(WGSL) hash).</summary>
@@ -1669,7 +1680,7 @@ namespace SpawnDev.ILGPU.WebGPU
         /// <param name="dispatchUserDimY">The user dispatch size in Y (0 writes <see cref="uint.MaxValue"/>).</param>
         /// <param name="dispatchUserDimZ">The user dispatch size in Z (0 writes <see cref="uint.MaxValue"/>).</param>
         private static void PackScalarsInto(Span<byte> data, int scalarBytes, Dictionary<int, ScalarPackingEntry> packedScalarLookup,
-            List<object?> expandedArgs, IReadOnlyList<ScalarPackingEntry> manifest, bool f64Emulation,
+            List<object?> expandedArgs, ScalarPackingEntry[] manifest, bool f64Emulation,
             Dictionary<int, int> viewElementOffsets, Dictionary<int, int> viewElementCounts,
             Dictionary<(int paramIdx, int fieldIdx), int>? coalesceFieldElementOffsets,
             uint dispatchUserDim, uint dispatchUserDimY, uint dispatchUserDimZ)
@@ -2034,9 +2045,16 @@ namespace SpawnDev.ILGPU.WebGPU
                 _reusableExpandedArgs ??= new List<object?>();
                 _reusableExpandedArgs.Clear();
                 var expandedArgs = _reusableExpandedArgs;
+                // A kernel without struct arguments has the same argument layout at every launch: the one its first launch
+                // worked out below is kept on the compiled kernel (WebGPUArgumentLayout). VerifyScalarPacking works it out
+                // again every time and compares.
+                var layout = WebGPUBackend.ReuseArgumentLayout ? compiledKernel.ArgumentLayout : null;
+                bool layoutMatches = layout != null && layout.Matches(args);
+                bool layoutHit = layoutMatches && !WebGPUBackend.VerifyScalarPacking;
                 // argsToEffectiveOffset[i] = index in effectiveArgs where args[i] starts
-                var argsToEffectiveOffset = new int[args.Length];
-                for (int i = 0; i < args.Length; i++)
+                var argsToEffectiveOffset = layoutHit ? layout!.ArgsToEffectiveOffset : new int[args.Length];
+                if (layoutHit) { expandedArgs.AddRange(args); webGpuAccel._argumentLayoutReuses++; }
+                else for (int i = 0; i < args.Length; i++)
                 {
                     argsToEffectiveOffset[i] = expandedArgs.Count;
                     var a = args[i];
@@ -2131,8 +2149,8 @@ namespace SpawnDev.ILGPU.WebGPU
                 // bodyStructScalarEffectiveIdx[argsIdx][nthNonViewField] = effectiveArgsIdx
                 _reusableBodyStructMap ??= new Dictionary<int, List<int>>();
                 _reusableBodyStructMap.Clear();
-                var bodyStructScalarEffectiveIdxMap = _reusableBodyStructMap;
-                for (int i = 0; i < args.Length; i++)
+                var bodyStructScalarEffectiveIdxMap = _reusableBodyStructMap;   // stays empty on a layout hit: no struct arguments
+                if (!layoutHit) for (int i = 0; i < args.Length; i++)
                 {
                     var a = args[i];
                     if (a != null && a.GetType().IsValueType && !(a is IArrayView) && ContainsPointerFields(a.GetType()))
@@ -2405,8 +2423,8 @@ namespace SpawnDev.ILGPU.WebGPU
 
                 _reusablePackedScalarLookup ??= new Dictionary<int, ScalarPackingEntry>();
                 _reusablePackedScalarLookup.Clear();
-                var packedScalarLookup = _reusablePackedScalarLookup;
-                if (compiledKernel.HasScalarPacking)
+                var packedScalarLookup = layoutHit ? layout!.PackedScalars : _reusablePackedScalarLookup;   // only read below
+                if (!layoutHit && compiledKernel.HasScalarPacking)
                 {
                     // Pre-compute total manifest entry count per body-struct param index.
                     // The WGSL generator may add scalar manifest entries for IR-level fields that
@@ -2505,6 +2523,12 @@ namespace SpawnDev.ILGPU.WebGPU
                     }
                 }
 
+                if (!layoutHit && WebGPUBackend.ReuseArgumentLayout && bodyStructScalarEffectiveIdxMap.Count == 0)
+                {
+                    if (layoutMatches) layout!.ThrowIfDifferent(packedScalarLookup, argsToEffectiveOffset, compiledKernel.Name);
+                    else compiledKernel.ArgumentLayout = BuildArgumentLayout(args, packedScalarLookup, argsToEffectiveOffset);
+                }
+
                 long _profTsP1 = _prof ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
                 if (DiagRunKernelStopAfter == 4)   // DIAGNOSTIC ABLATION - see DiagRunKernelStopAfter
                 {
@@ -2525,7 +2549,7 @@ namespace SpawnDev.ILGPU.WebGPU
                         continue;
 
                     // Skip packed scalars — they'll be handled in Phase 2
-                    if (packedScalarLookup.ContainsKey(i))
+                    if (layoutHit ? layout!.IsPackedScalar[i] : packedScalarLookup.ContainsKey(i))
                         continue;
 
                     // Skip body-struct non-view scalar fields that have no manifest entry.
@@ -2533,7 +2557,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     // that the WGSL handles internally — they don't correspond to GPU buffer bindings.
                     // Without this check, they'd create spurious bindings and shift the scalar
                     // pack buffer to the wrong binding index.
-                    if (allBodyStructScalarEffectiveIdxSet.Contains(i))
+                    if (!layoutHit && allBodyStructScalarEffectiveIdxSet.Contains(i))
                         continue;
 
                     // Skip coalesce non-leader members entirely — leader emits the shared binding.
@@ -2568,7 +2592,8 @@ namespace SpawnDev.ILGPU.WebGPU
                     // Fast path for the 1D views that are nearly every argument: resolve the contiguous base view
                     // through a cached per-type delegate - no PropertyInfo.GetValue, no dimension extraction (a 1D
                     // view never has a stride buffer). See OneDViewAccessor.
-                    Func<object, IContiguousArrayView>? oneD = arg != null ? GetOneDViewAccessor(arg.GetType()) : null;
+                    Func<object, IContiguousArrayView>? oneD = layoutHit ? layout!.OneDAccessors[i]
+                        : arg != null ? GetOneDViewAccessor(arg.GetType()) : null;
                     if (oneD != null)
                     {
                         arrayView = oneD(arg!);
@@ -2643,7 +2668,14 @@ namespace SpawnDev.ILGPU.WebGPU
                         // a struct whose size is not a multiple of 4) get their shader offset in ELEMENTS.
                         // An element size that does not divide 256 (a 6-byte struct) also needs the binding
                         // start on a whole element: align to lcm(256, size), still 256-aligned.
-                        int bitsPerElement = BitsPerElementOf(contiguous);
+                        int bitsPerElement;
+                        if (layoutHit && oneD != null)
+                        {
+                            // the base view's type follows from the argument's type, which the layout has checked
+                            bitsPerElement = layout!.BitsPerElement[i];
+                            if (bitsPerElement == 0) layout.BitsPerElement[i] = bitsPerElement = BitsPerElementOf(contiguous);
+                        }
+                        else bitsPerElement = BitsPerElementOf(contiguous);
                         bool wholeWords = bitsPerElement % 32 == 0;
                         if (!wholeWords && bitsPerElement >= 8)
                         {
@@ -2832,11 +2864,8 @@ namespace SpawnDev.ILGPU.WebGPU
                 {
                     var manifest = compiledKernel.ScalarPackingManifest;
 
-                    // Calculate total packed buffer size (round up to 4-byte alignment, min 256 for WebGPU)
-                    int totalSlots = 0;
-                    foreach (var entry in manifest)
-                        totalSlots = Math.Max(totalSlots, entry.ByteOffset / 4 + entry.SlotCount);
-                    int totalBytes = Math.Max(totalSlots * 4, 4);
+                    // The scalar slots alone (min 4 bytes): the bound PackScalarsInto writes scalars against.
+                    int totalBytes = compiledKernel.ScalarSlotByteLength;
 
                     // Final packed length (WebGPUCompiledKernel.PackedScalarByteLength): the scalar slots, grown to cover
                     // every view-offset / view-count / coalesce-offset word exactly as the per-entry growth here used to.
@@ -2845,7 +2874,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     // cache and dispatch-plan capture KEEP it (packedDataForCache / NoteScalarUpload): they get their own.
                     bool reusePacked = batchMode;
                     byte[] packedData = reusePacked ? RentPackedScratch(packedLength) : new byte[packedLength];
-                    PackScalarsInto(packedData.AsSpan(0, packedLength), totalBytes, packedScalarLookup, expandedArgs, manifest,
+                    PackScalarsInto(packedData.AsSpan(0, packedLength), totalBytes, packedScalarLookup, expandedArgs, compiledKernel.ScalarPackingEntries,
                         webGpuAccel.Backend.EnableF64Emulation, viewElementOffsets, viewElementCounts,
                         coalesceFieldElementOffsets, dispatchUserDim, dispatchUserDimY, dispatchUserDimZ);
                     if (WebGPUBackend.VerifyScalarPacking)

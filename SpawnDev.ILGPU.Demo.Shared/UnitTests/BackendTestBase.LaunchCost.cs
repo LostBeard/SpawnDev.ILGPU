@@ -81,6 +81,23 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
                 if (accelerator is WebGPUAccelerator)
                 {
+                    // the argument layout reused (default) and worked out at every launch, alternating in this same warm run
+                    var on = new System.Collections.Generic.List<string>();
+                    var off = new System.Collections.Generic.List<string>();
+                    bool prevReuse = WebGPUBackend.ReuseArgumentLayout;
+                    try
+                    {
+                        for (int r = 0; r < 4; r++)
+                        {
+                            WebGPUBackend.ReuseArgumentLayout = false;
+                            off.Add($"{(await Measure(true)).LaunchUs:F1}");
+                            WebGPUBackend.ReuseArgumentLayout = true;
+                            on.Add($"{(await Measure(true)).LaunchUs:F1}");
+                        }
+                    }
+                    finally { WebGPUBackend.ReuseArgumentLayout = prevReuse; }
+                    Console.WriteLine($"[LaunchCost] WebGPU argument layout, us/launch (7 views): reused [{string.Join(", ", on)}], every launch [{string.Join(", ", off)}]");
+
                     WebGPUBackend.EnableDispatchProfiling = true;
                     try
                     {

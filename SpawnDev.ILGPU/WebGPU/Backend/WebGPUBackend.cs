@@ -115,6 +115,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public static bool VerifyScalarPacking { get; set; }
 
         /// <summary>
+        /// True (default): the argument layout of a kernel without struct arguments (which argument goes to which binding or
+        /// scalar slot) is worked out at its first launch and reused. False: at every launch, as through 5.4.95. For
+        /// comparisons; <see cref="VerifyScalarPacking"/> also compares the kept layout with a new one at every launch.
+        /// </summary>
+        public static bool ReuseArgumentLayout { get; set; } = true;
+
+        /// <summary>
         /// Controls whether verbose logging is enabled. Set to true to enable console output.
         /// Setting this to true also sets <see cref="DiagnosticFlags"/> to <see cref="WGSLDiagnostics.All"/>.
         /// </summary>
@@ -2224,6 +2231,26 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
         }
 
+        private ScalarPackingEntry[]? _scalarPackingEntries;
+        /// <summary><see cref="ScalarPackingManifest"/> as an array: a launch walks it without an enumerator object.</summary>
+        internal ScalarPackingEntry[] ScalarPackingEntries => _scalarPackingEntries ??= ScalarPackingManifest.ToArray();
+
+        private int _scalarSlotByteLength = -1;
+        /// <summary>Bytes of the scalar slots alone (min 4), without the view-offset words <see cref="PackedScalarByteLength"/> adds.</summary>
+        internal int ScalarSlotByteLength
+        {
+            get
+            {
+                if (_scalarSlotByteLength >= 0) return _scalarSlotByteLength;
+                int totalSlots = 0;
+                foreach (var e in ScalarPackingManifest) totalSlots = Math.Max(totalSlots, e.ByteOffset / 4 + e.SlotCount);
+                return _scalarSlotByteLength = Math.Max(totalSlots * 4, 4);
+            }
+        }
+
+        /// <summary>The argument layout of this kernel's launches without struct arguments; null before the first one.</summary>
+        internal WebGPUArgumentLayout? ArgumentLayout { get; set; }
+
         private int[]? _viewElementWords;
         /// <summary><see cref="ScalarPackingEntry.ViewElementWords"/> of the view at a binding; 1 for a binding without an offset slot.</summary>
         internal int ViewElementWordsAt(int bindingIndex)
@@ -2292,6 +2319,62 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             ExpectedBindingCount = expectedBindingCount;
             I64SpinlockParamIndices = i64SpinlockParamIndices ?? new HashSet<(int, int)>();
             CoalesceManifest = coalesceManifest ?? Array.Empty<CoalesceGroupEntry>();
+        }
+    }
+
+    /// <summary>
+    /// How the arguments of a kernel WITHOUT struct arguments map to its bindings and scalar slots. It follows from the compiled
+    /// kernel and the argument types alone, so a launch reuses the one the first launch worked out. (A struct argument is
+    /// flattened into its fields at every launch, which reads the values: those kernels have no layout object.)
+    /// </summary>
+    internal sealed class WebGPUArgumentLayout
+    {
+        private readonly Type?[] _types;
+        /// <summary>Index of each argument in the expanded argument list (the same index: nothing is expanded).</summary>
+        internal readonly int[] ArgsToEffectiveOffset;
+        /// <summary>Scalar slot per argument index. Never changed: launches read it concurrently.</summary>
+        internal readonly Dictionary<int, ScalarPackingEntry> PackedScalars;
+        /// <summary>True for the arguments in <see cref="PackedScalars"/>.</summary>
+        internal readonly bool[] IsPackedScalar;
+        /// <summary>The base-view delegate of each 1D view argument; null for the others.</summary>
+        internal readonly Func<object, IContiguousArrayView>?[] OneDAccessors;
+        /// <summary>Bits per element of each 1D view argument, filled at its first use (0 = not yet).</summary>
+        internal readonly int[] BitsPerElement;
+
+        internal WebGPUArgumentLayout(object[] args, Dictionary<int, ScalarPackingEntry> packedScalars, int[] argsToEffectiveOffset,
+            Func<object, IContiguousArrayView>?[] oneDAccessors)
+        {
+            _types = new Type?[args.Length];
+            IsPackedScalar = new bool[args.Length];
+            BitsPerElement = new int[args.Length];
+            PackedScalars = new Dictionary<int, ScalarPackingEntry>(packedScalars);   // the caller reuses its dictionary
+            ArgsToEffectiveOffset = argsToEffectiveOffset;
+            OneDAccessors = oneDAccessors;
+            for (int i = 0; i < args.Length; i++)
+            {
+                _types[i] = args[i]?.GetType();
+                IsPackedScalar[i] = PackedScalars.ContainsKey(i);
+            }
+        }
+
+        /// <summary>True when the arguments have exactly the types this layout was worked out for.</summary>
+        internal bool Matches(object[] args)
+        {
+            var types = _types;
+            if (args.Length != types.Length) return false;
+            for (int i = 0; i < types.Length; i++)
+                if (!ReferenceEquals(args[i]?.GetType(), types[i])) return false;
+            return true;
+        }
+
+        /// <summary>Test check (<see cref="WebGPUBackend.VerifyScalarPacking"/>): the kept layout equals a newly worked out one.</summary>
+        internal void ThrowIfDifferent(Dictionary<int, ScalarPackingEntry> packedScalars, int[] argsToEffectiveOffset, string kernelName)
+        {
+            bool same = packedScalars.Count == PackedScalars.Count && argsToEffectiveOffset.AsSpan().SequenceEqual(ArgsToEffectiveOffset);
+            foreach (var kv in packedScalars)
+                same &= PackedScalars.TryGetValue(kv.Key, out var e) && Equals(e, kv.Value);
+            if (!same)
+                throw new InvalidOperationException($"[WebGPU] the kept argument layout of kernel '{kernelName}' differs from a new one.");
         }
     }
 

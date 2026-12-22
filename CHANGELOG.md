@@ -3,6 +3,10 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.96 - unreleased
 
+- **PERF (WebGPU): a kernel launch costs a third less host time.** Which argument goes to which binding or scalar slot was worked out again at every launch,
+  although it never changes for a kernel; the first launch's result is kept now. 7 views + 2 ints, interpreted .NET in Chrome: 13.4 us a launch, 19-21 us with
+  the reuse switched off in the same run. Kernels with a struct argument (view fields, for example) work as before.
+  `WebGPUBackend.ReuseArgumentLayout = false` switches it off, `WebGPUAccelerator.ArgumentLayoutReuses` counts. Test `ArgumentLayout_RelaunchesUseTheirOwnViewsAndScalars`.
 - **FIX (Wasm): a dispatch queued behind one that failed never let go of its buffers.** It does not run, and it kept its claim on the buffers' contents, so
   every later host write to one of them made a full copy that stayed in memory until the buffer was disposed. Only after a failed dispatch (a trap). Test
   `Wasm_Serialized_FailedDispatch_LaterOnesReleaseTheirBuffers`.
