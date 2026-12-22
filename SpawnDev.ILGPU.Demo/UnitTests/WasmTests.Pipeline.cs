@@ -142,6 +142,49 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
             Console.WriteLine($"[Pipeline] failing batch: {pipelined} pipelined; error: {caught.Message}");
         });
 
+        // Dispatches queued behind one that fails, on the serialized path: they do not run, and they give their buffers back. Each kept its
+        // snapshot intent, so every later host write to its buffers copied the whole buffer into a snapshot nobody read (until 5.4.95).
+        [TestMethod(Timeout = 120000)]
+        public async Task Wasm_Serialized_FailedDispatch_LaterOnesReleaseTheirBuffers() => await RunTest(async accelerator =>
+        {
+            const int n = 64;
+            var inc = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, int>(PipeIntAddKernel);
+            var div = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, int>(PipeIntDivKernel);
+            bool was = WasmAccelerator.EnablePipelinedDispatch;
+            WasmAccelerator.EnablePipelinedDispatch = false;
+            try
+            {
+                using var bad = accelerator.Allocate1D<int>(n);
+                using var x = accelerator.Allocate1D<int>(n);
+                inc(n, x.View, 1);
+                div(n, bad.View, 1);
+                await accelerator.SynchronizeAsync();
+
+                div(n, bad.View, 0);   // traps
+                for (int k = 0; k < 5; k++) inc(n, x.View, 1);
+                Exception? caught = null;
+                try { await accelerator.SynchronizeAsync(); }
+                catch (Exception ex) { caught = ex; }
+                if (caught == null) throw new Exception("SynchronizeAsync did not report the trapped dispatch");
+                await accelerator.SynchronizeAsync();   // reported once
+
+                long before = WasmMemoryBuffer.LiveSnapshotBytes;
+                var fresh = new int[n];
+                for (int i = 0; i < n; i++) fresh[i] = 100 + i;
+                x.View.CopyFromCPU(fresh);
+                long held = WasmMemoryBuffer.LiveSnapshotBytes - before;
+                if (held != 0)
+                    throw new Exception($"nothing is queued, but a host write made a snapshot of {held} bytes: a dispatch that never ran still holds the buffer");
+
+                for (int k = 0; k < 3; k++) inc(n, x.View, 1);
+                await accelerator.SynchronizeAsync();
+                var got = await x.CopyToHostAsync<int>();
+                for (int i = 0; i < n; i++)
+                    if (got[i] != 103 + i) throw new Exception($"x[{i}] = {got[i]}, expected {103 + i}");
+            }
+            finally { WasmAccelerator.EnablePipelinedDispatch = was; }
+        });
+
         // Nobody waits here: no SynchronizeAsync, so no ping. The worker must still answer (its short timer),
         // otherwise a waiter that forgot to ping would hang instead of just being a few ms late.
         [TestMethod(Timeout = 60000)]

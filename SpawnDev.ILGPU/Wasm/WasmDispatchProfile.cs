@@ -24,6 +24,8 @@ namespace SpawnDev.ILGPU.Wasm
         internal static long ResponseTicks, PipelinedAnswers;
         // Host prepare split: the launcher before RunKernelAsync, the argument walk, and the flat-argument build.
         internal static long LaunchTicks, ArgsTicks, FlatTicks;
+        // The part of ArgsTicks spent while the dispatches before it were still running
+        internal static long ArgsAheadTicks;
         // Residency inside prepare: the layout (homes plan, or keep-in-place), committing homes, and finding held ranges in place
         internal static long LayoutTicks, CommitTicks, BeginTicks;
         // Deferred copy-outs (WasmResidency.WriteBack), wherever they run: most inside "held ranges", some in homes commit and pipeline starts
@@ -48,7 +50,7 @@ namespace SpawnDev.ILGPU.Wasm
             Dispatches = WorkersUsed = ScriptChars = 0;
             PrepareTicks = ScriptTicks = AcquireTicks = PostTicks = WaitTicks = CopyInTicks = CopyOutTicks = TotalTicks = 0;
             ResponseTicks = PipelinedAnswers = 0; WorkerMs = 0;
-            LaunchTicks = ArgsTicks = FlatTicks = 0;
+            LaunchTicks = ArgsTicks = ArgsAheadTicks = FlatTicks = 0;
             LayoutTicks = CommitTicks = BeginTicks = 0;
             WriteBackTicks = WriteBackBytes = 0;
             SerialHandlerTicks = SerialAnswers = 0; SerialKernelMs = 0; CopyInBytes = 0;
@@ -59,7 +61,7 @@ namespace SpawnDev.ILGPU.Wasm
         {
             if (Dispatches == 0) return "no dispatches";
             double Ms(long t) => t * 1000.0 / Stopwatch.Frequency / Dispatches;
-            return $"{Dispatches} dispatches, per dispatch: TOTAL {Ms(TotalTicks):F3} ms = prepare {Ms(PrepareTicks):F3} (of which args {Ms(ArgsTicks):F3}, flat args {Ms(FlatTicks):F3}, copy-in {Ms(CopyInTicks):F3}, layout {Ms(LayoutTicks):F3}, homes commit {Ms(CommitTicks):F3}, held ranges {Ms(BeginTicks):F3}; write-backs anywhere {Ms(WriteBackTicks):F3} ms, {WriteBackBytes / Dispatches} bytes), launcher {Ms(LaunchTicks):F3}, script {Ms(ScriptTicks):F3} ms " +
+            return $"{Dispatches} dispatches, per dispatch: TOTAL {Ms(TotalTicks):F3} ms = prepare {Ms(PrepareTicks):F3} (of which args {Ms(ArgsTicks):F3}, {Ms(ArgsAheadTicks):F3} of it during the dispatch before, flat args {Ms(FlatTicks):F3}, copy-in {Ms(CopyInTicks):F3}, layout {Ms(LayoutTicks):F3}, homes commit {Ms(CommitTicks):F3}, held ranges {Ms(BeginTicks):F3}; write-backs anywhere {Ms(WriteBackTicks):F3} ms, {WriteBackBytes / Dispatches} bytes), launcher {Ms(LaunchTicks):F3}, script {Ms(ScriptTicks):F3} ms " +
                    $"({ScriptChars / Dispatches} chars), acquire {Ms(AcquireTicks):F3} ms, post {Ms(PostTicks):F3} ms, " +
                    $"wait {Ms(WaitTicks):F3} ms, copy-out {Ms(CopyOutTicks):F3} ms, workers {(double)WorkersUsed / Dispatches:F1}" +
                    (PipelinedAnswers > 0

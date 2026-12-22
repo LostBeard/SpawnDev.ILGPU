@@ -1176,7 +1176,7 @@ namespace SpawnDev.ILGPU.Wasm
             _lastLaunchPipelined = false;
             int costKey = CostKeyFor(compiledKernel, args); // the kernel and its scalar arguments: the measured time belongs to both
             bool pipelineCandidate = IsPipelineCandidate(compiledKernel, dimension, costKey);
-            Task[]? pipelinePrior = null;
+            Task[]? pipelinePrior = null, serializedPrior = null;
             if (pipelineCandidate)
             {
                 // Keep the in-flight pipelined tasks in _pendingWork (SynchronizeAsync must wait for all of
@@ -1184,28 +1184,34 @@ namespace SpawnDev.ILGPU.Wasm
                 _pendingWork.RemoveAll(t => t.IsCompletedSuccessfully);
                 if (_pendingWork.Count > 0) pipelinePrior = _pendingWork.ToArray();
             }
-            // Serialize kernel execution: wait for all previous dispatches to complete
-            // before starting a new one. Prevents data races in multi-kernel algorithms.
+            // Serialize kernel execution: a dispatch starts when all previous ones have completed, which prevents
+            // data races in multi-kernel algorithms. Its arguments are walked first, while the workers still run the
+            // ones before it; it waits right before its memory layout, the first thing that depends on them.
             else if (_pendingWork.Count > 0)
             {
-                var pending = _pendingWork.ToArray();
+                serializedPrior = _pendingWork.ToArray();
                 _pendingWork.Clear();
                 RequestPipelineAck();
-                await Task.WhenAll(pending);
             }
 
             long profStart = WasmDispatchProfile.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-            // A Dispose could have happened while we awaited above. Bail out before
-            // re-creating the worker pool below, which would resurrect a disposed accelerator.
-            if (_disposed)
-                throw new ObjectDisposedException(nameof(WasmAccelerator));
-
+            bool waitingForPrior = false;
             // The per-max shared-memory gate THIS dispatch holds (null if none / private memory), so the
             // finally releases exactly the one it acquired. Captured (not re-fetched) so a release can
             // never hit a different group's gate. Declared outside the try so the finally always sees it.
             SemaphoreSlim? heldSharedGate = null;
             try
             {
+                if (serializedPrior != null && !WasmBackend.ArgumentsAhead)
+                {
+                    waitingForPrior = true;
+                    await Task.WhenAll(serializedPrior);
+                    waitingForPrior = false;
+                    serializedPrior = null;
+                    if (_disposed)
+                        throw new ObjectDisposedException(nameof(WasmAccelerator));
+                    if (profStart != 0) profStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                }
                 var js = SpawnJSRuntime.Instance;
                 var (gridDimX, gridDimY, gridDimZ) = GetGridDimensions(dimension);
                 int totalItems = gridDimX * gridDimY * gridDimZ;
@@ -1552,7 +1558,28 @@ namespace SpawnDev.ILGPU.Wasm
                     }
                 }
 
-                if (WasmDispatchProfile.Enabled) WasmDispatchProfile.Add(ref WasmDispatchProfile.ArgsTicks, profStart);
+                if (profStart != 0) WasmDispatchProfile.Add(ref WasmDispatchProfile.ArgsTicks, profStart);
+
+                // Inside the try, so a dispatch that never runs because one before it failed still gives back its dispatch count and
+                // its buffers' snapshot intents (it kept both until 5.4.95: every later host write to such a buffer made a full copy).
+                if (serializedPrior != null)
+                {
+                    long walked = 0;
+                    if (profStart != 0)
+                    {
+                        walked = System.Diagnostics.Stopwatch.GetTimestamp() - profStart;
+                        WasmDispatchProfile.ArgsAheadTicks += walked;
+                    }
+                    waitingForPrior = true;
+                    await Task.WhenAll(serializedPrior);
+                    waitingForPrior = false;
+                    // A Dispose could have happened while we awaited above. Bail out before
+                    // re-creating the worker pool below, which would resurrect a disposed accelerator.
+                    if (_disposed)
+                        throw new ObjectDisposedException(nameof(WasmAccelerator));
+                    // the profile counts this dispatch's own work, not the wait for the ones before it
+                    if (profStart != 0) profStart = System.Diagnostics.Stopwatch.GetTimestamp() - walked;
+                }
                 // Calculate total memory needed for all buffers.
                 // For deduped buffers (SubViews of the same parent), allocate only the
                 // union of SubView ranges — NOT the full parent buffer. This prevents
@@ -2503,7 +2530,7 @@ namespace SpawnDev.ILGPU.Wasm
                 disposeBuffer?.Dispose();
                 disposeWasmMemory?.Dispose();
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!waitingForPrior) // the dispatch that failed has logged its error
             {
                 if (WasmBackend.VerboseLogging) _dispatchLog += $"|ERR_D{dispNum}:{ex.Message}";
                 WasmBackend.Log($"[Wasm] Kernel execution error: {ex}");

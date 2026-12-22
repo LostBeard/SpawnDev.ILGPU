@@ -1,6 +1,13 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.96 - unreleased
+
+- **FIX (Wasm): a dispatch queued behind one that failed never let go of its buffers.** It does not run, and it kept its claim on the buffers' contents, so
+  every later host write to one of them made a full copy that stayed in memory until the buffer was disposed. Only after a failed dispatch (a trap). Test
+  `Wasm_Serialized_FailedDispatch_LaterOnesReleaseTheirBuffers`.
+- **Wasm: a dispatch reads its arguments while the workers still run the one before it** (`WasmBackend.ArgumentsAhead`, default on; off to compare).
+
 ## 5.4.95 (forks 2.4.51) - 2026-12-22
 
 Gates: development machine (RTX 4070), all lanes, 11133 / 0 / 1364; SpawnDev.ILGPU.ML's expert and quantized tests on all seven lanes 510 / 0 / 66 (Tuvok, on 5.4.95-local.5: the same code).

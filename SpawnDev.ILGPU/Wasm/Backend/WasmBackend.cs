@@ -168,6 +168,12 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         public static bool KernelLoopInModule { get; set; } = true;
 
         /// <summary>
+        /// A dispatch reads its arguments while the workers still run the ones before it (default). False: after them, as until 5.4.95 (to compare;
+        /// acts per dispatch).
+        /// </summary>
+        public static bool ArgumentsAhead { get; set; } = true;
+
+        /// <summary>
         /// Emit a multi-block function that never yields (no barrier-like value, no phase mode, reducible control
         /// flow) with wasm's own block / loop / if and direct branches instead of the loop + br_table state machine
         /// (see WasmStructuredControlFlow.cs: in a large function every branch through the state machine cost
