@@ -3,6 +3,10 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.97 (forks 2.4.53) - unreleased
 
+- **WebGPU: captured plans that stop on the device and go on where they stopped** (`WebGPUAccelerator.EnableStoppablePlansAsync`,
+  `WebGPUDispatchPlan.MakeStoppableAsync`, `WebGPUStoppablePlan`). For work that rarely needs something only the host can bring, such as an expert of a
+  mixture-of-experts model: nothing is read back in between, and nothing behind a stop changes anything. See `Docs/dispatch-plan-capture-replay.md`.
+  Test `StoppablePlan_StopsAndGoesOn_MatchesAReplayWithoutStops`. (Designed and first built by Lore.)
 - **WebGPU: comparisons of floats without short circuits.** A comparison that must be right for NaN looks at the bits of both values first, and joined the
   checks with `||` and `&&`. Chrome's software adapter (SwiftShader) did not finish a kernel with 42 of them; with `|`, and one integer comparison per check,
   it takes half a second. The other side of a constant or of a converted integer needs one check only. WebGL has the shorter checks too. `BFloat16`, FP8 and

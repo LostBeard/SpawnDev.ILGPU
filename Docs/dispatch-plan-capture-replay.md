@@ -109,6 +109,45 @@ foreach (var d in report.Dispatches)              // per dispatch, in order: ker
 - Chrome quantizes the timestamps to 100 us unless it runs with `--enable-webgpu-developer-features`, so a short
   dispatch can read 0 there; the kernels that matter in a slow pipeline are far longer.
 
+## Plans that stop on the device
+
+Some work rarely needs something that only the host can bring: a mixture-of-experts model, for example, when an expert is not on the device. Reading
+back after every layer to find out would cost far more than the work. A stoppable plan finds out on the device:
+
+```csharp
+await accelerator.EnableStoppablePlansAsync();                  // before the kernels are loaded
+
+using var step = accelerator.Allocate1D(new[] { -1 });          // -1: nothing is missing
+var plan = accelerator.BeginDispatchCapture();
+for (int layer = 0; layer < layers; layer++)
+{
+    routers.Add(plan.DispatchCount);                            // the entry of the router that comes now
+    route(1, step.View, ...);                                   // writes `layer` into step[0] if something is missing and step[0] is -1
+    RunLayer(layer);
+}
+accelerator.EndDispatchCapture();
+
+using var stoppable = await plan.MakeStoppableAsync(step.View, routers.ToArray());
+for (int entry = 0; ;)
+{
+    await stoppable.ReplayFromAsync(entry);
+    await accelerator.SynchronizeAsync();
+    int stopped = (await step.CopyToHostAsync<int>())[0];
+    if (stopped < 0) break;                                     // it ran to the end
+    BringWhatIsMissing(stopped);
+    step.View.CopyFromCPU(new[] { -1 });
+    entry = routers[stopped];                                   // the router runs again, then what is behind it
+}
+```
+
+Behind the first router every kernel is a second build of itself with one check in front, and copies and clears are small kernels with the same check.
+After a stop they all do nothing. 1,200 checks cost about 1 ms on an RTX 2060. The second builds take a few seconds for a large model, on the browser's
+compile threads; ordinary work, plain replays of the plan included, goes on meanwhile. `PatchScalarInt` and `PatchCopyDstOffsetsAsync` of the plan count
+for its stoppable form too.
+
+A router runs twice when it stops the plan, so it has to give the same results again. Copies and clears behind the first router need buffers that a
+kernel can bind, as those of `Allocate1D` are.
+
 ## The CUDA graph capture parallel
 
 The desktop equivalent lives in the forked `ILGPU.Runtime.Cuda` surface: `CudaStream.BeginCapture()` records a sequence of kernel launches into a `CudaGraph` (`EndCapture()`), which `Instantiate()`s to a `CudaGraphExec` that `Launch(stream)`s with a single `cuGraphLaunch`, collapsing per-kernel host dispatch overhead. `Accelerator.WithDefaultStream(stream)` reroutes `*StreamKernel` launches onto a capturable stream so they get captured without any per-call-site change. The proof (`SpawnDev.ILGPU.DemoConsole/CudaGraphCaptureProof.cs`) shows the same validity model as the WebGPU plan: capture records but does *not* execute, only the replays count; the captured kernel reads its per-step value (token id / KV position) from a stable-pointer device buffer whose address is fixed at capture time, and the host mutates that buffer's contents between replays. WebGPU's `PatchScalarInt` / `PatchCopyDstOffsetsAsync` fill the same per-replay-update role on the browser side.

@@ -3571,6 +3571,19 @@ namespace SpawnDev.ILGPU.WebGPU
         public WebGPUDispatchPlan? ActiveDispatchPlan => RecordingPlan;
 
         /// <summary>
+        /// Keeps the WGSL of every kernel from now on, which <see cref="WebGPUDispatchPlan.MakeStoppableAsync"/> needs. Call it before the kernels
+        /// are loaded: a plan with a kernel that was built earlier cannot be made stoppable. Off by default, as the sources of a large model's
+        /// kernels take memory. It stays on for the life of the device.
+        /// </summary>
+        public async Task EnableStoppablePlansAsync()
+        {
+            await WebGPUDispatchPlan.LoadHelperAsync();
+            var device = NativeAccelerator.NativeDevice
+                ?? throw new InvalidOperationException("WebGPU device unavailable (lost or disposed).");
+            SpawnJSRuntime.Instance.CallVoid("ilgpuWebGPUPlan.keepSources", device);
+        }
+
+        /// <summary>
         /// Starts recording every subsequent kernel dispatch (in addition to executing it normally)
         /// into a <see cref="WebGPUDispatchPlan"/> for later single-crossing replay. Capture is only
         /// valid under a stable-buffer regime at a fixed shape - see the plan's validity contract.

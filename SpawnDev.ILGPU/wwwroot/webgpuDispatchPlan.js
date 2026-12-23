@@ -268,6 +268,219 @@
                 if (plan[i] !== 1) throw new Error(`patchCopyDst: entry ${entryIndices[k]} is tag ${plan[i]}, not a copy`);
                 plan[i + 4] = newDstOffsets[k];
             }
+            const stoppables = api._stoppables.get(plan);
+            if (stoppables !== undefined) for (const s of stoppables) api._patchStoppable(s, entryIndices, newDstOffsets);
+        },
+        // ── STOPPABLE PLANS (WebGPUStoppablePlan; Lore's design, 2026-12-23) ─────────────────────────────────────────
+        // A replay that can stop on the device, and go on where it stopped. Some dispatches of the plan are ROUTERS: they may
+        // write another number than 0xFFFFFFFF into one word, and then nothing behind them may change anything, until the host
+        // has put the word back and replays from that router on.
+        //
+        // Every program behind the first router is replaced by its twin, which has `if (stop) return` as its first statement.
+        // The word comes in a bind group of its own (group 1, a uniform buffer), so no kernel gets nearer to the limit of
+        // storage buffers. Copies and clears cannot stop, so they become small programs with the same check.
+        // MEASURED (1,200 dispatches, RTX 2060): the checks cost about 1 ms. Indirect dispatches with a count of 0 cost 38 ms:
+        // Chrome validates each one with work of its own.
+        _sources: new WeakMap(),       // device -> { codes, pipelines, groups }: what the objects were made of (keepSources)
+        _twins: new WeakMap(),         // pipeline -> promise of its twin, so a second plan of the same kernels builds nothing
+        _stopCopies: new WeakMap(),    // device -> { copy, clear }: promises of the two programs
+        _stoppables: new WeakMap(),    // plan -> Set of the stoppable plans made of it (patchCopyDst patches them too)
+        // Remembers from now on what each pipeline and bind group of the device is made of. Has to be called before the kernels
+        // are built. Off by default: it keeps every kernel's WGSL in memory.
+        keepSources(device) {
+            if (api._sources.has(device)) return;
+            const kept = { codes: new WeakMap(), pipelines: new WeakMap(), groups: new WeakMap() };
+            api._sources.set(device, kept);
+            const wrap = (name, note) => {
+                const create = device[name].bind(device);
+                device[name] = d => {
+                    const made = create(d);
+                    if (made && typeof made.then === 'function') return made.then(x => { note(x, d); return x; });
+                    note(made, d);
+                    return made;
+                };
+            };
+            const notePipeline = (pipeline, d) => kept.pipelines.set(pipeline, {
+                code: kept.codes.get(d.compute.module), entryPoint: d.compute.entryPoint, constants: d.compute.constants, label: d.label });
+            wrap('createShaderModule', (module, d) => kept.codes.set(module, d.code));
+            wrap('createComputePipeline', notePipeline);
+            wrap('createComputePipelineAsync', notePipeline);
+            wrap('createBindGroup', (group, d) => kept.groups.set(group, Array.from(d.entries, e => ({ binding: e.binding, resource: e.resource }))));
+        },
+        // The WGSL with the check as the first statement of the entry function.
+        _withStop(code, entryPoint) {
+            const at = new RegExp('\\bfn\\s+' + (entryPoint || 'main').replace(/\$/g, '\\$') + '\\s*\\(').exec(code);
+            if (!at) throw new Error(`no entry function '${entryPoint}'`);
+            let i = at.index + at[0].length;
+            for (let depth = 1; depth > 0; i++) {
+                if (i >= code.length) throw new Error('the parameters of the entry function do not end');
+                if (code[i] === '(') depth++; else if (code[i] === ')') depth--;
+            }
+            const body = code.indexOf('{', i) + 1;
+            if (body === 0) throw new Error('the entry function has no body');
+            // Declarations may stand in any order, but directives (enable, requires, diagnostic) come before all of them, so the
+            // new one goes to the end.
+            return code.slice(0, body) + ' if (ilgpu_stop.x != 0xFFFFFFFFu) { return; } ' + code.slice(body)
+                + '\n@group(1) @binding(0) var<uniform> ilgpu_stop : vec4<u32>;\n';
+        },
+        _stopCopyPrograms(device) {
+            let made = api._stopCopies.get(device);
+            if (made !== undefined) return made;
+            const program = (label, source, assignment) => {
+                const code = '@group(0) @binding(0) var<uniform> p : vec4<u32>;\n' + source      // p: first word of the source, of the target, number of words
+                    + '@group(0) @binding(2) var<storage, read_write> b : array<u32>;\n'
+                    + '@group(1) @binding(0) var<uniform> ilgpu_stop : vec4<u32>;\n'
+                    + '@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g : vec3<u32>) {\n'
+                    + '    if (ilgpu_stop.x != 0xFFFFFFFFu) { return; }\n'
+                    + `    let i = g.x + g.y * ${65535 * 256}u;\n`
+                    + `    if (i < p.z) { b[p.y + i] = ${assignment}; }\n}\n`;
+                return device.createComputePipelineAsync({ label, layout: 'auto', compute: { module: device.createShaderModule({ label, code }), entryPoint: 'main' } });
+            };
+            made = {
+                copy: program('ilgpu-stoppable-copy', '@group(0) @binding(1) var<storage, read> a : array<u32>;\n', 'a[p.x + i]'),
+                clear: program('ilgpu-stoppable-clear', '', '0u'),
+            };
+            api._stopCopies.set(device, made);
+            return made;
+        },
+        // Makes the stoppable form of a plan. routers: the entry numbers of the router dispatches, ascending. The plan itself stays
+        // as it is and can still be replayed. The twins are built on the browser's compile threads; ordinary work goes on meanwhile.
+        async makeStoppable(device, plan, stepBuffer, stepOffset, routers) {
+            const n = plan.length / 7, U = GPUBufferUsage, SLOT = 256, GROUP = 256, limit = device.limits.maxStorageBufferBindingSize;
+            const kept = api._sources.get(device), first = routers[0], isRouter = new Set(routers);
+            if (kept === undefined) throw new Error('the sources of the kernels were not kept: call WebGPUAccelerator.EnableStoppablePlansAsync() before the kernels are loaded');
+            for (const r of isRouter) if (plan[r * 7] !== 0) throw new Error(`router entry ${r} is not a dispatch`);
+
+            const twin = (entry, pipeline) => {
+                let made = api._twins.get(pipeline);
+                if (made === undefined) {
+                    const source = kept.pipelines.get(pipeline);
+                    if (source === undefined || source.code === undefined) throw new Error(`entry ${entry} (${pipeline.label || 'no label'}): this kernel was built before EnableStoppablePlansAsync()`);
+                    const compute = { module: device.createShaderModule({ label: source.label, code: api._withStop(source.code, source.entryPoint) }), entryPoint: source.entryPoint };
+                    if (source.constants) compute.constants = source.constants;
+                    made = device.createComputePipelineAsync({ label: source.label, layout: 'auto', compute });
+                    made.catch(() => api._twins.delete(pipeline));
+                    api._twins.set(pipeline, made);
+                }
+                return made;
+            };
+            // A copy or clear binds the whole buffer, so that a patched offset stays inside. Of a buffer that is too large for one
+            // binding it takes the part it needs, and its offset cannot be patched.
+            const windowOf = (buffer, offset, size) => {
+                if (buffer.size <= limit) return { offset: 0, size: buffer.size, whole: true };
+                const start = Math.floor(offset / 256) * 256;
+                return { offset: start, size: Math.min(buffer.size - start, Math.ceil((offset + size - start) / 4) * 4), whole: false };
+            };
+
+            // Everything that can be refused is refused here, before a buffer is made.
+            const work = new Array(n);
+            let slots = 0;
+            for (let e = 0; e < n; e++) {
+                const i = e * 7, tag = plan[i];
+                if (e < first) {
+                    work[e] = tag !== 0 ? null
+                        : { made: null, pipeline: plan[i + 1], group: plan[i + 2], stop: null, x: plan[i + 3], y: plan[i + 4], z: plan[i + 5], submit: plan[i + 6] === 1 };
+                } else if (tag === 0) {
+                    const entries = kept.groups.get(plan[i + 2]);
+                    if (entries === undefined) throw new Error(`entry ${e} (${plan[i + 1].label || 'no label'}): its bind group was made before EnableStoppablePlansAsync()`);
+                    work[e] = { made: twin(e, plan[i + 1]), entries: () => entries, x: plan[i + 3], y: plan[i + 4], z: plan[i + 5], submit: plan[i + 6] === 1 };
+                } else {
+                    const copy = tag === 1, src = copy ? plan[i + 1] : null, dst = copy ? plan[i + 3] : plan[i + 1];
+                    const from = copy ? plan[i + 2] : 0, to = copy ? plan[i + 4] : plan[i + 2], size = copy ? plan[i + 5] : (plan[i + 3] ?? dst.size - to);
+                    if (!(dst.usage & U.STORAGE) || (copy && !(src.usage & U.STORAGE))) throw new Error(`entry ${e}: a ${copy ? 'copy' : 'clear'} of a buffer that no program can bind`);
+                    const programs = api._stopCopyPrograms(device), a = copy ? windowOf(src, from, size) : null, b = windowOf(dst, to, size);
+                    const words = size / 4, groups = Math.ceil(words / GROUP), at = slots++ * SLOT;
+                    work[e] = {
+                        made: copy ? programs.copy : programs.clear,
+                        entries: params => {
+                            const list = [{ binding: 0, resource: { buffer: params, offset: at, size: 16 } }, { binding: 2, resource: { buffer: dst, offset: b.offset, size: b.size } }];
+                            if (copy) list.push({ binding: 1, resource: { buffer: src, offset: a.offset, size: a.size } });
+                            return list;
+                        },
+                        x: Math.min(groups, 65535), y: Math.ceil(groups / 65535), z: 1, submit: false,
+                        at, whole: b.whole, size, room: dst.size, values: [copy ? (from - a.offset) / 4 : 0, (to - b.offset) / 4, words],
+                    };
+                }
+            }
+            for (const w of work) if (w && w.made !== null) w.pipeline = await w.made;
+
+            const word = device.createBuffer({ label: 'ilgpu-stop', size: 16, usage: U.UNIFORM | U.COPY_DST });
+            const params = device.createBuffer({ label: 'ilgpu-stoppable-copies', size: Math.max(1, slots) * SLOT, usage: U.UNIFORM | U.COPY_DST });
+            const values = new Uint32Array(Math.max(1, slots) * SLOT / 4), stops = new Map();
+            for (const w of work) {
+                if (!w || w.made === null) continue;
+                if (w.values !== undefined) values.set(w.values, w.at / 4);
+                w.group = device.createBindGroup({ layout: w.pipeline.getBindGroupLayout(0), entries: w.entries(params) });
+                w.stop = stops.get(w.pipeline);
+                if (w.stop === undefined) {
+                    w.stop = device.createBindGroup({ layout: w.pipeline.getBindGroupLayout(1), entries: [{ binding: 0, resource: { buffer: word } }] });
+                    stops.set(w.pipeline, w.stop);
+                }
+                w.entries = null;
+            }
+            device.queue.writeBuffer(params, 0, values);
+            const s = { device, plan, work, isRouter, stepBuffer, stepOffset, word, params, programs: stops.size };
+            let all = api._stoppables.get(plan);
+            if (all === undefined) { all = new Set(); api._stoppables.set(plan, all); }
+            all.add(s);
+            return s;
+        },
+        // Encodes and submits a stoppable plan from an entry on: 0, or the router it stopped at. Whether it ran to the end is in the
+        // step word, which the host reads, and puts back to 0xFFFFFFFF before it goes on.
+        replayStoppable(s, from, maxPassesPerSubmit) {
+            const t0 = performance.now();
+            const cap = (maxPassesPerSubmit > 0) ? (maxPassesPerSubmit | 0) : 0x7fffffff, n = s.work.length, single = api.singlePass !== false;
+            let enc = s.device.createCommandEncoder(), pass = null, pipeline = null, stop = null, inBatch = 0, submitMs = 0;
+            const endPass = () => { if (pass !== null) { pass.end(); pass = pipeline = stop = null; } };
+            const flush = () => {
+                endPass();
+                const s0 = performance.now();
+                s.device.queue.submit([enc.finish()]);
+                submitMs += performance.now() - s0;
+                inBatch = 0;
+            };
+            // The checks read a copy of the word: a buffer cannot be a uniform and written by a program in one dispatch.
+            const takeWord = () => { endPass(); enc.copyBufferToBuffer(s.stepBuffer, s.stepOffset, s.word, 0, 4); };
+            takeWord();
+            for (let e = from; e < n; e++) {
+                const w = s.work[e];
+                if (w === null) {
+                    endPass();
+                    const i = e * 7, p = s.plan;
+                    if (p[i] === 1) enc.copyBufferToBuffer(p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
+                    else enc.clearBuffer(p[i + 1], p[i + 2], p[i + 3]);
+                    continue;
+                }
+                if (pass === null) pass = enc.beginComputePass();
+                if (w.pipeline !== pipeline) { pipeline = w.pipeline; pass.setPipeline(pipeline); }
+                if (w.stop !== null && w.stop !== stop) { stop = w.stop; pass.setBindGroup(1, stop); }
+                pass.setBindGroup(0, w.group);
+                pass.dispatchWorkgroups(w.x, w.y, w.z);
+                if (!single) endPass();
+                if (s.isRouter.has(e)) takeWord();
+                if (++inBatch >= cap || w.submit) { flush(); enc = s.device.createCommandEncoder(); }
+            }
+            const t1 = performance.now();
+            flush();
+            api.last.ops = n - from;
+            api.last.encodeMs = (t1 - t0) - submitMs;
+            api.last.submitMs = submitMs;
+            return n - from;
+        },
+        _patchStoppable(s, entryIndices, newDstOffsets) {
+            for (let k = 0; k < entryIndices.length; k++) {
+                const e = entryIndices[k], w = s.work[e], to = newDstOffsets[k];
+                if (w === null) continue;      // before the first router: the plan's own record is replayed
+                if (!w.whole) throw new Error(`patchCopyDst: entry ${e} writes into a buffer that is too large for one binding`);
+                if (to < 0 || to % 4 !== 0 || to + w.size > w.room) throw new Error(`patchCopyDst: entry ${e} cannot write at ${to}`);
+                s.device.queue.writeBuffer(s.params, w.at + 4, new Uint32Array([to / 4]));
+            }
+        },
+        releaseStoppable(s) {
+            const all = api._stoppables.get(s.plan);
+            if (all !== undefined) all.delete(s);
+            s.word.destroy();
+            s.params.destroy();
         },
         // Submits the accelerator's PLAIN (uncaptured) dispatch batch: WebGPUStream appends numeric
         // records while kernels are dispatched and hands the whole batch over in ONE crossing here, where
@@ -703,7 +916,7 @@
     // Register - but never downgrade. A second copy of this module (another URL, an old cached file) must not
     // replace a newer one already in use: the library looks up ilgpuWebGPUPlan.submitBatch on every flush.
     // Bump HELPER_VERSION whenever the api's surface changes.
-    const HELPER_VERSION = 8;   // 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds; 8: replay in single-pass runs
+    const HELPER_VERSION = 9;   // 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds; 8: replay in single-pass runs; 9: stoppable plans
     api.version = HELPER_VERSION;
     const existing = globalThis.ilgpuWebGPUPlan;
     if (!existing || !(existing.version >= HELPER_VERSION)) globalThis.ilgpuWebGPUPlan = api;

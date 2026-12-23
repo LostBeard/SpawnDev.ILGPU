@@ -426,6 +426,47 @@ public sealed class WebGPUDispatchPlan : IDisposable
     }
 
     /// <summary>
+    /// Makes the form of this plan that can stop on the device and go on where it stopped; see <see cref="WebGPUStoppablePlan"/>.
+    /// </summary>
+    /// <remarks>
+    /// Every kernel behind the first router is built a second time, with a check in front. The browser does that on its compile threads, so other
+    /// work, <see cref="ReplayAsync"/> of this plan included, can go on until the task ends; kernels that another stoppable plan has built already
+    /// are not built again. Measured on an RTX 2060: 2 to 3 seconds for 50 to 60 kernels of a language model.
+    /// </remarks>
+    /// <param name="stepWord">Its first element is the step word: -1 as long as nothing is missing.</param>
+    /// <param name="routers">The entries of the dispatches that may write another number there, ascending.</param>
+    public async Task<WebGPUStoppablePlan> MakeStoppableAsync(ArrayView<int> stepWord, params int[] routers)
+    {
+        ThrowIfUnusable();
+        if (routers.Length == 0)
+            throw new ArgumentException("A stoppable plan needs a router.", nameof(routers));
+        for (int i = 0; i < routers.Length; i++)
+        {
+            if (routers[i] < 0 || routers[i] >= DispatchCount || i > 0 && routers[i] <= routers[i - 1])
+                throw new ArgumentException($"The routers have to be entries of the plan (0 to {DispatchCount - 1}) in ascending order.", nameof(routers));
+        }
+        IContiguousArrayView word = stepWord;
+        if (stepWord.Length < 1 || word.Buffer is not Backend.WebGPUMemoryBuffer { NativeBuffer.NativeBuffer: { } wordBuffer })
+            throw new ArgumentException("The step word has to be in a buffer of this accelerator.", nameof(stepWord));
+
+        await EnsureHelperLoadedAsync();
+        var device = _accelerator.NativeAccelerator.NativeDevice
+            ?? throw new InvalidOperationException("WebGPU device unavailable (lost or disposed).");
+        var entries = (int[])routers.Clone();
+        var stoppable = await SpawnJSRuntime.Instance.CallAsync<GPUDevice, SpawnDev.SpawnJS.JSObjects.Array, GPUBuffer, double, int[], SpawnJSObject>(
+            "ilgpuWebGPUPlan.makeStoppable", device, _plan, wordBuffer, (double)word.IndexInBytes, entries);
+        return new WebGPUStoppablePlan(_accelerator, this, stoppable, entries);
+    }
+
+    /// <summary>Throws if this plan is disposed or still recording.</summary>
+    internal void ThrowIfUnusable()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!IsSealed)
+            throw new InvalidOperationException("Dispatch plan is still recording - call EndDispatchCapture() first.");
+    }
+
+    /// <summary>
     /// Replays the captured plan with per-pass GPU timestamps (WebGPU 'timestamp-query') and returns
     /// a JSON string aggregating GPU time by pipeline label (the kernel name): <c>{"supported":true,
     /// "passes":N,"ops":N,"totalMs":x,"spanMs":x,"kernels":[{"label","ms","count","maxMs"},...],
