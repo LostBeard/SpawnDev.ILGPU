@@ -362,7 +362,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         /// <summary>
         /// The batch submit encodes a run of consecutive dispatches into ONE compute pass instead of a pass per dispatch
-        /// (wwwroot/webgpuDispatchPlan.js <c>submitBatch</c>). Ordering is unchanged by the spec: each dispatch in a
+        /// (wwwroot/webgpuDispatchPlan.js <c>submitBatch</c>), and so does the replay of a captured plan. Ordering is unchanged by the spec: each dispatch in a
         /// compute pass is its own usage scope, so storage writes are visible to the next dispatch as across passes.
         /// True by default; false restores a pass per dispatch (the A/B arm).
         /// </summary>

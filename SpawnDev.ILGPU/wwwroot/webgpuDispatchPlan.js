@@ -556,7 +556,13 @@
             let enc = device.createCommandEncoder();
             let passesInBatch = 0;
             let submitMs = 0;
+            // One compute pass for a run of dispatches, as submitBatch does (see there): each dispatch in a pass is its
+            // own usage scope, so the order is the same as with a pass each.
+            const single = api.singlePass !== false;
+            let pass = null, passPipeline = null;
+            const endPass = () => { if (pass !== null) { pass.end(); pass = null; passPipeline = null; } };
             const flush = () => {
+                endPass();
                 const s0 = performance.now();
                 device.queue.submit([enc.finish()]);
                 submitMs += performance.now() - s0;
@@ -565,11 +571,11 @@
             for (let i = 0; i < n; i += 7) {
                 const tag = plan[i];
                 if (tag === 0) {
-                    const pass = enc.beginComputePass();
-                    pass.setPipeline(plan[i + 1]);
+                    if (pass === null) pass = enc.beginComputePass();
+                    if (plan[i + 1] !== passPipeline) { passPipeline = plan[i + 1]; pass.setPipeline(passPipeline); }
                     pass.setBindGroup(0, plan[i + 2]);
                     pass.dispatchWorkgroups(plan[i + 3], plan[i + 4], plan[i + 5]);
-                    pass.end();
+                    if (!single) endPass();
                     // Close the batch only BETWEEN operations, never inside a pass. A dispatch marked submitAfter
                     // (WORKAROUND, issue #10) must not share its command buffer with anything after it.
                     ++passesInBatch;
@@ -578,8 +584,10 @@
                         enc = device.createCommandEncoder();
                     }
                 } else if (tag === 1) {
+                    endPass();
                     enc.copyBufferToBuffer(plan[i + 1], plan[i + 2], plan[i + 3], plan[i + 4], plan[i + 5]);
                 } else if (tag === 2) {
+                    endPass();
                     enc.clearBuffer(plan[i + 1], plan[i + 2], plan[i + 3]);
                 }
             }
@@ -695,7 +703,7 @@
     // Register - but never downgrade. A second copy of this module (another URL, an old cached file) must not
     // replace a newer one already in use: the library looks up ilgpuWebGPUPlan.submitBatch on every flush.
     // Bump HELPER_VERSION whenever the api's surface changes.
-    const HELPER_VERSION = 7;   // 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds
+    const HELPER_VERSION = 8;   // 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds; 8: replay in single-pass runs
     api.version = HELPER_VERSION;
     const existing = globalThis.ilgpuWebGPUPlan;
     if (!existing || !(existing.version >= HELPER_VERSION)) globalThis.ilgpuWebGPUPlan = api;

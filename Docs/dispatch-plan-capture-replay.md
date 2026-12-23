@@ -14,7 +14,7 @@ During a capture pass, every kernel dispatch the accelerator encodes is *also* r
 
 The dispatches still execute normally during capture. The plan additionally takes ownership of the per-dispatch `_scalar_params` buffers (they would otherwise return to the scalar pool and be overwritten by later dispatches) and the coalesced param buffers (they would otherwise be destroyed at flush).
 
-`ReplayAsync()` re-encodes the whole plan with a **single .NET->JS interop crossing**: a JS loop (`wwwroot/webgpuDispatchPlan.js`) encodes one compute pass per dispatch (preserving WebGPU's inter-pass ordering guarantees) and submits the result, splitting it into a new command buffer every `WebGPUBackend.MaxReplayPassesPerSubmit` passes (default 512). This removes the per-dispatch interop cost, which is the dominant term of a graph-executor forward on WebGPU, the same way `cuGraphLaunch` removes per-kernel launch prep on CUDA.
+`ReplayAsync()` re-encodes the whole plan with a **single .NET->JS interop crossing**: a JS loop (`wwwroot/webgpuDispatchPlan.js`) encodes each run of consecutive dispatches into one compute pass (each dispatch in a pass is its own usage scope, so the order holds; `WebGPUBackend.BatchSinglePass = false` gives each its own pass) and submits the result, splitting it into a new command buffer every `WebGPUBackend.MaxReplayPassesPerSubmit` passes (default 512). This removes the per-dispatch interop cost, which is the dominant term of a graph-executor forward on WebGPU, the same way `cuGraphLaunch` removes per-kernel launch prep on CUDA.
 
 ## Basic API
 
