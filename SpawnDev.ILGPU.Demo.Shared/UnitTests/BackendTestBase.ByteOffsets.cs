@@ -120,5 +120,77 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             finally { foreach (var buffer in o) buffer.Dispose(); }
         });
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static uint ByteOffsetsOfInt(ArrayView<int> words, int at) => (uint)((words[at >> 2] >> ((at & 3) * 8)) & 255);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static uint ByteOffsetsOfUInt(ArrayView<uint> words, int at) => (words[at >> 2] >> ((at & 3) << 3)) & 255u;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static uint ByteOffsetsShortOfInt(ArrayView<int> words, int at) => (uint)((words[at >> 1] >> ((at & 1) * 16)) & 0xffff);
+
+        static void ByteOffsetsIntWordsKernel(Index1D i, ArrayView<int> w, ArrayView<uint> by3, ArrayView<uint> by6, ArrayView<uint> by6From, ArrayView<uint> by10From, int start)
+        {
+            by3[i] = ByteOffsetsOfInt(w, i * 3) | ByteOffsetsOfInt(w, i * 3 + 1) << 8 | ByteOffsetsOfInt(w, i * 3 + 2) << 16 | ByteOffsetsOfInt(w, i * 3 + 3) << 24;
+            by6From[i] = ByteOffsetsOfInt(w, (i + start) * 6) | ByteOffsetsOfInt(w, (i + start) * 6 + 1) << 8 | ByteOffsetsOfInt(w, (i + start) * 6 + 2) << 16 | ByteOffsetsOfInt(w, (i + start) * 6 + 3) << 24;
+            by6[i] = ByteOffsetsOfInt(w, i * 6) | ByteOffsetsOfInt(w, i * 6 + 1) << 8 | ByteOffsetsOfInt(w, i * 6 + 2) << 16 | ByteOffsetsOfInt(w, i * 6 + 3) << 24;
+            by10From[i] = ByteOffsetsOfInt(w, (i + start) * 10) | ByteOffsetsOfInt(w, (i + start) * 10 + 1) << 8 | ByteOffsetsOfInt(w, (i + start) * 10 + 2) << 16 | ByteOffsetsOfInt(w, (i + start) * 10 + 3) << 24;
+        }
+
+        static void ByteOffsetsUIntWordsKernel(Index1D i, ArrayView<uint> w, ArrayView<uint> by3, ArrayView<uint> by6, ArrayView<uint> by6From, ArrayView<uint> by10From, int start)
+        {
+            by3[i] = ByteOffsetsOfUInt(w, i * 3) | ByteOffsetsOfUInt(w, i * 3 + 1) << 8 | ByteOffsetsOfUInt(w, i * 3 + 2) << 16 | ByteOffsetsOfUInt(w, i * 3 + 3) << 24;
+            by6From[i] = ByteOffsetsOfUInt(w, (i + start) * 6) | ByteOffsetsOfUInt(w, (i + start) * 6 + 1) << 8 | ByteOffsetsOfUInt(w, (i + start) * 6 + 2) << 16 | ByteOffsetsOfUInt(w, (i + start) * 6 + 3) << 24;
+            by6[i] = ByteOffsetsOfUInt(w, i * 6) | ByteOffsetsOfUInt(w, i * 6 + 1) << 8 | ByteOffsetsOfUInt(w, i * 6 + 2) << 16 | ByteOffsetsOfUInt(w, i * 6 + 3) << 24;
+            by10From[i] = ByteOffsetsOfUInt(w, (i + start) * 10) | ByteOffsetsOfUInt(w, (i + start) * 10 + 1) << 8 | ByteOffsetsOfUInt(w, (i + start) * 10 + 2) << 16 | ByteOffsetsOfUInt(w, (i + start) * 10 + 3) << 24;
+        }
+
+        static void ByteOffsetsShortWordsKernel(Index1D i, ArrayView<int> w, ArrayView<uint> by3, ArrayView<uint> by6, ArrayView<uint> by6From, ArrayView<uint> by10From, int start)
+        {
+            by3[i] = ByteOffsetsShortOfInt(w, i * 3) | ByteOffsetsShortOfInt(w, i * 3 + 1) << 16;
+            by6From[i] = ByteOffsetsShortOfInt(w, (i + start) * 6) | ByteOffsetsShortOfInt(w, (i + start) * 6 + 1) << 16;
+            by6[i] = ByteOffsetsShortOfInt(w, i * 6) | ByteOffsetsShortOfInt(w, i * 6 + 1) << 16;
+            by10From[i] = ByteOffsetsShortOfInt(w, (i + start) * 10) | ByteOffsetsShortOfInt(w, (i + start) * 10 + 1) << 16;
+        }
+
+        /// <summary>Bytes and shorts a kernel takes out of int and uint views itself, with a shift by the low bits of the address.</summary>
+        [TestMethod]
+        public async Task ByteOffsets_ShiftedOutOfWordsByTheKernel() => await RunTest(async accelerator =>
+        {
+            const int N = 200;
+            var bytes = Enumerable.Range(0, N * 20 + 8).Select(i => (byte)(i * 37 + i / 256 * 5 + 1)).ToArray();
+            using var ints = accelerator.Allocate1D(MemoryMarshal.Cast<byte, int>(bytes).ToArray());
+            using var uints = accelerator.Allocate1D(MemoryMarshal.Cast<byte, uint>(bytes).ToArray());
+            var o = Enumerable.Range(0, 4).Select(_ => accelerator.Allocate1D<uint>(N)).ToArray();
+            int[] strides = { 3, 6, 6, 10 };
+            string[] from = { "", "", "(i + start)", "(i + start)" };
+            var wrong = new System.Text.StringBuilder();
+            async Task Check(string what, int unit)
+            {
+                for (int k = 0; k < strides.Length; k++)
+                {
+                    var got = await o[k].CopyToHostAsync<uint>();
+                    int bad = 0, first = -1;
+                    for (int i = 0; i < N; i++)
+                        if (got[i] != BitConverter.ToUInt32(bytes, i * strides[k] * unit) && bad++ == 0) first = i;
+                    if (bad > 0) wrong.Append($"{what} at {(from[k] == "" ? "i" : from[k])} * {strides[k]}: {bad} of {N} wrong, element {first} = {got[first]:x8}, expected {BitConverter.ToUInt32(bytes, first * strides[k] * unit):x8}; ");
+                }
+            }
+            try
+            {
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<uint>, ArrayView<uint>, ArrayView<uint>, ArrayView<uint>, int>(ByteOffsetsIntWordsKernel)(
+                    N, ints.View.BaseView, o[0].View.BaseView, o[1].View.BaseView, o[2].View.BaseView, o[3].View.BaseView, 0);
+                await Check("bytes of int", 1);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<uint>, ArrayView<uint>, ArrayView<uint>, ArrayView<uint>, ArrayView<uint>, int>(ByteOffsetsUIntWordsKernel)(
+                    N, uints.View.BaseView, o[0].View.BaseView, o[1].View.BaseView, o[2].View.BaseView, o[3].View.BaseView, 0);
+                await Check("bytes of uint", 1);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<uint>, ArrayView<uint>, ArrayView<uint>, ArrayView<uint>, int>(ByteOffsetsShortWordsKernel)(
+                    N, ints.View.BaseView, o[0].View.BaseView, o[1].View.BaseView, o[2].View.BaseView, o[3].View.BaseView, 0);
+                await Check("shorts of int", 2);
+            }
+            finally { foreach (var buffer in o) buffer.Dispose(); }
+            if (wrong.Length > 0) throw new Exception($"on {BackendName}: {wrong}");
+        });
     }
 }
