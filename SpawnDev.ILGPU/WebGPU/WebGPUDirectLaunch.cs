@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using ILGPU;
 using ILGPU.Runtime;
 using SpawnDev.ILGPU.WebGPU.Backend;
@@ -17,7 +18,7 @@ namespace SpawnDev.ILGPU.WebGPU
     /// </summary>
     internal sealed class WebGPUDirectLaunch
     {
-        private enum ScalarKind { I32, U32, F32, I64, U64, F64, F64AsF32, F16, U8, Bool, Index1 }
+        private enum ScalarKind { I32, U32, F32, I64, U64, F64, F64AsF32, F16, U8, Bool, Index1, I8, I16, U16, BF16, E4M3, E5M2, E2M1 }
 
         private struct ViewPlan
         {
@@ -140,6 +141,13 @@ namespace SpawnDev.ILGPU.WebGPU
                 byte => (ScalarKind.U8, 4),
                 bool => (ScalarKind.Bool, 4),
                 Index1D => (ScalarKind.Index1, 4),
+                sbyte => (ScalarKind.I8, 4),
+                short => (ScalarKind.I16, 4),
+                ushort => (ScalarKind.U16, 4),
+                global::ILGPU.BFloat16 => (ScalarKind.BF16, 4),
+                global::ILGPU.Float8E4M3 => (ScalarKind.E4M3, 4),
+                global::ILGPU.Float8E5M2 => (ScalarKind.E5M2, 4),
+                global::ILGPU.Float4E2M1 => (ScalarKind.E2M1, 4),
                 _ => (default, 0),
             };
             return bytes > 0;
@@ -221,6 +229,14 @@ namespace SpawnDev.ILGPU.WebGPU
                     case ScalarKind.U8: WriteU32(data, s.Slot, (byte)arg); break;
                     case ScalarKind.Bool: WriteU32(data, s.Slot, (bool)arg ? 1u : 0u); break;
                     case ScalarKind.Index1: WriteI32(data, s.Slot, ((Index1D)arg).X); break;
+                    // the value's own bits, the rest of the slot zero
+                    case ScalarKind.I8: WriteU32(data, s.Slot, (byte)(sbyte)arg); break;
+                    case ScalarKind.I16: WriteU32(data, s.Slot, (ushort)(short)arg); break;
+                    case ScalarKind.U16: WriteU32(data, s.Slot, (ushort)arg); break;
+                    case ScalarKind.BF16: WriteU32(data, s.Slot, Unsafe.As<global::ILGPU.BFloat16, ushort>(ref Unsafe.Unbox<global::ILGPU.BFloat16>(arg))); break;
+                    case ScalarKind.E4M3: WriteU32(data, s.Slot, Unsafe.As<global::ILGPU.Float8E4M3, byte>(ref Unsafe.Unbox<global::ILGPU.Float8E4M3>(arg))); break;
+                    case ScalarKind.E5M2: WriteU32(data, s.Slot, Unsafe.As<global::ILGPU.Float8E5M2, byte>(ref Unsafe.Unbox<global::ILGPU.Float8E5M2>(arg))); break;
+                    case ScalarKind.E2M1: WriteU32(data, s.Slot, Unsafe.As<global::ILGPU.Float4E2M1, byte>(ref Unsafe.Unbox<global::ILGPU.Float4E2M1>(arg))); break;
                 }
             }
 

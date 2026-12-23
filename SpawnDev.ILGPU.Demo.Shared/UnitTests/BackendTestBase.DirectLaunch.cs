@@ -20,6 +20,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             o[i] = (g ? x : -x) + h.X * 0.5f + i;
         }
 
+        static void DirectLaunchSmallKernel(Index1D i, ArrayView<float> o, sbyte a, short b, ushort c, BFloat16 d, Float8E4M3 e, Float8E5M2 f, Float4E2M1 g, global::ILGPU.Half h) =>
+            o[i] = a + b * 2 + c * 4 + (float)d * 8f + (float)e * 16f + (float)f * 32f + (float)g * 64f + (float)h * 128f + i;
+
         static void DirectLaunchViewsKernel(Index1D i, ArrayView1D<int, Stride1D.Dense> o, ArrayView1D<int, Stride1D.Dense> every3rd, ArrayView<short> s,
             ArrayView<DirectLaunchTriple> t, ArrayView<int> maybeEmpty)
         {
@@ -44,26 +47,31 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             using var shortBuf = accelerator.Allocate1D(shorts);
             using var tripleBuf = accelerator.Allocate1D(triples);
             var scalars = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, int, uint, float, long, ulong, byte, bool, Index1D>(DirectLaunchScalarsKernel);
+            var small = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, sbyte, short, ushort, BFloat16, Float8E4M3, Float8E5M2, Float4E2M1, global::ILGPU.Half>(DirectLaunchSmallKernel);
             var views = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView1D<int, Stride1D.Dense>, ArrayView1D<int, Stride1D.Dense>, ArrayView<short>,
                 ArrayView<DirectLaunchTriple>, ArrayView<int>>(DirectLaunchViewsKernel);
 
             async Task Run(string mode)
             {
                 var f = new MemoryBuffer1D<float, Stride1D.Dense>[Launches];
+                var s = new MemoryBuffer1D<float, Stride1D.Dense>[Launches];
                 var o = new MemoryBuffer1D<int, Stride1D.Dense>[Launches];
-                for (int n = 0; n < Launches; n++) { f[n] = accelerator.Allocate1D<float>(N); o[n] = accelerator.Allocate1D<int>(N); }
+                for (int n = 0; n < Launches; n++) { f[n] = accelerator.Allocate1D<float>(N); s[n] = accelerator.Allocate1D<float>(N); o[n] = accelerator.Allocate1D<int>(N); }
                 try
                 {
                     // queued back to back: a value of a neighbouring launch would show
                     for (int n = 0; n < Launches; n++)
                     {
                         scalars(N, f[n].View.BaseView, n - 3, (uint)(n * 7), n + 0.5f, ((long)n - 2) << 32, ((ulong)n + 1) << 33, (byte)(250 + n), n % 2 == 0, n * 4);
+                        small(N, s[n].View.BaseView, (sbyte)(n - 3), (short)(n * 100 - 250), (ushort)(65000 + n), (BFloat16)(n * 0.5f - 1f), (Float8E4M3)(n - 2f), (Float8E5M2)(1f - n * 0.5f),
+                            (Float4E2M1)(n % 4 * 0.5f), (global::ILGPU.Half)(n * 0.25f));
                         views(N, o[n].View, intBuf.View.SubView(n * 65, N * 3), shortBuf.View.SubView(n * 129 + 1, N + n).BaseView,
                             tripleBuf.View.SubView(n * 64 + n % 2 * 64, N).BaseView, intBuf.View.SubView(0, n % 2 == 0 ? 0 : n).BaseView);
                     }
                     for (int n = 0; n < Launches; n++)
                     {
                         var gotF = await f[n].CopyToHostAsync<float>();
+                        var gotS = await s[n].CopyToHostAsync<float>();
                         var gotO = await o[n].CopyToHostAsync<int>();
                         for (int i = 0; i < N; i++)
                         {
@@ -71,6 +79,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                             float wantF = (n % 2 == 0 ? x : -x) + n * 4 * 0.5f + i;
                             var t = triples[n * 64 + n % 2 * 64 + i];
                             int wantO = ints[n * 65 + i * 3] + shorts[n * 129 + 1 + i] * 10 + t.A + t.B * 2 + t.C * 3 + (N + n) * 1000 + (n % 2 == 0 ? 0 : n) * 100000;
+                            float wantS = (n - 3) + (n * 100 - 250) * 2 + (65000 + n) * 4 + (n * 0.5f - 1f) * 8f + (n - 2f) * 16f + (1f - n * 0.5f) * 32f + n % 4 * 0.5f * 64f + n * 0.25f * 128f + i;
+                            if (gotS[i] != wantS) throw new Exception($"{mode}: small scalars, launch {n}, element {i}: {gotS[i]}, expected {wantS}");
                             if (gotF[i] != wantF) throw new Exception($"{mode}: scalars, launch {n}, element {i}: {gotF[i]}, expected {wantF}");
                             if (gotO[i] != wantO) throw new Exception($"{mode}: views, launch {n}, element {i}: {gotO[i]}, expected {wantO}");
                         }
@@ -79,6 +89,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 finally
                 {
                     foreach (var b in f) b.Dispose();
+                    foreach (var b in s) b.Dispose();
                     foreach (var b in o) b.Dispose();
                 }
             }
@@ -99,7 +110,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (webgpu.DirectLaunches != before) throw new Exception($"{webgpu.DirectLaunches - before} direct launches with DirectLaunch off");
                 WebGPUBackend.DirectLaunch = true;
                 await Run("direct");
-                if (webgpu.DirectLaunches - before != 2 * Launches) throw new Exception($"{webgpu.DirectLaunches - before} direct launches, expected {2 * Launches}");
+                if (webgpu.DirectLaunches - before != 3 * Launches) throw new Exception($"{webgpu.DirectLaunches - before} direct launches, expected {3 * Launches}");
                 // a view with a stride has more than a start and a length: it takes the general path
                 var strided = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView1D<int, Stride1D.General>, ArrayView<int>>(DirectLaunchStridedKernel);
                 using (var third = accelerator.Allocate1D<int>(N))
@@ -115,7 +126,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 WebGPUBackend.VerifyScalarPacking = true;
                 before = webgpu.DirectLaunchChecks;
                 await Run("compared");
-                if (webgpu.DirectLaunchChecks - before != 2 * Launches) throw new Exception($"{webgpu.DirectLaunchChecks - before} launches compared, expected {2 * Launches}");
+                if (webgpu.DirectLaunchChecks - before != 3 * Launches) throw new Exception($"{webgpu.DirectLaunchChecks - before} launches compared, expected {3 * Launches}");
             }
             finally
             {

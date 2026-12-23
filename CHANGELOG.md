@@ -53,7 +53,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   such a launch was sent as full rows: 70,001 groups ran as 131,070, and `Grid.DimX` counted them. Kernels that did not check the index against their data
   did extra work or wrote past it. A 2D launch whose X has no divisor that fits (a prime, for example) was refused. The surplus groups return at once now,
   `Grid.DimX` is the launch's, and `Grid.IdxY` / `Grid.IdxZ` stay 0 in a launch with groups in X only. Tests `SurplusGroups_*`.
-- **PERF (WebGPU): a launch with 1D views and plain numbers is written straight from its arguments**, without the objects the general path builds.
+- **PERF (WebGPU): a launch with 1D views and plain numbers is written straight from its arguments**, without the objects the general path builds. Every number type counts:
+  also `sbyte`, `short`, `ushort`, `Half`, `BFloat16`, FP8 and FP4.
   `WebGPUBackend.DirectLaunch = false` switches it off, `WebGPUAccelerator.DirectLaunches` counts. Tests `DirectLaunch_*`.
   7 views + 2 ints, interpreted .NET in Chrome: 4 to 5 us a launch, 12 to 15 us without it in the same run; such a launch allocates no .NET memory.
   `WebGPUAccelerator.DispatchLog` gives the launches of one batch the same `Timestamp`, and setting `MaxDispatchLogSize` empties it.

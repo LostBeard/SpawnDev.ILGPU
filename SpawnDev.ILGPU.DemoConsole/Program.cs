@@ -251,8 +251,9 @@ try
     // which was load-order fragile (it silently missed standalone Demo.Shared test
     // classes like P2PLogicTests). Every desktop test class is listed explicitly here;
     // to gate a class off, comment its line out.
-    var runner = new UnitTestRunner(sp);
-    runner.SetTestTypes(new[]
+    // false: without it the constructor lists the tests of every loaded assembly (about 0.8 s)
+    var runner = new UnitTestRunner(sp, false);
+    var testTypes = new[]
     {
         typeof(CPUTests),
         typeof(VelocityTests),   // the SIMD CPU backend (Vector128) as a lane: all 731 pass or skip (Plans/velocity-as-production-cpu-backend-2026-10-20.md)
@@ -290,7 +291,11 @@ try
         // typeof(Bep46PropagationTests),
         // typeof(RealWebRtcPipelineTests),
         // typeof(StrictFloat64WireTests),
-    });
+    };
+    // Every desktop test is a process of its own. Listing reads the attributes of the 1,100+ methods of every class, so a process that
+    // was started for one test only registers the classes: ConsoleRunner then resolves that test by its name.
+    if (args.Length == 0) runner.SetTestTypes(testTypes);
+    else runner.RegisterTestTypes(testTypes);
 
     // NOTE: LocalTrackerFixture disabled by TJ on 2026-05-21 11-14 due to the massive perforamnce hit
     // tests take and it should cleanly fallback to the live hub.spawndev.com tracker
