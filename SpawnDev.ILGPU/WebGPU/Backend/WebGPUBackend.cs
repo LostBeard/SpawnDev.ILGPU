@@ -2158,6 +2158,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         public string WGSLSource { get; }
 
+        private string? _methodName;
+        /// <summary>The kernel method's name, kept: reflection hands out a new string at every call in the browser's runtime.</summary>
+        internal string MethodName => _methodName ??= EntryPoint?.MethodInfo?.Name ?? "unknown";
+
         private (int X, int Y, int Z)? _compiledWorkgroupSize;
 
         private static readonly System.Text.RegularExpressions.Regex s_compiledWorkgroupSizePattern =

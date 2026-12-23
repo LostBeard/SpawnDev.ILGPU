@@ -821,18 +821,39 @@ namespace SpawnDev.ILGPU.WebGPU
             bool WorkgroupSizePatched,
             DateTime Timestamp);
 
-        private static readonly Queue<DispatchRecord> _dispatchLog = new();
+        // One slot per launch, overwritten in place: a launch writes numbers and references, no object. The clock is a call out of
+        // WebAssembly, so the launches of one batch share the time the batch began.
+        private struct LoggedDispatch { public string Kernel; public int GroupSize, Bindings; public uint X, Y, Z; public bool Patched; public DateTime Time; }
+        private static LoggedDispatch[] _dispatchLog = new LoggedDispatch[100];
+        private static int _dispatchLogNext, _dispatchLogCount;
+        private static DateTime _dispatchLogTime;
 
         /// <summary>
-        /// Ring buffer of recent kernel dispatches. Inspect after test failures
-        /// to see exact parameters for each launch.
+        /// The most recent kernel dispatches, oldest first. Inspect after test failures
+        /// to see exact parameters for each launch. <see cref="DispatchRecord.Timestamp"/> is when the launch's batch began.
         /// </summary>
-        public static IReadOnlyCollection<DispatchRecord> DispatchLog => _dispatchLog;
+        public static IReadOnlyCollection<DispatchRecord> DispatchLog
+        {
+            get
+            {
+                var records = new DispatchRecord[_dispatchLogCount];
+                for (int i = 0; i < records.Length; i++)
+                {
+                    ref var d = ref _dispatchLog[(_dispatchLogNext - records.Length + i + _dispatchLog.Length) % _dispatchLog.Length];
+                    records[i] = new DispatchRecord(d.Kernel, d.GroupSize, d.X, d.Y, d.Z, d.Bindings, d.Patched, d.Time);
+                }
+                return records;
+            }
+        }
 
         /// <summary>
-        /// Maximum number of dispatch records to retain. Default 100.
+        /// Maximum number of dispatch records to retain. Changing it empties the log; 0 turns it off.
         /// </summary>
-        public static int MaxDispatchLogSize { get; set; } = 100;
+        public static int MaxDispatchLogSize
+        {
+            get => _dispatchLog.Length;
+            set { _dispatchLog = new LoggedDispatch[value]; _dispatchLogNext = _dispatchLogCount = 0; }
+        }
 
         #endregion
 
@@ -1798,13 +1819,22 @@ namespace SpawnDev.ILGPU.WebGPU
             // Log dispatch for post-mortem debugging. Use the memoized compiled @workgroup_size
             // (or the patched GroupDim.X when this dispatch patched it) instead of a per-dispatch
             // full-WGSL regex.
-            var dispatchKernelName = compiledKernel.EntryPoint.MethodInfo?.Name ?? "unknown";
+            var dispatchKernelName = compiledKernel.MethodName;
             int dispatchWgSize = wasPatched
                 ? ((KernelConfig)dimension).GroupDim.X
                 : compiledKernel.CompiledWorkgroupSize.X;
-            _dispatchLog.Enqueue(new DispatchRecord(
-                dispatchKernelName, dispatchWgSize, workX, workY, workZ,
-                compiledKernel.ExpectedBindingCount, wasPatched, DateTime.UtcNow));
+            var log = _dispatchLog;
+            if (log.Length > 0)
+            {
+                if (!batchMode || webGpuStream.BatchedDispatches <= 1) _dispatchLogTime = DateTime.UtcNow;
+                log[_dispatchLogNext] = new LoggedDispatch
+                {
+                    Kernel = dispatchKernelName, GroupSize = dispatchWgSize, Bindings = compiledKernel.ExpectedBindingCount,
+                    X = workX, Y = workY, Z = workZ, Patched = wasPatched, Time = _dispatchLogTime,
+                };
+                _dispatchLogNext = (_dispatchLogNext + 1) % log.Length;
+                if (_dispatchLogCount < log.Length) _dispatchLogCount++;
+            }
             if (batchMode && WebGPUBackend.EnableDispatchTimestamps && webGpuAccel.NativeAccelerator.HasTimestampQuery)
             {
                 // reported by the kernel's method name; the pass label the JS side times is the pipeline label, the entry
@@ -1812,8 +1842,6 @@ namespace SpawnDev.ILGPU.WebGPU
                 webGpuAccel._timedDispatches.Add((dispatchKernelName, compiledKernel.EntryPoint?.Name ?? dispatchKernelName, dispatchWgSize, workX, workY, workZ));
                 webGpuStream.NoteTimedDispatch();
             }
-            while (_dispatchLog.Count > MaxDispatchLogSize)
-                _dispatchLog.Dequeue();
         }
 
         private static void SubmitAfterLargeFunctionArrays(WebGPUAccelerator webGpuAccel, WebGPUStream webGpuStream,
@@ -3730,6 +3758,9 @@ namespace SpawnDev.ILGPU.WebGPU
 
             /// <summary>True while records are waiting for <see cref="FlushPending"/>.</summary>
             internal bool HasBatch => _batchLen > 0;
+
+            /// <summary>Dispatches recorded in the current batch.</summary>
+            internal int BatchedDispatches => _batchDispatchCount;
 
             /// <summary>Record batching is enabled and its helper script is loaded.</summary>
             internal bool BatchingAvailable => WebGPUBackend.EnableDispatchBatching && WebGPUDispatchPlan.HelperLoaded;
