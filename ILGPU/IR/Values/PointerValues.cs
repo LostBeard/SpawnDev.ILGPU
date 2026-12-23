@@ -462,6 +462,30 @@ namespace ILGPU.IR.Values
         public TypeNode FieldType => Type.AsNotNullCast<PointerType>().ElementType;
 
         /// <summary>
+        /// Returns true if the given pointer is the address of a structure field. A field
+        /// of a packed 4-bit type (FP4, QInt4) has a byte of its own, so its address is a
+        /// byte address, while an element of a packed view is addressed in half bytes.
+        /// </summary>
+        /// <param name="pointer">The pointer value.</param>
+        /// <returns>True, if the pointer is the address of a structure field.</returns>
+        public static bool IsFieldAddress(Value pointer)
+        {
+            while (true)
+            {
+                switch (pointer)
+                {
+                    case LoadFieldAddress _:
+                        return true;
+                    case BaseAddressSpaceCast cast:
+                        pointer = cast.Value.Resolve();
+                        break;
+                    default:
+                        return false;
+                }
+            }
+        }
+
+        /// <summary>
         /// Returns the field span.
         /// </summary>
         public FieldSpan FieldSpan { get; }

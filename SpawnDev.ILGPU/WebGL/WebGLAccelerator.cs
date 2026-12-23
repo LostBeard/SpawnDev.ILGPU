@@ -1053,7 +1053,12 @@ namespace SpawnDev.ILGPU.WebGL
             {
                 int glslParamIndex = pIdx + glslParamOffset;
                 // an Index1D is one number in the IR; sent as a struct it named a uniform the shader does not have and read 0
-                var arg = args[pIdx] switch { Index1D index => index.X, LongIndex1D index => index.X, var other => other };
+                var arg = args[pIdx] switch
+                {
+                    Index1D index => index.X,
+                    LongIndex1D index => index.X,
+                    var other => SpawnDev.ILGPU.CodeGen.KernelArgumentFields.UnwrapNumber(other),
+                };
 
                 // Body struct argument — decompose into per-field buffer_ref entries.
                 // Detected by checking the compiled kernel's BodyStructManifest for the

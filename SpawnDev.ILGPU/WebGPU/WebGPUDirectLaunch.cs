@@ -150,7 +150,7 @@ namespace SpawnDev.ILGPU.WebGPU
         /// scalars into <paramref name="data"/> (cleared, <see cref="ScalarBytes"/> long). The buffers go into <paramref name="roots"/>.
         /// False when the launch needs the general path; what was written so far is then meaningless.
         /// </summary>
-        internal bool TryWrite(WebGPUAccelerator accelerator, object[] args, uint dimX, uint dimY, uint dimZ, Span<double> entries, Span<byte> data, List<SpawnJSObject>? roots)
+        internal bool TryWrite(WebGPUAccelerator accelerator, object[] args, uint dimX, uint dimY, uint dimZ, uint gridX, Span<double> entries, Span<byte> data, List<SpawnJSObject>? roots)
         {
             var views = _views;
             ulong emptyViewBytes = 0;
@@ -226,7 +226,7 @@ namespace SpawnDev.ILGPU.WebGPU
 
             foreach (ref readonly var d in _dimensions.AsSpan())
             {
-                uint size = d.Axis switch { 1 => dimY, 2 => dimZ, _ => dimX };
+                uint size = d.Axis switch { 1 => dimY, 2 => dimZ, WGSLKernelFunctionGenerator.GridXAxis => gridX, _ => dimX };
                 WriteU32(data, d.Slot, size == 0 && d.ZeroMeansAll ? uint.MaxValue : size);
             }
             return true;

@@ -52,7 +52,7 @@ public static class KernelArgumentFields
 
     /// <summary>
     /// The fields of IR parameter <paramref name="irParameterIndex"/>, or null for the index parameter and for a parameter whose type is
-    /// not a struct (a plain <c>ArrayView&lt;T&gt;</c>, a number, a lambda's captures).
+    /// not a struct (a plain <c>ArrayView&lt;T&gt;</c>, a number). The captures of a lambda are a struct in the IR.
     /// </summary>
     public static IReadOnlyList<KernelArgumentField>? OfParameter(EntryPoint entryPoint, int irParameterIndex)
     {
@@ -60,7 +60,7 @@ public static class KernelArgumentFields
         if (index < 0 || index >= entryPoint.Parameters.Count) return null;
         Type type = entryPoint.Parameters[index];
         if (type.IsByRef) type = type.GetElementType()!;
-        return type.IsValueType && BasicTypeOf(type) == BasicValueType.None && !type.IsArrayViewType(out _) ? Describe(type) : null;
+        return (type.IsValueType || HoldsCaptures(type)) && BasicTypeOf(type) == BasicValueType.None && !type.IsArrayViewType(out _) ? Describe(type) : null;
     }
 
     /// <summary>
@@ -96,6 +96,28 @@ public static class KernelArgumentFields
         node.AddValues(argument, values);
         return values[0] as IArrayView;
     }
+
+    /// <summary>
+    /// The number of a struct (or of a lambda's captures) with no other field, which the IR unwraps to that number (the kernel then has
+    /// a scalar parameter, not a struct); every other argument unchanged.
+    /// </summary>
+    public static object? UnwrapNumber(object? argument)
+    {
+        if (argument == null) return null;
+        var type = argument.GetType();
+        if (type.IsPrimitive || type.IsEnum || !(type.IsValueType || HoldsCaptures(type)) || BasicTypeOf(type) != BasicValueType.None) return argument;
+        var node = NodeOf(type);
+        if (node.Fields.Length != 1 || node.Fields[0].Kind != KernelArgumentFieldKind.Value) return argument;
+        var values = new List<object?>(1);
+        node.AddValues(argument, values);
+        return values[0];
+    }
+
+    /// <summary>The class a capturing lambda keeps its variables in.</summary>
+    public static bool HoldsCaptures(Type type) => type.IsClass && type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false);
+
+    /// <summary>The alignment of a field of type <paramref name="type"/> in a struct of the IR.</summary>
+    internal static int AlignmentOf(Type type) => NaturalLayout(type).Alignment;
 
     private static readonly ConcurrentDictionary<Type, Node> s_nodes = new();
     private static readonly TypeInformationManager s_types = new();

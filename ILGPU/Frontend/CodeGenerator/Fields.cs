@@ -67,15 +67,29 @@ namespace ILGPU.Frontend
                 var fieldSpan = ComputeFieldSpan(fieldValue.Type, field);
 
                 // Check whether we have to get multiple elements
-                var getField = Builder.CreateGetField(
+                Value getField = Builder.CreateGetField(
                     Location,
                     fieldValue,
                     fieldSpan);
                 if (fieldSpan.Span == 1)
                 {
-                    Block.Push(LoadOntoEvaluationStack(
-                        getField,
-                        field.FieldType.ToTargetUnsignedFlags()));
+                    // A structure with a single field is that field in the IR. A small
+                    // integer was extended with its sign when the structure was loaded
+                    // (the type of the structure does not tell that a byte or ushort
+                    // is unsigned): go back to its bits and extend it by the field.
+                    var flags = field.FieldType.ToTargetUnsignedFlags();
+                    var fieldType = Builder.CreateType(field.FieldType);
+                    if (flags == ConvertFlags.TargetUnsigned &&
+                        getField.BasicValueType == BasicValueType.Int32 &&
+                        fieldType.BasicValueType is
+                            BasicValueType.Int8 or BasicValueType.Int16)
+                    {
+                        getField = CreateConversion(
+                            getField,
+                            fieldType,
+                            ConvertFlags.None);
+                    }
+                    Block.Push(LoadOntoEvaluationStack(getField, flags));
                 }
                 else
                 {

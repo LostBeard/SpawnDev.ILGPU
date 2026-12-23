@@ -416,6 +416,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         // synthetic param index = (paramIndex + 1) * 1000 + fieldIdx.
         // Populated by ScanBodyStructParams in GenerateCode() before the analyzers run.
         private readonly Dictionary<int, List<BodyStructFieldInfoGL>> _bodyStructParamsGL = new();
+
+        /// <summary>
+        /// The fields of the struct parameters WITHOUT views. They have the same uniforms as the numbers of a struct with views and the
+        /// dispatcher passes them the same way, but the struct is an ordinary local value of the kernel (SetupParameterBindings).
+        /// </summary>
+        private readonly Dictionary<int, List<BodyStructFieldInfoGL>> _numberStructParams = new();
         // (paramIdx, fieldIdx) -> field-local variable name in the kernel body (for GetField redirect)
         private readonly Dictionary<(int, int), string> _bodyStructFieldVars = new();
         // synthetic param index -> binding name override for ALL body-struct view fields.
@@ -1102,31 +1108,54 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             bool needsBF16 = _subWordBFloat16Params.Count > 0;
             bool needsFP8 = _subWordFloat8Params.Count > 0;
             bool needsFP4 = _subWordFloat4Params.Count > 0;
+            foreach (var number in _bodyStructParamsGL.Values.Concat(_numberStructParams.Values).SelectMany(fields => fields))
+            {
+                needsF64 |= number.ScalarKind == KernelParamKind.EmulatedF64;
+                needsI64 |= number.ScalarKind == KernelParamKind.EmulatedI64;
+            }
+            // the fields of a struct buffer are converted where a whole element is read or written
+            foreach (var structType in _structElementTypes.Values)
+                foreach (var leaf in GenerateStructFieldPaths(structType))
+                {
+                    needsF16 |= leaf.Basic == BasicValueType.Float16;
+                    needsBF16 |= leaf.Basic == BasicValueType.BFloat16;
+                    needsFP8 |= leaf.Basic is BasicValueType.Float8E4M3 or BasicValueType.Float8E5M2;
+                    needsFP4 |= leaf.Basic == BasicValueType.Float4E2M1;
+                }
 
             // Early exit if all already detected from parameters
             if (needsF64 && needsI64 && needsF16 && needsBF16 && needsFP8 && needsFP4) return (needsF64, needsI64, needsF16, needsBF16, needsFP8, needsFP4);
 
-            // Scan all values in the kernel's IR blocks for f64/i64/f16 usage
-            foreach (var block in Method.Blocks)
+            // Scan all values of the kernel and of the helpers that stay calls (they use the same library) for f64/i64/f16 usage
+            var methods = new List<Method> { Method };
+            var values = new List<Value>();
+            for (int m = 0; m < methods.Count; m++)
             {
-                foreach (Value value in block)
-                {
-                    var bvt = value.BasicValueType;
-                    if (!needsF64 && bvt == BasicValueType.Float64)
-                        needsF64 = true;
-                    if (!needsI64 && bvt == BasicValueType.Int64)
-                        needsI64 = true;
-                    if (!needsF16 && bvt == BasicValueType.Float16)
-                        needsF16 = true;
-                    if (!needsBF16 && bvt == BasicValueType.BFloat16)
-                        needsBF16 = true;
-                    if (!needsFP8 && (bvt == BasicValueType.Float8E4M3 || bvt == BasicValueType.Float8E5M2))
-                        needsFP8 = true;
-                    if (!needsFP4 && bvt == BasicValueType.Float4E2M1)
-                        needsFP4 = true;
+                if (m > 0) foreach (var param in methods[m].Parameters) values.Add(param);
+                foreach (var block in methods[m].Blocks)
+                    foreach (Value value in block)
+                    {
+                        values.Add(value);
+                        if (value is MethodCall { Target: { HasImplementation: true } callee } && !methods.Contains(callee)) methods.Add(callee);
+                    }
+            }
+            foreach (var value in values)
+            {
+                var bvt = value.BasicValueType;
+                if (!needsF64 && bvt == BasicValueType.Float64)
+                    needsF64 = true;
+                if (!needsI64 && bvt == BasicValueType.Int64)
+                    needsI64 = true;
+                if (!needsF16 && bvt == BasicValueType.Float16)
+                    needsF16 = true;
+                if (!needsBF16 && bvt == BasicValueType.BFloat16)
+                    needsBF16 = true;
+                if (!needsFP8 && (bvt == BasicValueType.Float8E4M3 || bvt == BasicValueType.Float8E5M2))
+                    needsFP8 = true;
+                if (!needsFP4 && bvt == BasicValueType.Float4E2M1)
+                    needsFP4 = true;
 
-                    if (needsF64 && needsI64 && needsF16 && needsBF16 && needsFP8 && needsFP4) return (needsF64, needsI64, needsF16, needsBF16, needsFP8, needsFP4);
-                }
+                if (needsF64 && needsI64 && needsF16 && needsBF16 && needsFP8 && needsFP4) return (needsF64, needsI64, needsF16, needsBF16, needsFP8, needsFP4);
             }
 
             return (needsF64, needsI64, needsF16, needsBF16, needsFP8, needsFP4);
@@ -1285,10 +1314,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             foreach (var param in Method.Parameters)
             {
                 if (param.Index < KernelParamOffset) continue;
-                if (param.ParameterType is not StructureType st || !HasViewField(st) || IsViewParameter(param)) continue;
+                if (param.ParameterType is not StructureType st || IsViewParameter(param)) continue;
+                bool holdsViews = HasViewField(st);
 
                 // what each IR field is, from the .NET type; the dispatcher reads the argument through the same description
                 var described = SpawnDev.ILGPU.CodeGen.KernelArgumentFields.OfParameter(EntryPoint, param.Index);
+                if (described == null && !holdsViews) continue;   // a lambda's captures: a uniform of the struct type
                 if (described == null || described.Count != st.NumFields)
                     throw new InvalidOperationException(
                         $"WebGL: struct parameter {param.Index} has {st.NumFields} IR fields, its .NET type {described?.Count ?? 0}.");
@@ -1408,7 +1439,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     fields.Add(info);
                 }
 
-                _bodyStructParamsGL[param.Index] = fields;
+                (holdsViews ? _bodyStructParamsGL : _numberStructParams)[param.Index] = fields;
+                if (!holdsViews) continue;   // an ordinary struct value of the kernel: its type is declared
                 _bodyStructTypesToSkip.Add(st.Id);
                 _generatorArgs.BodyStructTypeIdsToSkip.Add(st.Id);
             }
@@ -1448,7 +1480,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 // ArrayView wrappers. Single-ArrayView wrappers (3 fields) and ArrayView1D
                 // wrappers continue to flow through the existing single-binding path —
                 // IsBodyStruct only returns true for viewFieldCount >= 2.
-                if (_bodyStructParamsGL.TryGetValue(param.Index, out var bsFields))
+                if (_bodyStructParamsGL.TryGetValue(param.Index, out var bsFields) || _numberStructParams.TryGetValue(param.Index, out bsFields))
                 {
                     bindingIndex = EmitBodyStructDeclarations(param.Index, bsFields, bindingIndex);
                     continue;
@@ -1892,6 +1924,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     _generatorArgs.OutputVaryings.Add(hiInfo);
                     continue;
                 }
+                // a small float leaves the shader as its bits: the readback writes the low 1 or 2 bytes of the varying
+                if (StructLeafStoreBits(structLeaves[fi], "0.0") != null) fieldGlslType = "int";
                 bool needsFlat = fieldGlslType != "float";
                 string flatPrefix = needsFlat ? "flat " : "";
                 string varyingName = $"{namePrefix}_f{fi}";
@@ -2406,6 +2440,14 @@ namespace SpawnDev.ILGPU.WebGL.Backend
 
         #region Parameter Binding Load
 
+        /// <summary>The value of a number in a struct argument, from its uniform.</summary>
+        private static string StructNumberValue(BodyStructFieldInfoGL field) => field.ScalarKind switch
+        {
+            KernelParamKind.EmulatedI64 => $"uvec2({field.BindingName}_lo, {field.BindingName}_hi)",
+            KernelParamKind.EmulatedF64 => $"f64_from_ieee754_bits({field.BindingName}_lo, {field.BindingName}_hi)",
+            _ => field.BindingName,
+        };
+
         private void SetupParameterBindings()
         {
             int paramOffset = KernelParamOffset;
@@ -2443,6 +2485,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 {
                     Declare(variable);
                     AppendLine($"{variable.Name} = uvec2(u_param{param.Index}_lo, u_param{param.Index}_hi);");
+                }
+                else if (_numberStructParams.TryGetValue(param.Index, out var numbers))
+                {
+                    Declare(variable);
+                    AppendLine($"{variable.Name} = {TypeGenerator[param.ParameterType]}({string.Join(", ", numbers.Select(n =>
+                        n.IsScalar ? StructNumberValue(n) : GetDefaultValue(TypeGenerator[n.FieldType])))});");
                 }
                 else
                 {
@@ -3109,6 +3157,17 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <summary>Maps parameter index → GLSL element type ("int", "uint", "float") for buffer params.</summary>
         private readonly Dictionary<int, string> _bufferGlslTypes = new();
 
+        /// <summary>The bits, as an int, a small float leaf of a struct output stores for a value; null for every other leaf.</summary>
+        private static string? StructLeafStoreBits(StructLeaf leaf, string value) => leaf.Basic switch
+        {
+            BasicValueType.Float16 => $"int(_f32_to_f16({value}))",
+            BasicValueType.BFloat16 => $"int(_f32_to_bf16({value}))",
+            BasicValueType.Float8E4M3 => $"int(_f32_to_e4m3({value}))",
+            BasicValueType.Float8E5M2 => $"int(_f32_to_e5m2({value}))",
+            BasicValueType.Float4E2M1 => $"int(_f32_to_e2m1({value}))",
+            _ => null,
+        };
+
         /// <summary>
         /// GLSL expression reading one leaf field of element <paramref name="elemIdx"/> of a struct buffer
         /// bound as <paramref name="bn"/>. The texture is the element array's raw bytes, one 32-bit texel per 4
@@ -3126,25 +3185,35 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 // byte / short: shift + mask out of its texel, zero-extended (the backend's sub-word register
                 // convention; a signed use re-extends at its widening convert). A struct of only sub-word fields
                 // can have a size that is not a multiple of 4, so the texel and shift are computed per element.
-                if (leaf.Basic != BasicValueType.Int8 && leaf.Basic != BasicValueType.Int16)
+                // A Half / BFloat16 / FP8 / FP4 leaf has the same bits converted to its value.
+                if (leaf.Basic == BasicValueType.QInt4)
                     throw new NotSupportedException(
                         $"WebGL: struct buffer field {leaf.Path} ({leaf.Basic}, {leaf.ByteSize} bytes) cannot be read - " +
-                        "16/8-bit float fields (Half, BFloat16, FP8) inside a struct buffer are not supported. " +
-                        "Widen the field to float.");
-                string texelIdx, shift;
+                        "QInt4 / QUInt4 fields inside a struct buffer are not supported. Widen the field to int.");
+                uint mask = (1u << (leaf.ByteSize * 8)) - 1u;
+                string raw;
                 if (elemSize % 4 == 0)
                 {
-                    texelIdx = $"(int({elemIdx}) + {bn}_offset) * {elemSize / 4} + {leaf.ByteOffset / 4}";
-                    shift = $"{(leaf.ByteOffset % 4) * 8}u";
+                    string texelIdx = $"(int({elemIdx}) + {bn}_offset) * {elemSize / 4} + {leaf.ByteOffset / 4}";
+                    raw = $"((uint({Fetch(texelIdx)}) >> {(leaf.ByteOffset % 4) * 8}u) & {mask}u)";
                 }
                 else
                 {
+                    // The same expression as for an element of a byte view. With `uint(texel) >> uint((address & 3) * 8)` ANGLE / D3D
+                    // read an odd byte of a 6-byte element from byte 1 of its word where it is byte 3 (2026-12-22,
+                    // SmallFloatFields_EveryCode, ByteOffsets_StructFields).
                     string byteAddr = $"((int({elemIdx}) + {bn}_offset) * {elemSize} + {leaf.ByteOffset})";
-                    texelIdx = $"({byteAddr} >> 2)";
-                    shift = $"uint(({byteAddr} & 3) * 8)";
+                    raw = $"uint((({Fetch($"({byteAddr} / 4)")}) >> (({byteAddr} % 4) * 8)) & {mask})";
                 }
-                string raw = $"((uint({Fetch(texelIdx)}) >> {shift}) & {(1u << (leaf.ByteSize * 8)) - 1u}u)";
-                return $"int({raw})";
+                return leaf.Basic switch
+                {
+                    BasicValueType.Float16 => $"_f16_to_f32({raw})",
+                    BasicValueType.BFloat16 => $"_bf16_to_f32({raw})",
+                    BasicValueType.Float8E4M3 => $"_e4m3_to_f32({raw})",
+                    BasicValueType.Float8E5M2 => $"_e5m2_to_f32({raw})",
+                    BasicValueType.Float4E2M1 => $"_e2m1_to_f32({raw} & 15u)",
+                    _ => $"int({raw})",
+                };
             }
             if (elemSize % 4 != 0 || leaf.ByteOffset % 4 != 0 || leaf.ByteSize != 4 && leaf.ByteSize != 8)
                 throw new NotSupportedException(
@@ -3654,8 +3723,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                             }
 
                             var fieldOutput = fieldVaryings[0];
-                            // TF varying type matches the field's native type, so direct assignment
-                            AppendLine($"{fieldOutput.VaryingName} = {fieldExpr};");
+                            // TF varying type matches the field's native type, so direct assignment (a small float: its bits)
+                            AppendLine($"{fieldOutput.VaryingName} = {StructLeafStoreBits(fieldPaths[fi], fieldExpr) ?? fieldExpr};");
                         }
                         EmitStoreAddress(leaParamIdx, GetStoreSlot(leaParamIdx, storeVal), address.Name, val);
                         return;
@@ -3965,13 +4034,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 if (rootFieldInfo.IsScalar && chainDepth == 1)
                 {
                     // Direct scalar field of body struct.
-                    string name = rootFieldInfo.BindingName;
-                    EmitHoistedOrTypedAssignment(value, target, rootFieldInfo.ScalarKind switch
-                    {
-                        KernelParamKind.EmulatedI64 => $"uvec2({name}_lo, {name}_hi)",
-                        KernelParamKind.EmulatedF64 => $"f64_from_ieee754_bits({name}_lo, {name}_hi)",
-                        _ => name,
-                    });
+                    EmitHoistedOrTypedAssignment(value, target, StructNumberValue(rootFieldInfo));
                     return;
                 }
             }

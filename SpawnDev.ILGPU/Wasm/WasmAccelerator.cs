@@ -1237,8 +1237,8 @@ namespace SpawnDev.ILGPU.Wasm
                 var viewSubOffsets = new List<int>();   // per-view: SubView byte offset
                 var viewElemSizes = new List<int>();    // per-view: bytes per element (from view's generic arg)
                 var wasmArgs = new List<(bool isBuffer, WasmMemoryBuffer? buffer, int length, int stride, int stride2, object? value, int[]? extents)>();
-                // IR param index for each struct wasmArg (wasmArgIdx drifts when body-struct views expand).
-                var wasmStructIrParamIndices = new List<int>();
+                // IR param index of each struct argument, by its index in wasmArgs (which has the views of a struct as arguments of their own)
+                var wasmStructIrParamIndices = new Dictionary<int, int>();
 
                 // Per-buffer host-write counter snapshots taken at copy-IN time.
                 // The copy-OUT phase compares each buffer's current `HostWriteCounter`
@@ -1425,12 +1425,14 @@ namespace SpawnDev.ILGPU.Wasm
                             throw new NotSupportedException("LongIndex2D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
                         else if (arg is LongIndex3D)
                             throw new NotSupportedException("LongIndex3D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
+                        // a struct with one number is that number in the IR
+                        else arg = SpawnDev.ILGPU.CodeGen.KernelArgumentFields.UnwrapNumber(arg);
                         wasmArgs.Add((false, null, 0, 0, 0, arg, null));
                         if (arg != null && (
                             (arg.GetType().IsValueType && !arg.GetType().IsPrimitive && !arg.GetType().IsEnum)
                             || arg.GetType().IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)))
                         {
-                            wasmStructIrParamIndices.Add(piForArg?.Index ?? irParamIndexForArg);
+                            wasmStructIrParamIndices[wasmArgs.Count - 1] = piForArg?.Index ?? irParamIndexForArg;
                         }
                     }
                 }
@@ -1556,7 +1558,7 @@ namespace SpawnDev.ILGPU.Wasm
                 foreach (var pi in paramInfos)
                 {
                     if (pi.IsScalar && pi.StructSize > 0)
-                        totalStructBytes += ((pi.StructSize + 3) & ~3); // 4-byte aligned
+                        totalStructBytes += ((pi.StructSize + 7) & ~7); // each at a multiple of 8, as below
                 }
                 int structRegionBase = (scratchBase + scratchSize + 7) & ~7; // 8-byte align
                 int afterScratch = structRegionBase + totalStructBytes;
@@ -1975,7 +1977,6 @@ namespace SpawnDev.ILGPU.Wasm
                 var flatArgs = new List<string>();
                 int viewIndex = 0; // tracks views for SubView offset lookup
                 int wasmArgIdx = 0; // tracks current wasmArgs index for IR param lookup
-                int structSerializeIdx = 0;
                 foreach (var (isBuffer, buffer, length, stride, stride2, value, extents) in wasmArgs)
                 {
                     if (isBuffer)
@@ -2038,10 +2039,7 @@ namespace SpawnDev.ILGPU.Wasm
                             // Check if the IR treats this as a scalar (e.g., SpecializedValue<int>
                             // is a struct wrapping an int, but the IR lowers it to PrimitiveType).
                             // In that case, unwrap to the inner value instead of serializing to scratch.
-                            int irIdx = structSerializeIdx < wasmStructIrParamIndices.Count
-                                ? wasmStructIrParamIndices[structSerializeIdx]
-                                : structSerializeIdx + compiledKernel.IrUserParamIndexOffset;
-                            structSerializeIdx++;
+                            int irIdx = wasmStructIrParamIndices[wasmArgIdx];
                             WasmParamInfo? irParam = null;
                             foreach (var pi in paramInfos)
                             {
@@ -2096,29 +2094,8 @@ namespace SpawnDev.ILGPU.Wasm
                                 bool isDisplayClass = !value.GetType().IsValueType
                                     && value.GetType().IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false);
 
-                                if (isDisplayClass)
-                                {
-                                    // Capturing-lambda display class (reference type): cannot
-                                    // Unsafe.Write or SizeOf the CLR type. Walk capture fields in
-                                    // declaration order and pack into IR layout (matches WebGL path).
-                                    var captFields = value.GetType().GetFields(
-                                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                                    int captIdx = 0;
-                                    for (int fi = 0; fi < irLayout.Count; fi++)
-                                    {
-                                        var field = irLayout[fi];
-                                        if (field.IsViewPtr)
-                                            continue;
-                                        object? fieldVal = captIdx < captFields.Length
-                                            ? captFields[captIdx++].GetValue(value)
-                                            : null;
-                                        WritePrimitiveToBytes(bytes, field.Offset, fieldVal, field.WasmType, field.Size);
-                                    }
-                                    _lastImplicitIndexDebug += $" | DisplayClass: fields={captFields.Length}, irLeaves={irLayout.Count}";
-                                }
-                                else
-                                {
-                                int clrStructSize = global::ILGPU.Interop.SizeOf(value.GetType());
+                                // (a lambda's captures are a class, whose layout .NET chooses)
+                                int clrStructSize = isDisplayClass ? -1 : global::ILGPU.Interop.SizeOf(value.GetType());
                                 _lastImplicitIndexDebug += $" | IRLayout: fields={irLayout.Count}, size={structSize}, clrSize={clrStructSize}";
 
                                 // A struct without views has the same bytes on both sides when the sizes agree. (A view does not: its
@@ -2171,7 +2148,6 @@ namespace SpawnDev.ILGPU.Wasm
                                                 break;
                                         }
                                     }
-                                }
                                 }
                                 // TEMP: store view pointer debug info
                                 {
@@ -2246,10 +2222,11 @@ namespace SpawnDev.ILGPU.Wasm
                                 }
                             }
 
-                            // Align to 4 bytes within the struct region (AFTER per-thread scratch).
+                            // Align to 8 bytes within the struct region (AFTER per-thread scratch): a kernel with barriers reads its
+                            // fields with atomic loads, which trap on a 64-bit field at another multiple of 4.
                             // Using structRegionBase instead of scratchBase prevents overlap
                             // with thread 0's scratch where state is saved during barrier yields.
-                            scratchCursor = (scratchCursor + 3) & ~3;
+                            scratchCursor = (scratchCursor + 7) & ~7;
                             int absoluteOffset = structRegionBase + scratchCursor;
                             structScratchWrites.Add((absoluteOffset, bytes));
                             flatArgs.Add(absoluteOffset.ToString());

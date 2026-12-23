@@ -31,8 +31,28 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (CUDA): a `bool` kernel argument next to a smaller one.** After a `byte` it arrived as true when it was false or stopped with "misaligned address", and
   an argument behind the two could make the launch fail with "too many resources requested for launch". Tests `BoolArguments_*`.
 - **FIX (WebGL): an `Index1D` or `LongIndex1D` passed as an ordinary argument arrived as 0.** Test `DirectLaunch_SameResultsAsTheGeneralPath`.
-- **FIX (OpenCL): `Half` (on devices without `cl_khr_fp16`), `BFloat16`, FP8 and FP4 fields of a struct** were laid out as 4-byte floats, so they and every
-  field behind them were read and written at the wrong place, in arguments and in buffer elements.
+- **FIX (WebGPU, Wasm, OpenCL; new on WebGL): `Half`, `BFloat16`, FP8 and FP4 fields of a struct** are read and written where the host has them. WebGPU gave a
+  buffer of such structs the shader language's own layout (4 bytes a field), Wasm had the width of `Half` only, and OpenCL declared the fields as `float`
+  (`Half` only on devices without `cl_khr_fp16`): the numbers were wrong without an error, in buffer elements and on some backends in arguments. WebGL
+  refused such a struct. Next to a 64-bit field WebGPU refused it too. Tests `SmallFloatFields_*`.
+- **FIX (CUDA): an FP8 or FP4 field of a struct moved two bytes instead of one**: a store at an even offset wrote over the field behind it, and an access at an
+  odd offset stopped with "misaligned address". Neighbouring `BFloat16` or `bool` fields of an aligned struct are no longer loaded as a vector.
+- **FIX (Velocity, CPU): an FP4 or QInt4 field accessed through its address (`view[i].P`)** was taken for an element of a packed view, which has two values in a
+  byte: Velocity read outside the buffer, and the CPU backend refused the store.
+- **FIX (WebGPU, WebGL): a struct argument without views arrives as the host has it.** WebGPU read its bytes with the shader language's own layout (wrong
+  after the first `byte`, `short` or small float field, and for `double`), WebGL sent a `long` or `double` as one 32-bit number and lost the fields after a
+  `Half`. The captured variables of a lambda had the same faults. Tests `StructArgument_*`.
+- **FIX (CUDA, OpenCL, WebGPU, WebGL, Wasm): the value of a struct whose only field is a `byte`, `ushort` or `char` was read with a sign** (200 as -56).
+- **FIX (WebGL): fields smaller than 4 bytes in a struct whose size is no multiple of 4** could be read from another byte of their word: the browser's shader
+  compiler (ANGLE / Direct3D) got the byte position of `i * 6 + 3` wrong. A `[NoInlining]` helper that converts to or from FP8 or FP4 did not compile.
+  Tests `ByteOffsets_*`, `SmallFloatFields_EveryCode`.
+- **FIX (Wasm): struct arguments.** Small floats captured by a lambda were 0. A struct argument behind a `Half`, `BFloat16`, FP8 or FP4 argument could be
+  written with the layout of the wrong parameter. In a kernel with barriers a struct with 64-bit fields behind another struct could lie at an address
+  that its atomic loads trap on.
+- **FIX (WebGPU): a launch with more than 65,535 groups in X runs exactly its groups** (found by Tuvok). WebGPU takes at most 65,535 in one dimension, so
+  such a launch was sent as full rows: 70,001 groups ran as 131,070, and `Grid.DimX` counted them. Kernels that did not check the index against their data
+  did extra work or wrote past it. A 2D launch whose X has no divisor that fits (a prime, for example) was refused. The surplus groups return at once now,
+  `Grid.DimX` is the launch's, and `Grid.IdxY` / `Grid.IdxZ` stay 0 in a launch with groups in X only. Tests `SurplusGroups_*`.
 - **PERF (WebGPU): a launch with 1D views and plain numbers is written straight from its arguments**, without the objects the general path builds.
   `WebGPUBackend.DirectLaunch = false` switches it off, `WebGPUAccelerator.DirectLaunches` counts. Tests `DirectLaunch_*`.
 - **Shader schema version 6** (`CapabilityProfile.CurrentSchemaVersion`): shader bundles built with an older version count as stale, and their kernels compile

@@ -294,6 +294,7 @@ namespace ILGPU.Backends.IL
                 {
                     if (valueEntry.Value is Store store &&
                         store.Target.Type is PointerType pt &&
+                        !LoadFieldAddress.IsFieldAddress(store.Target.Resolve()) &&
                         (pt.ElementType.BasicValueType == BasicValueType.QInt4
                          || pt.ElementType.BasicValueType == BasicValueType.Float4E2M1))
                     {

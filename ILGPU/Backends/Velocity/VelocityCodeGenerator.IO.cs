@@ -24,7 +24,11 @@ namespace ILGPU.Backends.Velocity
         {
             var mask = GetBlockMask(load.BasicBlock);
             var source = GetLocal(load.Source);
-            CreateLoad(mask, source, load.Type);
+            CreateLoad(
+                mask,
+                source,
+                load.Type,
+                nibbleAddress: !LoadFieldAddress.IsFieldAddress(load.Source.Resolve()));
             Store(load);
         }
 
@@ -55,7 +59,11 @@ namespace ILGPU.Backends.Velocity
         /// Creates a sequence of load instructions to load a vectorized value via
         /// specialized IO operations.
         /// </summary>
-        private void CreateLoad(ILLocal mask, ILLocal source, TypeNode typeNode)
+        private void CreateLoad(
+            ILLocal mask,
+            ILLocal source,
+            TypeNode typeNode,
+            bool nibbleAddress)
         {
             if (typeNode is StructureType structureType)
             {
@@ -103,7 +111,7 @@ namespace ILGPU.Backends.Velocity
                 // Load the type directly
                 Emitter.Emit(LocalOperation.Load, source);
 
-                CreateNonStructureLoad(typeNode, nibbleAddress: true);
+                CreateNonStructureLoad(typeNode, nibbleAddress);
             }
         }
 
@@ -175,7 +183,10 @@ namespace ILGPU.Backends.Velocity
                 Emitter.Emit(LocalOperation.Load, target);
                 Emitter.Emit(LocalOperation.Load, value);
 
-                GenerateNonStructureStore(type, nibbleAddress: true);
+                GenerateNonStructureStore(
+                    type,
+                    nibbleAddress:
+                        !LoadFieldAddress.IsFieldAddress(store.Target.Resolve()));
             }
         }
     }

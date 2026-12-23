@@ -753,7 +753,8 @@ namespace ILGPU.Backends.PTX
                 {
                     var rangeEntry = ranges[i];
                     // Check for a valid vectorizable configuration
-                    if (rangeEntry.Count > 1 && rangeEntry.IsAligned(alignmentInBytes))
+                    if (rangeEntry.Count > 1 && rangeEntry.IsAligned(alignmentInBytes) &&
+                        !IsConvertedInIO(rangeEntry.Type.BasicValueType))
                     {
                         var registers = compoundRegister.SliceAs<PrimitiveRegister>(
                             rangeEntry.Index,
@@ -880,6 +881,22 @@ namespace ILGPU.Backends.PTX
         }
 
         /// <summary>
+        /// Returns true if a register of the given type holds something else than memory
+        /// does (a small float as f32, a bool as a predicate), so that every value needs a
+        /// conversion of its own and a vector access is not possible.
+        /// </summary>
+        private static bool IsConvertedInIO(BasicValueType type) =>
+            type switch
+            {
+                BasicValueType.Int1 => true,
+                BasicValueType.BFloat16 => true,
+                BasicValueType.Float8E4M3 => true,
+                BasicValueType.Float8E5M2 => true,
+                BasicValueType.Float4E2M1 => true,
+                _ => false,
+            };
+
+        /// <summary>
         /// Emits a generic IO load operation.
         /// </summary>
         /// <typeparam name="TIOEmitter">The type of the load emitter.</typeparam>
@@ -915,11 +932,13 @@ namespace ILGPU.Backends.PTX
             }
 
             // FP8 field/value: 1-byte storage, f32 register. Load the byte, widen via portable
-            // bit-manip (every CUDA arch). Same model as bf16.
+            // bit-manip (every CUDA arch). Same model as bf16. The temporary register is an Int8
+            // one because the command takes its width from it: as Int16 it read and wrote two
+            // bytes, a trap at an odd offset and the neighbouring byte lost at an even one.
             if (register.BasicValueType == BasicValueType.Float8E4M3 ||
                 register.BasicValueType == BasicValueType.Float8E5M2)
             {
-                var rawReg = AllocateRegister(BasicValueType.Int16, PTXRegisterKind.Int16);
+                var rawReg = AllocateRegister(BasicValueType.Int8, PTXRegisterKind.Int16);
                 emitter.Emit(this, command, rawReg, userState);
                 EmitFP8BitsToF32(rawReg, register, register.BasicValueType == BasicValueType.Float8E4M3);
                 FreeRegister(rawReg);
@@ -932,7 +951,7 @@ namespace ILGPU.Backends.PTX
             // (a top-level ArrayView<FP4> element load is handled in GenerateCode(Load)).
             if (register.BasicValueType == BasicValueType.Float4E2M1)
             {
-                var rawReg = AllocateRegister(BasicValueType.Int16, PTXRegisterKind.Int16);
+                var rawReg = AllocateRegister(BasicValueType.Int8, PTXRegisterKind.Int16);
                 emitter.Emit(this, command, rawReg, userState);
                 EmitFP4BitsToF32(rawReg, register);
                 FreeRegister(rawReg);
@@ -1002,7 +1021,7 @@ namespace ILGPU.Backends.PTX
                 register.BasicValueType == BasicValueType.Float8E5M2)
             {
                 var f32Register = EnsureHardwareRegister(register);
-                var rawReg = AllocateRegister(BasicValueType.Int16, PTXRegisterKind.Int16);
+                var rawReg = AllocateRegister(BasicValueType.Int8, PTXRegisterKind.Int16);
                 EmitF32ToFP8Bits(f32Register, rawReg, register.BasicValueType == BasicValueType.Float8E4M3);
                 emitter.Emit(this, command, rawReg, userState);
                 FreeRegister(rawReg);
@@ -1015,7 +1034,7 @@ namespace ILGPU.Backends.PTX
             if (register.BasicValueType == BasicValueType.Float4E2M1)
             {
                 var f32Register = EnsureHardwareRegister(register);
-                var rawReg = AllocateRegister(BasicValueType.Int16, PTXRegisterKind.Int16);
+                var rawReg = AllocateRegister(BasicValueType.Int8, PTXRegisterKind.Int16);
                 EmitF32ToFP4Bits(f32Register, rawReg);
                 emitter.Emit(this, command, rawReg, userState);
                 FreeRegister(rawReg);

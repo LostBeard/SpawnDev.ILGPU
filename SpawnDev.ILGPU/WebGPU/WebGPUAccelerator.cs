@@ -1332,7 +1332,7 @@ namespace SpawnDev.ILGPU.WebGPU
             List<object?> expandedArgs, IReadOnlyList<ScalarPackingEntry> manifest, WebGPUAccelerator webGpuAccel,
             BindingIntMap viewElementOffsets, BindingIntMap viewElementCounts,
             Dictionary<(int paramIdx, int fieldIdx), int>? coalesceFieldElementOffsets,
-            uint dispatchUserDim, uint dispatchUserDimY, uint dispatchUserDimZ)
+            uint dispatchUserDim, uint dispatchUserDimY, uint dispatchUserDimZ, uint dispatchGridX)
         {
             var packedData = new byte[totalBytes];
 
@@ -1500,14 +1500,14 @@ namespace SpawnDev.ILGPU.WebGPU
                 if (entry.IsExplicitIndex)
                 {
                     // an explicit kernel's Index argument component, as passed (dispatchUserDim* carry it, see RunKernel)
-                    uint component = entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, _ => dispatchUserDim };
+                    uint component = entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, WGSLKernelFunctionGenerator.GridXAxis => dispatchGridX, _ => dispatchUserDim };
                     BitConverter.GetBytes(component).CopyTo(packedData, entry.ByteOffset);
                     continue;
                 }
                 if (entry.IsUserDim)
                 {
                     // 0 (no dimension) = no limit, matching the old override's default.
-                    uint axisDim = entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, _ => dispatchUserDim };
+                    uint axisDim = entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, WGSLKernelFunctionGenerator.GridXAxis => dispatchGridX, _ => dispatchUserDim };
                     uint ud = axisDim > 0 ? axisDim : uint.MaxValue;
                     BitConverter.GetBytes(ud).CopyTo(packedData, entry.ByteOffset);
                     continue;
@@ -1604,11 +1604,12 @@ namespace SpawnDev.ILGPU.WebGPU
         /// <param name="dispatchUserDim">The user dispatch size in X (0 writes <see cref="uint.MaxValue"/>).</param>
         /// <param name="dispatchUserDimY">The user dispatch size in Y (0 writes <see cref="uint.MaxValue"/>).</param>
         /// <param name="dispatchUserDimZ">The user dispatch size in Z (0 writes <see cref="uint.MaxValue"/>).</param>
+        /// <param name="dispatchGridX">The Grid.DimX of an explicitly grouped launch.</param>
         private static void PackScalarsInto(Span<byte> data, int scalarBytes, Dictionary<int, ScalarPackingEntry> packedScalarLookup,
             List<object?> expandedArgs, ScalarPackingEntry[] manifest, bool f64Emulation,
             BindingIntMap viewElementOffsets, BindingIntMap viewElementCounts,
             Dictionary<(int paramIdx, int fieldIdx), int>? coalesceFieldElementOffsets,
-            uint dispatchUserDim, uint dispatchUserDimY, uint dispatchUserDimZ)
+            uint dispatchUserDim, uint dispatchUserDimY, uint dispatchUserDimZ, uint dispatchGridX)
         {
             var all = data;
             data = all.Slice(0, Math.Min(scalarBytes, all.Length));   // the scalar loop sees the legacy pre-growth array
@@ -1672,11 +1673,11 @@ namespace SpawnDev.ILGPU.WebGPU
                 if (entry.IsExplicitIndex)
                 {
                     // an explicit kernel's Index argument component, as passed (dispatchUserDim* carry it, see RunKernel)
-                    WriteU32(data, entry.ByteOffset, entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, _ => dispatchUserDim });
+                    WriteU32(data, entry.ByteOffset, entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, WGSLKernelFunctionGenerator.GridXAxis => dispatchGridX, _ => dispatchUserDim });
                 }
                 else if (entry.IsUserDim)
                 {
-                    uint axisDim = entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, _ => dispatchUserDim };
+                    uint axisDim = entry.UserDimAxis switch { 1 => dispatchUserDimY, 2 => dispatchUserDimZ, WGSLKernelFunctionGenerator.GridXAxis => dispatchGridX, _ => dispatchUserDim };
                     WriteU32(data, entry.ByteOffset, axisDim > 0 ? axisDim : uint.MaxValue);
                 }
                 else if (entry.IsCoalesceFieldOffset)
@@ -1746,7 +1747,7 @@ namespace SpawnDev.ILGPU.WebGPU
         }
 
         /// <summary>The workgroup counts of a launch, folded where one dimension is over WebGPU's 65535.</summary>
-        private static (uint X, uint Y, uint Z) GetWorkgroupCounts(object dimension, WebGPUCompiledKernel compiledKernel)
+        private static (uint X, uint Y, uint Z) GetWorkgroupCounts(object dimension)
         {
             uint workX = 1, workY = 1, workZ = 1;
 
@@ -1756,34 +1757,16 @@ namespace SpawnDev.ILGPU.WebGPU
                 workX = (uint)config.GridDim.X;
                 workY = (uint)config.GridDim.Y;
                 workZ = (uint)config.GridDim.Z;
-                // 2D fallback for 1D explicitly grouped kernels exceeding 65535 workgroups.
-                // Splits workX into (workX, workY) — Grid.IdxX/DimX linearization in the
-                // WGSL code generator handles reconstructing the flat workgroup index.
-                // Only applies when the grid is logically 1D (Y=1, Z=1).
-                if (workX > 65535u && workY == 1u && workZ == 1u)
+                // More than 65535 groups in X: rows of 65535 along Z. The kernel makes one X of them again and its surplus groups, in
+                // the last row, return at once (WGSLKernelFunctionGenerator.GridPrologue).
+                const uint limit = WGSLKernelFunctionGenerator.MaxGroupsPerDimension;
+                if (workX > limit)
                 {
-                    uint totalWG = workX;
-                    workX = 65535u;
-                    workY = (totalWG + 65534u) / 65535u;
-                }
-                // 2D grid (workY>1) with X over the per-dimension limit, Z FREE and not used by the
-                // kernel: fold the X overflow into Z with an EXACT factorization (X*Z == origX, both
-                // <= 65535) so Grid.DimX = num_workgroups.x*num_workgroups.z is exact (no padding /
-                // bounds-check) and the WGSL multi-dim Grid.IdxX reconstructs via group_id.z. This is
-                // the SD-Turbo 4096x4096 attention matmul case: GridDim (65536,5,1) -> (32768,5,2).
-                else if (workX > 65535u && workZ == 1u && !compiledKernel.UsesGridIdxZ)
-                {
-                    uint origX = workX;
-                    uint z = (origX + 65534u) / 65535u;            // min Z to bring X under the limit
-                    while (z <= 65535u && (origX % z != 0u || origX / z > 65535u)) z++;
-                    if (z > 65535u)
+                    if (workZ != 1u)
                         throw new NotSupportedException(
-                            $"WebGPU/WebGL dispatch GridDim.X={origX} exceeds 65535 and has no exact 2D " +
-                            $"fold (no Z in [{(origX + 65534u) / 65535u}, 65535] divides it with X<=65535). " +
-                            "A padded fold with a kernel-prologue bounds-check is a tracked follow-up; " +
-                            "use a factorable GridDim.X for now.");
-                    workX = origX / z;
-                    workZ = z;
+                            $"WebGPU: a launch with a grid of {config.GridDim} groups. More than {limit} groups in X need a grid with Z = 1.");
+                    workZ = (workX + limit - 1u) / limit;
+                    workX = limit;
                 }
             }
             else if (dimension is Index1D i1)
@@ -1917,6 +1900,7 @@ namespace SpawnDev.ILGPU.WebGPU
             // launch used to pack only the product X*Y(*Z) and the shader had no check at all, so threads past the
             // X extent of a rounded-up dispatch wrote into the next row (see WGSLKernelFunctionGenerator.UserDimSlotCount).
             uint dispatchUserDim = 0, dispatchUserDimY = 0, dispatchUserDimZ = 0;
+            uint dispatchGridX = dimension is KernelConfig { GridDim: var grid } ? (uint)grid.X : 0;   // an explicit kernel's Grid.DimX slot
             if (!compiledKernel.EntryPoint.IsExplicitlyGrouped)
             {
                 if (dimension is Index1D i1d) dispatchUserDim = (uint)i1d.X;
@@ -2027,9 +2011,9 @@ namespace SpawnDev.ILGPU.WebGPU
                 {
                     directStream.EnsureNoOpenEncoder();
                     directStream.EnsureTimingMode(WebGPUBackend.EnableDispatchTimestamps && webGpuAccel.NativeAccelerator.HasTimestampQuery);
-                    var (groupsX, groupsY, groupsZ) = GetWorkgroupCounts(dimension, compiledKernel);
+                    var (groupsX, groupsY, groupsZ) = GetWorkgroupCounts(dimension);
                     if (directStream.TryDirectDispatch(direct, args, shader.BatchPipelineRef, shader.BatchLayoutRef,
-                        dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, groupsX, groupsY, groupsZ))
+                        dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, dispatchGridX, groupsX, groupsY, groupsZ))
                     {
                         if (_prof) { _profTsArgs = System.Diagnostics.Stopwatch.GetTimestamp(); _profA3 = GC.GetAllocatedBytesForCurrentThread(); }
                         webGpuAccel._argumentLayoutReuses++;
@@ -2768,9 +2752,15 @@ namespace SpawnDev.ILGPU.WebGPU
                                 System.Reflection.BindingFlags.Instance |
                                 System.Reflection.BindingFlags.Public |
                                 System.Reflection.BindingFlags.NonPublic);
+                            // each field where the IR's struct has it, at a multiple of its alignment
+                            static int Aligned(int offset, Type field)
+                            {
+                                int alignment = SpawnDev.ILGPU.CodeGen.KernelArgumentFields.AlignmentOf(field);
+                                return (offset + alignment - 1) / alignment * alignment;
+                            }
                             int totalSize = 0;
                             foreach (var f in fields)
-                                totalSize += global::ILGPU.Interop.SizeOf(f.FieldType);
+                                totalSize = Aligned(totalSize, f.FieldType) + global::ILGPU.Interop.SizeOf(f.FieldType);
                             int paddedSize = (int)WebGPUAlignment.AlignTo4(totalSize);
                             bytes = new byte[paddedSize];
                             int offset = 0;
@@ -2781,6 +2771,7 @@ namespace SpawnDev.ILGPU.WebGPU
                                 var fieldBytes = new byte[fieldSize];
                                 GetCopyStructMethod(f.FieldType).Invoke(
                                     null, new object[] { val, fieldBytes });
+                                offset = Aligned(offset, f.FieldType);
                                 Array.Copy(fieldBytes, 0, bytes, offset, fieldSize);
                                 offset += fieldSize;
                             }
@@ -2855,12 +2846,12 @@ namespace SpawnDev.ILGPU.WebGPU
                     byte[] packedData = reusePacked ? RentPackedScratch(packedLength) : new byte[packedLength];
                     PackScalarsInto(packedData.AsSpan(0, packedLength), totalBytes, packedScalarLookup, expandedArgs, compiledKernel.ScalarPackingEntries,
                         webGpuAccel.Backend.EnableF64Emulation, viewElementOffsets, viewElementCounts,
-                        coalesceFieldElementOffsets, dispatchUserDim, dispatchUserDimY, dispatchUserDimZ);
+                        coalesceFieldElementOffsets, dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, dispatchGridX);
                     if (WebGPUBackend.VerifyScalarPacking)
                     {
                         var legacy = PackScalarsLegacy(totalBytes, packedScalarLookup, expandedArgs, manifest, webGpuAccel,
                             viewElementOffsets, viewElementCounts, coalesceFieldElementOffsets,
-                            dispatchUserDim, dispatchUserDimY, dispatchUserDimZ);
+                            dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, dispatchGridX);
                         if (legacy.Length != packedLength || !legacy.AsSpan().SequenceEqual(packedData.AsSpan(0, packedLength)))
                             throw new InvalidOperationException(
                                 $"[WebGPU] scalar packing mismatch in kernel '{compiledKernel.Name}': legacy "
@@ -3181,7 +3172,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     }
                 }
 
-                var (workX, workY, workZ) = GetWorkgroupCounts(dimension, compiledKernel);
+                var (workX, workY, workZ) = GetWorkgroupCounts(dimension);
 
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU] Dispatching: ({workX}, {workY}, {workZ})");
 
@@ -3200,7 +3191,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 {
                     webGpuStream.BatchDispatch(shader.BatchPipelineRef, shader.BatchLayoutRef, entries, workX, workY, workZ);
                     if (WebGPUBackend.VerifyScalarPacking && WebGPUBackend.ReuseArgumentLayout && compiledKernel.ArgumentLayout?.Direct is { } checkedLaunch
-                        && webGpuStream.CompareDirectDispatch(checkedLaunch, args, dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, packedDataForCache, compiledKernel.Name))
+                        && webGpuStream.CompareDirectDispatch(checkedLaunch, args, dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, dispatchGridX, packedDataForCache, compiledKernel.Name))
                         webGpuAccel._directLaunchChecks++;
                 }
                 else
@@ -3960,7 +3951,7 @@ namespace SpawnDev.ILGPU.WebGPU
             /// slot). False, with nothing recorded, when the launch needs the general path.
             /// </summary>
             internal bool TryDirectDispatch(WebGPUDirectLaunch launch, object[] args, SpawnDev.SpawnJS.SpawnJSObject pipeline,
-                SpawnDev.SpawnJS.SpawnJSObject layout, uint dimX, uint dimY, uint dimZ, uint x, uint y, uint z)
+                SpawnDev.SpawnJS.SpawnJSObject layout, uint dimX, uint dimY, uint dimZ, uint gridX, uint x, uint y, uint z)
             {
                 int scalarBytes = launch.ScalarBytes, slot = 0;
                 GPUBuffer? arena = null;
@@ -3977,7 +3968,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 int count = 7 + 4 * launch.BindingCount, rooted = _batchRoots.Count;
                 EnsureRecords(count);
                 var r = _batchRec.AsSpan(_batchLen, count);
-                if (!launch.TryWrite(_webGpuAccelerator, args, dimX, dimY, dimZ, r.Slice(7), data, _batchRoots))
+                if (!launch.TryWrite(_webGpuAccelerator, args, dimX, dimY, dimZ, gridX, r.Slice(7), data, _batchRoots))
                 {
                     _batchRoots.RemoveRange(rooted, _batchRoots.Count - rooted);
                     return false;
@@ -4000,11 +3991,11 @@ namespace SpawnDev.ILGPU.WebGPU
             /// Test check (<see cref="WebGPUBackend.VerifyScalarPacking"/>): the direct form of the dispatch recorded last has the same
             /// bindings and scalar bytes. False when that launch needs the general path.
             /// </summary>
-            internal bool CompareDirectDispatch(WebGPUDirectLaunch launch, object[] args, uint dimX, uint dimY, uint dimZ, byte[]? packed, string kernelName)
+            internal bool CompareDirectDispatch(WebGPUDirectLaunch launch, object[] args, uint dimX, uint dimY, uint dimZ, uint gridX, byte[]? packed, string kernelName)
             {
                 var entries = new double[4 * launch.BindingCount];
                 var data = new byte[launch.ScalarBytes];
-                if (!launch.TryWrite(_webGpuAccelerator, args, dimX, dimY, dimZ, entries, data, null)) return false;
+                if (!launch.TryWrite(_webGpuAccelerator, args, dimX, dimY, dimZ, gridX, entries, data, null)) return false;
                 int viewNumbers = 4 * (launch.BindingCount - (data.Length > 0 ? 1 : 0));   // the scalar binding is another slot by nature
                 bool same = _batchRec.AsSpan(_batchLen - entries.Length, viewNumbers).SequenceEqual(entries.AsSpan(0, viewNumbers))
                     && (data.Length == 0 || (packed != null && packed.AsSpan(0, data.Length).SequenceEqual(data)));

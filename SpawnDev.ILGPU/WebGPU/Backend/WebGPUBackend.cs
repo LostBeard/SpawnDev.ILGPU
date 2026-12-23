@@ -2173,16 +2173,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public (int X, int Y, int Z) CompiledWorkgroupSize =>
             _compiledWorkgroupSize ??= ParseCompiledWorkgroupSize(WGSLSource);
 
-        private bool? _usesGridIdxZ;
-        /// <summary>
-        /// True if the kernel reads Grid.IdxZ (emitted as the <c>// @uses_grid_idx_z</c> marker by the WGSL
-        /// generator). When true the kernel owns the Z dispatch dimension, so the dispatch path must NOT
-        /// fold an X-workgroup-count overflow (&gt; maxComputeWorkgroupsPerDimension) into Z. A 2D kernel
-        /// (Grid.IdxX/IdxY only) has no such marker → Z is free for the fold.
-        /// </summary>
-        public bool UsesGridIdxZ =>
-            _usesGridIdxZ ??= WGSLSource.Contains("// @uses_grid_idx_z");
-
         private long? _functionArrayBytes;
         /// <summary>
         /// Bytes of <c>function</c> / <c>private</c> address-space arrays the kernel's WGSL declares per invocation (an
@@ -2598,7 +2588,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         public bool IsUserDim { get; set; }
 
-        /// <summary>For IsUserDim and IsExplicitIndex entries: which component this slot holds (0 = X, 1 = Y, 2 = Z).</summary>
+        /// <summary>For IsUserDim and IsExplicitIndex entries: which component this slot holds (0 = X, 1 = Y, 2 = Z;
+        /// 3 = the Grid.DimX of an explicitly grouped launch, an IsUserDim entry).</summary>
         public int UserDimAxis { get; set; }
 
         /// <summary>

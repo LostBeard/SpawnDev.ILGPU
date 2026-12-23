@@ -1906,9 +1906,61 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// element - another thread's - and zeroed it (StructBuffer_SubWordFields_LoadAndStore, Wasm).
         /// </summary>
         private static int NarrowIntFieldBytes(TypeNode fieldType) =>
-            fieldType is PrimitiveType pt &&
-            (pt.BasicValueType == BasicValueType.Int8 || pt.BasicValueType == BasicValueType.Int16)
-                ? pt.Size : 0;
+            fieldType is PrimitiveType { BasicValueType: BasicValueType.Int8 or BasicValueType.Int16 or BasicValueType.QInt4 }
+                ? fieldType.Size : 0;
+
+        /// <summary>True for a Half, BFloat16, FP8 or FP4 struct field: 1 or 2 bytes in memory, an f32 local as a value.</summary>
+        private static bool IsSmallFloatField(TypeNode fieldType) =>
+            fieldType is PrimitiveType { BasicValueType: BasicValueType.Float16 or BasicValueType.BFloat16
+                or BasicValueType.Float8E4M3 or BasicValueType.Float8E5M2 or BasicValueType.Float4E2M1 };
+
+        /// <summary>
+        /// Memory width in bytes of every field narrower than 4 bytes, 0 for the others: what a copy of a struct moves without
+        /// converting it. Only Half had its width here until 2026-12-22, so a BFloat16, FP8 or FP4 field was copied as 4 bytes.
+        /// </summary>
+        private static int NarrowFieldBytes(TypeNode fieldType) =>
+            IsSmallFloatField(fieldType) ? fieldType.Size : NarrowIntFieldBytes(fieldType);
+
+        /// <summary>Address on the stack: loads a small float field and leaves its value as f32.</summary>
+        private void EmitSmallFloatFieldLoad(TypeNode fieldType)
+        {
+            bool oneByte = fieldType.Size == 1;
+            if (_hasBarriers)
+                WasmModuleBuilder.EmitAtomicRmw(Code, oneByte ? WasmOpCodes.I32AtomicLoad8U : WasmOpCodes.I32AtomicLoad16U, oneByte ? 0u : 1u, 0);
+            else
+                WasmModuleBuilder.EmitLoad(Code, oneByte ? WasmOpCodes.I32Load8U : WasmOpCodes.I32Load16U, oneByte ? 0u : 1u, 0);
+            switch (fieldType.BasicValueType)
+            {
+                case BasicValueType.Float16: EmitF16ToF32(); break;
+                case BasicValueType.BFloat16: EmitBF16ToF32(); break;
+                case BasicValueType.Float4E2M1:
+                    WasmModuleBuilder.EmitI32Const(Code, 0xF);
+                    Code.Add(WasmOpCodes.I32And);
+                    EmitFP4ToF32();
+                    break;
+                default: EmitFP8ToF32(fieldType.BasicValueType == BasicValueType.Float8E4M3); break;
+            }
+        }
+
+        /// <summary>Address and f32 value on the stack: stores the value as the bits of a small float field.</summary>
+        /// <param name="fieldType">The field's type.</param>
+        /// <param name="verified">Use the verified atomic store (memory other threads see, in a barrier kernel).</param>
+        private void EmitSmallFloatFieldStore(TypeNode fieldType, bool verified)
+        {
+            switch (fieldType.BasicValueType)
+            {
+                case BasicValueType.Float16: EmitF32ToF16(); break;
+                case BasicValueType.BFloat16: EmitF32ToBF16(); break;
+                case BasicValueType.Float4E2M1: EmitF32ToFP4(); break;
+                default: EmitF32ToFP8(fieldType.BasicValueType == BasicValueType.Float8E4M3); break;
+            }
+            if (verified)
+                EmitVerifiedAtomicStore(fieldType.Size * 8);
+            else if (fieldType.Size == 1)
+                WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store8, 0, 0);
+            else
+                WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store16, 1, 0);
+        }
 
         /// <summary>
         /// Emits a typed memory load, including the narrow encodings (Half, FP8, sub-word integers).
@@ -1965,23 +2017,12 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     var fieldAccess = new FieldAccess(i);
                     int byteOffset = structType.GetOffset(fieldAccess);
                     var fieldType = structType.Fields[i];
-                    // Float16 fields are 2 bytes in struct memory but GetWasmTypeFromIR returns F32.
-                    // Must use 2-byte load/store to preserve struct layout (no f16↔f32 conversion here).
-                    bool isFloat16Field = fieldType is PrimitiveType ptF16Chk
-                        && ptF16Chk.BasicValueType == BasicValueType.Float16;
                     bool isViewPtrField = fieldType is AddressSpaceType;
                     byte fieldWasmType = GetWasmTypeFromIR(fieldType);
-                    int narrowBytes = NarrowIntFieldBytes(fieldType);
+                    int narrowBytes = NarrowFieldBytes(fieldType);
                     byte loadOp, storeOp;
                     uint align;
-                    if (isFloat16Field)
-                    {
-                        // Float16: 2-byte raw binary copy (no f32 promotion in struct copy)
-                        loadOp = WasmOpCodes.I32Load16U;
-                        storeOp = WasmOpCodes.I32Store16;
-                        align = 1;
-                    }
-                    else if (narrowBytes > 0)
+                    if (narrowBytes > 0)
                     {
                         loadOp = narrowBytes == 1 ? WasmOpCodes.I32Load8U : WasmOpCodes.I32Load16U;
                         storeOp = narrowBytes == 1 ? WasmOpCodes.I32Store8 : WasmOpCodes.I32Store16;
@@ -2014,12 +2055,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     // Load from source (atomic in barrier kernels for cross-worker visibility)
                     if (_hasBarriers)
                     {
-                        if (isFloat16Field)
-                        {
-                            // Float16: 2-byte atomic load
-                            WasmModuleBuilder.EmitAtomicRmw(Code, WasmOpCodes.I32AtomicLoad16U, 1, 0);
-                        }
-                        else if (narrowBytes > 0)
+                        if (narrowBytes > 0)
                         {
                             WasmModuleBuilder.EmitAtomicRmw(Code,
                                 narrowBytes == 1 ? WasmOpCodes.I32AtomicLoad8U : WasmOpCodes.I32AtomicLoad16U, align, 0);
@@ -2047,12 +2083,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         }
                         // Store to scratch (per-thread private, but use matching int type for
                         // the value on the stack after atomic load of float fields)
-                        if (isFloat16Field)
-                        {
-                            // Float16: 2-byte store to scratch (raw f16 bits)
-                            WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store16, 1, 0);
-                        }
-                        else if (narrowBytes > 0)
+                        if (narrowBytes > 0)
                         {
                             WasmModuleBuilder.EmitStore(Code, storeOp, align, 0);
                         }
@@ -2110,6 +2141,22 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             bool isFloat4E2M1Ld = value.Type is PrimitiveType ptF4 && ptF4.BasicValueType == BasicValueType.Float4E2M1;
             // Packed QInt4 load: the address local holds the NIBBLE ADDRESS 2*base+index.
             bool isQInt4Ld = value.Type is PrimitiveType ptQ4 && ptQ4.BasicValueType == BasicValueType.QInt4;
+
+            if ((isQInt4Ld || isFloat4E2M1Ld) && LoadFieldAddress.IsFieldAddress(source2))
+            {
+                EmitGetLocal(source2);
+                if (isFloat4E2M1Ld)
+                    EmitSmallFloatFieldLoad(value.Type);
+                else if (_hasBarriers)
+                {
+                    WasmModuleBuilder.EmitAtomicRmw(Code, WasmOpCodes.I32AtomicLoad8U, 0, 0);
+                    Code.Add(WasmOpCodes.I32Extend8S);
+                }
+                else
+                    WasmModuleBuilder.EmitLoad(Code, WasmOpCodes.I32Load8S, 0, 0);
+                WasmModuleBuilder.EmitLocalSet(Code, target2);
+                return;
+            }
 
             if (isQInt4Ld)
             {
@@ -2912,8 +2959,6 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 var fieldAccess = new FieldAccess(fieldIndex);
                 int byteOffset = structType.GetOffset(fieldAccess);
                 var fieldType = structType.Fields[fieldIndex];
-                bool isFloat16Field = fieldType is PrimitiveType ptF16Gf
-                    && ptF16Gf.BasicValueType == BasicValueType.Float16;
                 bool isInt16Field = fieldType is PrimitiveType ptI16Gf
                     && ptI16Gf.BasicValueType == BasicValueType.Int16;
                 byte fieldWasmType = GetWasmTypeFromIR(fieldType);
@@ -2939,15 +2984,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     return;
                 }
 
-                if (isFloat16Field)
-                {
-                    // Float16: load 2 bytes as u16, then convert f16 bits → f32
-                    if (_hasBarriers)
-                        WasmModuleBuilder.EmitAtomicRmw(Code, WasmOpCodes.I32AtomicLoad16U, 1, 0);
-                    else
-                        WasmModuleBuilder.EmitLoad(Code, WasmOpCodes.I32Load16U, 1, 0);
-                    EmitF16ToF32();
-                }
+                if (IsSmallFloatField(fieldType))
+                    EmitSmallFloatFieldLoad(fieldType);
                 else if (isInt16Field)
                 {
                     // Int16: load 2 bytes with sign extension to i32
@@ -3136,8 +3174,6 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 int byteOffset = structType.GetOffset(fieldAccess);
                 var fieldType = structType.Fields[fieldIdx];
                 byte fieldWasmType = GetWasmTypeFromIR(fieldType);
-                bool isFloat16Field = fieldType is PrimitiveType ptF16Sf
-                    && ptF16Sf.BasicValueType == BasicValueType.Float16;
 
                 // Store the new field value to memory: mem[base + offset] = newValue
                 EmitGetLocal(objectValue); // push base address
@@ -3148,16 +3184,9 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 }
                 EmitGetLocal(value.Value.Resolve()); // push new value
 
-                // Float16: value is f32 on Wasm stack — convert to f16 bits, 2-byte store
                 int narrowBytes = NarrowIntFieldBytes(fieldType);
-                if (isFloat16Field)
-                {
-                    EmitF32ToF16();
-                    if (_hasBarriers)
-                        EmitVerifiedAtomicStore(16);
-                    else
-                        WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store16, 1, 0);
-                }
+                if (IsSmallFloatField(fieldType))
+                    EmitSmallFloatFieldStore(fieldType, _hasBarriers);
                 else if (narrowBytes > 0)
                 {
                     if (_hasBarriers)
@@ -3327,6 +3356,21 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 return;
             }
 
+            // A packed 4-bit field of a structure has a byte of its own
+            if (target.Type is AddressSpaceType { ElementType: PrimitiveType { BasicValueType: BasicValueType.Float4E2M1 or BasicValueType.QInt4 } packedField }
+                && LoadFieldAddress.IsFieldAddress(target))
+            {
+                EmitGetLocal(target);
+                EmitGetLocal(storeValue);
+                if (packedField.BasicValueType == BasicValueType.Float4E2M1)
+                    EmitSmallFloatFieldStore(packedField, _hasBarriers);
+                else if (_hasBarriers)
+                    EmitVerifiedAtomicStore(8);
+                else
+                    WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store8, 0, 0);
+                return;
+            }
+
             // Packed FP4 store (ArrayView<Float4E2M1>[idx] = …): target is the NIBBLE ADDRESS 2*base+idx;
             // the value is f32 - encode it to the E2M1 nibble (EmitF32ToFP4) and write ONLY that nibble
             // via an ATOMIC word RMW (byte=target>>1, word=byte&~3, shift=(byte&3)*8 + (target&1)*4).
@@ -3473,21 +3517,12 @@ EmitSaveAllLocals();
                     var fieldAccess = new FieldAccess(i);
                     int byteOffset = structType.GetOffset(fieldAccess);
                     var fieldType = structType.Fields[i];
-                    // Float16 fields are 2 bytes in struct memory — use 2-byte ops
-                    bool isFloat16Field = fieldType is PrimitiveType ptF16St
-                        && ptF16St.BasicValueType == BasicValueType.Float16;
                     byte fieldWasmType = GetWasmTypeFromIR(fieldType);
-                    int narrowBytes = NarrowIntFieldBytes(fieldType);
+                    int narrowBytes = NarrowFieldBytes(fieldType);
 
                     byte loadOp, storeOp;
                     uint align;
-                    if (isFloat16Field)
-                    {
-                        loadOp = WasmOpCodes.I32Load16U;
-                        storeOp = WasmOpCodes.I32Store16;
-                        align = 1;
-                    }
-                    else if (narrowBytes > 0)
+                    if (narrowBytes > 0)
                     {
                         loadOp = narrowBytes == 1 ? WasmOpCodes.I32Load8U : WasmOpCodes.I32Load16U;
                         storeOp = narrowBytes == 1 ? WasmOpCodes.I32Store8 : WasmOpCodes.I32Store16;
@@ -3539,12 +3574,7 @@ EmitSaveAllLocals();
                     // bit-exact either way) so the verified store can compare raw bits.
                     if (_hasBarriers)
                     {
-                        if (isFloat16Field)
-                        {
-                            // Float16: 2-byte atomic load (raw f16 bits as i32)
-                            WasmModuleBuilder.EmitAtomicRmw(Code, WasmOpCodes.I32AtomicLoad16U, 1, 0);
-                        }
-                        else if (narrowBytes > 0)
+                        if (narrowBytes > 0)
                         {
                             WasmModuleBuilder.EmitAtomicRmw(Code,
                                 narrowBytes == 1 ? WasmOpCodes.I32AtomicLoad8U : WasmOpCodes.I32AtomicLoad16U, align, 0);
@@ -3569,9 +3599,7 @@ EmitSaveAllLocals();
                     // residual large-sort race (see EmitVerifiedAtomicStore).
                     if (_hasBarriers)
                     {
-                        if (isFloat16Field)
-                            EmitVerifiedAtomicStore(16);
-                        else if (narrowBytes > 0)
+                        if (narrowBytes > 0)
                             EmitVerifiedAtomicStore(narrowBytes * 8);
                         else switch (fieldWasmType)
                         {
@@ -3820,9 +3848,6 @@ EmitSaveAllLocals();
                     var fieldAccess = new FieldAccess(i);
                     int fieldOffset = structType.GetOffset(fieldAccess);
                     var fieldType = structType.Fields[i];
-                    // Float16 fields are 2 bytes in struct memory — use 2-byte store
-                    bool isFloat16Field = fieldType is PrimitiveType ptF16Sf
-                        && ptF16Sf.BasicValueType == BasicValueType.Float16;
                     byte fieldWasmType = GetWasmTypeFromIR(fieldType);
 
                     // Push destination address: target + fieldOffset
@@ -3836,13 +3861,9 @@ EmitSaveAllLocals();
                     // Push field value
                     EmitGetLocal(value[i].Resolve());
 
-                    // Float16: value is f32 on the Wasm stack — convert to f16 bits before 2-byte store
                     int narrowBytes = NarrowIntFieldBytes(fieldType);
-                    if (isFloat16Field)
-                    {
-                        EmitF32ToF16();
-                        WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store16, 1, 0);
-                    }
+                    if (IsSmallFloatField(fieldType))
+                        EmitSmallFloatFieldStore(fieldType, verified: false);
                     else if (narrowBytes > 0)
                     {
                         // The scratch slot is exactly Size bytes: a 4-byte store of a trailing byte field

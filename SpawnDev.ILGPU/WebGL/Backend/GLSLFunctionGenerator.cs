@@ -141,8 +141,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             Builder.AppendLine("uint _f32_to_f16(float v);");
             Builder.AppendLine("float _bf16_to_f32(uint bits);");
             Builder.AppendLine("uint _f32_to_bf16(float v);");
-            // FP4 (E2M1) nibble decode - a packed FP4 view loaded inside this helper calls it.
-            Builder.AppendLine("float _e2m1_to_f32(uint raw);");
+            // FP8 / FP4: a value converted in this helper, or a packed FP4 view loaded in it
+            foreach (var format in new[] { "e4m3", "e5m2", "e2m1" })
+            {
+                Builder.AppendLine($"float _{format}_to_f32(uint raw);");
+                Builder.AppendLine($"uint _f32_to_{format}(float f);");
+            }
             // Correctly rounded f32 division / sqrt and the accurate trig / log (GLSLEmulationLibrary.F32CorrectlyRounded /
             // F32Trig / F32Log): the kernel header's placeholder defines them, AFTER this helper, so a helper dividing or
             // calling MathF.Sqrt / Sin / Log failed with "'_f32_div_rn' : no matching overloaded function found" (Tuvok

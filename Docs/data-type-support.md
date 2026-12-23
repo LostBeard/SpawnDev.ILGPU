@@ -197,6 +197,16 @@ NaN-preservation guard. Values compute as f32 everywhere; only the storage is 2-
 | **CPU** | Native - the managed `BFloat16` struct runs directly (`DefaultILBackend`). |
 | **Velocity** | f32 lanes rounded to bf16 after every operation and conversion; load/store/argument/cast conversions are the managed struct applied per lane (bit-identical to CPU). Same model for `Half`, FP8 and FP4. See [velocity.md](velocity.md). |
 
+### Small float fields of a struct
+
+`Half`, `BFloat16`, `Float8E4M3`, `Float8E5M2` and `Float4E2M1` can be fields of a struct: as a buffer element, as a kernel
+argument, and in shared or local memory. A field has 2 bytes (`Half`, `BFloat16`) or 1 byte (FP8, FP4) at its managed offset on
+every backend, so the host's bytes and the kernel's are the same, and it computes like an element of a view of its type.
+An FP4 field has a byte of its own (the value in the low 4 bits); only views of FP4 are packed two to a byte.
+
+- WebGL reads such fields one by one or as a whole element and writes whole elements, as for every struct.
+- `QInt4` / `QUInt4` fields are not supported in structs the host fills or reads on WebGPU and WebGL. Use `sbyte` / `byte`.
+
 ### FP8 (`Float8E4M3` + `Float8E5M2`) buffer access
 
 `ILGPU.Float8E4M3` and `ILGPU.Float8E5M2` add the two OCP 8-bit floating-point formats, each with the

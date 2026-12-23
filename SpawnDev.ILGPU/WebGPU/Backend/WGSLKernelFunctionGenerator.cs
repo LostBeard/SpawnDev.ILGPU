@@ -311,6 +311,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                          // atomic<u32>, _base_idx is a BYTE index and stores are atomic RMW
             public bool IsEmuF64;        // field maps to emu_f64 (f64_to/from_ieee754_bits needed)
             public bool IsEmuI64OrU64;   // field maps to emu_i64 or emu_u64
+            public BasicValueType SmallFloat; // Half / BFloat16 / FP8 / FP4: held as f32 (or f16), stored as its 16 or 8 bits; else None
         }
         // Maps param index → packed field layout (for regular view params with struct+emu element type)
         private Dictionary<int, List<PackedStructFieldInfo>> _packedStructLayouts = new();
@@ -949,14 +950,37 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// x >= X: on a 33x17 Index2D launch, thread (33, 0) computed y*33 + x = 33 and overwrote element (0, 1)
         /// (CpuLaneLoop_LaneIndependentKernels_ExactAndOnTheLaneLoop, 2026-09-28 ILGPU sweep). A per-axis check
         /// needs every extent.
+        /// An explicitly grouped kernel has ONE such slot: the launch's Grid.DimX (<see cref="GridXAxis"/>, see <see cref="GridPrologue"/>).
         /// </summary>
-        private int UserDimSlotCount => !ReservesUserDimSlot ? 0 : EntryPoint.IndexType switch
+        private int UserDimSlotCount => EntryPoint.IsExplicitlyGrouped ? 1 : !ReservesUserDimSlot ? 0 : EntryPoint.IndexType switch
         {
             IndexType.Index2D or IndexType.LongIndex2D => 2,
             IndexType.Index3D or IndexType.LongIndex3D => 3,
             _ => 1,
         };
         private int FirstScalarSlot => UserDimSlotCount + ExplicitIndexSlotCount;
+
+        /// <summary>The <see cref="ScalarPackingEntry.UserDimAxis"/> of an explicit launch's Grid.DimX.</summary>
+        internal const int GridXAxis = 3;
+
+        /// <summary>The largest group count WebGPU takes in one dimension.</summary>
+        internal const uint MaxGroupsPerDimension = 65535;
+
+        /// <summary>
+        /// The first lines of an explicitly grouped kernel's main: <c>group_id</c> and <c>num_workgroups</c> as the launch gave them.
+        /// The host sends more than 65535 groups in X as rows of 65535 along Z (WebGPUAccelerator.GetWorkgroupCounts), so the last row
+        /// can be longer than the launch: its surplus groups return at once. The condition is the same for every thread of a group (the
+        /// group id and read-only storage are uniform in WGSL), so barriers after it stay legal. Until 2026-12-22 the surplus groups
+        /// ran, Grid.DimX counted them, and a 2D launch needed an X with a divisor that fits.
+        /// </summary>
+        private const string GridPrologue =
+            "    let _grid_x : u32 = _scalar_params[0];\n" +
+            "    let _grid_folded : bool = _grid_x > 65535u;\n" +
+            "    let group_id = select(_ep_group_id, vec3<u32>(_ep_group_id.x + _ep_group_id.z * 65535u, _ep_group_id.y, 0u), _grid_folded);\n" +
+            "    let num_workgroups = vec3<u32>(_grid_x, _ep_num_workgroups.y, select(_ep_num_workgroups.z, 1u, _grid_folded));\n";
+
+        /// <summary>Ends the surplus groups of <see cref="GridPrologue"/>. After every scalar slot is loaded: see <see cref="HoistScalarParamLoads"/>.</summary>
+        private const string SurplusGroupReturn = "    if (group_id.x >= _grid_x) { return; }\n";
 
         /// <summary>
         /// The slots of an explicitly grouped kernel's Index1D / Index2D / Index3D first parameter (one per component,
@@ -1536,17 +1560,71 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
         }
 
+        private static bool IsSmallFloat(BasicValueType type) => type is BasicValueType.Float16 or BasicValueType.BFloat16
+            or BasicValueType.Float8E4M3 or BasicValueType.Float8E5M2 or BasicValueType.Float4E2M1;
+
+        /// <summary>The bits of a small float the host packed alone into scalar slot <paramref name="slot"/>.</summary>
+        private static string SmallFloatSlotBits(BasicValueType type, int slot) =>
+            $"(_scalar_params[{slot}] & {(type is BasicValueType.Float16 or BasicValueType.BFloat16 ? "0xffffu" : "0xffu")})";
+
+        /// <summary>
+        /// The value of a struct argument without views: read once, from the host's bytes in <c>param{N}</c>. A struct with 64-bit or
+        /// 8/16-bit fields is an <c>array&lt;u32&gt;</c> there (<see cref="ComputePackedLayout"/>). Until 2026-12-22 it was declared as
+        /// the struct type itself, whose layout in WGSL has 4 bytes for a byte, a short and every small float, and no IEEE doubles.
+        /// </summary>
+        private string StructArgumentValue(global::ILGPU.IR.Values.Parameter param)
+        {
+            var type = (StructureType)param.ParameterType;
+            if (ComputePackedLayout(type) is not { } layout) return $"param{param.Index}[0]";
+            string Word(int index) => $"param{param.Index}[{index}]";
+            return $"{TypeGenerator[type]}({string.Join(", ", layout.Select(field =>
+                field.IsEmuF64 ? $"f64_from_ieee754_bits({Word(field.U32Offset)}, {Word(field.U32Offset + 1)})"
+                : field.IsEmuI64OrU64 ? $"{field.WgslType}({Word(field.U32Offset)}, {Word(field.U32Offset + 1)})"
+                : PackedFieldFromWord(Word(field.U32Offset), field)))})";
+        }
+
+        /// <summary>The value of a small float field from its stored bits (u32), as a view of that type reads an element.</summary>
+        private string SmallFloatFromBits(BasicValueType type, string bits)
+        {
+            switch (type)
+            {
+                case BasicValueType.Float16 when Backend.HasShaderF16: return $"bitcast<vec2<f16>>({bits}).x";
+                case BasicValueType.Float16: _kernelReferencesF16Helpers = true; return $"_f16_to_f32({bits})";
+                case BasicValueType.BFloat16: _kernelReferencesBF16Helpers = true; return $"_bf16_to_f32({bits})";
+                case BasicValueType.Float8E4M3: _kernelReferencesFP8Helpers = true; return $"_e4m3_to_f32({bits})";
+                case BasicValueType.Float8E5M2: _kernelReferencesFP8Helpers = true; return $"_e5m2_to_f32({bits})";
+                case BasicValueType.Float4E2M1: _kernelReferencesFP4Helpers = true; return $"_e2m1_to_f32({bits} & 15u)";
+                default: throw new InvalidOperationException($"{type} is not a small float");
+            }
+        }
+
+        /// <summary>The bits (u32) a small float field stores for a value.</summary>
+        private string SmallFloatToBits(BasicValueType type, string value)
+        {
+            switch (type)
+            {
+                case BasicValueType.Float16 when Backend.HasShaderF16: return $"bitcast<u32>(vec2<f16>({value}, f16(0.0)))";
+                case BasicValueType.Float16: _kernelReferencesF16Helpers = true; return $"_f32_to_f16({value})";
+                case BasicValueType.BFloat16: _kernelReferencesBF16Helpers = true; return $"_f32_to_bf16({value})";
+                case BasicValueType.Float8E4M3: _kernelReferencesFP8Helpers = true; return $"_f32_to_e4m3({value})";
+                case BasicValueType.Float8E5M2: _kernelReferencesFP8Helpers = true; return $"_f32_to_e5m2({value})";
+                case BasicValueType.Float4E2M1: _kernelReferencesFP4Helpers = true; return $"_f32_to_e2m1({value})";
+                default: throw new InvalidOperationException($"{type} is not a small float");
+            }
+        }
+
         /// <summary>
         /// Value of a packed-struct field that is NOT emulated 64-bit, read from its u32 word. A sub-word
         /// field (byte / short) is extracted zero-extended - the backend's register convention for
         /// sub-word values; a signed use re-extends at its widening convert.
         /// </summary>
-        private static string PackedFieldFromWord(string wordRef, PackedStructFieldInfo field)
+        private string PackedFieldFromWord(string wordRef, PackedStructFieldInfo field)
         {
             if (field.BitWidth < 32)
             {
                 uint mask = (1u << field.BitWidth) - 1u;
                 string raw = $"(({wordRef} >> {field.BitShift}u) & {mask}u)";
+                if (field.SmallFloat != BasicValueType.None) return SmallFloatFromBits(field.SmallFloat, raw);
                 return field.WgslType == "i32" ? $"i32({raw})" : raw;
             }
             return field.WgslType switch
@@ -1562,10 +1640,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// Value of a field of a BYTE-ADDRESSED packed struct (see <see cref="PackedStructFieldInfo.ByteAddressed"/>)
         /// at byte index <paramref name="byteIdx"/> of the atomic&lt;u32&gt; binding <paramref name="binding"/>.
         /// </summary>
-        private static string ByteAddressedFieldLoad(string binding, string byteIdx, PackedStructFieldInfo field)
+        private string ByteAddressedFieldLoad(string binding, string byteIdx, PackedStructFieldInfo field)
         {
             uint mask = (1u << field.BitWidth) - 1u;
             string raw = $"((atomicLoad(&(*{binding})[u32({byteIdx}) >> 2u]) >> ((u32({byteIdx}) & 3u) * 8u)) & {mask}u)";
+            if (field.SmallFloat != BasicValueType.None) return SmallFloatFromBits(field.SmallFloat, raw);
             return field.WgslType == "i32" ? $"i32({raw})" : raw;
         }
 
@@ -1573,12 +1652,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// Statements storing a field of a BYTE-ADDRESSED packed struct: neighbouring ELEMENTS share its u32
         /// word, so the field's bits are replaced in one atomic step (<see cref="WGSLCodeGenerator.SubWordAtomicStore"/>).
         /// </summary>
-        private static string ByteAddressedFieldStore(string binding, string byteIdx, PackedStructFieldInfo field, string value)
+        private string ByteAddressedFieldStore(string binding, string byteIdx, PackedStructFieldInfo field, string value)
         {
             uint mask = (1u << field.BitWidth) - 1u;
             string word = $"&(*{binding})[u32({byteIdx}) >> 2u]";
             string shift = $"((u32({byteIdx}) & 3u) * 8u)";
-            string asU32 = field.WgslType == "i32" ? $"bitcast<u32>({value})" : value;
+            string asU32 = field.SmallFloat != BasicValueType.None ? SmallFloatToBits(field.SmallFloat, value)
+                : field.WgslType == "i32" ? $"bitcast<u32>({value})" : value;
             return SubWordAtomicStore(word, mask.ToString(System.Globalization.CultureInfo.InvariantCulture), shift, asU32);
         }
 
@@ -1587,9 +1667,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// replaces only its own bits (read-modify-write of the element's own word - no other thread's
         /// element shares it, since such a struct's size is a multiple of 8).
         /// </summary>
-        private static string PackedFieldToWord(string wordRef, PackedStructFieldInfo field, string value)
+        private string PackedFieldToWord(string wordRef, PackedStructFieldInfo field, string value)
         {
-            string asU32 = field.WgslType switch
+            string asU32 = field.SmallFloat != BasicValueType.None ? SmallFloatToBits(field.SmallFloat, value) : field.WgslType switch
             {
                 "i32" or "f32" => $"bitcast<u32>({value})",
                 "bool" => $"select(0u, 1u, {value})",
@@ -1617,8 +1697,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 ? elementType.Size / 4 : 1;
 
         /// <summary>
-        /// Computes the packed u32 layout for a struct type whose fields include emulated 64-bit types.
-        /// Returns null if the struct does not contain any emulated 64-bit fields, or if any field
+        /// Computes the packed u32 layout for a struct type with emulated 64-bit or 8/16-bit fields (integers and small floats).
+        /// Returns null if the struct contains neither (WGSL's own layout is the host's then), or if any field
         /// has an unsupported type that cannot be packed into u32 slots.
         /// </summary>
         private List<PackedStructFieldInfo>? ComputePackedLayout(StructureType structType)
@@ -1628,7 +1708,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // to back put { int A; long B; } 's B at word 1 instead of word 2 (and every later field
             // one word early); summing field widths for the stride dropped trailing padding.
             var fields = new List<PackedStructFieldInfo>();
-            bool hasEmuField = false, hasSubWordField = false, hasSubWordNonInt = false;
+            bool hasEmuField = false, hasSubWordField = false, hasPackedInt4 = false;
             for (int fi = 0; fi < structType.NumFields; fi++)
             {
                 var fieldType = structType.Fields[fi];
@@ -1647,9 +1727,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 if (fieldType is not StructureType && fieldType.Size < 4)
                 {
                     hasSubWordField = true;
-                    if (!(fieldType is PrimitiveType swpt &&
-                          (swpt.BasicValueType == BasicValueType.Int8 || swpt.BasicValueType == BasicValueType.Int16)))
-                        hasSubWordNonInt = true;
+                    if (fieldType is not PrimitiveType || fieldType.BasicValueType == BasicValueType.QInt4)
+                        hasPackedInt4 = true;
                 }
             }
             // A struct with a byte / short field must be packed too: WGSL widens such a field to i32, so
@@ -1657,12 +1736,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // ({ byte; sbyte; short; byte; } is 6 bytes on the host, 16 in WGSL).
             if (!hasEmuField && !hasSubWordField)
                 return null;
-            // A Half / BFloat16 / FP8 / 4-bit field (a radix-sort pair key, say) keeps the native WGSL
-            // struct path when there is no 64-bit field: the packed path has no f16/fp8/nibble conversion
-            // for struct fields. Those buffers are consistent GPU-side (the radix pairs are GPU-internal),
-            // but their WGSL layout is NOT the host's - uploading or reading such a struct buffer from the
-            // host is not supported on WebGPU.
-            if (hasSubWordNonInt && !hasEmuField)
+            // A QInt4 / QUInt4 field (a radix-sort pair key) keeps the native WGSL struct path when there is no
+            // 64-bit field: the IR type does not say whether the nibble is signed. Those buffers are consistent
+            // GPU-side (the radix pairs are GPU-internal), but their WGSL layout is NOT the host's - uploading or
+            // reading such a struct buffer from the host is not supported on WebGPU. Half, BFloat16, FP8 and FP4
+            // fields did the same until 2026-12-22, and a host's struct with one read other bytes.
+            if (hasPackedInt4 && !hasEmuField)
                 return null;
             bool byteAddressed = structType.Size % 4 != 0;
 
@@ -1677,12 +1756,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 int size = fieldType.Size;
                 bool subWordInt = size < 4 && fieldType is PrimitiveType spt &&
                     (spt.BasicValueType == BasicValueType.Int8 || spt.BasicValueType == BasicValueType.Int16);
-                if ((size >= 4 && (byteOffset % 4 != 0 || byteAddressed)) || (size < 4 && !subWordInt))
+                var smallFloat = fieldType is PrimitiveType && IsSmallFloat(fieldType.BasicValueType) ? fieldType.BasicValueType : BasicValueType.None;
+                if ((size >= 4 && (byteOffset % 4 != 0 || byteAddressed)) || (size < 4 && !subWordInt && smallFloat == BasicValueType.None))
                     throw new NotSupportedException(
                         $"WebGPU: a struct buffer element with 64-bit fields cannot hold field {fi} ({wgslType}, " +
                         $"{size} bytes at byte {byteOffset} of a {structType.Size}-byte struct) - such structs are " +
-                        "addressed as u32 words; 16/8-bit float fields (Half, BFloat16, FP8) are not supported there. " +
-                        "Widen the field to float.");
+                        "addressed as u32 words; QInt4 / QUInt4 fields are not supported there. Widen the field to int.");
 
                 fields.Add(new PackedStructFieldInfo
                 {
@@ -1697,6 +1776,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     ByteAddressed = byteAddressed,
                     IsEmuF64 = isEmuF64,
                     IsEmuI64OrU64 = isEmuI64u64,
+                    SmallFloat = smallFloat,
                 });
             }
             return fields;
@@ -2471,7 +2551,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 scalarManifest.Add(new ScalarPackingEntry
                 {
                     ParamIndex = -2, ByteOffset = axis * 4, ByteSize = 4, WgslType = "u32", IsUserDim = true,
-                    UserDimAxis = axis,
+                    UserDimAxis = EntryPoint.IsExplicitlyGrouped ? GridXAxis : axis,
                 });
             for (int axis = 0; axis < ExplicitIndexSlotCount; axis++)
                 scalarManifest.Add(new ScalarPackingEntry
@@ -2813,6 +2893,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     if (isEmulatedF64 || isEmulatedI64)
                     {
                         bindingWgslType = "u32"; // Raw bits storage
+                    }
+                    else if (isStruct && !isMultiDim && param.ParameterType is StructureType argumentType && ComputePackedLayout(argumentType) != null)
+                    {
+                        bindingWgslType = "u32";   // read by StructArgumentValue
                     }
                     else if (_packedStructLayouts.TryGetValue(param.Index, out var declPsLayout))
                     {
@@ -4169,12 +4253,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // from available builtins instead: local_invocation_index / subgroup_size.
             bool bodyNeedsSubgroups = bodyUsesSubgroups || _usesGroupReduce;
 
-            // Marker (parsed by WebGPUCompiledKernel.UsesGridIdxZ) so the dispatch path knows whether the
-            // Z dimension is FREE for an X-workgroup-overflow fold. A kernel that reads Grid.IdxZ owns Z, so
-            // its X-overflow must NOT be folded into Z. A 2D kernel (Grid.IdxX/IdxY only) leaves Z free.
-            string gridIdxZMarker = KernelUsesGridIdxZ() ? "// @uses_grid_idx_z\n" : "";
+            if (EntryPoint.IsExplicitlyGrouped) _bodyReferencesScalarParams = true;   // GridPrologue
             // Rename entry point builtins to _ep_xxx to avoid clashing with module-scope var<private>
-            string signature = gridIdxZMarker + $"@compute @workgroup_size({workgroupSize})\n" +
+            string signature = $"@compute @workgroup_size({workgroupSize})\n" +
                 "fn main(@builtin(global_invocation_id) _ep_global_id : vec3<u32>, " +
                 "@builtin(local_invocation_id) _ep_local_id : vec3<u32>, " +
                 "@builtin(workgroup_id) _ep_group_id : vec3<u32>, " +
@@ -4188,8 +4269,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 "    // 'let' preserves uniformity tracking from @builtin parameters.\n" +
                 "    let global_id = _ep_global_id;\n" +
                 "    let local_id = _ep_local_id;\n" +
-                "    let group_id = _ep_group_id;\n" +
-                "    let num_workgroups = _ep_num_workgroups;\n" +
+                (EntryPoint.IsExplicitlyGrouped ? GridPrologue
+                    : "    let group_id = _ep_group_id;\n    let num_workgroups = _ep_num_workgroups;\n") +
                 "    let local_index = _ep_local_index;\n" +
                 "    // Seed the runtime-zero used by F32 special-value helpers from a\n" +
                 "    // @builtin value so Tint's const-evaluator cannot fold it. Required\n" +
@@ -4209,7 +4290,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Replace the sentinel with the real signature + builtin copies
             string fullOutput = Builder.ToString(signatureInsertPosition, Builder.Length - signatureInsertPosition);
             string scalarParamLets = HoistScalarParamLoads(ref fullOutput);
-            fullOutput = fullOutput.Replace(signatureSentinel, signature + builtinCopies + scalarParamLets);
+            fullOutput = fullOutput.Replace(signatureSentinel, signature + builtinCopies + scalarParamLets
+                + (EntryPoint.IsExplicitlyGrouped ? SurplusGroupReturn : ""));
 
             Builder.Remove(signatureInsertPosition, Builder.Length - signatureInsertPosition);
             Builder.Append(fullOutput);
@@ -5442,10 +5524,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         // ─────────────────────────────────────────────────────────────
 
         /// <summary>
-        /// Returns true if the kernel is logically 1D (auto-grouped Index1D, LongIndex1D,
-        /// or explicitly grouped). For these kernels, when the workgroup count exceeds 65535
+        /// Returns true if the kernel is auto-grouped and logically 1D (Index1D, LongIndex1D).
+        /// For these kernels, when the workgroup count exceeds 65535
         /// and the accelerator falls back to 2D dispatch, Grid.IdxX and Grid.DimX must
         /// return linearized values so algorithms see a flat 1D workgroup namespace.
+        /// Explicitly grouped kernels get their real group id at the start of main (<see cref="GridPrologue"/>).
         /// True 2D/3D kernels (Index2D, Index3D, etc.) use actual multi-dimensional grids
         /// and should NOT be linearized.
         /// </summary>
@@ -5462,7 +5545,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (_shouldLinearizeGridX.HasValue)
                 return _shouldLinearizeGridX.Value;
 
-            _shouldLinearizeGridX = EntryPoint.IndexType switch
+            _shouldLinearizeGridX = !EntryPoint.IsExplicitlyGrouped && EntryPoint.IndexType switch
             {
                 IndexType.Index2D => false,
                 IndexType.Index3D => false,
@@ -5490,29 +5573,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return false;
         }
 
-        private bool? _kernelUsesGridIdxZ;
-        /// <summary>
-        /// Scans the kernel IR for Grid.IdxZ access. A 2D-grid kernel (uses Grid.IdxY but NOT
-        /// Grid.IdxZ) leaves the Z dispatch dimension FREE, so the accelerator can fold an
-        /// X-workgroup-count overflow (> maxComputeWorkgroupsPerDimension) into Z. When that
-        /// happens, Grid.IdxX must reconstruct as group_id.x + group_id.z*num_workgroups.x and
-        /// Grid.DimX as num_workgroups.x*num_workgroups.z. A true 3D-grid kernel (uses Grid.IdxZ)
-        /// has no free Z dim, so the fold isn't applied and Grid.IdxX stays group_id.x.
-        /// </summary>
-        private bool KernelUsesGridIdxZ()
-        {
-            if (_kernelUsesGridIdxZ.HasValue)
-                return _kernelUsesGridIdxZ.Value;
-            bool found = EntryPoint.IndexType == IndexType.Index3D;
-            if (!found)
-                foreach (var block in Method.Blocks)
-                    foreach (var entry in block)
-                        if (entry.Value is GridIndexValue g && g.Dimension == DeviceConstantDimension3D.Z)
-                        { found = true; break; }
-            _kernelUsesGridIdxZ = found;
-            return found;
-        }
-
         /// <summary>
         /// Override: Grid.IdxX returns the linearized workgroup index for 1D kernels.
         /// When 2D dispatch fallback is used (workY > 1), group_id.x alone is wrong;
@@ -5528,12 +5588,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 // 1D kernel: X overflow folds into Y → reconstruct the flat group index.
                 AppendLine($"{target} = i32(group_id.x + group_id.y * num_workgroups.x);");
-            }
-            else if (value.Dimension == DeviceConstantDimension3D.X && !KernelUsesGridIdxZ())
-            {
-                // 2D kernel (uses Grid.IdxY, Z free): X overflow folds into Z → reconstruct via z.
-                // Backward-compatible: when not folded, num_workgroups.z=1 and group_id.z=0 → group_id.x.
-                AppendLine($"{target} = i32(group_id.x + group_id.z * num_workgroups.x);");
             }
             else
             {
@@ -5563,12 +5617,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 // 1D kernel: X folded into Y → logical Grid.DimX = num_workgroups.x * num_workgroups.y.
                 AppendLine($"{target} = i32(num_workgroups.x * num_workgroups.y);");
-            }
-            else if (value.Dimension == DeviceConstantDimension3D.X && !KernelUsesGridIdxZ())
-            {
-                // 2D kernel: X folded into Z (exact fold X*Z=logicalX) → Grid.DimX = num_workgroups.x*num_workgroups.z.
-                // Backward-compatible: num_workgroups.z=1 when not folded.
-                AppendLine($"{target} = i32(num_workgroups.x * num_workgroups.z);");
             }
             else
             {
@@ -6057,23 +6105,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                 AppendLine($"var {fieldVarName} = _scalar_params[{slot}];");
                             else if (scalarWgslType == "i32")
                                 AppendLine($"var {fieldVarName} = bitcast<i32>(_scalar_params[{slot}]);");
-                            else if (scalarWgslType == "f32"
-                                && scalarElemType.BasicValueType == BasicValueType.BFloat16)
-                                // Sub-word emulated scalar field: widen the 2-byte storage bits (see the
-                                // direct-param case below) instead of bitcast<f32> (= near-zero denormal).
-                                AppendLine($"var {fieldVarName} = _bf16_to_f32(_scalar_params[{slot}] & 0xffffu);");
-                            else if (scalarWgslType == "f32"
-                                && scalarElemType.BasicValueType == BasicValueType.Float16)
-                                AppendLine($"var {fieldVarName} = _f16_to_f32(_scalar_params[{slot}] & 0xffffu);");
-                            else if (scalarWgslType == "f32"
-                                && scalarElemType.BasicValueType == BasicValueType.Float8E4M3)
-                                AppendLine($"var {fieldVarName} = _e4m3_to_f32(_scalar_params[{slot}] & 0xffu);");
-                            else if (scalarWgslType == "f32"
-                                && scalarElemType.BasicValueType == BasicValueType.Float8E5M2)
-                                AppendLine($"var {fieldVarName} = _e5m2_to_f32(_scalar_params[{slot}] & 0xffu);");
-                            else if (scalarWgslType == "f32"
-                                && scalarElemType.BasicValueType == BasicValueType.Float4E2M1)
-                                AppendLine($"var {fieldVarName} = _e2m1_to_f32(_scalar_params[{slot}] & 0x0fu);");
+                            else if (IsSmallFloat(scalarElemType.BasicValueType))
+                                // the slot holds the field's 16, 8 or 4 bits
+                                AppendLine($"var {fieldVarName} = {SmallFloatFromBits(scalarElemType.BasicValueType, SmallFloatSlotBits(scalarElemType.BasicValueType, slot))};");
                             else if (scalarWgslType == "f32")
                                 AppendLine($"var {fieldVarName} = bitcast<f32>(_scalar_params[{slot}]);");
                             else
@@ -6117,16 +6151,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             // as f32 (wgslType "f32") but the host packs its 2-byte STORAGE bits in the
                             // slot's low 16 - a plain bitcast<f32> reads a near-zero denormal (the
                             // scalar-arrives-as-0 bug). Widen the raw bits like a buffer-element load.
-                            if (param.BasicValueType == BasicValueType.BFloat16)
-                                AppendLine($"var {variable.Name} = _bf16_to_f32(_scalar_params[{slot}] & 0xffffu);");
-                            else if (param.BasicValueType == BasicValueType.Float16)
-                                AppendLine($"var {variable.Name} = _f16_to_f32(_scalar_params[{slot}] & 0xffffu);");
-                            else if (param.BasicValueType == BasicValueType.Float8E4M3)
-                                AppendLine($"var {variable.Name} = _e4m3_to_f32(_scalar_params[{slot}] & 0xffu);");
-                            else if (param.BasicValueType == BasicValueType.Float8E5M2)
-                                AppendLine($"var {variable.Name} = _e5m2_to_f32(_scalar_params[{slot}] & 0xffu);");
-                            else if (param.BasicValueType == BasicValueType.Float4E2M1)
-                                AppendLine($"var {variable.Name} = _e2m1_to_f32(_scalar_params[{slot}] & 0x0fu);");
+                            if (IsSmallFloat(param.BasicValueType))
+                                AppendLine($"var {variable.Name} = {SmallFloatFromBits(param.BasicValueType, SmallFloatSlotBits(param.BasicValueType, slot))};");
                             else
                                 AppendLine($"var {variable.Name} = bitcast<f32>(_scalar_params[{slot}]);");
                         }
@@ -6156,7 +6182,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         }
                         else
                         {
-                            AppendLine($"let {variable.Name} = &param{param.Index}[0];");
+                            AppendLine($"let {variable.Name} = {StructArgumentValue(param)};");
                         }
                     }
                     else
