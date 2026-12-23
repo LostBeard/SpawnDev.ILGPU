@@ -1643,7 +1643,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private string ByteAddressedFieldLoad(string binding, string byteIdx, PackedStructFieldInfo field)
         {
             uint mask = (1u << field.BitWidth) - 1u;
-            string raw = $"((atomicLoad(&(*{binding})[u32({byteIdx}) >> 2u]) >> ((u32({byteIdx}) & 3u) * 8u)) & {mask}u)";
+            string raw = $"((atomicLoad(&(*{binding})[u32({byteIdx}) >> 2u]) >> ((u32({byteIdx}) & 3u) << 3u)) & {mask}u)";
             if (field.SmallFloat != BasicValueType.None) return SmallFloatFromBits(field.SmallFloat, raw);
             return field.WgslType == "i32" ? $"i32({raw})" : raw;
         }
@@ -1656,7 +1656,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         {
             uint mask = (1u << field.BitWidth) - 1u;
             string word = $"&(*{binding})[u32({byteIdx}) >> 2u]";
-            string shift = $"((u32({byteIdx}) & 3u) * 8u)";
+            string shift = $"((u32({byteIdx}) & 3u) << 3u)";
             string asU32 = field.SmallFloat != BasicValueType.None ? SmallFloatToBits(field.SmallFloat, value)
                 : field.WgslType == "i32" ? $"bitcast<u32>({value})" : value;
             return SubWordAtomicStore(word, mask.ToString(System.Globalization.CultureInfo.InvariantCulture), shift, asU32);
@@ -6788,7 +6788,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                 // FP8 (4 per word): the cross-block inline use is the loaded VALUE,
                                 // so convert the extracted byte to f32 (matches the Load path), not
                                 // the raw byte the generic elemSize==1 branch would emit.
-                                var cbRaw = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) / 4u)")}) >> ((u32({target.Name}) % 4u) * 8u)) & 0xFFu)";
+                                var cbRaw = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) / 4u)")}) >> ((u32({target.Name}) % 4u) << 3u)) & 0xFFu)";
                                 _crossBlockPointerExprs[target.Name] = $"{(cbIsE4M3 ? "_e4m3_to_f32" : "_e5m2_to_f32")}({cbRaw})";
                             }
                             else if (_subWordFloat4Params.Contains(param.Index))
@@ -6797,13 +6797,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                 // VALUE - extract the nibble (word=idx>>3, shift=(idx&7)*4) and decode the
                                 // E2M1 code to f32, matching the packed Load path below. (Was 4/word byte
                                 // addressing from the old 1-byte FP4 storage - corrupted cross-block radix reads.)
-                                var cbRaw = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) >> 3u)")}) >> ((u32({target.Name}) & 7u) * 4u)) & 0xFu)";
+                                var cbRaw = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) >> 3u)")}) >> ((u32({target.Name}) & 7u) << 2u)) & 0xFu)";
                                 _crossBlockPointerExprs[target.Name] = $"_e2m1_to_f32({cbRaw})";
                             }
                             else if (elemSize == 1) // byte
-                                _crossBlockPointerExprs[target.Name] = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) / 4u)")}) >> ((u32({target.Name}) % 4u) * 8u)) & 0xFFu)";
+                                _crossBlockPointerExprs[target.Name] = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) / 4u)")}) >> ((u32({target.Name}) % 4u) << 3u)) & 0xFFu)";
                             else // short (2 bytes)
-                                _crossBlockPointerExprs[target.Name] = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) / 2u)")}) >> ((u32({target.Name}) % 2u) * 16u)) & 0xFFFFu)";
+                                _crossBlockPointerExprs[target.Name] = $"((u32({SubWordWordLoad(param.Index, swBindRef, $"(u32({target.Name}) / 2u)")}) >> ((u32({target.Name}) % 2u) << 4u)) & 0xFFFFu)";
                         }
                         return;
                     }
@@ -7027,7 +7027,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // word = idx>>3, shift = (idx&7)*4, mask 0xF, then sign-extend (signed QInt4):
                     // values 0..7 stay, 8..15 -> -8..-1.
                     var wordIdx = $"(u32({idx}) >> 3u)";
-                    var shift = $"((u32({idx}) & 7u) * 4u)";
+                    var shift = $"((u32({idx}) & 7u) << 2u)";
                     var rawNib = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFu)";
                     extractExpr = _subWordUnsignedParams.Contains(subWordParamIdx)
                         ? $"i32({rawNib})"                                                  // QUInt4: zero-extend (0..15)
@@ -7038,7 +7038,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // FP4 packed nibble extraction: 8 nibbles per atomic<u32> word (same nibble
                     // addressing as QInt4), then decode the 4-bit E2M1 code to f32.
                     var wordIdx = $"(u32({idx}) >> 3u)";
-                    var shift = $"((u32({idx}) & 7u) * 4u)";
+                    var shift = $"((u32({idx}) & 7u) << 2u)";
                     var rawNib = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFu)";
                     extractExpr = $"_e2m1_to_f32({rawNib})";
                 }
@@ -7046,7 +7046,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 {
                     // Byte extraction: 4 bytes per atomic<u32> word
                     var wordIdx = $"(u32({idx}) / 4u)";
-                    var shift = $"((u32({idx}) % 4u) * 8u)";
+                    var shift = $"((u32({idx}) % 4u) << 3u)";
                     var rawByte = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFFu)";
                     if (_subWordFloat8Params.TryGetValue(subWordParamIdx, out bool fp8IsE4M3))
                         // FP8: same 1-byte storage, but convert the raw byte to f32 (value computes as f32).
@@ -7066,7 +7066,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // (IsPlainSubWord) and read with a plain indexed load - value-identical to
                     // atomicLoad on a never-atomically-written buffer, but ~220x faster at conv scale.
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     var wordLoad = SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx);
                     var rawExpr = $"((u32({wordLoad}) >> {shift}) & 0xFFFFu)";
                     extractExpr = $"_f16_to_f32({rawExpr})";
@@ -7076,7 +7076,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // bfloat16 extraction: 2 bf16 per atomic<u32> word, call _bf16_to_f32 helper
                     // (same 2-byte sub-word layout as Float16, different conversion).
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     var rawExpr = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFFFFu)";
                     extractExpr = $"_bf16_to_f32({rawExpr})";
                 }
@@ -7084,7 +7084,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 {
                     // UInt16 extraction: 2 ushorts per atomic<u32> word, zero-extension
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     var rawExpr = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFFFFu)";
                     extractExpr = $"i32({rawExpr})"; // zero-extend: & 0xFFFF already ensures 0-65535
                 }
@@ -7092,7 +7092,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 {
                     // Int16 extraction: 2 shorts per atomic<u32> word, with sign extension
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     var rawExpr = $"((u32({SubWordWordLoad(subWordParamIdx, subWordBinding, wordIdx)}) >> {shift}) & 0xFFFFu)";
                     // Sign-extend: if bit 15 is set, extend to full i32 negative
                     extractExpr = $"select(i32({rawExpr}), (i32({rawExpr}) - 65536), ({rawExpr}) >= 32768u)";
@@ -7282,7 +7282,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // Adjacent threads write the two nibbles of one byte concurrently, so clear+set
                     // ONLY this thread's nibble (disjoint masks compose under any interleaving).
                     var wordIdx = $"(u32({idx}) >> 3u)";
-                    var shift = $"((u32({idx}) & 7u) * 4u)";
+                    var shift = $"((u32({idx}) & 7u) << 2u)";
                     AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xF", shift, $"u32({val})"));
                     return;
                 }
@@ -7292,7 +7292,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // f32 value. Same nibble RMW as QInt4 (clear+set only this thread's nibble);
                     // _f32_to_e2m1 is what re-narrows a widened f32 to the FP4 storage type.
                     var wordIdx = $"(u32({idx}) >> 3u)";
-                    var shift = $"((u32({idx}) & 7u) * 4u)";
+                    var shift = $"((u32({idx}) & 7u) << 2u)";
                     AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xF", shift, $"u32(_f32_to_e2m1({val}))"));
                     return;
                 }
@@ -7301,7 +7301,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // Byte store: atomic RMW on atomic<u32> word (4 bytes per word)
                     // WGSL requires explicit parenthesization for mixed-precedence operators
                     var wordIdx = $"(u32({idx}) / 4u)";
-                    var shift = $"((u32({idx}) % 4u) * 8u)";
+                    var shift = $"((u32({idx}) % 4u) << 3u)";
                     if (_subWordFloat8Params.TryGetValue(storeParamIdx, out bool fp8IsE4M3))
                         // FP8: convert the f32 value to the 8-bit pattern (RNE), then pack the byte.
                         AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xFF", shift, $"{(fp8IsE4M3 ? "_f32_to_e4m3" : "_f32_to_e5m2")}({val})"));
@@ -7321,7 +7321,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // mantissa preserved so NaN stays NaN), and normal range. Previous
                     // inline store zeroed the mantissa on overflow, losing NaN.
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xFFFF", shift, $"_f32_to_f16({val})"));
                 }
                 else if (_subWordBFloat16Params.Contains(storeParamIdx))
@@ -7329,7 +7329,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // bfloat16 store: _f32_to_bf16 conversion, then pack into the atomic<u32>
                     // word via RMW (same 2-byte sub-word layout as Float16).
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xFFFF", shift, $"_f32_to_bf16({val})"));
                 }
                 else // elemSize == 2, Int16/UInt16
@@ -7337,7 +7337,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // Short store: atomic RMW on atomic<u32> word (2 shorts per word)
                     // WGSL requires explicit parenthesization for mixed-precedence operators
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     AppendLine(SubWordStore(storeParamIdx, subWordBinding, wordIdx, "0xFFFF", shift, $"u32({val})"));
                 }
                 return;

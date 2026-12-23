@@ -109,6 +109,14 @@ namespace PlaywrightMultiTest
             }
             if (dawnFeatures.Count > 0)
                 args.Add($"--enable-dawn-features={string.Join(",", dawnFeatures)}");
+            // PMT_DAWN_DISABLE=<toggle>[,...] switches Dawn toggles off: use_dxc makes D3D12 compile with FXC, as on a GPU without
+            // shader model 6.
+            var disabledDawn = Environment.GetEnvironmentVariable("PMT_DAWN_DISABLE");
+            if (!string.IsNullOrWhiteSpace(disabledDawn))
+            {
+                args.Add($"--disable-dawn-features={disabledDawn}");
+                LogStatus($"[PMT_DAWN_DISABLE] {disabledDawn}");
+            }
             return args.ToArray();
         }
 

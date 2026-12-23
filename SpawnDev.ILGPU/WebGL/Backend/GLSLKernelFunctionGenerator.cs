@@ -3199,11 +3199,11 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 }
                 else
                 {
-                    // The same expression as for an element of a byte view. With `uint(texel) >> uint((address & 3) * 8)` ANGLE / D3D
-                    // read an odd byte of a 6-byte element from byte 1 of its word where it is byte 3 (2026-12-22,
-                    // SmallFloatFields_EveryCode, ByteOffsets_StructFields).
+                    // WORKAROUND: `<< 3`, never `* 8`. FXC, the HLSL compiler behind WebGL on Windows, folds `((even * i + 3) & 3) * 8` to
+                    // the constant 8, so byte 3 of a word was read from byte 1. The shift is compiled right. The same rule holds for every
+                    // bit position from an address, here and in the WGSL generators. Tests: ByteOffsets_*, SmallFloatFields_EveryCode.
                     string byteAddr = $"((int({elemIdx}) + {bn}_offset) * {elemSize} + {leaf.ByteOffset})";
-                    raw = $"uint((({Fetch($"({byteAddr} / 4)")}) >> (({byteAddr} % 4) * 8)) & {mask})";
+                    raw = $"uint((({Fetch($"({byteAddr} >> 2)")}) >> (({byteAddr} & 3) << 3)) & {mask})";
                 }
                 return leaf.Basic switch
                 {
@@ -3383,8 +3383,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 {
                     // Packed 4-bit nibble extraction: 8 nibbles per R32I texel.
                     // texel = idx>>3, shift = (idx&7)*4, mask 0xF, sign-extend (signed QInt4).
-                    var texelIdx = $"((({idx}) + {swBn}_offset) / 8)";
-                    var shift = $"((({idx}) + {swBn}_offset) % 8) * 4";
+                    var texelIdx = $"((({idx}) + {swBn}_offset) >> 3)";
+                    var shift = $"((({idx}) + {swBn}_offset) & 7) << 2";
                     var fetch = $"texelFetch({swBn}, ivec2({texelIdx} % {swBn}_tileW, {texelIdx} / {swBn}_tileW), 0).r";
                     var rawNib = $"(({fetch}) >> ({shift})) & 0xF";
                     extractExpr = _subWordUnsignedParams.Contains(subWordParamIdx)
@@ -3395,8 +3395,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 {
                     // FP4 packed nibble extraction: 8 nibbles per R32I texel (same nibble addressing as
                     // QInt4), then decode the 4-bit E2M1 code to float.
-                    var texelIdx = $"((({idx}) + {swBn}_offset) / 8)";
-                    var shift = $"((({idx}) + {swBn}_offset) % 8) * 4";
+                    var texelIdx = $"((({idx}) + {swBn}_offset) >> 3)";
+                    var shift = $"((({idx}) + {swBn}_offset) & 7) << 2";
                     var fetch = $"texelFetch({swBn}, ivec2({texelIdx} % {swBn}_tileW, {texelIdx} / {swBn}_tileW), 0).r";
                     var rawNib = $"(({fetch}) >> ({shift})) & 0xF";
                     extractExpr = $"_e2m1_to_f32(uint({rawNib}))";
@@ -3404,8 +3404,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 else if (elemSize == 1)
                 {
                     // Byte extraction: 4 bytes per texel
-                    var texelIdx = $"((({idx}) + {swBn}_offset) / 4)";
-                    var shift = $"((({idx}) + {swBn}_offset) % 4) * 8";
+                    var texelIdx = $"((({idx}) + {swBn}_offset) >> 2)";
+                    var shift = $"((({idx}) + {swBn}_offset) & 3) << 3";
                     var fetch = $"texelFetch({swBn}, ivec2({texelIdx} % {swBn}_tileW, {texelIdx} / {swBn}_tileW), 0).r";
                     var rawByte = $"(({fetch}) >> ({shift})) & 0xFF";
                     if (_subWordFloat8Params.TryGetValue(subWordParamIdx, out bool fp8IsE4M3))
@@ -3422,8 +3422,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     // Helper from GLSLEmulationLibrary.F16Functions handles all cases:
                     // signed zero, denormals (flushed), normal, Inf, NaN. Previous
                     // inline code mishandled exp==0 denormals and exp==31 Inf/NaN.
-                    var texelIdx = $"((({idx}) + {swBn}_offset) / 2)";
-                    var shift = $"((({idx}) + {swBn}_offset) % 2) * 16";
+                    var texelIdx = $"((({idx}) + {swBn}_offset) >> 1)";
+                    var shift = $"((({idx}) + {swBn}_offset) & 1) << 4";
                     var fetch = $"texelFetch({swBn}, ivec2({texelIdx} % {swBn}_tileW, {texelIdx} / {swBn}_tileW), 0).r";
                     var rawExpr = $"uint((({fetch}) >> ({shift})) & 0xFFFF)";
                     extractExpr = $"_f16_to_f32({rawExpr})";
@@ -3432,8 +3432,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 {
                     // bfloat16 extraction: 2 bf16 per texel, call _bf16_to_f32 helper
                     // (same 2-byte sub-word texel layout as Float16, different conversion).
-                    var texelIdx = $"((({idx}) + {swBn}_offset) / 2)";
-                    var shift = $"((({idx}) + {swBn}_offset) % 2) * 16";
+                    var texelIdx = $"((({idx}) + {swBn}_offset) >> 1)";
+                    var shift = $"((({idx}) + {swBn}_offset) & 1) << 4";
                     var fetch = $"texelFetch({swBn}, ivec2({texelIdx} % {swBn}_tileW, {texelIdx} / {swBn}_tileW), 0).r";
                     var rawExpr = $"uint((({fetch}) >> ({shift})) & 0xFFFF)";
                     extractExpr = $"_bf16_to_f32({rawExpr})";
@@ -3441,16 +3441,16 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 else if (_subWordUnsignedParams.Contains(subWordParamIdx))
                 {
                     // UInt16 extraction: 2 ushorts per texel, zero-extension
-                    var texelIdx = $"((({idx}) + {swBn}_offset) / 2)";
-                    var shift = $"((({idx}) + {swBn}_offset) % 2) * 16";
+                    var texelIdx = $"((({idx}) + {swBn}_offset) >> 1)";
+                    var shift = $"((({idx}) + {swBn}_offset) & 1) << 4";
                     var fetch = $"texelFetch({swBn}, ivec2({texelIdx} % {swBn}_tileW, {texelIdx} / {swBn}_tileW), 0).r";
                     extractExpr = $"(({fetch}) >> ({shift})) & 0xFFFF"; // zero-extend: & 0xFFFF gives 0-65535
                 }
                 else // elemSize == 2, Int16
                 {
                     // Int16 extraction: 2 shorts per texel, with sign extension
-                    var texelIdx = $"((({idx}) + {swBn}_offset) / 2)";
-                    var shift = $"((({idx}) + {swBn}_offset) % 2) * 16";
+                    var texelIdx = $"((({idx}) + {swBn}_offset) >> 1)";
+                    var shift = $"((({idx}) + {swBn}_offset) & 1) << 4";
                     var fetch = $"texelFetch({swBn}, ivec2({texelIdx} % {swBn}_tileW, {texelIdx} / {swBn}_tileW), 0).r";
                     var rawExpr = $"(({fetch}) >> ({shift})) & 0xFFFF";
                     // Sign-extend: if bit 15 set, extend to full int negative

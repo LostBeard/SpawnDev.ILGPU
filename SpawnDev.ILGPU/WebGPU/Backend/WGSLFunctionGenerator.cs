@@ -871,7 +871,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // generator's packed addressing, or a packed-4-bit view read inside a NoInlining helper
                     // decodes the wrong nibble (the helper-fn-gen packed-4-bit gap).
                     var wordIdx = $"(u32({idx}) / 8u)";
-                    var shift = $"((u32({idx}) % 8u) * 4u)";
+                    var shift = $"((u32({idx}) % 8u) << 2u)";
                     var rawNib = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFu)";
                     if (_subWordFloat4Params.Contains(subWordParamIdx))
                         extractExpr = $"_e2m1_to_f32({rawNib})";                            // FP4: E2M1 decode
@@ -883,7 +883,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 else if (elemSize == 1)
                 {
                     var wordIdx = $"(u32({idx}) / 4u)";
-                    var shift = $"((u32({idx}) % 4u) * 8u)";
+                    var shift = $"((u32({idx}) % 4u) << 3u)";
                     var rawByte = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFFu)";
                     if (_subWordFloat8Params.TryGetValue(subWordParamIdx, out var isE4M3Ld))
                         // FP8 (4 per word): convert the 8-bit pattern to f32 (the f32-register model),
@@ -900,28 +900,28 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 else if (_subWordFloat16Params.Contains(subWordParamIdx))
                 {
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     var rawExpr = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFFFFu)";
                     extractExpr = $"_f16_to_f32({rawExpr})";
                 }
                 else if (_subWordBFloat16Params.Contains(subWordParamIdx))
                 {
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     var rawExpr = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFFFFu)";
                     extractExpr = $"_bf16_to_f32({rawExpr})";
                 }
                 else if (_subWordUnsignedParams.Contains(subWordParamIdx))
                 {
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     var rawExpr = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFFFFu)";
                     extractExpr = $"i32({rawExpr})"; // ushort: zero-extend
                 }
                 else
                 {
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     var rawExpr = $"((u32(atomicLoad(&{subWordBinding}[{wordIdx}])) >> {shift}) & 0xFFFFu)";
                     extractExpr = $"select(i32({rawExpr}), (i32({rawExpr}) - 65536), ({rawExpr}) >= 32768u)";
                 }
@@ -991,7 +991,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // mirroring the bf16 store branch. Without this the packed key store wrote the raw
                     // int bits, so a radix scatter through this LEA path corrupted the keys (WebGPU only).
                     var wordIdx = $"(u32({idx}) / 4u)";
-                    var shift = $"((u32({idx}) % 4u) * 8u)";
+                    var shift = $"((u32({idx}) % 4u) << 3u)";
                     var packFn = isE4M3St ? "_f32_to_e4m3" : "_f32_to_e5m2";
                     AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFF", shift, $"{packFn}({val})"));
                 }
@@ -1001,31 +1001,31 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // packing, mirroring the FP8 store branch. Converting through _f32_to_e2m1 (not
                     // u32(val)) re-narrows a widened f32 to the FP4 storage type.
                     var wordIdx = $"(u32({idx}) / 4u)";
-                    var shift = $"((u32({idx}) % 4u) * 8u)";
+                    var shift = $"((u32({idx}) % 4u) << 3u)";
                     AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFF", shift, $"_f32_to_e2m1({val})"));
                 }
                 else if (elemSize == 1)
                 {
                     var wordIdx = $"(u32({idx}) / 4u)";
-                    var shift = $"((u32({idx}) % 4u) * 8u)";
+                    var shift = $"((u32({idx}) % 4u) << 3u)";
                     AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFF", shift, $"u32({val})"));
                 }
                 else if (_subWordFloat16Params.Contains(storeParamIdx))
                 {
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFFFF", shift, $"_f32_to_f16({val})"));
                 }
                 else if (_subWordBFloat16Params.Contains(storeParamIdx))
                 {
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFFFF", shift, $"_f32_to_bf16({val})"));
                 }
                 else // Int16 / UInt16
                 {
                     var wordIdx = $"(u32({idx}) / 2u)";
-                    var shift = $"((u32({idx}) % 2u) * 16u)";
+                    var shift = $"((u32({idx}) % 2u) << 4u)";
                     AppendLine(SubWordAtomicStore($"&{subWordBinding}[{wordIdx}]", "0xFFFF", shift, $"u32({val})"));
                 }
                 return;

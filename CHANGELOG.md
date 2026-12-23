@@ -46,6 +46,11 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (WebGL): fields smaller than 4 bytes in a struct whose size is no multiple of 4** could be read from another byte of their word: the browser's shader
   compiler (ANGLE / Direct3D) got the byte position of `i * 6 + 3` wrong. A `[NoInlining]` helper that converts to or from FP8 or FP4 did not compile.
   Tests `ByteOffsets_*`, `SmallFloatFields_EveryCode`.
+- **FIX (WebGPU on Windows, where the browser compiles with FXC): bytes, 4-bit values and small struct fields could be read from another place in their
+  word.** FXC, Direct3D's old shader compiler, computes `((i * 6 + 3) & 3) * 8` as the constant 8. Browsers use it for WebGL, and for WebGPU where the newer
+  DXC cannot run (graphics hardware below shader model 6). Chrome with DXC switched off: 5 of 12 byte tests were wrong, none are now. The generated WGSL and GLSL
+  write `<< 3`, which FXC compiles right. C# code in a kernel was never affected: ILGPU turns such a multiplication into a shift. Shaders written by hand
+  should use the shift too. `PMT_DAWN_DISABLE=use_dxc` runs the WebGPU tests with FXC.
 - **FIX (Wasm): struct arguments.** Small floats captured by a lambda were 0. A struct argument behind a `Half`, `BFloat16`, FP8 or FP4 argument could be
   written with the layout of the wrong parameter. In a kernel with barriers a struct with 64-bit fields behind another struct could lie at an address
   that its atomic loads trap on.

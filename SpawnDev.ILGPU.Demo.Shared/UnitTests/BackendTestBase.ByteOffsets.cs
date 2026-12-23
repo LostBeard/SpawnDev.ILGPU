@@ -9,8 +9,8 @@ using SpawnDev.UnitTesting;
 
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 {
-    // Bytes and shorts at every offset in a 32-bit word, reached with a constant stride. The browser backends read the word and shift; on WebGL the
-    // browser's shader compiler got the shift of `i * 6 + 3` wrong (found 2026-12-22 with an FP4 field at byte 3 of a 6-byte struct).
+    // Bytes and shorts at every offset in a 32-bit word, reached with a constant stride. The browser backends read the word and shift. FXC (WebGL on
+    // Windows; WebGPU there without DXC: PMT_DAWN_DISABLE=use_dxc) folds `((i * 6 + 3) & 3) * 8` to 8, so the generators write `<< 3`.
     public abstract partial class BackendTestBase
     {
         public struct ByteOffsets3 { public byte A, B, C; }
