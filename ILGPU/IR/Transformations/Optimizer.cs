@@ -191,6 +191,13 @@ namespace ILGPU.IR.Transformations
             if (level < OptimizationLevel.O1)
                 return;
 
+            // The inliner above ran after the SSA construction of the general
+            // optimizations: a struct variable whose address went to a helper (`this`,
+            // `ref`, `out`) is still in memory. It becomes values here, and
+            // LowerStructures below splits them into their fields.
+            builder.Add(new SSAConstruction());
+            builder.Add(new RedundantPhiElimination());
+
             // Use experimental address-space specializer in O2 only
             if (level > OptimizationLevel.O1)
             {

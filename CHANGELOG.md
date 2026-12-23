@@ -13,6 +13,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   4-bit values are compared this way as well: NaN was not looked at. Tests `FloatCompares_*` (found by Worf, measured by Tuvok). MEASURE
 - **WebGPU: the replay of a captured plan puts a run of dispatches into one compute pass**, as every other launch does since 5.3.1. It opened a pass for each.
   `WebGPUBackend.BatchSinglePass = false` restores that. MEASURE
+- **CUDA, OpenCL, Velocity: struct variables handed to a helper by reference are kept in registers** when the helper is inlined late, as on WebGPU and WebGL.
+  They stayed in local memory. MEASURE
 - **OpenCL: page-locked arrays are page-locked.** `AllocatePageLocked1D` and `CreatePageLockFromPinned` did nothing on OpenCL. On a GPU with its own memory
   the driver locks the array now (`CLPageLockScope`): copies from and to it go straight to the device and return at once. Measured with the driver alone, an
   RTX 4070 and 64 MB: 26 GB/s both ways instead of 10.7 up and 9.2 down, and the call returns after about 8 us instead of 6-7 ms. As on CUDA, a copy is not done
