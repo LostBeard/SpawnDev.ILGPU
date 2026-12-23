@@ -716,6 +716,99 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         #region IR Traversal
 
+        /// <summary>True while <see cref="SpawnDev.ILGPU.CodeGen.StructuredFlowWriter"/> writes the function: there is no <c>current_block</c> then.</summary>
+        private bool _writesStructuredFlow;
+
+        private sealed class HelperFlowTarget : SpawnDev.ILGPU.CodeGen.StructuredFlowTarget
+        {
+            readonly WGSLCodeGenerator _g;
+            public HelperFlowTarget(WGSLCodeGenerator generator) => (_g, generator._writesStructuredFlow) = (generator, true);
+            public override StringBuilder Text => _g.Builder;
+            public override void Line(string text) => _g.AppendLine(text);
+            public override void Indent() => _g.PushIndent();
+            public override void Unindent() => _g.PopIndent();
+            public override void Block(BasicBlock block) { foreach (var entry in block) _g.GenerateCodeFor(entry.Value); }
+            public override void Phis(BasicBlock target, BasicBlock source) => _g.EmitPhiAssignments(source, target);
+            public override string Name(Value value) => _g.Load(value).ToString()!;
+            public override void Return(ReturnTerminator terminator) => _g.GenerateCode(terminator);
+            public override string LoopStart() => "loop {";
+            public override string NewFlag()
+            {
+                string flag = $"sc_{_g._helperFlagCount++}";
+                _g.AppendLine($"var {flag} : bool = false;");
+                return flag;
+            }
+        }
+
+        private int _helperFlagCount;
+
+        /// <summary>The blocks of a function as a state machine: for two entries into one loop, which no nesting of ifs and
+        /// loops can say.</summary>
+        private void GenerateStateMachineBlocks()
+        {
+            // Forward-only when every edge goes to a later block (an acyclic CFG in block order).
+            IsForwardStateMachine = true;
+            {
+                int index = 0;
+                foreach (var block in Method.Blocks)
+                {
+                    if (block.Terminator is TerminatorValue terminatorValue)
+                    {
+                        foreach (var target in terminatorValue.Targets)
+                        {
+                            if (GetBlockIndex(target) <= index)
+                                IsForwardStateMachine = false;
+                        }
+                    }
+                    index++;
+                }
+            }
+
+            AppendLine("var current_block : i32 = 0;");
+            if (!IsForwardStateMachine)
+            {
+                AppendLine("loop {");
+                PushIndent();
+                AppendLine("switch (current_block) {");
+                PushIndent();
+            }
+
+            int blockIndex = 0;
+            foreach (var block in Method.Blocks)
+            {
+                AppendLine(IsForwardStateMachine ? $"if (current_block == {blockIndex}) {{" : $"case {blockIndex}: {{");
+                PushIndent();
+
+                foreach (var valueEntry in block)
+                {
+                    GenerateCodeFor(valueEntry.Value);
+                }
+                // The block's terminator is NOT in the value enumeration (see the single-block
+                // path above). It is what advances the state machine - `current_block = N;
+                // continue;` / `return;` plus the phi assignments for the edge taken. Without it
+                // `current_block` never changes and a multi-block [NoInlining] helper spins in
+                // case 0 forever (a loop or an if/else in a helper silently returned 0 on WebGPU).
+                if (block.Terminator != null)
+                    GenerateCodeFor(block.Terminator);
+
+                PopIndent();
+                AppendLine("}");
+                blockIndex++;
+            }
+
+            if (!IsForwardStateMachine)
+            {
+                AppendLine("default: { break; }");
+                PopIndent();
+                AppendLine("}"); // end switch
+
+                AppendLine("if (current_block == -1) { break; }");
+
+                PopIndent();
+                AppendLine("}"); // end loop
+            }
+        }
+
         /// <summary>
         /// Generates code for all blocks in the method.
         /// </summary>
@@ -772,67 +865,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Save position before loop - deferred variable declarations will be inserted here
             int deferredInsertPosition = Builder.Length;
 
-            // Forward-only when every edge goes to a later block (an acyclic CFG in block order).
-            IsForwardStateMachine = true;
-            {
-                int index = 0;
-                foreach (var block in blocks)
-                {
-                    if (block.Terminator is TerminatorValue terminatorValue)
-                    {
-                        foreach (var target in terminatorValue.Targets)
-                        {
-                            if (GetBlockIndex(target) <= index)
-                                IsForwardStateMachine = false;
-                        }
-                    }
-                    index++;
-                }
-            }
-
-            AppendLine("var current_block : i32 = 0;");
-            if (!IsForwardStateMachine)
-            {
-                AppendLine("loop {");
-                PushIndent();
-                AppendLine("switch (current_block) {");
-                PushIndent();
-            }
-
-            int blockIndex = 0;
-            foreach (var block in blocks)
-            {
-                AppendLine(IsForwardStateMachine ? $"if (current_block == {blockIndex}) {{" : $"case {blockIndex}: {{");
-                PushIndent();
-
-                foreach (var valueEntry in block)
-                {
-                    GenerateCodeFor(valueEntry.Value);
-                }
-                // The block's terminator is NOT in the value enumeration (see the single-block
-                // path above). It is what advances the state machine - `current_block = N;
-                // continue;` / `return;` plus the phi assignments for the edge taken. Without it
-                // `current_block` never changes and a multi-block [NoInlining] helper spins in
-                // case 0 forever (a loop or an if/else in a helper silently returned 0 on WebGPU).
-                if (block.Terminator != null)
-                    GenerateCodeFor(block.Terminator);
-
-                PopIndent();
-                AppendLine("}");
-                blockIndex++;
-            }
-
-            if (!IsForwardStateMachine)
-            {
-                AppendLine("default: { break; }");
-                PopIndent();
-                AppendLine("}"); // end switch
-
-                AppendLine("if (current_block == -1) { break; }");
-
-                PopIndent();
-                AppendLine("}"); // end loop
-            }
+            _writesStructuredFlow = !UniformityAnalyzer.WritesBarrier(Method, HasSubgroups) && SpawnDev.ILGPU.CodeGen.StructuredFlowWriter.TryWrite(Method, new HelperFlowTarget(this));
+            if (!_writesStructuredFlow) GenerateStateMachineBlocks();
+            _writesStructuredFlow = false;
 
             // CRITICAL: Post-process to hoist ALL variable declarations to function scope.
             // Some code generators bypass Declare() and write "let v_N = expr;" directly.
@@ -4884,7 +4919,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // We emit a trap/unreachable, or just a comment if we assume it's unreachable in valid code.
             AppendLine($"// [WGSL] Throw encountered: {value} (Ignored/Unreachable)");
 
-            if (IsStateMachineActive)
+            if (_writesStructuredFlow)
+                AppendLine(Method!.ReturnType.IsVoidType ? "return;" : "return _ilgpu_return_val;");
+            else if (IsStateMachineActive)
             {
                 // Leave the state machine (no later block matches -1).
                 AppendLine("current_block = -1;");

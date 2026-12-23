@@ -322,13 +322,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             inHelper[b + 18] = F64X_MathHelper(x, y, 18);
         }
 
-        // An ACYCLIC [NoInlining] helper must be emitted as a forward-only state machine (one pass of
-        // `if (current_block == k)` blocks), not `loop { switch (current_block) }`: FXC - WebGPU's
-        // compiler wherever Dawn cannot use DXC - took 136 s on F64X_MathAll_Dekker with the loop and
-        // 2 s without. Chrome here compiles with DXC, which does not care, so no timing test on this
-        // machine can see a regression; this checks the generated WGSL itself.
+        // An ACYCLIC [NoInlining] helper must be written without a loop, not as `loop { switch (current_block) }`:
+        // FXC - WebGPU's compiler wherever Dawn cannot use DXC - took 136 s on F64X_MathAll_Dekker with the
+        // loop. As a forward-only state machine (until 5.4.95) it takes 2.5 s, as nested ifs (since) 1.8 s.
+        // Chrome here compiles with DXC, which does not care, so no timing test on this machine can see a
+        // regression; this checks the generated WGSL itself.
         [TestMethod]
-        public async Task WGSL_AcyclicNoInliningHelper_IsForwardOnlyStateMachine() => await RunTest(async accelerator =>
+        public async Task WGSL_AcyclicNoInliningHelper_HasNoLoop() => await RunTest(async accelerator =>
         {
             if (accelerator is not WebGPUAccelerator webgpu)
                 throw new UnsupportedTestException("WGSL codegen check (WebGPU lane only).");
@@ -340,8 +340,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (start < 0) throw new Exception("F64X_MathHelper was not emitted as a WGSL function.");
             int end = wgsl.IndexOf("\n}", start, StringComparison.Ordinal);
             string helper = wgsl.Substring(start, (end < 0 ? wgsl.Length : end) - start);
-            if (helper.Contains("loop {") || !helper.Contains("if (current_block == "))
-                throw new Exception("The acyclic helper is not a forward-only state machine:\n" + helper);
+            if (helper.Contains("loop {") || helper.Contains("current_block"))
+                throw new Exception("The acyclic helper has a loop, or is a state machine:\n" + helper);
             await Task.CompletedTask;
         });
 

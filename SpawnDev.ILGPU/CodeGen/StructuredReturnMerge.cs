@@ -105,14 +105,17 @@ public sealed class StructuredReturnMerge
         if (common.Count == 0) return null;
 
         // The earliest merge reaches every later one, so it has the largest reachable set: test in that order and
-        // stop at the first block that really is a merge.
+        // stop at the first block that really is a merge. The block itself counts: a loop header reaches itself, and without
+        // that it tied with the block in front of the loop, which then ended up in both arms.
         var candidates = common;
-        candidates.Sort((x, y) => Reachable(y).Count.CompareTo(Reachable(x).Count));
+        candidates.Sort((x, y) => ReachableInclusiveCount(y).CompareTo(ReachableInclusiveCount(x)));
         foreach (var m in candidates)
             if (AllPathsMeetOrReturn(a, m, stop) && AllPathsMeetOrReturn(b, m, stop))
                 return m;
         return null;
     }
+
+    int ReachableInclusiveCount(BasicBlock block) => Reachable(block).Count + (InReachable(block, block) ? 0 : 1);
 
     /// <summary>True when every path from <paramref name="start"/> either passes through <paramref name="merge"/> or
     /// ends in a return without entering the code that follows <paramref name="merge"/> or leaving through

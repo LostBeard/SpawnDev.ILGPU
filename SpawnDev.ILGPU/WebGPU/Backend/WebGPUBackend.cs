@@ -935,6 +935,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // var (the view field came out as an i32 and was then indexed: naga "Invalid sub-access into type",
                     // 2026-10-29, Codecs CELT band decode with CeltModeGpu.EBandsOf calls past the inlining budget).
                     new SSAConstruction(),
+                    new RedundantPhiElimination(),
                     new LowerStructures(),
                     // A call inlined above can turn a branch condition into a constant (SSA of a getter on
                     // `default(T)`); fold it before codegen (Tuvok's `if (default(TStruct).Flag)`, 2026-11-09).

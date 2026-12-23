@@ -65,7 +65,11 @@ namespace ILGPU.IR.Transformations
         {
             builder.Add(new Inliner());
             builder.Add(new SimplifyControlFlow());
+            // Before the SSA construction as well: a variable whose address is in a phi
+            // cannot become a value.
+            builder.Add(new RedundantPhiElimination());
             builder.Add(new SSAConstruction());
+            builder.Add(new RedundantPhiElimination());
             builder.Add(new DeadCodeElimination());
         }
 

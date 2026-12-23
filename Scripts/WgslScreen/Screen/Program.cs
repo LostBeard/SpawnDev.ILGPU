@@ -1,5 +1,5 @@
 // Offline WGSL screen tool. No GPU, no browser, no network: only SpawnDev.ILGPU.ShaderCompiler.Generate.
-//   screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow]
+//   screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--grouped]
 //          [--switch-off <Type.FullName>.<StaticBoolMember>]... [--only <exactName>] [--skip-file <path>]
 //          [--batch N] [--timeout SECONDS]
 //   screen naga <folder> --naga <naga.exe> [--timeout SECONDS]
@@ -38,6 +38,25 @@ internal static class P
         public bool Generic;
     }
 
+    static bool Subgroups, Grouped;
+
+    // Direct calls only: every call instruction's token, wherever its byte value occurs in the method's IL.
+    static bool UsesGroups(MethodInfo m)
+    {
+        var il = m.GetMethodBody()?.GetILAsByteArray();
+        for (int i = 0; il != null && i + 4 < il.Length; i++)
+        {
+            if (il[i] != 0x28) continue;
+            try
+            {
+                var type = m.Module.ResolveMethod(BitConverter.ToInt32(il, i + 1), m.DeclaringType!.GetGenericArguments(), m.GetGenericArguments())?.DeclaringType?.FullName;
+                if (type is "ILGPU.Group" or "ILGPU.Grid" or "ILGPU.Warp" or "ILGPU.Algorithms.GroupExtensions" or "ILGPU.Algorithms.WarpExtensions") return true;
+            }
+            catch (Exception) { }   // not a call: the byte was part of something else
+        }
+        return false;
+    }
+
     static int Main(string[] args)
     {
         AssemblyLoadContext.Default.Resolving += (ctx, n) => OnResolve(ctx, n);
@@ -46,7 +65,7 @@ internal static class P
         if (args.Length >= 2 && args[0] == "naga") return Naga(args);
         if (args.Length < 5)
         {
-            Console.Error.WriteLine("usage: screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--switch-off Type.Member]... [--only <name>] [--skip-file <path>] [--batch N] [--timeout S]\n       screen naga <folder> --naga <naga.exe> [--timeout S]");
+            Console.Error.WriteLine("usage: screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--grouped] [--switch-off Type.Member]... [--only <name>] [--skip-file <path>] [--batch N] [--timeout S]\n       screen naga <folder> --naga <naga.exe> [--timeout S]");
             return 2;
         }
         string asmPath = Path.GetFullPath(args[0]);
@@ -62,6 +81,8 @@ internal static class P
             {
                 case "--no-narrow": switchesOff.Add(NarrowSwitch); break;
                 case "--switch-off": switchesOff.Add(args[++i]); break;
+                case "--subgroups": Subgroups = true; break;   // for a device that has them; without, shuffles and warp broadcasts are written with barriers
+                case "--grouped": Grouped = true; break;       // the explicitly grouped kernels instead: no index parameter, and they use Group, Grid or Warp
                 case "--refs": refs = args[++i]; break;
                 case "--child": child = true; break;
                 case "--only": only = args[++i]; break;
@@ -202,7 +223,8 @@ internal static class P
                     if (ps.Length == 0) continue;
                     var pt = ps[0].ParameterType;
                     if (pt.IsByRef) pt = pt.GetElementType()!;
-                    if (pt.FullName == null || !IndexTypes.Contains(pt.FullName)) continue;
+                    bool index = pt.FullName != null && IndexTypes.Contains(pt.FullName);
+                    if (Grouped ? index || m.ReturnType != typeof(void) || ps.Any(p => p.ParameterType.IsByRef || !p.ParameterType.IsValueType) || !UsesGroups(m) : !index) continue;
                 }
                 catch (Exception e) { Console.WriteLine($"ENUM: {tfn}.{m.Name} parameters failed: {e.GetType().Name}"); continue; }
                 list.Add(new Cand
@@ -264,7 +286,7 @@ internal static class P
     [MethodImpl(MethodImplOptions.NoInlining)]
     static string? Gen(MethodInfo m)
     {
-        var g = SpawnDev.ILGPU.ShaderCompiler.Generate(m, SpawnDev.ILGPU.CapabilityProfiles.WebGPUBaseline, new ILGPU.Runtime.KernelSpecialization(64, null));
+        var g = SpawnDev.ILGPU.ShaderCompiler.Generate(m, Subgroups ? SpawnDev.ILGPU.CapabilityProfiles.WebGPUSubgroups : SpawnDev.ILGPU.CapabilityProfiles.WebGPUBaseline, new ILGPU.Runtime.KernelSpecialization(64, null));
         return g.Source;
     }
 
@@ -402,6 +424,8 @@ internal static class P
         if (Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             psi.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
         foreach (var a in new[] { asmPath, typeRx, methRx, outDir, "--child", "--only-list", batchFile, "--refs", RefsDir }) psi.ArgumentList.Add(a);
+        if (Subgroups) psi.ArgumentList.Add("--subgroups");
+        if (Grouped) psi.ArgumentList.Add("--grouped");
         foreach (var s in switchesOff) { psi.ArgumentList.Add("--switch-off"); psi.ArgumentList.Add(s); }
 
         var errTail = new Queue<string>();

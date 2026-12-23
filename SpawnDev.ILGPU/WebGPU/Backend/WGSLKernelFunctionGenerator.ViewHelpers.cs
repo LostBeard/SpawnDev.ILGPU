@@ -420,8 +420,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             else
             {
                 _useDeferredDeclarations = true;
-                var pd = global::ILGPU.IR.Analyses.Dominators.CreatePostDominators(callee.Blocks);
-                GenerateStructuredCode(callee.EntryBlock, null, pd);
+                if (UseFlowWriter(callee) && !HasIrreducibleLoop())
+                    WriteFlow(callee);
+                else if (HasIrreducibleLoop())
+                    GenerateIrreducibleStateMachine(callee);
+                else
+                    GenerateStructuredCode(callee.EntryBlock, null, global::ILGPU.IR.Analyses.Dominators.CreatePostDominators(callee.Blocks));
                 _useDeferredDeclarations = false;
                 if (_deferredVarDeclarations.Count > 0)
                 {
@@ -430,6 +434,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     codeGenStartPosition += deferred.Length;
                 }
             }
+            // Every way through the function has returned before its end, but naga (Firefox) wants to see it when the last statement
+            // is a loop or an if without else.
+            if (!callee.ReturnType.IsVoidType && fn.ToString().AsSpan().TrimEnd().EndsWith("}", StringComparison.Ordinal))
+                AppendLine($"return {TypeGenerator[callee.ReturnType]}();");
             FixStructuredBodyScoping(codeGenStartPosition, blockList.Count > 1);
 
             // PHASE 4 / 5 of the kernel body: unused hoisted declarations go, single-assignment vars become lets

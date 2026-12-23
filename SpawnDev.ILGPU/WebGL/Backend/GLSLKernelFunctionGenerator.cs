@@ -2722,13 +2722,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // Always use structured code gen — the state machine (switch/case
             // inside a loop) triggers ANGLE D3D11 "Error compiling dynamic
             // vertex executable" when Transform Feedback is active.
-            _visitedBlocks.Clear();
-            _activeLoopHeaders.Clear();
+            // (Except for a goto into a loop, see GenerateStructuredBody.)
             // Declarations made while emitting (Declare, DeclarationPrefix) go to function scope, spliced in here.
             HoistDeclarations = true;
             VariableBuilder.Clear();
             int declarationsAt = Builder.Length;
-            GenerateStructuredCode(Method.EntryBlock, null);
+            GenerateStructuredBody();
             HoistDeclarations = false;
             if (VariableBuilder.Length > 0)
                 Builder.Insert(declarationsAt, VariableBuilder.ToString());

@@ -174,7 +174,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <summary>When true, <see cref="Declare"/> writes declarations into <see cref="VariableBuilder"/> (function scope).</summary>
         protected bool HoistDeclarations { get; set; } = false;
 
-        /// <summary>Initializes the generator for <paramref name="method"/> and computes its CFG, post-dominators and loops.</summary>
+        /// <summary>Initializes the generator for <paramref name="method"/> and finds its loops.</summary>
         /// <param name="args">The shared generator arguments.</param>
         /// <param name="method">The IR method to generate.</param>
         /// <param name="allocas">The method's allocations.</param>
@@ -187,9 +187,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             Builder = new StringBuilder();
             _groupFeatures = args.GroupFeatures;
 
-            _cfg = method.Blocks.CreateCFG();
-            _postDominators = _cfg.Blocks.CreatePostDominators();
-            _loops = _cfg.CreateLoops();
+            _loops = method.Blocks.CreateCFG().CreateLoops();
         }
 
         #endregion
@@ -620,7 +618,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 return;
             }
 
-            // Multiple blocks: the SAME structured walker the kernel body uses (for/if/break/
+            // Multiple blocks: written the same way as a kernel's body (for/if/break/
             // continue - ANGLE's D3D11 backend cannot compile a switch/case state machine inside
             // a loop in a vertex shader). Every variable is declared at function scope, so a
             // value defined inside one branch or loop body is visible wherever it is used.
@@ -639,9 +637,104 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// </summary>
         protected void GenerateStructuredBody()
         {
-            _visitedBlocks.Clear();
-            _activeLoopHeaders.Clear();
-            GenerateStructuredCode(Method.EntryBlock, null);
+            if (!SpawnDev.ILGPU.CodeGen.StructuredFlowWriter.TryWrite(Method, new FlowTarget(this)))
+                GenerateStateMachine();
+        }
+
+        private sealed class FlowTarget : SpawnDev.ILGPU.CodeGen.StructuredFlowTarget
+        {
+            readonly GLSLCodeGenerator _g;
+            public FlowTarget(GLSLCodeGenerator generator) => _g = generator;
+            public override StringBuilder Text => _g.Builder;
+            public override void Line(string text) => _g.AppendLine(text);
+            public override void Indent() => _g.PushIndent();
+            public override void Unindent() => _g.PopIndent();
+            public override void Block(BasicBlock block) => _g.GenerateBlockCode(block);
+            public override void Phis(BasicBlock target, BasicBlock source) => _g.PushPhiValues(target, source);
+            public override string Name(Value value) => _g.Load(value).ToString()!;
+            public override void Return(ReturnTerminator terminator) => _g.GenerateCode(terminator);
+            public override string LoopStart()
+            {
+                string turn = $"_loop{_g._loopCounter++}";
+                // Bounded, by a uniform (int.MaxValue): ANGLE's D3D11 compiler crashes on while (true). See u_loopLimit in WebGLBackend.
+                return $"for (int {turn} = 0; {turn} < u_loopLimit; {turn}++) {{";
+            }
+            public override string NewFlag()
+            {
+                string flag = $"sc_{_g._flagCounter++}";
+                _g.AppendLine($"bool {flag} = false;");
+                return flag;
+            }
+        }
+
+        /// <summary>
+        /// Emits the method as a state machine, which runs any control flow graph: a loop over
+        /// <c>if (current_block == k) { block k; phi copies; current_block = next; }</c>. Ifs and not a <c>switch</c>: ANGLE's
+        /// D3D11 compiler cannot take a switch in a loop of a vertex shader. A block that goes on to a later one gets there in
+        /// the same turn of the loop.
+        /// </summary>
+        private void GenerateStateMachine()
+        {
+            var index = new Dictionary<BasicBlock, int>();
+            foreach (var block in Method.Blocks)
+                index[block] = index.Count;
+            void Go(BasicBlock target, BasicBlock from)
+            {
+                PushPhiValues(target, from);
+                AppendLine($"current_block = {index[target]};");
+            }
+            AppendLine($"int current_block = {index[Method.EntryBlock]};");
+            AppendLine("for (int _turn = 0; _turn < u_loopLimit; _turn++) {");
+            PushIndent();
+            foreach (var block in Method.Blocks)
+            {
+                AppendLine($"if (current_block == {index[block]}) {{");
+                PushIndent();
+                GenerateBlockCode(block);
+                switch (block.Terminator)
+                {
+                    case ReturnTerminator ret:
+                        GenerateCode(ret);
+                        break;
+                    case UnconditionalBranch jump:
+                        Go(jump.Target, block);
+                        break;
+                    case IfBranch branch:
+                        AppendLine($"if ({Load(branch.Condition)}) {{");
+                        PushIndent();
+                        Go(branch.TrueTarget, block);
+                        PopIndent();
+                        AppendLine("} else {");
+                        PushIndent();
+                        Go(branch.FalseTarget, block);
+                        PopIndent();
+                        AppendLine("}");
+                        break;
+                    case SwitchBranch select:
+                    {
+                        var selector = Load(select.Condition);
+                        for (int i = 0; i < select.NumCasesWithoutDefault; i++)
+                        {
+                            AppendLine($"{(i == 0 ? "" : "} else ")}if ({selector} == {i}) {{");
+                            PushIndent();
+                            Go(select.GetCaseTarget(i), block);
+                            PopIndent();
+                        }
+                        AppendLine(select.NumCasesWithoutDefault == 0 ? "{" : "} else {");
+                        PushIndent();
+                        Go(select.DefaultBlock, block);
+                        PopIndent();
+                        AppendLine("}");
+                        break;
+                    }
+                    default:
+                        throw new NotSupportedException($"WebGL: terminator {block.Terminator} in the state machine of '{Method.Name}'");
+                }
+                PopIndent();
+                AppendLine("}");
+            }
+            PopIndent();
+            AppendLine("}");
         }
 
         /// <summary>
@@ -701,169 +794,18 @@ namespace SpawnDev.ILGPU.WebGL.Backend
 
         #region Structured Control Flow
 
-        // CFG analyses for the structured walker, computed once per method.
-        /// <summary>Control-flow graph of the method (reverse post-order, forwards).</summary>
-        protected readonly CFG<ReversePostOrder, Forwards> _cfg;
-        /// <summary>Post-dominator tree, used to find if/else merge blocks.</summary>
-        protected readonly Dominators<Backwards> _postDominators;
         /// <summary>Loop analysis of the method.</summary>
         protected readonly Loops<ReversePostOrder, Forwards> _loops;
-        /// <summary>Blocks already emitted by the structured walker.</summary>
-        protected readonly HashSet<BasicBlock> _visitedBlocks = new();
-        /// <summary>Headers of the loops whose <c>for</c> is currently open, innermost on top.</summary>
-        protected readonly Stack<BasicBlock> _activeLoopHeaders = new();
-        /// <summary>
-        /// The current loop's header exit target. Used by EmitBreakWithIntermediateCode
-        /// to distinguish body-break-specific blocks from the shared merge block.
-        /// </summary>
-        protected BasicBlock? _glslHeaderExitTarget;
-        private int _loopCounter = 0;
+        private int _loopCounter;
+        private int _flagCounter;
 
-        /// <summary>
-        /// Per emitted loop: its normal exit (where post-loop code starts) and the OTHER destinations a body
-        /// break can take. A `break` always resumes at the normal exit, so a break whose destination is
-        /// elsewhere - past later code, or out of an enclosing loop too (an early <c>return</c> from nested
-        /// loops in an inlined helper) - sets <see cref="GlslLoopExit.Flag"/> to its 1-based index in
-        /// <see cref="GlslLoopExit.Divergent"/> and breaks; after the loop an if-chain on the flag runs each
-        /// destination (or exits the enclosing loop the same way). Before this such a break ran the normal
-        /// post-loop code anyway - silently wrong results (the WGSL generator had the same defect).
-        /// Regression tests: <c>HelperCodegen_EarlyReturnSkipsLaterLoop_CallerBranches</c>,
-        /// <c>HelperCodegen_AddressParams_LocalMemoryViews_ManyCallSites</c>.
-        /// </summary>
-        protected sealed class GlslLoopExit
+        /// <summary>True when the edge starts the next turn of a loop.</summary>
+        private bool IsBackEdge(BasicBlock source, BasicBlock target)
         {
-            /// <summary>The block where post-loop code starts.</summary>
-            public BasicBlock? NormalExit;
-            /// <summary>Name of the int flag variable recording which divergent destination a break chose (0 = normal exit).</summary>
-            public string Flag = "";
-            /// <summary>Placeholder line emitted before the loop; replaced by the flag declaration when the loop has divergent exits, else removed.</summary>
-            public string SentinelLine = "";
-            /// <summary>Break destinations other than <see cref="NormalExit"/>, in flag order (flag value = index + 1).</summary>
-            public readonly List<BasicBlock> Divergent = new();
-        }
-        /// <summary>Exit bookkeeping per emitted loop.</summary>
-        protected readonly Dictionary<Loops<ReversePostOrder, Forwards>.Node, GlslLoopExit> _glslLoopExits = new();
-
-        /// <summary>The innermost loop whose for() is currently open, or null.</summary>
-        protected Loops<ReversePostOrder, Forwards>.Node? InnermostOpenLoop() =>
-            _activeLoopHeaders.Count > 0 ? FindLoopForHeader(_activeLoopHeaders.Peek()) : null;
-
-        /// <summary>The block post-loop code starts at: the header's exit target, else the first exit.</summary>
-        protected BasicBlock? NormalExitOf(Loops<ReversePostOrder, Forwards>.Node loop)
-        {
-            if (_glslLoopExits.TryGetValue(loop, out var info) && info.NormalExit != null)
-                return info.NormalExit;
-            return loop.Exits.Length > 0 ? loop.Exits[0] : null;
-        }
-
-        /// <summary>
-        /// True when leaving <paramref name="loop"/> for <paramref name="exitBlock"/> is a plain `break`: it IS
-        /// the normal exit, or reaches it through code-free blocks (the break scope runs its own code and
-        /// pushes phis along the chain). Anything else must skip the normal post-loop code.
-        /// </summary>
-        protected bool ExitReachesNormal(BasicBlock exitBlock, Loops<ReversePostOrder, Forwards>.Node loop)
-        {
-            var normal = NormalExitOf(loop);
-            if (normal == null) return true;
-            var cur = exitBlock;
-            for (int i = 0; i < 10; i++)
-            {
-                if (cur == normal) return true;
-                if (!(cur.Terminator is UnconditionalBranch ub)) return false;
-                var next = ub.Target;
-                if (next == normal) return true;
-                if (HasNonPhiInstructions(next) || IsBlockLoopHeader(next)) return false;
-                cur = next;
-            }
+            foreach (var loop in _loops)
+                foreach (var header in loop.Headers)
+                    if (header == target && loop.Contains(source)) return true;
             return false;
-        }
-
-        /// <summary>
-        /// Leaves <paramref name="loop"/> for a divergent <paramref name="destination"/>: sets the loop's exit flag to
-        /// the destination's 1-based index (registering it if new) and emits <c>break;</c>.
-        /// </summary>
-        /// <param name="loop">The loop being exited.</param>
-        /// <param name="destination">The block to resume at after the loop.</param>
-        protected void EmitFlaggedBreak(Loops<ReversePostOrder, Forwards>.Node loop, BasicBlock destination)
-        {
-            var info = _glslLoopExits[loop];
-            int idx = info.Divergent.IndexOf(destination);
-            if (idx < 0) { info.Divergent.Add(destination); idx = info.Divergent.Count - 1; }
-            AppendLine($"{info.Flag} = {idx + 1};");
-            AppendLine("break;");
-        }
-
-        /// <summary>Leave <paramref name="loop"/> for <paramref name="block"/> (outside it; phis already pushed).</summary>
-        protected void EmitExitOfEnclosingLoop(BasicBlock block, Loops<ReversePostOrder, Forwards>.Node loop)
-        {
-            if (TryGetReturnExit(block, out var returnExit)) { GenerateCode(returnExit); return; }
-            if (ExitReachesNormal(block, loop)) { EmitBreakWithIntermediateCode(block, block, loop); return; }
-            EmitFlaggedBreak(loop, block);
-        }
-
-        /// <summary>
-        /// After a loop with divergent exits (<paramref name="enclosing"/> = the innermost loop still open, if
-        /// any): destinations outside it leave it too; the rest run as an if-chain on the flag up to their
-        /// common post-dominator, which is then emitted once.
-        /// </summary>
-        protected void EmitDivergentLoopExits(GlslLoopExit info, BasicBlock? normalStart, BasicBlock? stop,
-            Loops<ReversePostOrder, Forwards>.Node? enclosing)
-        {
-            var inner = new List<(BasicBlock Block, int Id)>();
-            for (int j = 0; j < info.Divergent.Count; j++)
-            {
-                var y = info.Divergent[j];
-                if (enclosing != null && !enclosing.Contains(y))
-                {
-                    AppendLine($"if ({info.Flag} == {j + 1}) {{");
-                    PushIndent();
-                    EmitExitOfEnclosingLoop(y, enclosing);
-                    PopIndent();
-                    AppendLine("}");
-                }
-                else inner.Add((y, j + 1));
-            }
-
-            BasicBlock? merge;
-            if (inner.Count == 0)
-            {
-                merge = normalStart;
-            }
-            else
-            {
-                var starts = new List<BasicBlock>();
-                if (normalStart != null) starts.Add(normalStart);
-                foreach (var (b, _) in inner) starts.Add(b);
-                merge = _postDominators?.GetImmediateCommonDominator(starts.ToArray());
-                if (enclosing != null && merge != null && !enclosing.Contains(merge)) merge = null;
-                var stopAt = merge ?? stop;
-                var baseVisited = new HashSet<BasicBlock>(_visitedBlocks);
-                var union = new HashSet<BasicBlock>(_visitedBlocks);
-                void Region(BasicBlock? start)
-                {
-                    if (start == null || start == stopAt) return;
-                    _visitedBlocks.Clear();
-                    _visitedBlocks.UnionWith(baseVisited);
-                    GenerateStructuredCode(start, stopAt);
-                    union.UnionWith(_visitedBlocks);
-                }
-                AppendLine($"if ({info.Flag} == 0) {{");
-                PushIndent();
-                Region(normalStart);
-                PopIndent();
-                foreach (var (b, id) in inner)
-                {
-                    AppendLine($"}} else if ({info.Flag} == {id}) {{");
-                    PushIndent();
-                    Region(b);
-                    PopIndent();
-                }
-                AppendLine("}");
-                _visitedBlocks.Clear();
-                _visitedBlocks.UnionWith(union);
-            }
-            if (merge != null && merge != stop && !_visitedBlocks.Contains(merge))
-                GenerateStructuredCode(merge, stop);
         }
 
         /// <summary>Emits every non-terminator value of <paramref name="block"/>.</summary>
@@ -879,824 +821,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         }
 
         /// <summary>
-        /// Finds the innermost loop that has the given block as a header.
-        /// </summary>
-        protected Loops<ReversePostOrder, Forwards>.Node? FindLoopForHeader(BasicBlock block)
-        {
-            for (int i = 0; i < _loops.Count; i++)
-            {
-                var loop = _loops[i];
-                foreach (var header in loop.Headers)
-                {
-                    if (header == block)
-                        return loop;
-                }
-            }
-            return null;
-        }
-
-        /// <summary>
-        /// Checks if target is a back-edge to the INNERMOST open loop's header (should emit 'continue').
-        /// </summary>
-        /// <remarks>
-        /// GLSL `continue` reaches only the innermost loop. A branch from an inner loop to the header of an
-        /// enclosing loop (an inner `while` that ends the outer body exits straight to the outer header) is
-        /// an exit of the inner loop: it must `break` (the outer body has nothing left and its loop wraps).
-        /// Matching any open header emitted `continue` there, so the inner loop never ended (2026-10-25,
-        /// NestedLoops_InnerLoopEndsOuterBody: 0 instead of 223 on WebGL).
-        /// </remarks>
-        protected bool IsBackEdgeToActiveLoop(BasicBlock target)
-        {
-            return _activeLoopHeaders.Count > 0 && _activeLoopHeaders.Peek() == target;
-        }
-
-        /// <summary>
-        /// Emit a branch to target, handling loop continue/break/fall-through.
-        /// Returns true if the branch was emitted as continue/break (caller should not recurse).
-        /// </summary>
-        protected bool EmitBranchTarget(BasicBlock target, BasicBlock source, BasicBlock? stop)
-        {
-            PushPhiValues(target, source);
-
-            // Back-edge to active loop header → continue
-            if (IsBackEdgeToActiveLoop(target))
-            {
-                AppendLine("continue;");
-                return true;
-            }
-
-            // Target is the stop block → let caller handle it
-            if (target == stop)
-                return true;
-
-            // Already visited → skip. Except the function's shared return path: GenerateStructuredCode emits its
-            // `return` again for this arm (skipping it here dropped every early return after the first).
-            if (_visitedBlocks.Contains(target))
-                return !(InnermostOpenLoop() == null && TryGetReturnExit(target, out _));
-
-            return false;
-        }
-
-        /// <summary>
-        /// Structured control-flow walker: emits <paramref name="current"/> and its successors as GLSL
-        /// if/else/for/break/continue until <paramref name="stop"/> is reached.
-        /// </summary>
-        /// <param name="current">The block to emit.</param>
-        /// <param name="stop">The block at which emission stops, or null.</param>
-        protected void GenerateStructuredCode(BasicBlock current, BasicBlock? stop)
-        {
-            // A block's continuation (the target of an unconditional branch, the merge after an if, the block after a
-            // loop) is emitted by iterating, not by recursing: a kernel made of N branches one after another nested the
-            // walker N calls deep, and a large one overflowed the browser's stack (StackOverflowException in
-            // BuildConvertExpression under EmitIfBranch, the SpawnDev.Codecs VP8 encoder wavefront kernel, 2026-10-28).
-            BasicBlock? next = current;
-            while (next != null)
-                next = GenerateStructuredStep(next, stop);
-        }
-
-        /// <summary>
-        /// Emits one block of <see cref="GenerateStructuredCode"/> (a loop with its body, or a block and its terminator)
-        /// and returns the block to continue with at the same nesting level, or null when there is none.
-        /// </summary>
-        private BasicBlock? GenerateStructuredStep(BasicBlock current, BasicBlock? stop)
-        {
-            if (current == null || current == stop) return null;
-            // Inside an open loop, reaching the loop's own header is its back edge and reaching a block outside it is an
-            // exit - BEFORE the visited check: both are visited already (a header, or an enclosing loop's header), and the
-            // visited check emitted NOTHING for them. An if after a nested loop (EmitIfBranch drops a merge outside the
-            // open loop, so each arm comes here) whose arms continue the ENCLOSING loop then fell through and kept
-            // iterating the inner one: a do-while exit test that continues the outer while (Roslyn Release IL, the
-            // SpawnDev.Codecs MP3 big_values walk) never left its loop on WebGL (NestedLoop_InnerDoWhileShortCircuit_MatchesHost:
-            // 9 of 10 cases returned 0, 2026-11-08).
-            var enclosingOpen = InnermostOpenLoop();
-            if (enclosingOpen != null)
-            {
-                if (_activeLoopHeaders.Peek() == current)
-                {
-                    AppendLine("continue;");
-                    return null;
-                }
-                if (!enclosingOpen.Contains(current))
-                {
-                    EmitExitOfEnclosingLoop(current, enclosingOpen);
-                    return null;
-                }
-            }
-            if (_visitedBlocks.Contains(current))
-            {
-                // Every early `return` of the function reaches the SAME exit, usually through code-free phi blocks.
-                // Only the first arm to get there used to emit it: every later `return` was silently dropped and the
-                // thread ran on into the code after its if (WebGL wrong results; AubsCraft-shaped
-                // EarlyReturnMerge_SequentialOrBlocksNoAtomics). Emit the return again for each arm that reaches it.
-                if (InnermostOpenLoop() == null)
-                {
-                    if (TryGetReturnExit(current, out var sharedReturn))
-                    {
-                        var hop = current;
-                        while (hop.Terminator is UnconditionalBranch hopBranch)
-                        {
-                            PushPhiValues(hopBranch.Target, hop);
-                            hop = hopBranch.Target;
-                        }
-                        GenerateCode(sharedReturn);
-                        return null;
-                    }
-                }
-                return null;
-            }
-            // This walker also emits the code after a nested loop, i.e. INSIDE the enclosing loop. A block
-            // outside that loop is a loop exit - it used to be emitted inline as if the loop had ended (an
-            // early `return false` from an inlined helper ran the caller's code and then kept looping).
-            var openLoop = InnermostOpenLoop();
-            if (openLoop != null && !openLoop.Contains(current))
-            {
-                EmitExitOfEnclosingLoop(current, openLoop);
-                return null;
-            }
-            _visitedBlocks.Add(current);
-
-            // Check if this block is a loop header
-            var loop = FindLoopForHeader(current);
-            if (loop != null)
-            {
-                // ANGLE D3D11 crashes on while(true) — use bounded for loop instead.
-                // The loop body's own break/condition controls actual iteration. The bound is the
-                // u_loopLimit UNIFORM (int.MaxValue at runtime), never a literal: FXC's loop analysis
-                // on a loop with a visible trip count is superlinear in the body (see WebGLBackend's
-                // declaration), and a literal cap silently cut long loops short.
-                var loopVarName = $"_loop{_loopCounter++}";
-                var exitInfo = new GlslLoopExit { Flag = $"_lx{_loopCounter}" };
-                string exitSentinel = $"/*__LXDECL{_loopCounter}__*/";
-                exitInfo.SentinelLine = new string(' ', IndentLevel * 4) + exitSentinel + Environment.NewLine;
-                exitInfo.NormalExit = loop.Exits.Length > 0 ? loop.Exits[0] : null;
-                _glslLoopExits[loop] = exitInfo;
-                AppendLine(exitSentinel);
-                AppendLine($"for (int {loopVarName} = 0; {loopVarName} < u_loopLimit; {loopVarName}++) {{");
-                PushIndent();
-
-                _activeLoopHeaders.Push(current);
-
-                // Detect the header's exit target before entering the loop body.
-                // This is the first block outside the loop that the header's normal
-                // exit leads to — used for post-loop continuation.
-                BasicBlock? headerExitTarget = null;
-                if (current.Terminator is IfBranch headerBranch)
-                {
-                    if (!loop.Contains(headerBranch.TrueTarget) || ExitsLoopTransitively(headerBranch.TrueTarget, loop))
-                        headerExitTarget = headerBranch.TrueTarget;
-                    else if (!loop.Contains(headerBranch.FalseTarget) || ExitsLoopTransitively(headerBranch.FalseTarget, loop))
-                        headerExitTarget = headerBranch.FalseTarget;
-                }
-                _glslHeaderExitTarget = headerExitTarget;
-                if (headerExitTarget != null) exitInfo.NormalExit = headerExitTarget;
-
-                // Remove current from visited so we can re-enter it for the loop body
-                _visitedBlocks.Remove(current);
-
-                // Generate the loop body starting from the header
-                GenerateLoopBody(current, loop, stop);
-
-                _activeLoopHeaders.Pop();
-                _glslHeaderExitTarget = null;
-
-                PopIndent();
-                AppendLine("}");
-
-                // Divergent exits: declare the flag in the scope enclosing the loop (the dispatch below reads
-                // it); otherwise drop the sentinel line so such loops emit exactly as before.
-                Builder.Replace(exitInfo.SentinelLine, exitInfo.Divergent.Count > 0
-                    ? new string(' ', exitInfo.SentinelLine.Length - exitSentinel.Length - Environment.NewLine.Length)
-                        + $"int {exitInfo.Flag} = 0;" + Environment.NewLine
-                    : "");
-                if (exitInfo.Divergent.Count > 0)
-                {
-                    var enclosing = _activeLoopHeaders.Count > 0 ? FindLoopForHeader(_activeLoopHeaders.Peek()) : null;
-                    EmitDivergentLoopExits(exitInfo, headerExitTarget ?? (loop.Exits.Length > 0 ? loop.Exits[0] : null),
-                        stop, enclosing);
-                    return null;
-                }
-
-                // Continue with exit blocks after the loop.
-                // Use the header's exit target for continuation instead of iterating
-                // all loop.Exits — avoids processing body-break-specific intermediate
-                // blocks (whose code was emitted inside the break scope).
-                BasicBlock? postLoopBlock = headerExitTarget;
-                if (postLoopBlock == null && loop.Exits.Length > 0)
-                    postLoopBlock = loop.Exits[0]; // Fallback
-
-                if (postLoopBlock != null)
-                {
-                    var exitBlock = postLoopBlock;
-                    // Skip pass-through blocks
-                    int skipLimit = 10;
-                    while (exitBlock != null && exitBlock != stop
-                        && !_visitedBlocks.Contains(exitBlock)
-                        && skipLimit-- > 0)
-                    {
-                        if (exitBlock.Terminator is UnconditionalBranch exitUBranch
-                            && !HasNonPhiInstructions(exitBlock))
-                        {
-                            _visitedBlocks.Add(exitBlock);
-                            // Skipping the block skips its branch, so its edge's phi moves are ours to emit. The
-                            // break path pushes them for every target EXCEPT a loop header (it stops at any header),
-                            // which is the next loop's entry or the enclosing loop's back edge: without these the
-                            // next loop started with stale values and the enclosing loop never advanced (2026-10-25,
-                            // NestedLoops_InnerLoopEndsOuterBody: an if/else whose arms each end in two loops).
-                            if (IsBlockLoopHeader(exitUBranch.Target))
-                                PushPhiValues(exitUBranch.Target, exitBlock);
-                            exitBlock = exitUBranch.Target;
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-                    if (exitBlock != null && exitBlock != stop && !_visitedBlocks.Contains(exitBlock))
-                        return exitBlock;
-                }
-                return null;
-            }
-
-            // Not a loop header — emit the block's values
-            GenerateBlockCode(current);
-
-            // Handle terminator
-            var terminator = current.Terminator;
-
-            if (terminator is ReturnTerminator rt)
-            {
-                GenerateCode(rt);
-            }
-            else if (terminator is UnconditionalBranch ub)
-            {
-                if (!EmitBranchTarget(ub.Target, current, stop))
-                    return ub.Target;
-            }
-            else if (terminator is IfBranch ib)
-            {
-                return EmitIfBranch(ib, current, stop);
-            }
-            else if (terminator is SwitchBranch sb)
-            {
-                EmitSwitchBranch(sb, current, stop, null, null);
-            }
-            else if (terminator != null)
-            {
-                throw new NotSupportedException($"GLSL structured codegen: unhandled terminator {terminator.GetType().Name} in {Method.Name}.");
-            }
-            return null;
-        }
-
-        /// <summary>
-        /// Emits a <see cref="SwitchBranch"/> (a dense C# switch - case i is selector value i)
-        /// as an if / else-if chain on the selector: GLSL ES 3.0 has `switch`, but ANGLE's D3D11
-        /// backend cannot compile switch/case inside a loop in a vertex shader (the reason this
-        /// walker exists). Each arm is handled like an if-branch target: outside a loop the arms
-        /// run up to the switch block's post-dominator, which is then emitted once; inside a
-        /// loop an arm is a continue (back edge), a break (loop exit) or loop-body code up to
-        /// the in-loop merge. Before this, the walker had no SwitchBranch case at all and the
-        /// switch - and everything after it in the loop body - silently vanished.
-        /// </summary>
-        protected void EmitSwitchBranch(
-            SwitchBranch sb,
-            BasicBlock source,
-            BasicBlock? stop,
-            Loops<ReversePostOrder, Forwards>.Node? loop,
-            BasicBlock? outerStop)
-        {
-            var selector = Load(sb.Condition);
-            var merge = _postDominators?.GetImmediateDominator(source);
-            bool pinnedMerge = false;
-            if (loop != null)
-            {
-                if (merge != null && !loop.Contains(merge))
-                    merge = null; // every arm leaves through continue/break; no in-loop merge
-                if (merge != null && !_visitedBlocks.Contains(merge))
-                {
-                    _visitedBlocks.Add(merge);
-                    pinnedMerge = true;
-                }
-            }
-            var visitedBeforeArms = new HashSet<BasicBlock>(_visitedBlocks);
-
-            int caseCount = sb.NumCasesWithoutDefault;
-            for (int i = 0; i <= caseCount; i++)
-            {
-                var target = i < caseCount ? sb.GetCaseTarget(i) : sb.DefaultBlock;
-                if (caseCount == 0)
-                    AppendLine("{");
-                else if (i == 0)
-                    AppendLine($"if ({selector} == {i}) {{");
-                else if (i < caseCount)
-                    AppendLine($"}} else if ({selector} == {i}) {{");
-                else
-                    AppendLine("} else {");
-                PushIndent();
-                // Each arm may re-reach a block another arm shares (the same target for several
-                // cases, or a shared tail) - restore the pre-switch visited set per arm, exactly
-                // like EmitIfBranch does for its false arm. A pinned merge stays pinned.
-                _visitedBlocks.IntersectWith(visitedBeforeArms);
-                PushPhiValues(target, source);
-                if (loop == null)
-                {
-                    GenerateStructuredCode(target, merge);
-                }
-                else if (IsBackEdgeToActiveLoop(target))
-                {
-                    AppendLine("continue;");
-                }
-                else if (ExitsLoopTransitively(target, loop))
-                {
-                    EmitBreakWithIntermediateCode(target, source, loop);
-                }
-                else if (target != merge)
-                {
-                    GenerateLoopBody(target, loop, outerStop);
-                }
-                PopIndent();
-            }
-            AppendLine("}");
-
-            if (loop == null)
-            {
-                if (merge != null && merge != stop)
-                    GenerateStructuredCode(merge, stop);
-            }
-            else if (pinnedMerge)
-            {
-                _visitedBlocks.Remove(merge!);
-                GenerateLoopBody(merge!, loop, outerStop);
-            }
-        }
-
-        /// <summary>
-        /// Generates the body of a loop (all blocks inside the loop).
-        /// </summary>
-        protected void GenerateLoopBody(BasicBlock current, Loops<ReversePostOrder, Forwards>.Node loop, BasicBlock? outerStop)
-        {
-            if (current == null || _visitedBlocks.Contains(current)) return;
-
-            // Check if this block is a NESTED loop header (different from current loop)
-            var nestedLoop = FindLoopForHeader(current);
-            if (nestedLoop != null && nestedLoop != loop)
-            {
-                // Delegate to GenerateStructuredCode which emits the nested for() construct
-                GenerateStructuredCode(current, outerStop);
-                return;
-            }
-
-            _visitedBlocks.Add(current);
-
-            // Emit the block's values
-            GenerateBlockCode(current);
-
-            // Handle terminator with loop-aware logic
-            var terminator = current.Terminator;
-
-            if (terminator is ReturnTerminator rt)
-            {
-                GenerateCode(rt);
-            }
-            else if (terminator is UnconditionalBranch ub)
-            {
-                PushPhiValues(ub.Target, current);
-
-                if (IsBackEdgeToActiveLoop(ub.Target))
-                {
-                    AppendLine("continue;");
-                }
-                else if (ExitsLoopTransitively(ub.Target, loop))
-                {
-                    // Exit the loop — trace through intermediate blocks first
-                    EmitBreakWithIntermediateCode(ub.Target, current, loop);
-                }
-                else
-                {
-                    GenerateLoopBody(ub.Target, loop, outerStop);
-                }
-            }
-            else if (terminator is IfBranch ib)
-            {
-                EmitLoopIfBranch(ib, current, loop, outerStop);
-            }
-            else if (terminator is SwitchBranch sb)
-            {
-                EmitSwitchBranch(sb, current, null, loop, outerStop);
-            }
-            else if (terminator != null)
-            {
-                throw new NotSupportedException($"GLSL structured codegen: unhandled terminator {terminator.GetType().Name} in {Method.Name}.");
-            }
-        }
-
-        /// <summary>
-        /// Emits an if/else branch inside a loop body.
-        /// </summary>
-        protected void EmitLoopIfBranch(IfBranch ib, BasicBlock source, Loops<ReversePostOrder, Forwards>.Node loop, BasicBlock? outerStop)
-        {
-            var trueTarget = ib.TrueTarget;
-            var falseTarget = ib.FalseTarget;
-            var cond = Load(ib.Condition);
-
-            bool trueIsBackEdge = IsBackEdgeToActiveLoop(trueTarget);
-            bool falseIsBackEdge = IsBackEdgeToActiveLoop(falseTarget);
-            // DEBUG IL FIX: Use transitive exit detection.
-            // In Debug builds, Roslyn inserts intermediate blocks between
-            // branches and the actual loop exit. Follow unconditional branch
-            // chains to detect indirect exits.
-            bool trueIsExit = ExitsLoopTransitively(trueTarget, loop);
-            bool falseIsExit = ExitsLoopTransitively(falseTarget, loop);
-
-
-            // Case 1: Loop condition check — one side continues, other exits
-            if (trueIsBackEdge && falseIsExit)
-            {
-                // if (cond) continue; else break;
-                AppendLine($"if (!{cond}) {{");
-                PushIndent();
-                PushPhiValues(falseTarget, source);
-                EmitBreakWithIntermediateCode(falseTarget, source, loop);
-                PopIndent();
-                AppendLine("}");
-                PushPhiValues(trueTarget, source);
-                AppendLine("continue;");
-                return;
-            }
-            if (falseIsBackEdge && trueIsExit)
-            {
-                AppendLine($"if ({cond}) {{");
-                PushIndent();
-                PushPhiValues(trueTarget, source);
-                EmitBreakWithIntermediateCode(trueTarget, source, loop);
-                PopIndent();
-                AppendLine("}");
-                PushPhiValues(falseTarget, source);
-                AppendLine("continue;");
-                return;
-            }
-
-            // Case 2: One side is a back-edge, other continues in-loop
-            if (trueIsBackEdge)
-            {
-                AppendLine($"if ({cond}) {{");
-                PushIndent();
-                PushPhiValues(trueTarget, source);
-                AppendLine("continue;");
-                PopIndent();
-                AppendLine("}");
-                PushPhiValues(falseTarget, source);
-                if (falseIsExit)
-                    EmitBreakWithIntermediateCode(falseTarget, source, loop);
-                else
-                    GenerateLoopBody(falseTarget, loop, outerStop);
-                return;
-            }
-            if (falseIsBackEdge)
-            {
-                AppendLine($"if (!{cond}) {{");
-                PushIndent();
-                PushPhiValues(falseTarget, source);
-                AppendLine("continue;");
-                PopIndent();
-                AppendLine("}");
-                PushPhiValues(trueTarget, source);
-                if (trueIsExit)
-                    EmitBreakWithIntermediateCode(trueTarget, source, loop);
-                else
-                    GenerateLoopBody(trueTarget, loop, outerStop);
-                return;
-            }
-
-            // Case 3: One side exits the loop, other stays
-            if (trueIsExit && !falseIsExit)
-            {
-                AppendLine($"if ({cond}) {{");
-                PushIndent();
-                PushPhiValues(trueTarget, source);
-                EmitBreakWithIntermediateCode(trueTarget, source, loop);
-                PopIndent();
-                AppendLine("}");
-                PushPhiValues(falseTarget, source);
-                GenerateLoopBody(falseTarget, loop, outerStop);
-                return;
-            }
-            if (falseIsExit && !trueIsExit)
-            {
-                AppendLine($"if (!{cond}) {{");
-                PushIndent();
-                PushPhiValues(falseTarget, source);
-                EmitBreakWithIntermediateCode(falseTarget, source, loop);
-                PopIndent();
-                AppendLine("}");
-                PushPhiValues(trueTarget, source);
-                GenerateLoopBody(trueTarget, loop, outerStop);
-                return;
-            }
-
-            // Case 4: Both sides stay in loop — use post-dominator for merge
-            var merge = _postDominators?.GetImmediateDominator(source);
-            bool mergeInLoop = merge != null && loop.Contains(merge);
-
-            // FIX: When the post-dominator is outside the loop (due to a break-exit
-            // path from one branch), find the in-loop merge by checking which target
-            // reaches the header through a UB chain (it's the continuation block).
-            if (!mergeInLoop && merge != null)
-            {
-                // The first block BOTH arms reach in the loop (StructuredLoopMerge); see the WGSL generator.
-                BasicBlock? inLoopMerge = SpawnDev.ILGPU.CodeGen.StructuredLoopMerge.FindInLoopMerge(trueTarget, falseTarget, loop);
-                if (inLoopMerge == null)
-                {
-                    if (loop.Contains(trueTarget) && ReachesHeaderThroughUBChain(trueTarget, loop))
-                        inLoopMerge = trueTarget;
-                    else if (loop.Contains(falseTarget) && ReachesHeaderThroughUBChain(falseTarget, loop))
-                        inLoopMerge = falseTarget;
-                }
-                if (inLoopMerge != null)
-                {
-                    merge = inLoopMerge;
-                    mergeInLoop = true;
-                }
-            }
-
-            // EMIT EACH BLOCK ONCE (fixes exponential tail-duplication). PIN the in-loop merge
-            // (the post-dominator = the block both branches converge on) as visited BEFORE emitting
-            // the branches, so neither branch runs INTO the loop-body continuation — each stops at
-            // the merge. The merge is then emitted exactly ONCE after the if/else.
-            //
-            // The OLD approach re-emitted the merge by resetting `_visitedBlocks` to the pre-branch
-            // state after the if/else (`IntersectWith(visitedBeforeTrueBranch); GenerateLoopBody(merge)`).
-            // Because the merge is the loop-body continuation, and that continuation contains further
-            // Case-4 branches that each did the SAME reset+regenerate, the loop body was duplicated on
-            // every nested conditional → 2^N. A 4×4 bicubic loop with ~15 bounds/weight conditionals
-            // produced a 33 MB / 500K-line GLSL shader (`CubicWeight` inlined 5,561× vs the intended ~20)
-            // that exhausted the Blazor WASM managed heap during compile. This mirrors the acyclic
-            // `EmitIfBranch` (which passes `merge` as the `stop` and emits it once) and the WGSL backend,
-            // which stays ~30 KB on the SAME IR.
-            bool pinnedMerge = false;
-            if (mergeInLoop && merge != null && !_visitedBlocks.Contains(merge))
-            {
-                _visitedBlocks.Add(merge);
-                pinnedMerge = true;
-            }
-
-            // `if (a || b) body` in the loop body: the body once behind a flag (the arms stop at the pinned merge)
-            if (mergeInLoop && merge != null
-                && TryEmitShortCircuitAsFlag(ib, source, merge, loop, target => GenerateLoopBody(target, loop, outerStop)))
-            {
-                if (pinnedMerge)
-                {
-                    _visitedBlocks.Remove(merge);
-                    GenerateLoopBody(merge, loop, outerStop);
-                }
-                return;
-            }
-
-            // Snapshot AFTER pinning the merge. The || short-circuit restore below still lets the false
-            // path re-reach a shared in-branch body block, but the merge stays pinned in the snapshot so
-            // both branches keep stopping at it (the restore never un-pins it).
-            var visitedBeforeTrueBranch = new HashSet<BasicBlock>(_visitedBlocks);
-
-            AppendLine($"if ({cond}) {{");
-            PushIndent();
-            PushPhiValues(trueTarget, source);
-            if (trueTarget != merge)
-                GenerateLoopBody(trueTarget, loop, outerStop);
-            PopIndent();
-            AppendLine("} else {");
-            PushIndent();
-            PushPhiValues(falseTarget, source);
-            // Restore visited to the pre-true-branch state so the false path can re-reach a shared
-            // `||` body block (e.g. the PHI write-back + continue block in BVH traversal). The merge
-            // is part of this snapshot, so it stays pinned — this is a bounded re-visit, not the old
-            // unbounded merge-subtree regeneration.
-            _visitedBlocks.IntersectWith(visitedBeforeTrueBranch);
-            if (falseTarget != merge)
-                GenerateLoopBody(falseTarget, loop, outerStop);
-            PopIndent();
-            AppendLine("}");
-
-            // Emit the merge (the loop-body continuation) exactly ONCE, only if we pinned it here
-            // (otherwise an enclosing scope owns and will emit it). Un-pin so GenerateLoopBody runs it.
-            if (pinnedMerge)
-            {
-                _visitedBlocks.Remove(merge);
-                GenerateLoopBody(merge, loop, outerStop);
-            }
-        }
-
-        private int _shortCircuitFlagCounter;
-
-        /// <summary>
-        /// A short-circuit condition (<c>if (a || b) body</c>, <c>if (a &amp;&amp; b) x else body</c>, longer chains) in
-        /// Release IL is a chain of branch blocks that each jump to the same shared block; the if/else walk re-emitted that
-        /// block (loops included) in every arm that reached it. Lowers the chain to a flag and emits the shared block once
-        /// (the WGSL generator's twin, <c>WGSLKernelFunctionGenerator.TryEmitShortCircuitAsFlag</c>):
-        /// <code>
-        /// bool sc = false;
-        /// if (a) { sc = true; } else { if (b) { sc = true; } else { other } }
-        /// if (sc) { shared }
-        /// </code>
-        /// Each edge's phi copies are emitted where the edge is taken; the else arm runs inside the chain (it excludes the
-        /// flagged body, and a chain block's values stay in scope for it). Code-free edge-split blocks are looked through;
-        /// a loop header as the shared block keeps its back edges.
-        /// </summary>
-        /// <param name="ib">The branch that starts the chain.</param>
-        /// <param name="source">The block ending in <paramref name="ib"/> (already emitted).</param>
-        /// <param name="merge">Where the arms meet; each <paramref name="walkArm"/> call stops there.</param>
-        /// <param name="loop">The loop the arms must stay in (never its own header), or null.</param>
-        /// <param name="walkArm">Emits a block and what follows it up to <paramref name="merge"/>.</param>
-        /// <returns>True when the chain was emitted.</returns>
-        protected bool TryEmitShortCircuitAsFlag(
-            IfBranch ib,
-            BasicBlock source,
-            BasicBlock merge,
-            Loops<ReversePostOrder, Forwards>.Node? loop,
-            Action<BasicBlock> walkArm)
-        {
-            bool IsArmBlock(BasicBlock b) =>
-                b != merge && !_visitedBlocks.Contains(b)
-                && (loop == null || (loop.Contains(b) && FindLoopForHeader(b) != loop));
-
-            BasicBlock Through(BasicBlock t) =>
-                t.Terminator is UnconditionalBranch ub && t.Predecessors.Length == 1
-                && !HasNonPhiInstructions(t) && IsArmBlock(t) ? ub.Target : t;
-
-            for (int side = 0; side < 2; side++)
-            {
-                var shared = Through(side == 0 ? ib.TrueTarget : ib.FalseTarget);
-                var cur = side == 0 ? ib.FalseTarget : ib.TrueTarget;
-                if (!IsArmBlock(shared)) continue;
-
-                var chain = new List<BasicBlock>();
-                while (cur != shared && IsArmBlock(cur)
-                    && cur.Predecessors.Length == 1
-                    && cur.Terminator is IfBranch cb
-                    && (Through(cb.TrueTarget) == shared) != (Through(cb.FalseTarget) == shared))
-                {
-                    chain.Add(cur);
-                    cur = Through(cb.TrueTarget) == shared ? cb.FalseTarget : cb.TrueTarget;
-                }
-                if (chain.Count == 0) continue;
-                var other = Through(cur);
-                if (other != merge && (other == shared || other != cur || !IsArmBlock(other) || other.Predecessors.Length != 1))
-                    continue;
-
-                var sharedLoop = FindLoopForHeader(shared);
-                var entries = new List<BasicBlock>(chain) { source };
-                bool sharedOnlyFromChain = true;
-                foreach (var p in shared.Predecessors)
-                {
-                    bool fromChain = entries.Contains(p)
-                        || (p.Predecessors.Length == 1 && entries.Contains(p.Predecessors[0]) && Through(p) == shared);
-                    if (!fromChain && !(sharedLoop != null && sharedLoop.Contains(p)))
-                    { sharedOnlyFromChain = false; break; }
-                }
-                if (!sharedOnlyFromChain) continue;
-
-                void TakeEdge(BasicBlock target, BasicBlock from)
-                {
-                    PushPhiValues(target, from);
-                    var real = Through(target);
-                    if (real != target)
-                    {
-                        _visitedBlocks.Add(target);
-                        PushPhiValues(real, target);
-                    }
-                }
-
-                string flag = $"sc_{_shortCircuitFlagCounter++}";
-                AppendLine($"bool {flag} = false;");
-                int depth = 0;
-                var from = source;
-                for (int i = 0; ; i++)
-                {
-                    var fb = (IfBranch)from.Terminator!;
-                    bool sharedOnTrue = Through(fb.TrueTarget) == shared;
-                    var cond = Load(fb.Condition);
-                    AppendLine(sharedOnTrue ? $"if ({cond}) {{" : $"if (!({cond})) {{");
-                    PushIndent();
-                    TakeEdge(sharedOnTrue ? fb.TrueTarget : fb.FalseTarget, from);
-                    AppendLine($"{flag} = true;");
-                    PopIndent();
-                    AppendLine("} else {");
-                    PushIndent();
-                    depth++;
-                    if (i == chain.Count)
-                    {
-                        TakeEdge(sharedOnTrue ? fb.FalseTarget : fb.TrueTarget, from);
-                        if (other != merge)
-                            walkArm(other);
-                        break;
-                    }
-                    var link = chain[i];
-                    _visitedBlocks.Add(link);
-                    GenerateBlockCode(link);
-                    from = link;
-                }
-                for (; depth > 0; depth--)
-                {
-                    PopIndent();
-                    AppendLine("}");
-                }
-                AppendLine($"if ({flag}) {{");
-                PushIndent();
-                walkArm(shared);
-                PopIndent();
-                AppendLine("}");
-                return true;
-            }
-            return false;
-        }
-
-        /// <summary>Return-aware if/else merges for the function-level walker (reachability cached per function).</summary>
-        private SpawnDev.ILGPU.CodeGen.StructuredReturnMerge? _returnMerge;
-
-        /// <summary>
-        /// Emits an if/else branch outside a loop (acyclic structured flow), then continues at the merge block.
-        /// </summary>
-        /// <param name="ib">The IR if-branch terminator.</param>
-        /// <param name="source">The block that ends in <paramref name="ib"/>.</param>
-        /// <param name="stop">The block at which emission stops, or null.</param>
-        protected BasicBlock? EmitIfBranch(IfBranch ib, BasicBlock source, BasicBlock? stop)
-        {
-            var trueTarget = ib.TrueTarget;
-            var falseTarget = ib.FalseTarget;
-            var merge = _postDominators?.GetImmediateDominator(source);
-            // Inside a loop (this walker emits the code that follows a nested loop): a merge outside the
-            // innermost open loop is not an in-loop convergence point - each branch ends in its own
-            // break/continue (GenerateStructuredCode turns an outside block into a loop exit).
-            var openLoop = InnermostOpenLoop();
-            if (openLoop != null && merge != null && !openLoop.Contains(merge))
-                merge = null;
-            // An early `return` in an arm makes the function's exit the post-dominator; merging there emits the rest
-            // of the function inside every arm (3^N for N `if (a || b) { ..; if (full) return; .. }` blocks: AubsCraft's
-            // LOD mesh kernel never finished compiling). Merge where the non-returning paths meet; the returning ones
-            // emit `return` in place.
-            if (openLoop == null && (merge == null || merge.Terminator is ReturnTerminator))
-            {
-                _returnMerge ??= new SpawnDev.ILGPU.CodeGen.StructuredReturnMerge();
-                var returnAwareMerge = _returnMerge.FindMerge(trueTarget, falseTarget, stop);
-                if (returnAwareMerge != null)
-                {
-                    merge = returnAwareMerge;
-                    // One arm only returns: a guard clause, then the other arm at THIS scope - it dominates the code
-                    // after the merge, so its declarations must stay visible there (see the WGSL walker).
-                    bool trueReaches = _returnMerge.Reaches(trueTarget, merge);
-                    bool falseReaches = _returnMerge.Reaches(falseTarget, merge);
-                    if (trueReaches != falseReaches)
-                    {
-                        var returning = trueReaches ? falseTarget : trueTarget;
-                        var continuing = trueReaches ? trueTarget : falseTarget;
-                        var guardCond = Load(ib.Condition);
-                        AppendLine(trueReaches ? $"if (!({guardCond})) {{" : $"if ({guardCond}) {{");
-                        PushIndent();
-                        PushPhiValues(returning, source);
-                        _visitedBlocks.ExceptWith(_returnMerge.ReturningRegion(returning));
-                        GenerateStructuredCode(returning, merge);
-                        PopIndent();
-                        AppendLine("}");
-                        PushPhiValues(continuing, source);
-                        return continuing;
-                    }
-                }
-            }
-
-            // `if (a || b) body`: emit the body once behind a flag instead of once per operand
-            if (merge != null && TryEmitShortCircuitAsFlag(ib, source, merge, openLoop, target => GenerateStructuredCode(target, merge)))
-                return merge != stop ? merge : null;
-
-            // SHORT-CIRCUIT FIX: Save visited state before true branch so that
-            // blocks visited during the true path can be re-visited by the false
-            // path. This is essential for || short-circuit patterns where both
-            // branches converge on a shared body block (e.g. if (a || b) { body }).
-            var visitedBeforeTrueBranch = new HashSet<BasicBlock>(_visitedBlocks);
-
-            var cond = Load(ib.Condition);
-            AppendLine($"if ({cond}) {{");
-            PushIndent();
-            // The true edge's phi copies belong INSIDE its arm: emitted before the `if` they also ran on the false edge,
-            // which may still read the old values (the PTX twin of this miscompiled a nested do-while, PhiBindings).
-            PushPhiValues(trueTarget, source);
-            GenerateStructuredCode(trueTarget, merge);
-            PopIndent();
-            AppendLine("} else {");
-            PushIndent();
-            PushPhiValues(falseTarget, source);
-            // Restore visited state: remove blocks that were only visited during
-            // the true branch, so the false branch can reach shared targets.
-            _visitedBlocks.IntersectWith(visitedBeforeTrueBranch);
-            GenerateStructuredCode(falseTarget, merge);
-            PopIndent();
-            AppendLine("}");
-
-            return merge != null && merge != stop ? merge : null;
-        }
-
-        /// <summary>
         /// Assigns every phi of <paramref name="targetBlock"/> its operand for the edge from
         /// <paramref name="sourceBlock"/> as ONE parallel copy (<see cref="PhiParallelCopy"/>): a
         /// loop that rotates or swaps its loop-carried values must not read a phi this edge
-        /// already overwrote. Every phi-copy site (structured walker, break chains) comes here.
+        /// already overwrote. Every edge of the control flow comes here.
         /// </summary>
         protected void PushPhiValues(BasicBlock targetBlock, BasicBlock sourceBlock)
         {
@@ -1738,7 +866,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // counters too hid them from the compiler's loop analysis, and a 250000-iteration loop then ran past Apple's GPU
             // time limit (Loop_RunsPast100000Iterations_KernelAndNoInliningHelper). One OR per carried vector per iteration.
             // Apple only (WebGLBackend.GuardAppleCompiler): it is Apple's compiler bug.
-            bool backEdge = Backend.GuardAppleCompiler && _activeLoopHeaders.Contains(targetBlock);
+            bool backEdge = Backend.GuardAppleCompiler && IsBackEdge(sourceBlock, targetBlock);
             for (int i = 0; i < copies.Count; i++)
             {
                 var target = copies[i].Target;
@@ -1778,242 +906,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// (e.g. the kernel's buffer-pointer mappings) from the source to the phi.
         /// </summary>
         protected virtual void OnPhiCopied(Variable target, Variable source) { }
-
-        /// <summary>
-        /// Emits code for intermediate blocks between a break source and the loop exit,
-        /// then emits the break statement. When ILGPU generates IR for `hitT = t; steps = i; break;`,
-        /// the assignments end up in intermediate blocks between the break source and the
-        /// merge/exit block. These blocks must have their code emitted before the GLSL break.
-        /// 
-        /// CRITICAL: Does NOT add intermediate blocks to _visitedBlocks — they may need
-        /// to be re-entered by the post-loop code generator.
-        /// </summary>
-        protected void EmitBreakWithIntermediateCode(BasicBlock exitTarget, BasicBlock sourceBlock,
-            Loops<ReversePostOrder, Forwards>.Node? currentLoop = null)
-        {
-            if (currentLoop != null && _glslLoopExits.ContainsKey(currentLoop))
-            {
-                // First block outside the loop on the unconditional chain.
-                BasicBlock? outside = null;
-                var walk = exitTarget;
-                for (int i = 0; i < 10; i++)
-                {
-                    if (!currentLoop.Contains(walk)) { outside = walk; break; }
-                    if (!(walk.Terminator is UnconditionalBranch w)) break;
-                    walk = w.Target;
-                }
-                if (outside != null && !TryGetReturnExit(outside, out _) && !ExitReachesNormal(outside, currentLoop))
-                {
-                    // Divergent: the in-loop part of the chain runs here, the destination after the loop.
-                    var cur = exitTarget;
-                    for (int i = 0; i < 10 && currentLoop.Contains(cur); i++)
-                    {
-                        GenerateBlockCode(cur);
-                        if (!(cur.Terminator is UnconditionalBranch ub)) break;
-                        PushPhiValues(ub.Target, cur);
-                        cur = ub.Target;
-                    }
-                    EmitFlaggedBreak(currentLoop, outside);
-                    return;
-                }
-            }
-            // Trace through intermediate blocks that have unconditional branches.
-            // IMPORTANT: Stop when we reach a block outside the current loop — its PHIs
-            // belong to an ancestor loop and will be handled by post-loop code emission.
-            // Without this check, nested loops push PHI values for ancestor loop counters
-            // that reference increment variables not yet computed (triple-nested loop bug).
-            var current = exitTarget;
-            int maxDepth = 8; // Safety limit
-            for (int depth = 0; depth < maxDepth; depth++)
-            {
-                if (current.Terminator is UnconditionalBranch uBranch)
-                {
-                    // Stop if next block is outside current loop
-                    if (currentLoop != null && !currentLoop.Contains(uBranch.Target))
-                        break;
-                    // Emit this intermediate block's code (assignments like hitT = t)
-                    GenerateBlockCode(current);
-                    // Push PHI values to the next block
-                    PushPhiValues(uBranch.Target, current);
-                    current = uBranch.Target;
-                }
-                else
-                {
-                    break; // Not an unconditional branch, stop tracing
-                }
-            }
-
-            // Follow the exit chain OUTSIDE the loop to find merge-point PHIs.
-            // When a loop has multiple exit paths (header normal exit + body break),
-            // they converge at a merge block whose PHIs need values from ALL exits.
-            // The exit block may be a pass-through (no PHIs) that chains to the merge.
-            // This handles the LoopBreakAssignment pattern where break-path assignments
-            // need to reach the post-loop merge block.
-            if (currentLoop != null)
-            {
-                // FIX: If the current block is outside the loop and is NOT the header's
-                // exit target, it's a body-break-specific intermediate block (e.g.,
-                // contains `flagged = true`). Emit its code inside the break scope
-                // and mark visited so it's not re-emitted after the loop.
-                var normalExitOfLoop = NormalExitOf(currentLoop);
-                if (!currentLoop.Contains(current)
-                    && normalExitOfLoop != null
-                    && current != normalExitOfLoop
-                    && HasNonPhiInstructions(current))
-                {
-                    GenerateBlockCode(current);
-                    _visitedBlocks.Add(current);
-                }
-
-                // Push PHIs through the exit chain (outside the loop)
-                // Stop at parent loop headers to avoid overwriting their PHIs
-                var exitChain = current;
-                for (int depth = 0; depth < maxDepth; depth++)
-                {
-                    if (exitChain.Terminator is UnconditionalBranch exitUB)
-                    {
-                        var next = exitUB.Target;
-                        if (IsBlockLoopHeader(next)) break;
-                        // Only push if we're outside the loop (don't re-push inside)
-                        if (!currentLoop.Contains(exitChain))
-                        {
-                            PushPhiValues(next, exitChain);
-                        }
-                        exitChain = next;
-                    }
-                    else break;
-                }
-            }
-
-            // Check if the exit path leads directly to a ReturnTerminator
-            // (through empty pass-through blocks). If so, this is a genuine kernel
-            // return inside the loop, not a break to post-loop code.
-            // A break whose exit chain leads straight to the function's return (through empty
-            // phi-only blocks) IS that return, emitted in place - GenerateCode(ReturnTerminator)
-            // returns the phi-carried value in a helper and emits plain `return;` in a kernel.
-            if (TryGetReturnExit(current, out var returnExit))
-                GenerateCode(returnExit);
-            else
-                AppendLine("break;");
-        }
-
-        /// <summary>
-        /// Checks if a block is a loop header for any loop in the kernel.
-        /// </summary>
-        protected bool IsBlockLoopHeader(BasicBlock block)
-        {
-            foreach (var loop in _loops)
-                foreach (var header in loop.Headers)
-                    if (header == block) return true;
-            return false;
-        }
-
-        /// <summary>
-        /// DEBUG IL FIX: Checks whether a block exits the loop, either directly
-        /// or transitively through a chain of unconditional branches.
-        /// 
-        /// In Debug builds, Roslyn inserts intermediate basic blocks between
-        /// control flow decisions and their actual targets. This method follows
-        /// such chains to determine if the eventual destination is outside the loop.
-        /// </summary>
-        protected static bool ExitsLoopTransitively(
-            BasicBlock target,
-            Loops<ReversePostOrder, Forwards>.Node loop)
-        {
-            // Fast path: direct exit
-            if (!loop.Contains(target))
-                return true;
-
-            // Follow unconditional branch chains through intermediate blocks
-            var current = target;
-            int maxDepth = 10; // Safety limit
-            for (int i = 0; i < maxDepth; i++)
-            {
-                if (current.Terminator is UnconditionalBranch uBranch)
-                {
-                    if (!loop.Contains(uBranch.Target))
-                        return true;
-                    current = uBranch.Target;
-                }
-                else
-                {
-                    break;
-                }
-            }
-            return false;
-        }
-
-        /// <summary>
-        /// DEBUG IL FIX: Checks if a block contains any non-PHI, non-terminator instructions.
-        /// Pure pass-through blocks can be skipped in post-loop exit chain processing
-        /// since their PHI values were already handled by the loop's break paths.
-        /// </summary>
-        /// <summary>
-        /// Check if a block reaches a loop header through an unconditional branch chain.
-        /// Used to identify the loop's continuation block (back-edge source).
-        /// </summary>
-        protected static bool ReachesHeaderThroughUBChain(BasicBlock block, Loops<ReversePostOrder, Forwards>.Node loop)
-        {
-            var current = block;
-            for (int i = 0; i < 10; i++)
-            {
-                if (current.Terminator is UnconditionalBranch ub)
-                {
-                    foreach (var header in loop.Headers)
-                    {
-                        if (ub.Target == header) return true;
-                    }
-                    if (!loop.Contains(ub.Target)) return false;
-                    current = ub.Target;
-                }
-                else return false;
-            }
-            return false;
-        }
-
-        /// <summary>True when <paramref name="block"/> contains any value other than phis and terminators.</summary>
-        /// <param name="block">The block to inspect.</param>
-        /// <returns>True if the block has real code.</returns>
-        protected static bool HasNonPhiInstructions(BasicBlock block)
-        {
-            foreach (var value in block)
-            {
-                if (value.Value is TerminatorValue) continue;
-                if (value.Value is PhiValue) continue;
-                return true;
-            }
-            return false;
-        }
-
-        /// <summary>
-        /// Checks if a block (or chain of unconditional branches from it) leads DIRECTLY
-        /// to a ReturnTerminator without passing through any blocks that contain real code.
-        /// Only follows empty pass-through blocks (PHI-only + unconditional branch/return).
-        /// A block with non-PHI instructions is post-loop code, not a direct return path.
-        /// Ported from WGSLKernelFunctionGenerator.IsReturnExit; returns the terminator so the
-        /// caller emits the real return (a helper's return carries its value).
-        /// </summary>
-        protected static bool TryGetReturnExit(BasicBlock block, out ReturnTerminator returnTerminator)
-        {
-            returnTerminator = null!;
-            int limit = 10;
-            var current = block;
-            while (current != null && limit-- > 0)
-            {
-                if (HasNonPhiInstructions(current))
-                    return false;
-                if (current.Terminator is ReturnTerminator rt)
-                {
-                    returnTerminator = rt;
-                    return true;
-                }
-                if (current.Terminator is UnconditionalBranch ub)
-                    current = ub.Target;
-                else
-                    break;
-            }
-            return false;
-        }
 
         #endregion
 
@@ -3851,7 +2743,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             }
         }
 
-        // Branches are never emitted as values: the structured walker (GenerateStructuredCode)
+        // Branches are never emitted as values: the structured walker (StructuredFlowWriter)
         // turns every branch into if/else/for/break/continue and emits its phi copies itself.
         // Reaching one of these means a block was emitted outside the walker - fail loudly
         // rather than silently dropping control flow (which is how [NoInlining] helpers lost

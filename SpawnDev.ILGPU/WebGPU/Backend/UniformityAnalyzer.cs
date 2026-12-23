@@ -357,6 +357,65 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
+        /// True when <paramref name="condition"/> is the same for every thread of a group and Tint can see it: built from
+        /// parameters, constants and group ids only. Memory, phis (their value depends on the path taken), per-thread values
+        /// and calls all count as no.
+        /// </summary>
+        public static bool IsPlainUniform(Value condition)
+        {
+            var visited = new HashSet<Value>();
+            var stack = new Stack<Value>();
+            stack.Push(condition);
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop().Resolve();
+                if (!visited.Add(current)) continue;
+                if (visited.Count > 4096) return false;
+                switch (current)
+                {
+                    case PredicateBarrier:
+                    case Broadcast:
+                        continue;
+                    case GroupIndexValue:
+                    case LaneIdxValue:
+                    case WarpShuffle:
+                    case SubWarpShuffle:
+                    case MemoryValue:   // loads, atomics, calls
+                    case PhiValue:
+                        return false;
+                }
+                foreach (var node in current.Nodes)
+                    stack.Push(node.Resolve());
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// True when the code written for <paramref name="method"/> has a workgroup barrier, its own or in a function it calls. Not
+        /// only the barriers of the kernel's source: a group broadcast and a group or warp reduction are written with barriers, and
+        /// so are warp shuffles and warp broadcasts when the device has no subgroups.
+        /// </summary>
+        public static bool WritesBarrier(Method method, bool hasSubgroups) => WritesBarrier(method, hasSubgroups, new HashSet<Method>());
+
+        private static bool WritesBarrier(Method method, bool hasSubgroups, HashSet<Method> seen)
+        {
+            if (!method.HasImplementation || !seen.Add(method)) return false;
+            foreach (var block in method.Blocks)
+                foreach (var entry in block)
+                    switch (entry.Value)
+                    {
+                        case MemoryBarrier or BarrierOperation:
+                        case Broadcast { Kind: BroadcastKind.GroupLevel }:
+                        case Broadcast or WarpShuffle or SubWarpShuffle when !hasSubgroups:
+                        // GenerateGroupReduce, GenerateGroupAllReduce, GenerateWarpReduce and what stands in for them, by the name they are registered under
+                        case MethodCall { Target.Source.Name: "Reduce" or "AllReduce" }:
+                        case MethodCall call when WritesBarrier(call.Target, hasSubgroups, seen):
+                            return true;
+                    }
+            return false;
+        }
+
+        /// <summary>
         /// Checks if any block within a loop node contains a memory barrier instruction.
         /// This is used to determine if a loop needs uniformity analysis for its break condition.
         /// </summary>

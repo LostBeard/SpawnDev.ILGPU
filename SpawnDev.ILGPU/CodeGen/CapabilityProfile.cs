@@ -47,8 +47,10 @@ public sealed record CapabilityProfile
     /// counts, an array created in a loop starts at zero in every pass), and an artifact records the values of the static fields
     /// compiled into it. An older one has neither.
     /// 6 (5.4.96): WebGPU and WebGL kernels read the strides of 2D and 3D views from the view (they were taken to be dense), and the
-    /// numbers of a struct argument are packed by their field.</remarks>
-    public const int CurrentSchemaVersion = 6;
+    /// numbers of a struct argument are packed by their field.
+    /// 7 (5.4.96): branches and loops of some shapes skipped code or never ended on WebGPU and WebGL (see the CHANGELOG), and code
+    /// that several paths share is written once.</remarks>
+    public const int CurrentSchemaVersion = 7;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's

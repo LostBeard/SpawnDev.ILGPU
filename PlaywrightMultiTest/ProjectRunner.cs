@@ -1550,8 +1550,10 @@ namespace PlaywrightMultiTest
             // its own), so without this one hung test stalls the whole run forever (2026-10-13: an AOT run sat 90 minutes in
             // IsBlazorErrorVisible after a Mono assertion). Above the 10-minute wait for the Run button so slow tests still finish.
             var hardTimeout = TimeSpan.FromSeconds(int.TryParse(Environment.GetEnvironmentVariable("PMT_BROWSER_TEST_TIMEOUT_SEC"), out var sec) && sec > 0 ? sec : 720);
+            int done = 0;
             foreach (var t in tests)
             {
+                if (done++ % 200 == 0) await LogPageMemoryAsync(blazor, $"before test {done} of {tests.Count}, {t.Name}").ConfigureAwait(false);
                 // flat, not raised for a test that declares more of its own (TJ's rule, see ProjectTest.DeclaredTimeoutMs)
                 var testTimeout = hardTimeout;
                 var run = ExecuteAndCaptureAsync(t, blazor.Page);
@@ -1567,6 +1569,24 @@ namespace PlaywrightMultiTest
                     LogStatus($"{t.Name} left no result (page runtime dead) - recycling the page");
                     await RecyclePageAsync(blazor).ConfigureAwait(false);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Logs how large the page's .NET heap has become. All tests of a lane share one page, and the heap only grows (up to
+        /// 2 GB): a test that keeps memory makes a later, larger one fail with OutOfMemoryException.
+        /// </summary>
+        private static async Task LogPageMemoryAsync(TestableBlazorWasm blazor, string when)
+        {
+            try
+            {
+                var bytes = await blazor.Page.EvaluateAsync<double>("() => globalThis.getDotnetRuntime?.(0)?.localHeapViewU8?.().byteLength ?? 0")
+                    .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                LogStatus($"Page memory: .NET heap {bytes / (1024 * 1024):0} MB ({when})");
+            }
+            catch (Exception ex)
+            {
+                LogStatus($"Page memory: not read, {ex.Message.Split('\n')[0]} ({when})");
             }
         }
 

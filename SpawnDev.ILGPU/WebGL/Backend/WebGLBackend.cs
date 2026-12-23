@@ -206,6 +206,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     // still an alloca, and a struct alloca holding a view became a GLSL struct local built from an
                     // undeclared view value with its field loads left out (StructViewMethod_LeftACall_MatchesHost).
                     new SSAConstruction(),
+                    new RedundantPhiElimination(),
                     new LowerStructures(),
                     // A call inlined above can turn a branch condition into a constant (SSA of a getter on
                     // `default(T)`); fold it before codegen, which refuses warp operations even in a dead branch
@@ -493,7 +494,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             builder.AppendLine();
 
             // Every structured loop runs `for (int _loopN = 0; _loopN < u_loopLimit; _loopN++)` (see
-            // GLSLCodeGenerator.GenerateStructuredCode). glWorker.js sets it to int.MaxValue. It is a
+            // GLSLCodeGenerator.GenerateStructuredBody). glWorker.js sets it to int.MaxValue. It is a
             // uniform, not a literal, on purpose: D3D's FXC (ANGLE's compiler on Windows) runs a
             // loop analysis on any loop whose trip count it can see - a literal bound or `while(true)` -
             // that is superlinear in the body; a 65-iteration Blake2b block loop took 140 s to compile

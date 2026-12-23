@@ -3711,6 +3711,21 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>Return-aware if/else merges for the kernel walker (reachability cached per kernel).</summary>
         private SpawnDev.ILGPU.CodeGen.StructuredReturnMerge? _returnMerge;
 
+        /// <summary>Per function: the blocks several paths run into before their if is over (see
+        /// <see cref="SpawnDev.ILGPU.CodeGen.StructuredJoins"/>).</summary>
+        private readonly Dictionary<Method, SpawnDev.ILGPU.CodeGen.StructuredJoins> _joins = new();
+
+        /// <summary>Such blocks that are still to be written, with the flag a path into them sets.</summary>
+        private readonly Dictionary<BasicBlock, string> _joinFlags = new();
+        private int _joinFlagCounter;
+
+        private SpawnDev.ILGPU.CodeGen.StructuredJoins JoinsOf(BasicBlock block)
+        {
+            if (!_joins.TryGetValue(block.Method, out var joins))
+                _joins[block.Method] = joins = new SpawnDev.ILGPU.CodeGen.StructuredJoins(block.Method);
+            return joins;
+        }
+
         /// <summary>
         /// The current loop's header exit target. Set by GenerateLoopConstruct so that
         /// EmitIntermediateBlocksToExit can distinguish body-break-specific blocks from
@@ -4122,6 +4137,19 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 GenerateCodeInternal();
             }
+            else if (UseFlowWriter(Method) && !HasIrreducibleLoop())
+            {
+                _useDeferredDeclarations = true;
+                _deferredVarDeclarations.Clear();
+                WriteFlow(Method);
+                _useDeferredDeclarations = false;
+                if (_deferredVarDeclarations.Count > 0)
+                {
+                    var deferred = string.Join(Environment.NewLine, _deferredVarDeclarations) + Environment.NewLine;
+                    Builder.Insert(codeGenStartPosition, deferred);
+                    codeGenStartPosition += deferred.Length;
+                }
+            }
             else if (HasIrreducibleLoop())
             {
                 // Two or more entries into one cycle (a goto into a loop): the structured generator below assumes one
@@ -4129,7 +4157,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // after the loops, the result store never ran, every thread read 0). A state machine runs any graph.
                 _useDeferredDeclarations = true;
                 _deferredVarDeclarations.Clear();
-                GenerateIrreducibleStateMachine();
+                GenerateIrreducibleStateMachine(Method);
                 _useDeferredDeclarations = false;
                 if (_deferredVarDeclarations.Count > 0)
                 {
@@ -9013,9 +9041,43 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         #endregion
 
 
+        /// <summary>True when <see cref="SpawnDev.ILGPU.CodeGen.StructuredFlowWriter"/> writes the function. Barriers need the
+        /// uniform conditions of the walker below, except for a loop form it gets wrong without an error: there the flow writer
+        /// is right, or the browser refuses the shader.</summary>
+        private bool UseFlowWriter(Method method) =>
+            !UniformityAnalyzer.WritesBarrier(method, HasSubgroups) || SpawnDev.ILGPU.CodeGen.StructuredFlowWriter.JumpsToOuterLoop(method);
+
+        private void WriteFlow(Method method)
+        {
+            if (!SpawnDev.ILGPU.CodeGen.StructuredFlowWriter.TryWrite(method, new FlowTarget(this)))
+                GenerateIrreducibleStateMachine(method);
+        }
+
+        private sealed class FlowTarget : SpawnDev.ILGPU.CodeGen.StructuredFlowTarget
+        {
+            readonly WGSLKernelFunctionGenerator _g;
+            public FlowTarget(WGSLKernelFunctionGenerator generator) => _g = generator;
+            public override StringBuilder Text => _g.Builder;
+            public override void Line(string text) => _g.AppendLine(text);
+            public override void Indent() => _g.PushIndent();
+            public override void Unindent() => _g.PopIndent();
+            public override void Block(BasicBlock block) => _g.GenerateBasicBlockCode(block);
+            public override void Phis(BasicBlock target, BasicBlock source) => _g.PushPhiValues(target, source);
+            public override string Name(Value value) => _g.Load(value).ToString()!;
+            public override void Return(ReturnTerminator terminator) => _g.AppendLine(terminator.IsVoidReturn || terminator.Method == _g.Method
+                ? "return;" : $"return {_g.Load(terminator.ReturnValue.Resolve())};");
+            public override string LoopStart() => "loop {";
+            public override string NewFlag()
+            {
+                string flag = $"sc_{_g._joinFlagCounter++}";
+                _g.AppendLine($"var {flag} : bool = false;");
+                return flag;
+            }
+        }
+
         /// <summary>
-        /// True when a loop of the kernel has more than one header: an irreducible region (two entries into one
-        /// cycle), which the structured generator cannot express.
+        /// True when a loop of the function being written has more than one header: an irreducible region (two entries into
+        /// one cycle), which the structured generator cannot express.
         /// </summary>
         private bool HasIrreducibleLoop()
         {
@@ -9026,45 +9088,50 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// Emits the kernel body as a state machine, for an irreducible control flow graph: the entry block at
-        /// function scope (its pointer aliases stay visible to every block), then
+        /// Emits the body of the kernel, or of a helper function with views, as a state machine, for an irreducible control
+        /// flow graph: the entry block at function scope (its pointer aliases stay visible to every block), then
         /// <c>loop { switch (current_block) { case k: { block k; phi copies; current_block = next; } } }</c>.
-        /// A return is a plain <c>return;</c>. Kernels with barriers are rejected: a barrier in a state machine is
-        /// not in uniform control flow.
+        /// A return returns. With barriers it is rejected: a barrier in a state machine is not in uniform control flow.
         /// </summary>
-        private void GenerateIrreducibleStateMachine()
+        private void GenerateIrreducibleStateMachine(Method method)
         {
-            if (_usesBarriers)
+            if (UniformityAnalyzer.WritesBarrier(method, HasSubgroups))
                 throw new NotSupportedException(
-                    $"WebGPU: kernel '{Method.Name}' has irreducible control flow (a goto into a loop) and uses barriers; " +
+                    $"WebGPU: '{method.Name}' has irreducible control flow (a goto into a loop) and uses barriers; " +
                     "WGSL cannot express that in uniform control flow. Restructure the loop so it has a single entry.");
             if (WebGPUBackend.VerboseLogging)
-                WebGPUBackend.Log($"[WGSL-SM] '{Method.Name}': irreducible control flow, {Method.Blocks.Count} blocks as a state machine");
+                WebGPUBackend.Log($"[WGSL-SM] '{method.Name}': irreducible control flow, {method.Blocks.Count} blocks as a state machine");
 
-            var entry = Method.EntryBlock;
+            var index = new Dictionary<BasicBlock, int>();
+            foreach (var block in method.Blocks)
+                index[block] = index.Count;
+            var entry = method.EntryBlock;
             bool entryOutside = entry.Predecessors.Length == 0;
-            AppendLine("var current_block : i32 = 0;");
+            AppendLine($"var current_block : i32 = {index[entry]};");
             if (entryOutside)
             {
                 GenerateBasicBlockCode(entry);
-                EmitStateMachineTerminator(entry);
+                EmitStateMachineTerminator(entry, index);
             }
             AppendLine("loop {");
             PushIndent();
             AppendLine("switch (current_block) {");
             PushIndent();
-            foreach (var block in Method.Blocks)
+            foreach (var block in method.Blocks)
             {
                 if (entryOutside && block == entry)
                     continue;
-                AppendLine($"case {GetBlockIndex(block)}: {{");
+                AppendLine($"case {index[block]}: {{");
                 PushIndent();
                 GenerateBasicBlockCode(block);
-                EmitStateMachineTerminator(block);
+                EmitStateMachineTerminator(block, index);
                 PopIndent();
                 AppendLine("}");
             }
-            AppendLine("default: { return; }");
+            // never reached; WGSL wants a default, and a value from every return of a function
+            AppendLine(method.ReturnType.IsVoidType || method == Method
+                ? "default: { return; }"
+                : $"default: {{ return {TypeGenerator[method.ReturnType]}(); }}");
             PopIndent();
             AppendLine("}");
             PopIndent();
@@ -9073,18 +9140,18 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         /// <summary>
         /// A block's terminator in <see cref="GenerateIrreducibleStateMachine"/>: the phi copies of the edge taken,
-        /// then <c>current_block</c> = its target; a return returns.
+        /// then <c>current_block</c> = its target (its number in <paramref name="index"/>); a return returns.
         /// </summary>
-        private void EmitStateMachineTerminator(BasicBlock block)
+        private void EmitStateMachineTerminator(BasicBlock block, Dictionary<BasicBlock, int> index)
         {
             switch (block.Terminator)
             {
-                case ReturnTerminator:
-                    AppendLine("return;");
+                case ReturnTerminator ret:
+                    AppendLine(ret.IsVoidReturn || block.Method == Method ? "return;" : $"return {Load(ret.ReturnValue.Resolve())};");
                     break;
                 case UnconditionalBranch jump:
                     PushPhiValues(jump.Target, block);
-                    AppendLine($"current_block = {GetBlockIndex(jump.Target)};");
+                    AppendLine($"current_block = {index[jump.Target]};");
                     break;
                 case IfBranch branch:
                 {
@@ -9092,12 +9159,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     AppendLine($"if ({condition}) {{");
                     PushIndent();
                     PushPhiValues(branch.TrueTarget, block);
-                    AppendLine($"current_block = {GetBlockIndex(branch.TrueTarget)};");
+                    AppendLine($"current_block = {index[branch.TrueTarget]};");
                     PopIndent();
                     AppendLine("} else {");
                     PushIndent();
                     PushPhiValues(branch.FalseTarget, block);
-                    AppendLine($"current_block = {GetBlockIndex(branch.FalseTarget)};");
+                    AppendLine($"current_block = {index[branch.FalseTarget]};");
                     PopIndent();
                     AppendLine("}");
                     break;
@@ -9113,14 +9180,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         AppendLine($"case {i}: {{");
                         PushIndent();
                         PushPhiValues(target, block);
-                        AppendLine($"current_block = {GetBlockIndex(target)};");
+                        AppendLine($"current_block = {index[target]};");
                         PopIndent();
                         AppendLine("}");
                     }
                     AppendLine("default: {");
                     PushIndent();
                     PushPhiValues(select.DefaultBlock, block);
-                    AppendLine($"current_block = {GetBlockIndex(select.DefaultBlock)};");
+                    AppendLine($"current_block = {index[select.DefaultBlock]};");
                     PopIndent();
                     AppendLine("}");
                     PopIndent();
@@ -9129,7 +9196,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 }
                 default:
                     throw new NotSupportedException(
-                        $"WebGPU: terminator {block.Terminator} in the state machine of '{Method.Name}'");
+                        $"WebGPU: terminator {block.Terminator} in the state machine of '{block.Method.Name}'");
             }
         }
 
@@ -9169,8 +9236,23 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         private void GenerateStructuredCodeRecursive(BasicBlock? block, BasicBlock? stopBlock, global::ILGPU.IR.Analyses.Dominators<global::ILGPU.IR.Analyses.ControlFlowDirection.Backwards> pd, HashSet<BasicBlock> visited, Loops<ReversePostOrder, Forwards>.Node? currentLoop = null)
         {
-            while (block != null && block != stopBlock)
+            while (block != null)
             {
+                // A block that other paths run into as well is written after the if it belongs to (BeginJoins). Before the
+                // check for the stop block: when both arms of an if end at such a block, each of them sets the flag itself. Set
+                // after the if, it was also set on a path that had gone to another flagged block and may return from there.
+                if (TrySetJoinFlag(block, currentLoop)) return;
+                if (block == stopBlock) return;
+
+                if (currentLoop != null && !currentLoop.Contains(block))
+                {
+                    // A block outside the loop, on a path the branch-exit checks did not see: leave the loop for it, also when it
+                    // starts a loop itself. It is not written here, so it must not count as visited: the code after the loop was
+                    // left out then, and what a `return` out of two loops stores was lost (test StructuredJoins_ReturnOutOfDoWhile).
+                    EmitExitOfEnclosingLoop(block, currentLoop, visited);
+                    break;
+                }
+
                 // Check if this block is a loop header that we're entering for the first time
                 Loops<ReversePostOrder, Forwards>.Node? loopNode = null;
                 foreach (var loop in _loops)
@@ -9195,7 +9277,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     if (loopExitInfo.Divergent.Count > 0)
                     {
                         var normalStart = headerExitBlock ?? (loopNode.Exits.Length > 0 ? loopNode.Exits[0] : null);
-                        block = EmitDivergentLoopExits(loopExitInfo, normalStart, stopBlock, pd, visited, currentLoop);
+                        block = EmitDivergentLoopExits(loopNode, loopExitInfo, normalStart, stopBlock, pd, visited, currentLoop);
                         continue;
                     }
 
@@ -9217,7 +9299,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // Skip pass-through blocks in the exit chain, but never
                         // skip past the stopBlock — the caller owns that boundary.
                         int skipLimit = 10;
-                        while (block != null && block != stopBlock && skipLimit-- > 0)
+                        while (block != null && block != stopBlock && !_joinFlags.ContainsKey(block) && skipLimit-- > 0)
                         {
                             if (block.Terminator is global::ILGPU.IR.Values.UnconditionalBranch exitUBranch
                                 && !HasNonPhiInstructions(block))
@@ -9254,7 +9336,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // A bare return path is the exception: with return-aware merges (StructuredReturnMerge) several arms
                 // can each end in the shared, code-free exit, and every one of them must emit its `return;`. Skipping
                 // it as "visited" would fall through into the code after the if.
-                if (visited.Contains(block)
+                bool again = visited.Contains(block);
+                if (again && currentLoop == null && JoinsOf(block).IsRepeated(block))
+                    ForgetLetBindings(block);
+                else if (again
                     && !(currentLoop == null && SpawnDev.ILGPU.CodeGen.StructuredReturnMerge.IsCodeFreeReturnPath(block)))
                 {
                     // If we're inside a loop and this is the header, the phi values for the back-edge were pushed by
@@ -9266,16 +9351,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     break;
                 }
                 visited.Add(block);
-
-                // If we're inside a loop and this block is OUTSIDE the loop,
-                // we shouldn't be here. This shouldn't happen if stopBlock is set correctly.
-                if (currentLoop != null && !currentLoop.Contains(block))
-                {
-                    // Reached a block outside the loop along a path the branch-exit checks did not see
-                    // (e.g. through a conditional): leave the loop for it instead of silently stopping.
-                    EmitExitOfEnclosingLoop(block, currentLoop, visited);
-                    break;
-                }
 
                 // Emit Block Body — with diagnostic annotations for scan kernels
                 if (WebGPU.Backend.WebGPUBackend.VerboseLogging && _isScanKernel)
@@ -9377,6 +9452,16 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     {
                         _returnMerge ??= new SpawnDev.ILGPU.CodeGen.StructuredReturnMerge();
                         var returnAwareMerge = _returnMerge.FindMerge(trueTarget, falseTarget, stopBlock);
+                        if (returnAwareMerge != null && (AJoinSkips(returnAwareMerge, trueTarget, falseTarget, stopBlock)
+                            || (_returnMerge.Reaches(trueTarget, returnAwareMerge) != _returnMerge.Reaches(falseTarget, returnAwareMerge)
+                                && JoinsOf(block).GuardWouldCopy(block, returnAwareMerge, _returnMerge))))
+                        {
+                            // A path of this if only sets a flag, and the block behind the flag returns: the code at that
+                            // merge would run on this path too, before the block. Or an arm that returns shares its end with
+                            // the other arm. The arms go on to the end instead, and what they share is behind flags.
+                            returnAwareMerge = null;
+                            mergeNode = stopBlock ?? mergeNode;
+                        }
                         if (returnAwareMerge != null)
                         {
                             mergeNode = returnAwareMerge;
@@ -9412,7 +9497,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
                     if (WebGPU.Backend.WebGPUBackend.VerboseLogging && _isScanKernel && mergeNode != null)
                         AppendLine($"// MERGE → BB_{mergeNode.Id}");
-                    block = mergeNode;
+                    block = AfterArms(mergeNode, currentLoop);
                 }
                 else if (terminator is global::ILGPU.IR.Values.UnconditionalBranch uBranch)
                 {
@@ -9474,10 +9559,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             BasicBlock? mergeNode = pd.GetImmediateDominator(block);
             if (mergeNode == block) mergeNode = null;
 
-            if (currentLoop != null && mergeNode != null && !currentLoop.Contains(mergeNode))
+            bool joins = currentLoop != null && LoopHasJoins(block, currentLoop);
+            if (currentLoop != null && (mergeNode != null ? !currentLoop.Contains(mergeNode) : joins))
             {
                 if (WebGPU.Backend.WebGPUBackend.VerboseLogging && _isScanKernel)
-                    WebGPUBackend.Log($"[CODEGEN] CLAMP mergeNode B{mergeNode.Id} (outside loop) → searching for in-loop merge");
+                    WebGPUBackend.Log($"[CODEGEN] CLAMP mergeNode B{mergeNode?.Id} (outside loop) → searching for in-loop merge");
 
                 // FIX: When the post-dominator is outside the loop (due to a break-exit
                 // path), find the actual in-loop convergence point. If one branch target
@@ -9489,6 +9575,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // reaches the header through unconditional branches - can be one arm's own block; the other arm
                 // then walked through the latch and this arm never reached it (infinite loop, 2026-09-28).
                 BasicBlock? inLoopMerge = SpawnDev.ILGPU.CodeGen.StructuredLoopMerge.FindInLoopMerge(trueTarget, falseTarget, currentLoop);
+                // With blocks behind flags only a block on every path will do: a path that set a flag runs into the code at
+                // the merge. The arms then end at the loop's header, which is on every path.
+                if (inLoopMerge == null && joins)
+                    inLoopMerge = currentLoop.Headers[0];
                 if (inLoopMerge == null)
                 {
                     if (currentLoop.Contains(trueTarget) && ReachesHeaderThroughUBChain(trueTarget, currentLoop))
@@ -9499,6 +9589,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
                 mergeNode = inLoopMerge ?? stopBlock;
             }
+            if (joins && mergeNode != null && currentLoop!.Contains(mergeNode) && JoinsOf(block).MergeLeadsToJoin(block, mergeNode, currentLoop))
+                mergeNode = currentLoop.Headers[0];
 
             return mergeNode;
         }
@@ -9530,6 +9622,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             bool exitsLoop = currentLoop != null && !_emittingHelperFunction
                 && (ArmLeavesLoop(trueTarget, mergeNode, currentLoop) || ArmLeavesLoop(falseTarget, mergeNode, currentLoop));
 
+            var joins = BeginJoins(block, mergeNode, currentLoop);
+            // only read when something may have to be written again
+            var visitedBefore = joins.Count > 0 || (trueTarget != mergeNode && falseTarget != mergeNode)
+                ? new HashSet<BasicBlock>(visited) : visited;
+
             if (falseTarget == mergeNode)
             {
                 UniformIfSite? ufSite = null;
@@ -9547,6 +9644,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 AppendLine("} else {");
                 PushIndent();
                 PushPhiValues(mergeNode, block);
+                TrySetJoinFlag(mergeNode, currentLoop);
                 PopIndent();
                 AppendLine("}");
                 EndUniformIf(ufSite);
@@ -9567,28 +9665,17 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 AppendLine("} else {");
                 PushIndent();
                 PushPhiValues(mergeNode, block);
+                TrySetJoinFlag(mergeNode, currentLoop);
                 PopIndent();
                 AppendLine("}");
                 EndUniformIf(ufSite);
             }
-            else if (TryEmitShortCircuitAsFlag(block, branch, mergeNode, pd, visited, currentLoop))
-            {
-            }
             else
             {
-                // SHORT-CIRCUIT FIX: For || short-circuit patterns where both
-                // branches converge on a shared body block (e.g. if (a || b) { body }),
-                // we need to allow the false branch to re-visit blocks that were
-                // visited by the true branch. However, we must NOT blindly restore
-                // all visited state, as that would cause duplicate code emission in
-                // normal if-else branches (breaking the f64 emulation library etc).
-                //
-                // Strategy: After the true branch, check if the false target has a
-                // direct branch to the same block as trueTarget. If so, un-visit
-                // that shared target so the false path can emit it too.
-                var visitedBeforeTrueBranch = new HashSet<BasicBlock>(visited);
-
-                AppendLine($"if ({(exitsLoop ? BeginLoopExitIf(branch.Condition, false, currentLoop) : Load(branch.Condition).ToString())}) {{");
+                UniformIfSite? ufSite = null;
+                var ufCond = exitsLoop ? BeginLoopExitIf(branch.Condition, false, currentLoop)
+                    : BeginUniformIf(branch.Condition, false, currentLoop, out ufSite);
+                AppendLine($"if ({ufCond}) {{");
                 PushIndent();
                 PushPhiValues(trueTarget, block);
                 GenerateStructuredCodeRecursive(trueTarget, mergeNode, pd, visited, currentLoop);
@@ -9596,14 +9683,135 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 AppendLine("} else {");
                 PushIndent();
                 PushPhiValues(falseTarget, block);
-                // Targeted restore: only un-visit blocks that are shared convergence
-                // targets reachable from the false branch. This handles || patterns
-                // without duplicating code in normal if-else branches.
-                UnvisitSharedTargets(falseTarget, mergeNode, visitedBeforeTrueBranch, visited);
+                // What both arms run into is behind a flag (BeginJoins), except the paths that return: those are written
+                // again here, instead of being taken as done.
+                UnvisitSharedTargets(falseTarget, mergeNode, visitedBefore, visited);
                 GenerateStructuredCodeRecursive(falseTarget, mergeNode, pd, visited, currentLoop);
                 PopIndent();
                 AppendLine("}");
+                EndUniformIf(ufSite);
             }
+            EndJoins(block, joins, mergeNode, pd, visited, visitedBefore, currentLoop);
+        }
+
+        /// <summary>Ends a path that got to a block written later: sets the block's flag.</summary>
+        private bool TrySetJoinFlag(BasicBlock block, Loops<ReversePostOrder, Forwards>.Node? currentLoop)
+        {
+            if (!_joinFlags.TryGetValue(block, out var flag) || (currentLoop != null && !currentLoop.Contains(block))) return false;
+            AppendLine($"{flag} = true;");
+            return true;
+        }
+
+        /// <summary>Where the walk goes on after an if or a switch whose arms end at <paramref name="mergeNode"/>: nowhere if
+        /// that block is written later, because the arms have set its flag.</summary>
+        private BasicBlock? AfterArms(BasicBlock? mergeNode, Loops<ReversePostOrder, Forwards>.Node? currentLoop) =>
+            mergeNode != null && _joinFlags.ContainsKey(mergeNode) && (currentLoop == null || currentLoop.Contains(mergeNode)) ? null : mergeNode;
+
+        /// <summary>
+        /// True when a block behind a flag of an outer if can be reached from this if, and the code at <paramref name="merge"/>
+        /// would run before it: the block does not lead to the merge (it returns), or it does and the merge is not itself
+        /// written after it (behind a flag, or by the caller at <paramref name="stop"/>).
+        /// (Only at function level: in a loop the merge is on every path.)
+        /// </summary>
+        private bool AJoinSkips(BasicBlock merge, BasicBlock trueTarget, BasicBlock falseTarget, BasicBlock? stop)
+        {
+            bool mergeIsLater = merge == stop || _joinFlags.ContainsKey(merge);
+            foreach (var join in _joinFlags.Keys)
+                if (join != merge && join.Method == merge.Method && !(mergeIsLater && _returnMerge!.Reaches(join, merge))
+                    && (_returnMerge!.Reaches(trueTarget, join) || _returnMerge.Reaches(falseTarget, join)))
+                    return true;
+            return false;
+        }
+
+        /// <summary>True when the branch at <paramref name="block"/>, or one around it in <paramref name="loop"/>, has blocks
+        /// that are written behind a flag.</summary>
+        private bool LoopHasJoins(BasicBlock block, Loops<ReversePostOrder, Forwards>.Node loop)
+        {
+            if (JoinsOf(block).AnyInLoop(block, null, loop)) return true;
+            foreach (var join in _joinFlags.Keys)
+                if (loop.Contains(join)) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Before the arms of the branch at <paramref name="block"/>: declares a flag for each block that several paths run
+        /// into before <paramref name="mergeNode"/>. Until <see cref="EndJoins"/> a path that gets to such a block assigns its
+        /// phis, sets the flag and ends there.
+        /// </summary>
+        private List<BasicBlock> BeginJoins(BasicBlock block, BasicBlock? mergeNode, Loops<ReversePostOrder, Forwards>.Node? currentLoop)
+        {
+            _returnMerge ??= new SpawnDev.ILGPU.CodeGen.StructuredReturnMerge();
+            return DeclareJoins(JoinsOf(block).WriteOnce(block, mergeNode, currentLoop, _returnMerge));
+        }
+
+        private List<BasicBlock> DeclareJoins(List<BasicBlock> joins)
+        {
+            foreach (var join in joins)
+            {
+                string flag = $"sc_{_joinFlagCounter++}";
+                AppendLine($"var {flag} : bool = false;");
+                _joinFlags.Add(join, flag);
+            }
+            return joins;
+        }
+
+        /// <summary>After the arms: writes each block of <see cref="BeginJoins"/> once, in an order in which every block comes
+        /// after those that lead to it. <paramref name="block"/> is null after a loop with several exits.</summary>
+        private void EndJoins(
+            BasicBlock? block,
+            List<BasicBlock> joins,
+            BasicBlock? mergeNode,
+            global::ILGPU.IR.Analyses.Dominators<global::ILGPU.IR.Analyses.ControlFlowDirection.Backwards> pd,
+            HashSet<BasicBlock> visited,
+            HashSet<BasicBlock> visitedBefore,
+            Loops<ReversePostOrder, Forwards>.Node? currentLoop)
+        {
+            foreach (var join in joins)
+            {
+                _joinFlags.Remove(join, out var flag);
+                bool uniform = block != null && FlagNeedsUniformBroadcast(block, join);
+                UniformIfSite? site = null;
+                string condition = flag!;
+                if (uniform && currentLoop != null && ArmLeavesLoop(join, mergeNode, currentLoop))
+                    condition = BeginLoopExitIf(flag!, currentLoop);
+                else if (uniform)
+                    condition = BeginUniformIf(flag!, currentLoop, out site);
+                AppendLine($"if ({condition}) {{");
+                PushIndent();
+                UnvisitSharedTargets(join, mergeNode, visitedBefore, visited);
+                GenerateStructuredCodeRecursive(join, mergeNode, pd, visited, currentLoop);
+                PopIndent();
+                AppendLine("}");
+                EndUniformIf(site);
+            }
+        }
+
+        /// <summary>
+        /// Whether the flag of <paramref name="join"/> is the same for every thread of the group, but not in Tint's eyes: each
+        /// condition between <paramref name="branch"/> and the block is, and at least one reads read_write memory
+        /// (<see cref="UniformityAnalyzer.NeedsUniformBroadcast"/>). One per-thread condition makes the flag per-thread.
+        /// </summary>
+        private bool FlagNeedsUniformBroadcast(BasicBlock branch, BasicBlock join)
+        {
+            if (_emittingHelperFunction) return false;
+            bool reads = false;
+            var seen = new HashSet<BasicBlock>(new BasicBlock.Comparer()) { join };
+            var work = new Stack<BasicBlock>();
+            work.Push(join);
+            while (work.Count > 0)
+            {
+                foreach (var from in work.Pop().Predecessors)
+                {
+                    if (!seen.Add(from)) continue;
+                    if (from.Terminator is global::ILGPU.IR.Values.ConditionalBranch conditional)
+                    {
+                        if (UniformityAnalyzer.NeedsUniformBroadcast(conditional.Condition)) reads = true;
+                        else if (!UniformityAnalyzer.IsPlainUniform(conditional.Condition)) return false;
+                    }
+                    if (from != branch) work.Push(from);
+                }
+            }
+            return reads;
         }
 
         /// <summary>
@@ -9631,10 +9839,25 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (mergeNode == block) mergeNode = null;
             // Same clamp as the IfBranch path: a post-dominator outside the current loop means
             // every arm leaves through continue/break - there is no in-loop merge to run to.
-            if (currentLoop != null && mergeNode != null && !currentLoop.Contains(mergeNode))
+            if (currentLoop != null && LoopHasJoins(block, currentLoop))
+            {
+                if (mergeNode == null || !currentLoop.Contains(mergeNode))
+                    mergeNode = SpawnDev.ILGPU.CodeGen.StructuredLoopMerge.FindInLoopMerge(sw.Targets, currentLoop) ?? currentLoop.Headers[0];
+                if (JoinsOf(block).MergeLeadsToJoin(block, mergeNode, currentLoop))
+                    mergeNode = currentLoop.Headers[0];
+            }
+            else if (currentLoop != null && mergeNode != null && !currentLoop.Contains(mergeNode))
+                mergeNode = stopBlock;
+            // A `return` in a case makes the function's exit the post-dominator. The arms must not run past the end of the if
+            // this switch stands in: they wrote the code after it, and the other arm of that if then found it written and
+            // skipped it (test StructuredJoins_SwitchWithReturnInsideIf).
+            if (currentLoop == null && stopBlock != null
+                && (mergeNode == null || mergeNode.Terminator is global::ILGPU.IR.Values.ReturnTerminator)
+                && !SpawnDev.ILGPU.CodeGen.StructuredReturnMerge.IsCodeFreeReturnPath(stopBlock))
                 mergeNode = stopBlock;
 
             var visitedBeforeArms = new HashSet<BasicBlock>(visited);
+            var joins = BeginJoins(block, mergeNode, currentLoop);
             int caseCount = sw.NumCasesWithoutDefault;
             for (int i = 0; i <= caseCount; i++)
             {
@@ -9664,23 +9887,22 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 else
                 {
                     PushPhiValues(target, block);
-                    if (target != mergeNode)
-                        GenerateStructuredCodeRecursive(target, mergeNode, pd, visited, currentLoop);
+                    GenerateStructuredCodeRecursive(target, mergeNode, pd, visited, currentLoop);
                 }
                 PopIndent();
             }
             AppendLine("}");
-            return mergeNode;
+            EndJoins(block, joins, mergeNode, pd, visited, visitedBeforeArms, currentLoop);
+            return AfterArms(mergeNode, currentLoop);
         }
 
         /// <summary>
-        /// For || short-circuit patterns: un-visit the blocks the TRUE branch emitted that the FALSE
-        /// branch can also reach before the merge, so the false branch emits them again (with its own
-        /// phi copies) instead of finding them "visited" and emitting nothing.
+        /// Un-visits the blocks written since <paramref name="visitedBefore"/> that the code starting at
+        /// <paramref name="falseTarget"/> can also reach before the merge, so that they are written again (with
+        /// their own phi copies) instead of being found "visited" and left out.
         ///
-        /// A block reachable from both arms before their merge is, by definition, a shared convergence
-        /// block; a normal if/else has none (its arms only meet AT the merge), so this duplicates code
-        /// only where the CFG requires it. The walk therefore follows EVERY edge from the false target,
+        /// Since 5.4.96 most blocks that both arms reach are written once behind a flag (BeginJoins); what is left
+        /// for this are the paths that return. The walk follows EVERY edge from the false target,
         /// stopping at the merge and at blocks emitted before this if (loop headers, ancestors).
         ///
         /// It used to follow only edges INTO blocks the true branch had visited, which finds a shared
@@ -9690,188 +9912,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// q read its default 0 (WebGPU-only wrong pixels in ILGPU.ML's resample, 2026-09-23). Guarded by
         /// <c>ShortCircuit_SharedBlockPhi_AllEmitters</c>.
         /// </summary>
-        private int _shortCircuitFlagCounter;
-
-        /// <summary>
-        /// A short-circuit condition (<c>if (a || b) body</c>, <c>if (a &amp;&amp; b) x else body</c>, chains of them) in
-        /// Release IL is a chain of branch blocks that each jump to the same shared block. The plain if/else walk
-        /// emits that shared block in every arm that reaches it (<see cref="UnvisitSharedTargets"/>), so the body,
-        /// loops and all, is copied once per operand, and nested shapes multiply. Lowers the chain to a flag instead,
-        /// emitting the shared block once:
-        /// <code>
-        /// var sc = false;
-        /// if (a) { sc = true; } else { if (b) { sc = true; } else { other } }
-        /// if (sc) { shared }
-        /// </code>
-        /// Each edge's phi moves are emitted where the edge is taken (inside the chain), so the shared block and the
-        /// other target start with the right values. A chain block's values are in scope wherever SSA allows a use:
-        /// the later links, the other target (emitted inside the innermost <c>else</c>) and phi moves.
-        /// (2026-11-09, Geordi: Codecs' Vp8 bool decoder Fill, <c>if (x &lt; 0 || bitsLeft != 0) { while (..) }</c>,
-        /// emitted its refill loop twice at every inlined call site of the VP9 parse kernel.)
-        /// </summary>
-        private bool TryEmitShortCircuitAsFlag(
-            BasicBlock block,
-            global::ILGPU.IR.Values.IfBranch branch,
-            BasicBlock? mergeNode,
-            global::ILGPU.IR.Analyses.Dominators<global::ILGPU.IR.Analyses.ControlFlowDirection.Backwards> pd,
-            HashSet<BasicBlock> visited,
-            Loops<ReversePostOrder, Forwards>.Node? currentLoop)
-        {
-            if (mergeNode == null) return false;
-
-            bool IsArmBlock(BasicBlock b) =>
-                b != mergeNode && !visited.Contains(b)
-                && (currentLoop == null || (currentLoop.Contains(b) && !IsLoopHeader(b, currentLoop)));
-
-            // an edge can run through a code-free block (a split critical edge) before reaching its real target
-            BasicBlock Through(BasicBlock t) =>
-                t.Terminator is global::ILGPU.IR.Values.UnconditionalBranch ub && t.Predecessors.Length == 1
-                && !HasNonPhiInstructions(t) && IsArmBlock(t) ? ub.Target : t;
-
-            // the arm blocks reachable from `start` without passing the merge, a block emitted before this if, or the
-            // current loop's header
-            HashSet<BasicBlock> ArmReach(BasicBlock start)
-            {
-                var reached = new HashSet<BasicBlock>(new BasicBlock.Comparer());
-                var work = new Stack<BasicBlock>();
-                work.Push(start);
-                while (work.Count > 0)
-                {
-                    var b = work.Pop();
-                    if (!IsArmBlock(b) || !reached.Add(b)) continue;
-                    foreach (var s in b.Successors)
-                        work.Push(s);
-                }
-                return reached;
-            }
-
-            bool ArmsMeetBeforeMerge(BasicBlock sharedArm, BasicBlock otherArm)
-            {
-                var fromShared = ArmReach(sharedArm);
-                foreach (var b in ArmReach(otherArm))
-                    if (fromShared.Contains(b)) return true;
-                return false;
-            }
-
-            for (int side = 0; side < 2; side++)
-            {
-                var shared = Through(side == 0 ? branch.TrueTarget : branch.FalseTarget);
-                var cur = side == 0 ? branch.FalseTarget : branch.TrueTarget;
-                if (!IsArmBlock(shared)) continue;
-
-                // the chain: blocks reached only from the previous link, each branching to `shared` or onward
-                var chain = new List<BasicBlock>();
-                while (cur != shared && IsArmBlock(cur)
-                    && cur.Predecessors.Length == 1
-                    && cur.Terminator is global::ILGPU.IR.Values.IfBranch cb
-                    && (Through(cb.TrueTarget) == shared) != (Through(cb.FalseTarget) == shared))
-                {
-                    chain.Add(cur);
-                    cur = Through(cb.TrueTarget) == shared ? cb.FalseTarget : cb.TrueTarget;
-                }
-                if (chain.Count == 0) continue;
-                var otherEdge = cur;
-                var other = Through(cur);
-
-                // `other` is the merge, or the else-arm reached only from the last link
-                if (other != mergeNode && (other == shared || other != otherEdge || !IsArmBlock(other) || other.Predecessors.Length != 1))
-                    continue;
-
-                // `shared` is entered only from the chain (a loop header's own back edges aside: `while` in Release IL
-                // jumps straight to its condition block, so the shared block is often the loop header)
-                Loops<ReversePostOrder, Forwards>.Node? sharedLoop = null;
-                foreach (var loop in _loops)
-                    if (IsLoopHeader(shared, loop)) { sharedLoop = loop; break; }
-                var entries = new List<BasicBlock>(chain) { block };
-                bool sharedOnlyFromChain = true;
-                foreach (var p in shared.Predecessors)
-                {
-                    bool fromChain = entries.Contains(p)
-                        || (p.Predecessors.Length == 1 && entries.Contains(p.Predecessors[0]) && Through(p) == shared);
-                    if (!fromChain && !(sharedLoop != null && sharedLoop.Contains(p)))
-                    { sharedOnlyFromChain = false; break; }
-                }
-                if (!sharedOnlyFromChain) continue;
-
-                // The flag form emits `other` inside the chain and `shared` after it, each once, so the two must not meet
-                // before the merge. They can: with early returns inside `shared` the if's merge is the function's exit
-                // join, and both arms may fall into a common block first (musl's log1pf: `if (a || b) { ..; k = 0 }
-                // else if (c) return x;` then `if (k) {..}`). `other`, emitted first, took that block and everything
-                // after it as visited; `shared` then emitted only its own phi copies and fell off the end, leaving the
-                // result at its default 0 (Data 2026-11-18). Such a CFG goes to the plain if/else walk, which duplicates
-                // the common blocks into both arms (UnvisitSharedTargets). Test: ShortCircuit_ArmsConvergeBeforeMerge_AllEmitters.
-                if (other != mergeNode && ArmsMeetBeforeMerge(shared, other))
-                    continue;
-
-                // the moves of the edge from -> target, and of the pass-through block's own edge when it has one
-                void TakeEdge(BasicBlock target, BasicBlock from)
-                {
-                    PushPhiValues(target, from);
-                    var real = Through(target);
-                    if (real != target)
-                    {
-                        visited.Add(target);
-                        PushPhiValues(real, target);
-                    }
-                }
-
-                string flag = $"sc_{_shortCircuitFlagCounter++}";
-                AppendLine($"var {flag} : bool = false;");
-                int depth = 0;
-                var from = block;
-                for (int i = 0; ; i++)
-                {
-                    var fb = (global::ILGPU.IR.Values.IfBranch)from.Terminator!;
-                    bool sharedOnTrue = Through(fb.TrueTarget) == shared;
-                    var toShared = sharedOnTrue ? fb.TrueTarget : fb.FalseTarget;
-                    var onward = sharedOnTrue ? fb.FalseTarget : fb.TrueTarget;
-                    AppendLine(sharedOnTrue ? $"if ({Load(fb.Condition)}) {{" : $"if (!{Load(fb.Condition)}) {{");
-                    PushIndent();
-                    TakeEdge(toShared, from);
-                    AppendLine($"{flag} = true;");
-                    PopIndent();
-                    AppendLine("} else {");
-                    PushIndent();
-                    depth++;
-                    if (i == chain.Count)
-                    {
-                        TakeEdge(onward, from);
-                        // the else arm runs here, inside the chain: it is the only block a chain block's values can
-                        // reach besides later links (SSA: the shared block and the merge have other predecessors),
-                        // and it excludes the flagged body, so running it before that `if (sc)` changes nothing
-                        if (other != mergeNode)
-                            GenerateStructuredCodeRecursive(other, mergeNode, pd, visited, currentLoop);
-                        break;
-                    }
-                    var link = chain[i];
-                    visited.Add(link);
-                    GenerateBasicBlockCode(link);
-                    from = link;
-                }
-                for (; depth > 0; depth--)
-                {
-                    PopIndent();
-                    AppendLine("}");
-                }
-
-                AppendLine($"if ({flag}) {{");
-                PushIndent();
-                GenerateStructuredCodeRecursive(shared, mergeNode, pd, visited, currentLoop);
-                PopIndent();
-                AppendLine("}");
-                return true;
-            }
-            return false;
-        }
-
         private void UnvisitSharedTargets(BasicBlock falseTarget, BasicBlock? mergeNode,
             HashSet<BasicBlock> visitedBefore, HashSet<BasicBlock> visited)
         {
-            // Blocks newly visited by the true branch
-            var newlyVisited = new HashSet<BasicBlock>(visited, new BasicBlock.Comparer());
-            newlyVisited.ExceptWith(visitedBefore);
-            if (newlyVisited.Count == 0) return;
-
             var toCheck = new Queue<BasicBlock>();
             toCheck.Enqueue(falseTarget);
             var checked_ = new HashSet<BasicBlock>(new BasicBlock.Comparer());
@@ -9883,19 +9926,23 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 if (bb == mergeNode) continue;                 // the arms' meeting point: emitted once, after the if
                 if (visitedBefore.Contains(bb)) continue;      // emitted before this if (loop header, ancestor)
 
-                if (newlyVisited.Contains(bb))
-                {
-                    visited.Remove(bb);
-                    // Its NewView `let`s were declared inside the TRUE arm's braces; the re-emission in the
-                    // false arm is a sibling scope and must declare them again.
-                    foreach (var value in bb)
-                        if (value.Value is global::ILGPU.IR.Values.NewView nv)
-                            _emittedLetBindings.Remove(Load(nv).Name);
-                }
+                if (visited.Remove(bb))
+                    ForgetLetBindings(bb);
 
                 foreach (var succ in bb.Successors)
                     toCheck.Enqueue(succ);
             }
+        }
+
+        /// <summary>
+        /// Before a block is written again: its NewView `let`s were declared inside the braces of the first copy; the next
+        /// one is a sibling scope and must declare them again.
+        /// </summary>
+        private void ForgetLetBindings(BasicBlock block)
+        {
+            foreach (var value in block)
+                if (value.Value is global::ILGPU.IR.Values.NewView nv)
+                    _emittedLetBindings.Remove(Load(nv).Name);
         }
 
         /// <summary>
@@ -10091,6 +10138,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var normal = NormalExitOf(loop);
             if (normal == null) return true;
             var cur = exitBlock;
+            // The break writes the exit block's own code in place. Several breaks and more than a few values: once, after the loop.
+            if (cur != normal && cur.Count > 12 && JoinsOf(cur).WaysIn(cur) > 1) return false;
+            // Not in place when code outside the loop leads there too: it would count as written, and be missing on that way.
+            if (cur != normal && HasNonPhiInstructions(cur))
+                foreach (var from in cur.Predecessors)
+                    if (!loop.Contains(from)) return false;
             for (int i = 0; i < 10; i++)
             {
                 if (cur == normal) return true;
@@ -10179,6 +10232,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     PushPhiValues(ub.Target, chain);
                     chain = ub.Target;
                 }
+                // Behind the loop the walker skips blocks without code: the values they pass on are set here, as every other
+                // break does (EmitIntermediateBlocksToExit), up to the start of an enclosing loop.
+                for (int i = 0; i < 10 && chain != null && !HasNonPhiInstructions(chain); i++)
+                {
+                    if (!(chain.Terminator is global::ILGPU.IR.Values.UnconditionalBranch ub)
+                        || IsLoopHeader(ub.Target, loop) || IsHeaderOfEnclosingLoop(ub.Target, loop)) break;
+                    PushPhiValues(ub.Target, chain);
+                    chain = ub.Target;
+                }
                 AppendLine("break;");
                 return;
             }
@@ -10190,7 +10252,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// run as an if-chain on the flag up to their common post-dominator, which is returned (null: this
         /// walker level is done).
         /// </summary>
-        private BasicBlock? EmitDivergentLoopExits(LoopExitInfo info, BasicBlock? normalStart, BasicBlock? stopBlock,
+        private BasicBlock? EmitDivergentLoopExits(Loops<ReversePostOrder, Forwards>.Node loop, LoopExitInfo info, BasicBlock? normalStart, BasicBlock? stopBlock,
             global::ILGPU.IR.Analyses.Dominators<global::ILGPU.IR.Analyses.ControlFlowDirection.Backwards> pd,
             HashSet<BasicBlock> visited, Loops<ReversePostOrder, Forwards>.Node? enclosing)
         {
@@ -10214,7 +10276,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (normalStart != null) starts.Add(normalStart);
             foreach (var (b, _) in inner) starts.Add(b);
             BasicBlock? merge = pd.GetImmediateCommonDominator(starts.ToArray());
-            if (enclosing != null && merge != null && !enclosing.Contains(merge)) merge = null;
+            if (enclosing != null && (merge == null || !enclosing.Contains(merge)))
+                merge = SpawnDev.ILGPU.CodeGen.StructuredLoopMerge.FindInLoopMerge(starts.ToArray(), enclosing);
             // An exit that returns makes the common post-dominator the function's exit, PAST the caller's stop block (the
             // merge of the if this loop sits in). Walking the regions to it ran that merge and the rest of the function
             // inside this arm, and the other arm then stopped at the (now visited) merge: in a function returning a value
@@ -10226,12 +10289,19 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 && merge.Terminator is global::ILGPU.IR.Values.ReturnTerminator && pd.Dominates(merge, stopBlock);
             if (toCallerStop) merge = stopBlock;
             var stopAt = merge ?? stopBlock;
-            if (toCallerStop) _returnMerge ??= new SpawnDev.ILGPU.CodeGen.StructuredReturnMerge();
+            _returnMerge ??= new SpawnDev.ILGPU.CodeGen.StructuredReturnMerge();
 
             var baseVisited = new HashSet<BasicBlock>(visited);
+            var after = JoinsOf(loop.Headers[0]).WriteOnceAfterLoop(loop, starts, stopAt, enclosing, _returnMerge);
+            if (enclosing != null && merge != null && SpawnDev.ILGPU.CodeGen.StructuredJoins.LeadsTo(merge, after, enclosing))
+            {
+                stopAt = merge = enclosing.Headers[0];
+                after = JoinsOf(loop.Headers[0]).WriteOnceAfterLoop(loop, starts, stopAt, enclosing, _returnMerge);
+            }
+            var joins = DeclareJoins(after);
             void Region(BasicBlock? start)
             {
-                if (start == null || start == stopAt) return;
+                if (start == null || (start == stopAt && !_joinFlags.ContainsKey(start))) return;
                 var rv = new HashSet<BasicBlock>(baseVisited);
                 GenerateStructuredCodeRecursive(start, stopAt, pd, rv, enclosing);
                 visited.UnionWith(rv);
@@ -10250,7 +10320,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 PopIndent();
             }
             AppendLine("}");
-            return merge;
+            EndJoins(null, joins, stopAt, pd, visited, baseVisited, enclosing);
+            return AfterArms(merge, enclosing);
         }
 
         /// <summary>
@@ -10317,7 +10388,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                 if (header == exitUB.Target) { isEnclosingLoopHeader = true; break; }
                             }
                         }
-                        if (isEnclosingLoopHeader) break;
+                        // Unless that header is where the loop's own condition leaves to (an inner loop that ends the
+                        // outer loop's body): nothing is written between the two loops then, so this edge's values are
+                        // ours to push. Without it a `break` out of the inner loop left the outer loop's variables as
+                        // they were, and the outer loop never ended (RandomControlFlow, 2026-12-23).
+                        if (isEnclosingLoopHeader)
+                        {
+                            if (exitUB.Target == normalExitOfLoop) PushPhiValues(exitUB.Target, exitChain);
+                            break;
+                        }
 
                         PushPhiValues(exitUB.Target, exitChain);
                         exitChain = exitUB.Target;
@@ -10779,7 +10858,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // next iteration took the same refill path with unchanged state - an infinite loop, which the
                     // browser reports as DXGI_ERROR_DEVICE_HUNG (SpawnDev.Codecs Vp8CoefBlockDecoderGpu, 2026-10-22).
                     var headerMerge = ComputeIfMergeNode(headerBlock, trueTarget, falseTarget, headerBlock, pd, loopNode);
-                    if (headerMerge != null && headerMerge != headerBlock && loopNode.Contains(headerMerge))
+                    if (headerMerge == headerBlock)
+                        EmitIfElseArms(headerBlock, headerBranch, headerMerge, pd, visited, loopNode);
+                    else if (headerMerge != null && loopNode.Contains(headerMerge))
                     {
                         EmitIfElseArms(headerBlock, headerBranch, headerMerge, pd, visited, loopNode);
                         GenerateStructuredCodeRecursive(headerMerge, headerBlock, pd, visited, loopNode);
@@ -10986,6 +11067,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             site = null;
             if (_emittingHelperFunction || !UniformityAnalyzer.NeedsUniformBroadcast(condition))
                 return natural;
+            return BeginUniformIf(natural, currentLoop, out site);
+        }
+
+        /// <summary>The same for a condition given as text, which the caller knows to need it.</summary>
+        private string BeginUniformIf(string natural, Loops<ReversePostOrder, Forwards>.Node? currentLoop, out UniformIfSite? site)
+        {
             int id = _ufIfCounter++;
             string pre = $"/*__UFIFPRE{id}__*/";
             string preLine = new string(' ', IndentLevel * 4) + pre + Environment.NewLine;
@@ -11036,13 +11123,26 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private string BeginLoopExitIf(global::ILGPU.IR.Value condition, bool negate, Loops<ReversePostOrder, Forwards>.Node? loop)
         {
             var text = BeginUniformIf(condition, negate, loop, out var site);
+            AddLoopExitSite(site, loop);
+            return text;
+        }
+
+        /// <summary>The same for a condition given as text, which the caller knows to need it.</summary>
+        private string BeginLoopExitIf(string condition, Loops<ReversePostOrder, Forwards>.Node loop)
+        {
+            var text = BeginUniformIf(condition, loop, out var site);
+            AddLoopExitSite(site, loop);
+            return text;
+        }
+
+        private void AddLoopExitSite(UniformIfSite? site, Loops<ReversePostOrder, Forwards>.Node? loop)
+        {
             if (site != null && loop != null)
             {
                 if (!_loopExitIfSites.TryGetValue(loop, out var list))
                     _loopExitIfSites[loop] = list = new List<UniformIfSite>();
                 list.Add(site);
             }
-            return text;
         }
 
         /// <summary>Resolves the loop-exit sites of <paramref name="loop"/> against its whole body (which starts at

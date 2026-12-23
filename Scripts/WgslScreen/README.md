@@ -8,13 +8,19 @@ a build with a WebGPU IR pass switched on against the same build with the pass s
 ## What it measures and why
 
 - **Generation.** Each kernel-shaped static method (first parameter is an `Index1D/2D/3D` or `LongIndex1D/2D/3D`) goes
-  through `SpawnDev.ILGPU.ShaderCompiler.Generate` with the WebGPU baseline capability profile and a workgroup size of
-  64. A crash or an exception in one kernel is recorded and does not stop the run.
+  through `SpawnDev.ILGPU.ShaderCompiler.Generate` with the WebGPU baseline capability profile (`--subgroups`: the one
+  of a device with subgroups) and a workgroup size of 64. `--grouped` takes the explicitly grouped kernels instead (no
+  index parameter; most kernels with barriers are among them). A crash or an exception in one kernel is recorded and does not stop the run.
 - **Inlined size.** On Windows, Chrome translates WGSL with Tint and hands the result to the D3D shader compiler, which compiles the fully inlined shader, not
   the WGSL text as written. A helper function called 40 times costs 40 copies there. `wgsl_inline.py` computes, per
   shader, the line count of the entry point with every call expanded. This is the number that tracks compile time, and
   the plain line count of the WGSL file does not.
 - **Validation.** naga checks each generated WGSL file offline. An invalid shader is a shader Chrome would reject.
+- **Chrome's own check.** `node tint_chrome.js <playwright package> <folder>...` makes a shader module of every file in the
+  installed Chrome. Tint refuses shaders naga accepts, above all a barrier outside uniform control flow. Do this for the
+  suite and every consumer, with and without `--subgroups` and `--grouped`, after a change to how control flow is written: without
+  subgroups, shuffles and warp broadcasts are written with barriers. The Playwright package is in
+  `PlaywrightMultiTest/bin/Release/net10.0/.playwright/package` after a build.
 - **ON versus OFF.** Every group is run twice, once with the default (ON) and once with the switch set to false (OFF),
   and `report.py` compares the two: status changes, naga changes, byte-identical shaders, size totals.
 
@@ -129,7 +135,7 @@ python -P <repo>\Scripts\WgslScreen\CompileProbe\ab_summary.py <out.tsv> [table_
 
 - naga does not check WGSL uniformity rules (barriers or derivative-like operations in non-uniform control flow) and
   does not detect an atomic variable that is read as a plain value. A shader can be naga-valid and still be rejected by
-  Chrome.
+  Chrome: use `tint_chrome.js`.
 - 41 suite kernels need a launch-time specialization or take delegates. `Generate` throws for them, identically in
   both modes, so they count as EXCEPTION in both and carry no information about the switch. 10 more are generic and
   are recorded as SKIPPED-GENERIC without being generated.

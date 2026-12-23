@@ -26,16 +26,28 @@ public static class StructuredLoopMerge
     /// crossing its header or leaving it; null when their in-loop paths never meet (each arm ends in a back edge or
     /// an exit of its own).
     /// </summary>
-    public static BasicBlock? FindInLoopMerge(BasicBlock a, BasicBlock b, Loops<ReversePostOrder, Forwards>.Node loop)
+    public static BasicBlock? FindInLoopMerge(BasicBlock a, BasicBlock b, Loops<ReversePostOrder, Forwards>.Node loop) =>
+        FindInLoopMerge(new[] { a, b }, loop);
+
+    /// <summary>The same for the arms of a switch. Targets outside the loop leave it and do not count.</summary>
+    public static BasicBlock? FindInLoopMerge(System.ReadOnlySpan<BasicBlock> targets, Loops<ReversePostOrder, Forwards>.Node loop)
     {
-        var common = InLoopReachable(a, loop, null);
-        common.IntersectWith(InLoopReachable(b, loop, null));
+        HashSet<BasicBlock>? common = null;
+        foreach (var target in targets)
+        {
+            if (!loop.Contains(target)) continue;
+            var reached = InLoopReachable(target, loop, null);
+            if (common == null) common = reached;
+            else common.IntersectWith(reached);
+        }
+        if (common == null) return null;
         // A merge must be on EVERY in-loop path from both arms back to the header (paths that leave the loop are
         // exits and do not count). Being merely reachable from both is not enough: for
         // `if (s < 0 || s >= n) { if (m == 0) break; ... }` the out-of-bounds block is reachable from both arms of
         // `s < 0`, but the in-bounds path bypasses it to the latch. Picking it emitted the latch inside one arm only;
         // the `s < 0` path never advanced the loop - ML PadKernel reflect pad, DXGI_ERROR_DEVICE_HUNG (2026-09-30).
-        common.RemoveWhere(m => ReachesBackEdgeAvoiding(a, m, loop) || ReachesBackEdgeAvoiding(b, m, loop));
+        foreach (var target in targets)
+            common.RemoveWhere(m => ReachesBackEdgeAvoiding(target, m, loop));
         if (common.Count == 0) return null;
         // The earliest convergence point reaches every other one (it is on every in-loop path to them).
         foreach (var candidate in common)

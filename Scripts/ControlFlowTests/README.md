@@ -1,0 +1,19 @@
+# ControlFlowTests
+
+Random control flow for the WebGPU and WebGL generators. WGSL and GLSL have no `goto`, so the generators write a kernel's control flow
+as nested ifs and loops (`CodeGen/StructuredFlowWriter.cs`; for WebGPU kernels with barriers the older walker in
+`WGSLKernelFunctionGenerator.cs`). Mistakes there give wrong results without an error, or loops that never end.
+
+| File | What |
+|---|---|
+| `gen_flow_kernels.py` | Writes kernels with random jumps (also backwards, into loops), loops, `do ... while`, `break`, `continue`, `return` and switches. `1 32` gives the committed tests `RandomControlFlow_*` (every backend against the CPU accelerator). |
+| `offline.py <first seed> <kernels>` | The same kernels with other seeds, without a GPU: generates the shaders, runs them in Node, compares with .NET, validates with naga. |
+| `run_shaders.js` | Turns the WGSL and GLSL of these kernels into JavaScript and runs it. |
+| `Offline/` | The program `offline.py` builds: shaders and expected results. |
+
+Run `offline.py` with a few thousand seeds that were not used before, after every change to the writers. It checks what the generators
+wrote, not what a browser's shader compiler makes of it: `../WgslScreen/tint_chrome.js` shows whether Chrome accepts every kernel, and the
+PMT tests run them.
+
+Found with it on 2026-12-23: the shapes listed in CHANGELOG 5.4.96, all wrong in released versions, and the mistakes in the first drafts
+of their fix. A kernel type the generator does not write stays untested: before it had `do ... while` loops, it missed three of them.

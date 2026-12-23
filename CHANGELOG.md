@@ -3,6 +3,24 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.96 (forks 2.4.52) - unreleased
 
+- **FIX (WebGPU, WebGL): branches and loops of some shapes gave wrong results or never ended.** WGSL and GLSL have no `goto`, so the kernel's control flow
+  is written as nested ifs and loops, and these shapes went wrong, without an error (an endless loop on WebGPU ends in a lost device):
+  a `return` in a case of a `switch` that stands in one arm of an `if` (the other arm skipped everything after the `if`);
+  an inner loop with a `break` at the very end of an outer loop's body (endless);
+  a `do ... while` in another loop with a `goto` to the end of the outer loop's body (endless);
+  two nested loops left at once for two different places (code after the loops was missing);
+  on WebGPU, a `do ... while` in another loop with a `return` that stores something first (the store was lost), or with another loop right behind the two;
+  on WebGPU, `for (;; step) { if (a) continue; if (b) continue; break; }` (endless);
+  on WebGPU, a loop body whose arms share a tail while one arm can also `break` and `continue` (endless);
+  on WebGL, a `[NoInlining]` function with an early `return` before a loop (it returned 0).
+  A helper that is inlined counts too: its `return` in nested loops leaves them all at once.
+  One algorithm (`StructuredFlowWriter`) writes every function now, except WebGPU kernels with barriers, which keep the older writer, corrected: it knows
+  WGSL's rules for conditions around a barrier. Tests `StructuredJoins_*` (21) and `RandomControlFlow_*`: 44 generated kernels and functions with random jumps,
+  loops, switches and returns, 32 of them also behind a barrier. `Scripts/ControlFlowTests` compares thousands more with .NET, without a GPU.
+- **WebGPU, WebGL: code that several paths run into is written once.** A mixed condition such as `if (a || (b && c)) continue;` copied the rest of the loop body
+  into every path, and nested ones multiplied: a shader could be many times larger than its kernel, and slow to build. Such a block stands behind a flag
+  now. Kernels written without `continue`, `break` or early `return` for this reason no longer need that (found by Geordi in SpawnDev.Codecs).
+- **FIX (WebGPU, WebGL): a `goto` into a loop from outside** did not compile in a function that reads a view.
 - **FIX (all backends): an array of more than 32 elements used in the block it is created in did not compile** (`var t = new float[64];` and `t[0] = 1f;`
   right after it, or a short loop that unrolls there): `InternalCompilerException` / `NullReferenceException` in `LoadArrayElementAddress` (Tuvok,
   SpawnDev.ILGPU.ML's attention heads of 64). The loop that zeroes a large array was inserted while the values behind the array were still to be lowered.
@@ -63,7 +81,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `WebGPUBackend.DirectLaunch = false` switches it off, `WebGPUAccelerator.DirectLaunches` counts. Tests `DirectLaunch_*`.
   7 views + 2 ints, interpreted .NET in Chrome: 4 to 5 us a launch, 12 to 15 us without it in the same run; such a launch allocates no .NET memory.
   `WebGPUAccelerator.DispatchLog` gives the launches of one batch the same `Timestamp`, and setting `MaxDispatchLogSize` empties it.
-- **Shader schema version 6** (`CapabilityProfile.CurrentSchemaVersion`): shader bundles built with an older version count as stale, and their kernels compile
+- **Shader schema version 7** (`CapabilityProfile.CurrentSchemaVersion`): shader bundles built with an older version count as stale, and their kernels compile
   at run time until the library is rebuilt with this version.
 - **PERF (WebGPU): a kernel launch costs over a third less host time.** Which argument goes to which binding or scalar slot was worked out again at every
   launch, although it never changes for a kernel; the first launch's result is kept now. 7 views + 2 ints, interpreted .NET in Chrome: 12-13 us a launch,

@@ -46,5 +46,52 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 throw new Exception($"GuardAppleCompiler = {webgl.Backend.GuardAppleCompiler} but the GLSL has guarded keep {hasGuarded}, identity keep {hasIdentity}");
             await Task.CompletedTask;
         });
+
+        static void AppleGuardLoopKernel(Index1D i, ArrayView<int> turns, ArrayView<long> output)
+        {
+            long a = i, b = 1;
+            for (int k = 0; k < turns[0]; k++) { long next = a + b * 3; b = a; a = next; }
+            output[i] = a ^ b;
+        }
+
+        /// <summary>
+        /// The 64-bit values a loop carries from turn to turn go through an opaque zero on Apple GPUs (only there), and the
+        /// guarded loop gives the right result on this device too.
+        /// </summary>
+        [TestMethod]
+        public async Task AppleGuard_LoopCarriedLongs() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGLAccelerator webgl)
+                throw new UnsupportedTestException("the GLSL guard is WebGL only");
+            var method = typeof(BackendTestBase).GetMethod(nameof(AppleGuardLoopKernel), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+            const int n = 64, turns = 40;
+            var expected = new long[n];
+            for (int i = 0; i < n; i++)
+            {
+                long a = i, b = 1;
+                for (int k = 0; k < turns; k++) { long next = a + b * 3; b = a; a = next; }
+                expected[i] = a ^ b;
+            }
+            bool was = webgl.Backend.GuardAppleCompiler;
+            try
+            {
+                foreach (bool guard in new[] { false, true })
+                {
+                    webgl.Backend.GuardAppleCompiler = guard;
+                    var glsl = ((WebGLCompiledKernel)webgl.Backend.Compile(
+                        global::ILGPU.Backends.EntryPoints.EntryPointDescription.FromImplicitlyGroupedKernel(method), KernelSpecialization.Empty)).GLSLSource;
+                    int guards = glsl.Split("| uvec2(uint(gl_VertexID >> 31))").Length - 1;
+                    if (guards != (guard ? 2 : 0)) throw new Exception($"GuardAppleCompiler = {guard}: {guards} guarded values, the loop carries 2");
+                    using var count = accelerator.Allocate1D(new[] { turns });
+                    using var output = accelerator.Allocate1D<long>(n);
+                    accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<long>>(AppleGuardLoopKernel)(n, count.View, output.View);
+                    await accelerator.SynchronizeAsync();
+                    var got = await output.CopyToHostAsync();
+                    for (int i = 0; i < n; i++)
+                        if (got[i] != expected[i]) throw new Exception($"GuardAppleCompiler = {guard}, element {i}: {got[i]}, expected {expected[i]}");
+                }
+            }
+            finally { webgl.Backend.GuardAppleCompiler = was; }
+        });
     }
 }
