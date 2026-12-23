@@ -1,7 +1,7 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.96 (forks 2.4.52) - unreleased
+## 5.4.96 (forks 2.4.52) - 2026-12-23
 
 - **FIX (WebGPU, WebGL): branches and loops of some shapes gave wrong results or never ended.** WGSL and GLSL have no `goto`, so the kernel's control flow
   is written as nested ifs and loops, and these shapes went wrong, without an error (an endless loop on WebGPU ends in a lost device):
