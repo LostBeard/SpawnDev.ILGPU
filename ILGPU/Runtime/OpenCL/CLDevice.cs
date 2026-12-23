@@ -409,6 +409,15 @@ namespace ILGPU.Runtime.OpenCL
                 DeviceId,
                 CLDeviceInfoType.CL_DEVICE_MAX_MEM_ALLOC_SIZE);
 
+            // Resolve whether the device works in the host's own memory. Page locks are for
+            // the way to a device with its own.
+            HasUnifiedMemory =
+                CurrentAPI.GetDeviceInfo(
+                    DeviceId,
+                    CLDeviceInfoType.CL_DEVICE_HOST_UNIFIED_MEMORY,
+                    out int unifiedMemory) == CLError.CL_SUCCESS &&
+                unifiedMemory != 0;
+
             // Resolve max shared memory per block
             MaxSharedMemoryPerGroup = (int)IntrinsicMath.Min(
                 CurrentAPI.GetDeviceInfo<long>(
@@ -516,6 +525,12 @@ namespace ILGPU.Runtime.OpenCL
         /// Returns the OpenCL device type.
         /// </summary>
         public CLDeviceType DeviceType { get; private set; }
+
+        /// <summary>
+        /// Returns true if the device and the host share their memory (integrated GPUs and
+        /// CPUs).
+        /// </summary>
+        public bool HasUnifiedMemory { get; private set; }
 
         /// <summary>
         /// Returns the OpenCL device version.

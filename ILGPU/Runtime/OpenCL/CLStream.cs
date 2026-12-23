@@ -36,6 +36,7 @@ namespace ILGPU.Runtime.OpenCL
         {
             queuePtr = ptr;
             responsibleForHandle = responsible;
+            NeedsBarriers = true;
         }
 
         internal CLStream(CLAccelerator accelerator)
@@ -63,6 +64,13 @@ namespace ILGPU.Runtime.OpenCL
         /// Returns the native OpenCL command queue.
         /// </summary>
         public IntPtr CommandQueue => queuePtr;
+
+        /// <summary>
+        /// Returns true if a command has to be kept from starting before the ones in
+        /// front of it are done. The queues created here are in-order ones, which do that
+        /// by themselves; one from outside may run its commands in any order.
+        /// </summary>
+        internal bool NeedsBarriers { get; }
 
         #endregion
 
@@ -104,6 +112,11 @@ namespace ILGPU.Runtime.OpenCL
         {
             if (!responsibleForHandle || queuePtr == IntPtr.Zero)
                 return;
+
+            // A released queue goes on with its commands, and the end of a page lock has to
+            // come after the copies that use its memory
+            if (disposing && Accelerator is CLAccelerator { HasPageLocks: true })
+                CLException.ThrowIfFailed(CurrentAPI.FinishCommandQueue(queuePtr));
 
             CLException.VerifyDisposed(
                 disposing,

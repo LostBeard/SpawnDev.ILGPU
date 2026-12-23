@@ -133,6 +133,7 @@ namespace ILGPU.Runtime.OpenCL
         CL_DEVICE_GLOBAL_MEM_CACHELINE_SIZE = 0x101D,
         CL_DEVICE_GLOBAL_MEM_CACHE_SIZE = 0x101E,
         CL_DEVICE_GLOBAL_MEM_SIZE = 0x101F,
+        CL_DEVICE_HOST_UNIFIED_MEMORY = 0x1035,
         CL_DEVICE_MAX_CONSTANT_BUFFER_SIZE = 0x1020,
         CL_DEVICE_MAX_CONSTANT_ARGS = 0x1021,
         CL_DEVICE_LOCAL_MEM_TYPE = 0x1022,
@@ -257,6 +258,14 @@ namespace ILGPU.Runtime.OpenCL
         CL_MEM_HOST_READ_ONLY = 1 << 8,
         CL_MEM_HOST_NO_ACCESS = 1 << 9,
         CL_MEM_KERNEL_READ_AND_WRITE = 1 << 12,
+    }
+
+    [Flags]
+    public enum CLMapFlags : long
+    {
+        CL_MAP_READ = 1 << 0,
+        CL_MAP_WRITE = 1 << 1,
+        CL_MAP_WRITE_INVALIDATE_REGION = 1 << 2,
     }
 
     public enum CLKernelWorkGroupInfoType : int

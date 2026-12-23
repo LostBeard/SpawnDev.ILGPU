@@ -1,6 +1,17 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.97 (forks 2.4.53) - unreleased
+
+- **OpenCL: page-locked arrays are page-locked.** `AllocatePageLocked1D` and `CreatePageLockFromPinned` did nothing on OpenCL. On a GPU with its own memory
+  the driver locks the array now (`CLPageLockScope`): copies from and to it go straight to the device and return at once. Measured with the driver alone, an
+  RTX 4070 and 64 MB: 26 GB/s both ways instead of 10.7 up and 9.2 down, and the call returns after about 8 us instead of 6-7 ms. As on CUDA, a copy is not done
+  when it returns: wait before you change or read the array (`Synchronize`). Disposing the array waits by itself. Memory that cannot be locked (integrated GPUs,
+  arrays above `MaxBufferLengthInBytes`, memory that is locked already) is copied as before. Tests `OpenCL_PageLocked_*`. (Tuvok)
+- **OpenCL: no barrier in front of every launch and copy.** ILGPU's queues keep the order of their commands by themselves; each barrier cost about 1 us in the
+  driver, where a launch costs 7. A stream made from a queue of yours (`CLAccelerator.CreateStream(queue, ...)`) keeps them, as it may run its
+  commands in any order. Test `OpenCL_CommandsKeepTheirOrder`.
+
 ## 5.4.96 (forks 2.4.52) - 2026-12-23
 
 Gates: development machine (RTX 4070), all lanes, 12378 / 0 / 1443; SpawnDev.ILGPU.ML's tests on 5.4.96-local.7 2651 / 0 / 318 (Tuvok); SpawnDev.Codecs' changed kernels on 5.4.96-local.7

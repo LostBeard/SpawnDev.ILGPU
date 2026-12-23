@@ -192,6 +192,27 @@
         <Parameter Name="events" Type="IntPtr*" />
         <Parameter Name="resultEvent" Type="IntPtr*" DllFlags="InOut" />
     </Import>
+    <Import Name="clEnqueueMapBuffer"
+            ReturnType="IntPtr">
+        <Parameter Name="queue" Type="IntPtr" />
+        <Parameter Name="buffer" Type="IntPtr" />
+        <Parameter Name="blockingMap" Type="bool" MarshalAs="U4" />
+        <Parameter Name="flags" Type="CLMapFlags" />
+        <Parameter Name="offset" Type="IntPtr" />
+        <Parameter Name="size" Type="IntPtr" />
+        <Parameter Name="numEvents" Type="int" />
+        <Parameter Name="events" Type="IntPtr*" />
+        <Parameter Name="resultEvent" Type="IntPtr*" DllFlags="InOut" />
+        <Parameter Name="errorCode" Type="CLError" Flags="Out" />
+    </Import>
+    <Import Name="clEnqueueUnmapMemObject">
+        <Parameter Name="queue" Type="IntPtr" />
+        <Parameter Name="buffer" Type="IntPtr" />
+        <Parameter Name="mappedPointer" Type="IntPtr" />
+        <Parameter Name="numEvents" Type="int" />
+        <Parameter Name="events" Type="IntPtr*" />
+        <Parameter Name="resultEvent" Type="IntPtr*" DllFlags="InOut" />
+    </Import>
     <Import Name="clEnqueueFillBuffer">
         <Parameter Name="queue" Type="IntPtr" />
         <Parameter Name="buffer" Type="IntPtr" />

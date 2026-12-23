@@ -760,13 +760,17 @@ namespace ILGPU.Runtime.OpenCL
             localWorkSizes[1] = new IntPtr(blockDim.Y);
             localWorkSizes[2] = new IntPtr(blockDim.Z);
 
-            result |= LaunchKernelUnsafe(
+            result |= EnqueueBarrierIfNeeded(stream);
+            result |= clEnqueueNDRangeKernel(
                 stream.CommandQueue,
                 kernel.KernelPtr,
                 3,
                 null,
                 globalWorkSizes,
-                localWorkSizes);
+                localWorkSizes,
+                0,
+                null,
+                null);
 
             binding.Recover();
             return result;
@@ -931,6 +935,49 @@ namespace ILGPU.Runtime.OpenCL
             clReleaseMemObject(buffer);
 
         /// <summary>
+        /// Maps a whole buffer into host memory and waits until that is done.
+        /// </summary>
+        /// <param name="queue">The command queue.</param>
+        /// <param name="buffer">The buffer to map.</param>
+        /// <param name="flags">The mapping flags.</param>
+        /// <param name="size">The buffer size in bytes.</param>
+        /// <param name="ptr">The pointer in host memory.</param>
+        /// <returns>The error code.</returns>
+        internal CLError MapBuffer(
+            IntPtr queue,
+            IntPtr buffer,
+            CLMapFlags flags,
+            IntPtr size,
+            out IntPtr ptr)
+        {
+            ptr = clEnqueueMapBuffer(
+                queue,
+                buffer,
+                true,
+                flags,
+                IntPtr.Zero,
+                size,
+                0,
+                null,
+                null,
+                out CLError errorStatus);
+            return errorStatus;
+        }
+
+        /// <summary>
+        /// Ends the mapping of a buffer and waits until that is done.
+        /// </summary>
+        /// <param name="queue">The command queue.</param>
+        /// <param name="buffer">The mapped buffer.</param>
+        /// <param name="ptr">The pointer in host memory.</param>
+        /// <returns>The error code.</returns>
+        internal CLError UnmapBuffer(IntPtr queue, IntPtr buffer, IntPtr ptr)
+        {
+            var status = clEnqueueUnmapMemObject(queue, buffer, ptr, 0, null, null);
+            return status != CLError.CL_SUCCESS ? status : FinishCommandQueue(queue);
+        }
+
+        /// <summary>
         /// Reads from a buffer into host memory.
         /// </summary>
         /// <param name="stream">
@@ -954,7 +1001,7 @@ namespace ILGPU.Runtime.OpenCL
             IntPtr ptr)
         {
             var clStream = stream.AsNotNullCast<CLStream>();
-            CLException.ThrowIfFailed(EnqueueBarrier(clStream.CommandQueue));
+            CLException.ThrowIfFailed(EnqueueBarrierIfNeeded(clStream));
             return clEnqueueReadBuffer(
                 clStream.CommandQueue,
                 buffer,
@@ -991,7 +1038,7 @@ namespace ILGPU.Runtime.OpenCL
             IntPtr ptr)
         {
             var clStream = stream.AsNotNullCast<CLStream>();
-            CLException.ThrowIfFailed(EnqueueBarrier(clStream.CommandQueue));
+            CLException.ThrowIfFailed(EnqueueBarrierIfNeeded(clStream));
             return clEnqueueWriteBuffer(
                 clStream.CommandQueue,
                 buffer,
@@ -1026,7 +1073,7 @@ namespace ILGPU.Runtime.OpenCL
             where T : unmanaged
         {
             var clStream = stream.AsNotNullCast<CLStream>();
-            CLException.ThrowIfFailed(EnqueueBarrier(clStream.CommandQueue));
+            CLException.ThrowIfFailed(EnqueueBarrierIfNeeded(clStream));
             return clEnqueueFillBuffer(
                 clStream.CommandQueue,
                 buffer,
@@ -1065,7 +1112,7 @@ namespace ILGPU.Runtime.OpenCL
             IntPtr size)
         {
             var clStream = stream.AsNotNullCast<CLStream>();
-            CLException.ThrowIfFailed(EnqueueBarrier(clStream.CommandQueue));
+            CLException.ThrowIfFailed(EnqueueBarrierIfNeeded(clStream));
             return clEnqueueCopyBuffer(
                 clStream.CommandQueue,
                 sourceBuffer,
@@ -1120,6 +1167,19 @@ namespace ILGPU.Runtime.OpenCL
                 0,
                 null,
                 null);
+
+        /// <summary>
+        /// Enqueues a barrier if the commands of the given stream could overtake each
+        /// other. An in-order queue needs none, and each costs about a microsecond in the
+        /// driver (NVIDIA; a launch costs 7).
+        /// </summary>
+        /// <param name="stream">The stream.</param>
+        /// <returns>The error code.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private CLError EnqueueBarrierIfNeeded(CLStream stream) =>
+            stream.NeedsBarriers
+            ? EnqueueBarrier(stream.CommandQueue)
+            : CLError.CL_SUCCESS;
 
         /// <summary>
         /// Enqueues a barrier command on the given command queue which waits for the

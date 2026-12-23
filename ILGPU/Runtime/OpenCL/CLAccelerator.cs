@@ -20,6 +20,7 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Threading;
 using static ILGPU.Runtime.OpenCL.CLAPI;
 
 namespace ILGPU.Runtime.OpenCL
@@ -655,9 +656,55 @@ namespace ILGPU.Runtime.OpenCL
             IntPtr pinned,
             long numElements)
         {
+            if (!Device.HasUnifiedMemory &&
+                CLPageLock.TryCreate(
+                    this,
+                    pinned,
+                    numElements * Interop.SizeOf<T>()) is { } pageLock)
+            {
+                return new CLPageLockScope<T>(this, pageLock, numElements);
+            }
             Trace.WriteLine(RuntimeErrorMessages.NotSupportedPageLock);
             return new NullPageLockScope<T>(this, pinned, numElements);
         }
+
+        /// <summary>
+        /// Returns the queue on which page locks are made and ended. They wait for their
+        /// queue, so they have one without other work.
+        /// </summary>
+        internal IntPtr GetPageLockQueue()
+        {
+            lock (pageLockQueueLock)
+            {
+                if (pageLockQueue == IntPtr.Zero)
+                {
+                    CLException.ThrowIfFailed(
+                        CurrentAPI.CreateCommandQueue(
+                            PlatformVersion,
+                            DeviceId,
+                            NativePtr,
+                            default,
+                            out pageLockQueue));
+                }
+                return pageLockQueue;
+            }
+        }
+
+        private readonly object pageLockQueueLock = new object();
+        private IntPtr pageLockQueue;
+        private int numPageLocks;
+
+        /// <summary>
+        /// Returns true if host memory is locked for this accelerator.
+        /// </summary>
+        internal bool HasPageLocks => Volatile.Read(ref numPageLocks) > 0;
+
+        /// <summary>
+        /// Counts a page lock that begins or ends.
+        /// </summary>
+        /// <param name="change">1 or -1.</param>
+        internal void AddPageLocks(int change) =>
+            Interlocked.Add(ref numPageLocks, change);
 
         #endregion
 
@@ -666,11 +713,21 @@ namespace ILGPU.Runtime.OpenCL
         /// <summary>
         /// Disposes the current OpenCL context.
         /// </summary>
-        protected override void DisposeAccelerator_SyncRoot(bool disposing) =>
+        protected override void DisposeAccelerator_SyncRoot(bool disposing)
+        {
+            if (pageLockQueue != IntPtr.Zero)
+            {
+                CLException.VerifyDisposed(
+                    disposing,
+                    CurrentAPI.ReleaseCommandQueue(pageLockQueue));
+                pageLockQueue = IntPtr.Zero;
+            }
+
             // Dispose the current context
             CLException.VerifyDisposed(
                 disposing,
                 CurrentAPI.ReleaseContext(NativePtr));
+        }
 
         #endregion
     }

@@ -79,6 +79,169 @@ public class OpenCLTests : BackendTestBase
         }
     });
 
+    static int PageLockValue(int i, int round) => i * 7 + (i >> 13) + round * 1_000_003;
+
+    static void ExpectPageLockValues(ReadOnlySpan<int> got, int round, string what)
+    {
+        for (int i = 0; i < got.Length; i++)
+        {
+            if (got[i] != PageLockValue(i, round))
+                throw new Exception($"{what}: element {i} is {got[i]}, expected {PageLockValue(i, round)}");
+        }
+    }
+
+    /// <summary>
+    /// Page-locked arrays on OpenCL, whose copies return before they are done: up and down, an array disposed right after its copy was started, an
+    /// array locked twice (OpenCL leaves two buffers over the same host memory undefined, so the second is not locked), and one in the middle
+    /// of an array that is locked as a whole. Integrated GPUs do not lock, and have to give the same results.
+    /// </summary>
+    [TestMethod]
+    public async Task OpenCL_PageLocked_CopiesBothWays() => await RunTest(async accelerator =>
+    {
+        const int Length = 16 * 1024 * 1024;
+        bool locks = !((CLAccelerator)accelerator).Device.HasUnifiedMemory;
+        using var device = accelerator.Allocate1D<int>(Length);
+        for (int round = 0; round < 4; round++)
+        {
+            // Up, and gone before the copy is done
+            var up = accelerator.AllocatePageLocked1D<int>(Length, true);
+            var span = up.Span;
+            for (int i = 0; i < span.Length; i++) span[i] = PageLockValue(i, round);
+            device.View.CopyFrom(up.ArrayView);
+            up.Dispose();
+            span.Clear();
+            ExpectPageLockValues(device.GetAsArray1D(), round, $"round {round}, up");
+
+            // Down
+            using var down = accelerator.AllocatePageLocked1D<int>(Length, true);
+            device.View.CopyTo(down.ArrayView);
+            accelerator.Synchronize();
+            ExpectPageLockValues(down.Span, round, $"round {round}, down");
+        }
+
+        // The same memory twice, and a part of it
+        var pinned = GC.AllocateUninitializedArray<int>(Length, pinned: true);
+        for (int i = 0; i < Length; i++) pinned[i] = PageLockValue(i, 9);
+        using (var whole = accelerator.CreatePageLockFromPinned(pinned))
+        using (var again = accelerator.CreatePageLockFromPinned(pinned))
+        using (var part = accelerator.CreatePageLockFromPinned<int>(System.Runtime.InteropServices.Marshal.UnsafeAddrOfPinnedArrayElement(pinned, 1000), 5000))
+        {
+            if (locks != whole is CLPageLockScope<int>)
+                throw new Exception($"the array is locked: {!locks}, expected: {locks}");
+            if (again is CLPageLockScope<int> || part is CLPageLockScope<int>)
+                throw new Exception("memory that is locked already was locked again");
+            foreach (var (scope, start) in new[] { (whole, 0), (again, 0), (part, 1000) })
+            {
+                device.MemSetToZero();
+                device.View.SubView(start, scope.Length).CopyFrom(scope.ArrayView);
+                accelerator.Synchronize();
+                var got = device.GetAsArray1D();
+                for (int i = 0; i < scope.Length; i++)
+                {
+                    if (got[start + i] != PageLockValue(start + i, 9))
+                        throw new Exception($"scope at {start}: element {i} is {got[start + i]}");
+                }
+            }
+        }
+        using (var after = accelerator.CreatePageLockFromPinned(pinned))
+        {
+            if (locks != after is CLPageLockScope<int>)
+                throw new Exception("the memory cannot be locked again after its lock has ended");
+        }
+        ExpectPageLockValues(pinned, 9, "the array after its locks");
+        await Task.CompletedTask;
+    });
+
+    /// <summary>
+    /// The aggressive page-locking mode locks a caller's own array for each copy, and ends the lock when the copy has been started.
+    /// </summary>
+    [TestMethod]
+    public void OpenCL_PageLocked_AggressiveMode()
+    {
+        using var context = Context.Create(builder => builder.OpenCL().PageLocking(PageLockingMode.Aggressive));
+        if (context.GetCLDevices().Count == 0)
+            throw new UnsupportedTestException("No OpenCL devices found");
+        using var accelerator = context.GetCLDevices()[0].CreateCLAccelerator(context);
+        const int Length = 4 * 1024 * 1024;
+        using var device = accelerator.Allocate1D<int>(Length);
+        var source = new int[Length];
+        var target = new int[Length];
+        for (int round = 0; round < 8; round++)
+        {
+            for (int i = 0; i < Length; i++) source[i] = PageLockValue(i, round);
+            device.View.CopyFromCPU(source);
+            Array.Clear(target);
+            device.View.CopyToCPU(target);
+            ExpectPageLockValues(target, round, $"round {round}");
+        }
+    }
+
+    static void TimesThreePlusOneKernel(Index1D i, ArrayView<int> from, ArrayView<int> to) => to[i] = from[i] * 3 + 1;
+
+    /// <summary>
+    /// Kernels and copies that need the one before them, on a stream of ILGPU's own (its queue keeps the order) and on one made from a queue that may run
+    /// its commands in any order.
+    /// </summary>
+    [TestMethod]
+    public async Task OpenCL_CommandsKeepTheirOrder() => await RunTest(async accelerator =>
+    {
+        var cl = (CLAccelerator)accelerator;
+        const int Length = 1 << 20;
+        const int Steps = 60;
+        var expected = new int[Length];
+        for (int i = 0; i < Length; i++)
+        {
+            int v = i;
+            for (int s = 0; s < Steps; s++) v = v * 3 + 1;
+            expected[i] = v;
+        }
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>>(TimesThreePlusOneKernel);
+        foreach (bool outOfOrder in new[] { false, true })
+        {
+            AcceleratorStream stream;
+            if (outOfOrder)
+            {
+                var error = CLAPI.CurrentAPI.CreateCommandQueue(cl.PlatformVersion, cl.DeviceId, cl.NativePtr,
+                    CLCommandQueueProperties.CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE, out IntPtr queue);
+                if (error != CLError.CL_SUCCESS)
+                {
+                    Console.WriteLine($"[report] OpenCL {accelerator.Name}: no queue without order ({error})");
+                    continue;
+                }
+                stream = cl.CreateStream(queue, true);
+            }
+            else
+            {
+                stream = accelerator.CreateStream();
+            }
+            using (stream)
+            using (var a = accelerator.Allocate1D<int>(Length))
+            using (var b = accelerator.Allocate1D<int>(Length))
+            using (var c = accelerator.Allocate1D<int>(Length))
+            {
+                for (int round = 0; round < 5; round++)
+                {
+                    a.MemSetToZero(stream);
+                    a.View.CopyFromCPU(stream, Enumerable.Range(0, Length).ToArray());
+                    for (int s = 0; s < Steps; s += 2)
+                    {
+                        kernel(stream, Length, a.View, b.View);
+                        c.View.CopyFrom(stream, b.View);
+                        b.MemSet(stream, 0x55);
+                        kernel(stream, Length, c.View, a.View);
+                    }
+                    var got = a.View.GetAsArray1D(stream);
+                    for (int i = 0; i < Length; i++)
+                    {
+                        if (got[i] != expected[i])
+                            throw new Exception($"{(outOfOrder ? "queue without order" : "own queue")}, round {round}: element {i} is {got[i]}, expected {expected[i]}");
+                    }
+                }
+            }
+        }
+        await Task.CompletedTask;
+    });
+
     /// <summary>
     /// fp32 division and sqrt with and without -cl-fp32-correctly-rounded-divide-sqrt on every OpenCL device: with it
     /// (the default) the results must be bit-exact with .NET; without it the mismatch count is reported (0 on NVIDIA,

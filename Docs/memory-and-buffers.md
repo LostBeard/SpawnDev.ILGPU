@@ -96,6 +96,22 @@ float[] newData = ComputeNewData();
 buffer.CopyFromCPU(newData);
 ```
 
+### Via Page-Locked Arrays (CUDA, OpenCL)
+
+A copy from an ordinary array passes through memory of the driver first. A page-locked array is read by the GPU itself: more than twice as fast for large
+data, and the copy returns at once, so the CPU can prepare the next block meanwhile.
+
+```csharp
+using var staging = accelerator.AllocatePageLocked1D<float>(length);
+Fill(staging.Span);
+buffer.View.CopyFrom(staging.ArrayView);   // returns before the copy is done
+accelerator.Synchronize();                 // wait before you change or dispose what is being copied
+```
+
+- `buffer.View.CopyTo(staging.ArrayView)` reads back the same way. The values are there after `Synchronize()`.
+- Locking takes time, and the locked memory is not available to other programs. Keep a few arrays and use them again.
+- It works on CUDA and, since 5.4.97, on OpenCL devices with their own memory. Elsewhere the same code runs with ordinary memory.
+
 ### Via Scalar Parameters
 
 Scalar values (`int`, `float`, etc.) are passed directly to kernels as parameters — no buffer needed:
