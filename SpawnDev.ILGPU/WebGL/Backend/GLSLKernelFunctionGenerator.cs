@@ -4337,37 +4337,11 @@ namespace SpawnDev.ILGPU.WebGL.Backend
 
             string op = GetCompareOp(value.Kind);
 
-            bool isFloatScalar = (value.Left.BasicValueType == BasicValueType.Float32
-                || value.Left.BasicValueType == BasicValueType.Float16);
+            bool isFloatScalar = value.Left.BasicValueType.IsFloat();
 
-            // Two cases for f32 NaN safety - mirror of WGSL fix:
-            //   1. Unordered LT/LE/GT/GE: emit `is_nan(l) || is_nan(r) || (l op r)`.
-            //   2. Equal/NotEqual: drivers may compare NaN bit patterns as equal.
-            //      Always apply NaN guard for IEEE-strict semantics.
-            // Diagnosed against FloatNaNComparisonTest 2026-04-29.
-            bool isNativeFloatUnordered = isFloatScalar && value.IsUnsignedOrUnordered
-                && value.Kind != CompareKind.NotEqual
-                && value.Kind != CompareKind.Equal;
-            bool isNativeFloatEqualLike = isFloatScalar
-                && (value.Kind == CompareKind.Equal || value.Kind == CompareKind.NotEqual);
-
-            if (isNativeFloatUnordered)
+            if (isFloatScalar && NaNSafeCompare(value, $"{left}", $"{right}", op) is string compare)
             {
-                // Inline the bit-pattern NaN check (exponent all 1s AND mantissa
-                // nonzero) so we don't depend on _f32_is_nan_bits being included
-                // — that helper is only emitted with the f64 emulation library.
-                string LIsNaN = $"((floatBitsToUint({left}) & 0x7F800000u) == 0x7F800000u && (floatBitsToUint({left}) & 0x007FFFFFu) != 0u)";
-                string RIsNaN = $"((floatBitsToUint({right}) & 0x7F800000u) == 0x7F800000u && (floatBitsToUint({right}) & 0x007FFFFFu) != 0u)";
-                AppendLine($"{prefix}{target} = ({LIsNaN} || {RIsNaN} || ({left} {op} {right}));");
-            }
-            else if (isNativeFloatEqualLike)
-            {
-                string LIsNaN = $"((floatBitsToUint({left}) & 0x7F800000u) == 0x7F800000u && (floatBitsToUint({left}) & 0x007FFFFFu) != 0u)";
-                string RIsNaN = $"((floatBitsToUint({right}) & 0x7F800000u) == 0x7F800000u && (floatBitsToUint({right}) & 0x007FFFFFu) != 0u)";
-                if (value.Kind == CompareKind.Equal)
-                    AppendLine($"{prefix}{target} = (!({LIsNaN}) && !({RIsNaN}) && ({left} == {right}));");
-                else
-                    AppendLine($"{prefix}{target} = ({LIsNaN} || {RIsNaN} || ({left} != {right}));");
+                AppendLine($"{prefix}{target} = {compare};");
             }
             else
             {

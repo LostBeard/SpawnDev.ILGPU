@@ -1872,11 +1872,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // emu_f64 routes to f64_is_nan / f64_is_inf helpers (vec2/vec4
                 // comparisons would return vec2<bool>/vec4<bool>, not bool).
                 UnaryArithmeticKind.IsNaNF => operandType == "f32"
-                    ? $"((bitcast<u32>({operand}) & 0x7F800000u) == 0x7F800000u && (bitcast<u32>({operand}) & 0x007FFFFFu) != 0u)"
+                    ? WgslIsNaNExpr(operand.ToString(), operandType)
                     : operandType == "f16"
                         // Native f16: pack into vec2<f16> for valid bitcast<u32>; bottom 16 bits = f16 bits.
                         // f16 NaN: exponent (bits 14-10) all 1s = 0x7C00, mantissa (bits 9-0) nonzero.
-                        ? $"((bitcast<u32>(vec2<f16>({operand}, 0.0h)) & 0x7C00u) == 0x7C00u && (bitcast<u32>(vec2<f16>({operand}, 0.0h)) & 0x03FFu) != 0u)"
+                        ? WgslIsNaNExpr(operand.ToString(), operandType)
                         : operandType == "emu_f64"
                             ? $"f64_is_nan({operand})"
                             : $"({operand} != {operand})",
@@ -1894,7 +1894,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // f16 Finite: exponent != all 1s.
                         ? $"((bitcast<u32>(vec2<f16>({operand}, 0.0h)) & 0x7C00u) != 0x7C00u)"
                         : operandType == "emu_f64"
-                            ? $"(!f64_is_nan({operand}) && !f64_is_inf({operand}))"
+                            ? $"!(f64_is_nan({operand}) | f64_is_inf({operand}))"
                             : $"(({operand} == {operand}) && (abs({operand}) != (1.0 / 0.0)))",
 
                 // Bit Operations. An emulated 64-bit integer is its low and its high word (x, y).
@@ -2025,7 +2025,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     if (value.IsUnsignedOrUnordered && value.Kind != CompareKind.NotEqual)
                     {
                         AppendLine(
-                            $"{target} = (f64_is_nan({left}) || f64_is_nan({right})) || {emulFunc}({left}, {right});");
+                            $"{target} = f64_is_nan({left}) | f64_is_nan({right}) | {emulFunc}({left}, {right});");
                     }
                     else
                     {
@@ -2043,36 +2043,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 && value.Kind != CompareKind.Equal
                 && value.Kind != CompareKind.NotEqual;
 
-            // f32 NaN safety - mirror of the kernel-function-generator override.
-            // Helper functions still use this base class generator, so any
-            // helper using f32 compare also needs the same NaN-safe codegen.
-            bool isFloatScalar = (value.Left.BasicValueType == BasicValueType.Float32
-                    || value.Left.BasicValueType == BasicValueType.Float16)
-                && !leftType.StartsWith("vec") && !rightType.StartsWith("vec");
-            bool isNativeFloatUnordered = isFloatScalar && value.IsUnsignedOrUnordered
-                && value.Kind != CompareKind.NotEqual
-                && value.Kind != CompareKind.Equal;
-            bool isNativeFloatEqualLike = isFloatScalar
-                && (value.Kind == CompareKind.Equal || value.Kind == CompareKind.NotEqual);
+            bool isFloatScalar = value.Left.BasicValueType.IsFloat() && !leftType.StartsWith("vec") && !rightType.StartsWith("vec");
 
             if (needsUnsignedCast)
             {
                 AppendLine($"{target} = bitcast<u32>({left}) {op} bitcast<u32>({right});");
             }
-            else if (isNativeFloatUnordered)
+            else if (isFloatScalar && NaNSafeCompare(value, $"{left}", $"{right}", leftType, rightType, op) is string compare)
             {
-                string LIsNaN = WgslIsNaNExpr($"{left}", leftType);
-                string RIsNaN = WgslIsNaNExpr($"{right}", rightType);
-                AppendLine($"{target} = ({LIsNaN} || {RIsNaN} || ({left} {op} {right}));");
-            }
-            else if (isNativeFloatEqualLike)
-            {
-                string LIsNaN = WgslIsNaNExpr($"{left}", leftType);
-                string RIsNaN = WgslIsNaNExpr($"{right}", rightType);
-                if (value.Kind == CompareKind.Equal)
-                    AppendLine($"{target} = (!({LIsNaN}) && !({RIsNaN}) && ({left} == {right}));");
-                else
-                    AppendLine($"{target} = ({LIsNaN} || {RIsNaN} || ({left} != {right}));");
+                AppendLine($"{target} = {compare};");
             }
             else
             {
@@ -2086,28 +2065,17 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// packed via `vec2&lt;f16&gt;(x, 0.0h)` first because `bitcast&lt;u32&gt;(f16)`
         /// is not valid WGSL (Tint rejects with "no matching call to bitcast&lt;u32&gt;(f16)";
         /// see candidates list - only `vec2&lt;f16&gt; -&gt; u32` is valid).
-        /// f16 NaN: exponent bits 14-10 all 1s = 0x7C00, mantissa bits 9-0 nonzero (0x03FF mask).
-        /// f32 NaN: exponent bits 30-23 all 1s = 0x7F800000, mantissa bits 22-0 nonzero (0x007FFFFF mask).
+        /// NaN is what lies above infinity: 0x7C00 (f16), 0x7F800000 (f32), without the sign.
         /// </summary>
-        private static string WgslIsNaNExpr(string operand, string wgslType)
-        {
-            if (wgslType == "f16")
-            {
-                return $"((bitcast<u32>(vec2<f16>({operand}, 0.0h)) & 0x7C00u) == 0x7C00u && "
-                    + $"(bitcast<u32>(vec2<f16>({operand}, 0.0h)) & 0x03FFu) != 0u)";
-            }
-            // f32 path. Also reached for emulated-f16 (locals are f32 in that mode) -
-            // bits represent the f32 promotion of the original f16 value, so the f32
-            // NaN pattern is correct after promotion.
-            return $"((bitcast<u32>({operand}) & 0x7F800000u) == 0x7F800000u && "
-                + $"(bitcast<u32>({operand}) & 0x007FFFFFu) != 0u)";
-        }
+        private static string WgslIsNaNExpr(string operand, string wgslType) =>
+            // Emulated f16 is f32 here, and NaN stays NaN in the conversion.
+            wgslType == "f16"
+                ? $"((bitcast<u32>(vec2<f16>({operand}, 0.0h)) & 0x7FFFu) > 0x7C00u)"
+                : $"((bitcast<u32>({operand}) & 0x7FFFFFFFu) > 0x7F800000u)";
 
-        /// <summary>Public proxy of <see cref="WgslIsNaNExpr"/> for use by partial-class /
-        /// derived generators (e.g. WGSLKernelFunctionGenerator) that need the same NaN
-        /// bit-pattern emit.</summary>
-        internal static string WgslIsNaNExprPublic(string operand, string wgslType)
-            => WgslIsNaNExpr(operand, wgslType);
+        /// <summary>A comparison of two float scalars that is right for NaN, or null if WGSL's operator is.</summary>
+        internal static string? NaNSafeCompare(CompareValue value, string left, string right, string leftType, string rightType, string op) =>
+            FloatCompares.Write(value, left, right, WgslIsNaNExpr(left, leftType), WgslIsNaNExpr(right, rightType), op, "|");
 
         // Conversions
         /// <summary>Emits a type conversion using <see cref="BuildConvertExpression"/>.</summary>

@@ -8184,7 +8184,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     if (value.IsUnsignedOrUnordered && value.Kind != CompareKind.NotEqual)
                     {
                         AppendLine(
-                            $"{prefix}{target} = (f64_is_nan({left}) || f64_is_nan({right})) || {emulFunc}({left}, {right});");
+                            $"{prefix}{target} = f64_is_nan({left}) | f64_is_nan({right}) | {emulFunc}({left}, {right});");
                     }
                     else
                     {
@@ -8230,51 +8230,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 && value.Kind != CompareKind.Equal
                 && value.Kind != CompareKind.NotEqual;
 
-            bool isFloatScalar = (value.Left.BasicValueType == BasicValueType.Float32
-                    || value.Left.BasicValueType == BasicValueType.Float16)
-                && !leftIsVec && !rightIsVec;
-
-            // Three cases for f32 NaN safety:
-            //   1. Unordered LT/LE/GT/GE: emit `is_nan(l) || is_nan(r) || (l op r)`
-            //      to force TRUE for NaN. Required because ILGPU's IR negates
-            //      `clt+brfalse` to `cge+brtrue [Unordered]`.
-            //   2. Equal/NotEqual on f32 (ordered or unordered): Tint / Chrome
-            //      WGSL backend has a long-standing bug where bit-identical NaN
-            //      operands compare equal. Always apply explicit NaN guard for
-            //      IEEE-strict semantics. Equal returns FALSE for NaN, NotEqual
-            //      returns TRUE.
-            // Diagnosed against FloatNaNComparisonTest 2026-04-29.
-            bool isNativeFloatUnordered = isFloatScalar && value.IsUnsignedOrUnordered
-                && value.Kind != CompareKind.NotEqual
-                && value.Kind != CompareKind.Equal;
-            bool isNativeFloatEqualLike = isFloatScalar
-                && (value.Kind == CompareKind.Equal || value.Kind == CompareKind.NotEqual);
+            bool isFloatScalar = value.Left.BasicValueType.IsFloat() && !leftIsVec && !rightIsVec;
 
             if (needsUnsignedCast)
             {
                 AppendLine($"{prefix}{target} = bitcast<u32>({left}) {op} bitcast<u32>({right});");
             }
-            else if (isNativeFloatUnordered)
+            else if (isFloatScalar && NaNSafeCompare(value, $"{left}", $"{right}", leftType, rightType, op) is string compare)
             {
-                // IEEE 754 NaN bit pattern: exponent all 1s AND mantissa nonzero.
-                // Bit-pattern detect (`val != val` may be optimised away by the
-                // shader compiler; bitcast survives optimisation).
-                string LIsNaN = WGSLCodeGenerator.WgslIsNaNExprPublic($"{left}", leftType);
-                string RIsNaN = WGSLCodeGenerator.WgslIsNaNExprPublic($"{right}", rightType);
-                AppendLine($"{prefix}{target} = ({LIsNaN} || {RIsNaN} || ({left} {op} {right}));");
-            }
-            else if (isNativeFloatEqualLike)
-            {
-                // Equal: IEEE result is FALSE for NaN regardless of ordered or
-                // unordered. NotEqual: IEEE result is TRUE for NaN regardless.
-                // Tint compares NaN bit patterns directly so explicit NaN guard
-                // is required for both flag states.
-                string LIsNaN = WGSLCodeGenerator.WgslIsNaNExprPublic($"{left}", leftType);
-                string RIsNaN = WGSLCodeGenerator.WgslIsNaNExprPublic($"{right}", rightType);
-                if (value.Kind == CompareKind.Equal)
-                    AppendLine($"{prefix}{target} = (!({LIsNaN}) && !({RIsNaN}) && ({left} == {right}));");
-                else // NotEqual
-                    AppendLine($"{prefix}{target} = ({LIsNaN} || {RIsNaN} || ({left} != {right}));");
+                AppendLine($"{prefix}{target} = {compare};");
             }
             else if (leftIsVec && !rightIsVec)
             {

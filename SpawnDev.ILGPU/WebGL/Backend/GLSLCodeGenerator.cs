@@ -1552,6 +1552,13 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             AppendLine($"{target} = {castResult};");
         }
 
+        /// <summary>A comparison of two float scalars that is right for NaN, or null if GLSL's operator is. GLSL has no <c>|</c> for bools.</summary>
+        internal static string? NaNSafeCompare(CompareValue value, string left, string right, string op) =>
+            FloatCompares.Write(value, left, right, IsNaN(left), IsNaN(right), op, "||");
+
+        /// <summary>NaN is what lies above infinity, without the sign. <c>isnan(x)</c> and <c>x != x</c> may be folded away.</summary>
+        private static string IsNaN(string operand) => $"((floatBitsToUint({operand}) & 0x7FFFFFFFu) > 0x7F800000u)";
+
         /// <summary>True for an emulated 64-bit integer: a <c>uvec2</c> of its low and its high word.</summary>
         private static bool Is64BitPair(Variable operand) => operand.Type == "uvec2";
 
@@ -1748,29 +1755,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 return;
             }
 
-            bool isFloatScalar = (value.Left.BasicValueType == BasicValueType.Float32
-                    || value.Left.BasicValueType == BasicValueType.Float16)
-                && !leftType.StartsWith("vec") && !rightType.StartsWith("vec");
-            bool isNativeFloatUnordered = isFloatScalar && value.IsUnsignedOrUnordered
-                && value.Kind != CompareKind.NotEqual
-                && value.Kind != CompareKind.Equal;
-            bool isNativeFloatEqualLike = isFloatScalar
-                && (value.Kind == CompareKind.Equal || value.Kind == CompareKind.NotEqual);
-
-            if (isNativeFloatUnordered)
+            bool isFloatScalar = value.Left.BasicValueType.IsFloat() && !leftType.StartsWith("vec") && !rightType.StartsWith("vec");
+            if (isFloatScalar && NaNSafeCompare(value, $"{left}", $"{right}", op) is string compare)
             {
-                string LIsNaN = $"((floatBitsToUint({left}) & 0x7F800000u) == 0x7F800000u && (floatBitsToUint({left}) & 0x007FFFFFu) != 0u)";
-                string RIsNaN = $"((floatBitsToUint({right}) & 0x7F800000u) == 0x7F800000u && (floatBitsToUint({right}) & 0x007FFFFFu) != 0u)";
-                AppendLine($"{target} = ({LIsNaN} || {RIsNaN} || ({left} {op} {right}));");
-            }
-            else if (isNativeFloatEqualLike)
-            {
-                string LIsNaN = $"((floatBitsToUint({left}) & 0x7F800000u) == 0x7F800000u && (floatBitsToUint({left}) & 0x007FFFFFu) != 0u)";
-                string RIsNaN = $"((floatBitsToUint({right}) & 0x7F800000u) == 0x7F800000u && (floatBitsToUint({right}) & 0x007FFFFFu) != 0u)";
-                if (value.Kind == CompareKind.Equal)
-                    AppendLine($"{target} = (!({LIsNaN}) && !({RIsNaN}) && ({left} == {right}));");
-                else
-                    AppendLine($"{target} = ({LIsNaN} || {RIsNaN} || ({left} != {right}));");
+                AppendLine($"{target} = {compare};");
             }
             else
             {

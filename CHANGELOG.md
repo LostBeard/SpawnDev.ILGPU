@@ -3,6 +3,10 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.97 (forks 2.4.53) - unreleased
 
+- **WebGPU: comparisons of floats without short circuits.** A comparison that must be right for NaN looks at the bits of both values first, and joined the
+  checks with `||` and `&&`. Chrome's software adapter (SwiftShader) did not finish a kernel with 42 of them; with `|`, and one integer comparison per check,
+  it takes half a second. The other side of a constant or of a converted integer needs one check only. WebGL has the shorter checks too. `BFloat16`, FP8 and
+  4-bit values are compared this way as well: NaN was not looked at. Tests `FloatCompares_*` (found by Worf, measured by Tuvok). MEASURE
 - **WebGPU: the replay of a captured plan puts a run of dispatches into one compute pass**, as every other launch does since 5.3.1. It opened a pass for each.
   `WebGPUBackend.BatchSinglePass = false` restores that. MEASURE
 - **OpenCL: page-locked arrays are page-locked.** `AllocatePageLocked1D` and `CreatePageLockFromPinned` did nothing on OpenCL. On a GPU with its own memory
