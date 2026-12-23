@@ -1018,9 +1018,37 @@ namespace ILGPU.Backends.OpenCL
             var target = Allocate(value);
 
             using var statement = BeginStatement(target);
+            // an emulated Half is a float pointer here, its field a ushort
+            if (IsFloat16PointerEmulated(value.Type))
+                statement.AppendCast(value.Type);
             statement.AppendCommand(CLInstructions.AddressOfOperation);
             statement.AppendArgument(source);
             statement.AppendFieldViaPtr(value.FieldSpan.Access);
+        }
+
+        /// <summary>
+        /// The helpers between the float a small floating-point value computes as and the 1 or
+        /// 2 bytes it has as a field of a structure (CLTypeGenerator.GetFieldStorageType).
+        /// False for every type a field stores as it is.
+        /// </summary>
+        private bool TryGetSubWordFloatHelpers(
+            TypeNode fieldType,
+            out string encode,
+            out string decode)
+        {
+            (encode, decode) = !(fieldType is PrimitiveType primitiveType)
+                ? (string.Empty, string.Empty)
+                : primitiveType.BasicValueType switch
+                {
+                    BasicValueType.Float16 when !TypeGenerator.Capabilities.Float16Native =>
+                        ("_f32_to_half_bits(", "_half_bits_to_f32("),
+                    BasicValueType.BFloat16 => ("_f32_to_bf16_bits(", "_bf16_bits_to_f32("),
+                    BasicValueType.Float8E4M3 => ("_f32_to_e4m3_bits(", "_e4m3_bits_to_f32("),
+                    BasicValueType.Float8E5M2 => ("_f32_to_e5m2_bits(", "_e5m2_bits_to_f32("),
+                    BasicValueType.Float4E2M1 => ("_f32_to_e2m1_bits(", "_e2m1_bits_to_f32("),
+                    _ => (string.Empty, string.Empty),
+                };
+            return encode.Length > 0;
         }
 
         /// <summary cref="IBackendCodeGenerator.GenerateCode(AlignTo)"/>
@@ -1144,7 +1172,15 @@ namespace ILGPU.Backends.OpenCL
             for (int i = 0, e = value.Count; i < e; ++i)
             {
                 using var statement = BeginStatement(target, i);
+                bool convert = TryGetSubWordFloatHelpers(
+                    value[i].Type,
+                    out var encode,
+                    out _);
+                if (convert)
+                    statement.AppendCommand(encode);
                 statement.AppendArgument(Load(value[i]));
+                if (convert)
+                    statement.AppendCommand(")");
             }
         }
 
@@ -1159,8 +1195,13 @@ namespace ILGPU.Backends.OpenCL
             {
                 // Extract primitive value from the given target
                 using var statement = BeginStatement(target);
+                bool convert = TryGetSubWordFloatHelpers(value.Type, out _, out var decode);
+                if (convert)
+                    statement.AppendCommand(decode);
                 statement.AppendArgument(source);
                 statement.AppendField(span.Access);
+                if (convert)
+                    statement.AppendCommand(")");
             }
             else
             {
@@ -1191,7 +1232,15 @@ namespace ILGPU.Backends.OpenCL
             {
                 // Update field value
                 using var statement = BeginStatement(target, span.Access);
+                bool convert = TryGetSubWordFloatHelpers(
+                    value.Value.Type,
+                    out var encode,
+                    out _);
+                if (convert)
+                    statement.AppendCommand(encode);
                 statement.AppendArgument(set);
+                if (convert)
+                    statement.AppendCommand(")");
             }
             else
             {

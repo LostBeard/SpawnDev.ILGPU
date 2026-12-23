@@ -1213,10 +1213,22 @@ namespace ILGPU.Backends.EntryPoints
 
                     // Map parameter to argument struct.
                     var mappedType = MapType(paramType);
-                    typeBuilder.DefineField(
+                    var field = typeBuilder.DefineField(
                         GetFieldName(i),
                         mappedType,
                         FieldAttributes.Public);
+
+                    // The size of the arguments is taken from Marshal.OffsetOf, which counts a
+                    // bool as the 4-byte BOOL of Windows unless it is told otherwise. In memory
+                    // and in the kernel it is one byte, so an argument behind (byte, bool) gave
+                    // CUDA a size it refused ("too many resources requested for launch").
+                    if (mappedType == typeof(bool))
+                    {
+                        field.SetCustomAttribute(new CustomAttributeBuilder(
+                            typeof(MarshalAsAttribute).GetConstructor(
+                                new[] { typeof(UnmanagedType) }).AsNotNull(),
+                            new object[] { UnmanagedType.U1 }));
+                    }
                 }
                 catch (NotSupportedException nse)
                 {

@@ -214,6 +214,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 if (Backend.EnableI64Emulation && !wants64 && lengthIs64) return $"i64_to_i32({length})";
                 return length;
             }
+            // a view of a struct argument
+            if (BodyStructViewOf(value) is { } structView)
+                return BodyStructViewLengthExpr(structView, lengthType);
             // the whole parameter view: exactly what GenerateCode(GetViewLength) emits for it in the kernel
             if (ResolveToParameter(value) is Parameter p && p.Index >= KernelParamOffset)
                 return ParamViewLengthExpr(p, lengthType);

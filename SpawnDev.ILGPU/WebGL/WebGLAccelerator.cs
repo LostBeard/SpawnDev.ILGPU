@@ -994,6 +994,8 @@ namespace SpawnDev.ILGPU.WebGL
         {
             var jsParams = new List<object>();
             var strideMap = new Dictionary<int, int[]>();
+            // every view argument by its GLSL parameter index (a view in a struct: its synthetic index), for the outputs below
+            var bound = new Dictionary<int, (IContiguousArrayView View, WebGLMemoryBuffer Buffer)>();
 
             // glslParamOffset must mirror GLSLKernelFunctionGenerator.KernelParamOffset:
             //   - Auto-grouped (Index1D/2D/3D + ...): 1 — IR param 0 is the implicit thread index
@@ -1050,18 +1052,17 @@ namespace SpawnDev.ILGPU.WebGL
             for (int pIdx = argSkip; pIdx < args.Length; pIdx++)
             {
                 int glslParamIndex = pIdx + glslParamOffset;
-                var arg = args[pIdx];
+                // an Index1D is one number in the IR; sent as a struct it named a uniform the shader does not have and read 0
+                var arg = args[pIdx] switch { Index1D index => index.X, LongIndex1D index => index.X, var other => other };
 
                 // Body struct argument — decompose into per-field buffer_ref entries.
                 // Detected by checking the compiled kernel's BodyStructManifest for the
-                // current GLSL param index. Walks the user struct's fields via
-                // reflection in IR-field order (which matches C# declaration order for
-                // value types) and emits one buffer_ref per ArrayView field with a
-                // synthetic paramIndex = (glslParamIndex + 1) * 1000 + fieldIdx.
+                // current GLSL param index. One buffer_ref per view field and one scalar per
+                // number, with the synthetic paramIndex = (glslParamIndex + 1) * 1000 + IR field.
                 if (arg != null && compiledKernel.BodyStructManifest.Count > 0
                     && compiledKernel.BodyStructManifest.Any(e => e.ParamIndex == glslParamIndex))
                 {
-                    EmitBodyStructDispatch(arg, glslParamIndex, compiledKernel, webGlAccel, jsParams);
+                    EmitBodyStructDispatch(arg, glslParamIndex, compiledKernel, webGlAccel, jsParams, bound);
                     continue;
                 }
 
@@ -1073,45 +1074,8 @@ namespace SpawnDev.ILGPU.WebGL
                     if (refCache.BaseViewProperty != null)
                         arrayView = refCache.BaseViewProperty.GetValue(arg) as IArrayView;
 
-                    // ILGPU's IR unwraps single-field structs whose only field is an
-                    // ArrayView — `struct { ArrayView<T> S0 }` becomes `ArrayView<T>`
-                    // at the IR level. Mirror that here: if the struct has exactly
-                    // one IArrayView field, treat it as that field's view. Without
-                    // this, the host passes the struct value (via FlattenStructFields
-                    // for uniforms) but the GLSL kernel expects a single sampler
-                    // binding for the unwrapped view, leaving the buffer unbound and
-                    // texelFetch returning zero. Surfaced 2026-05-05 by
-                    // Tests23_OnlyShortBodyStruct (single `ArrayView<short>` body field).
-                    if (arrayView == null && arg.GetType().IsValueType && !arg.GetType().IsPrimitive)
-                    {
-                        var fields = arg.GetType().GetFields(
-                            BindingFlags.Public | BindingFlags.Instance);
-                        IArrayView? singleViewField = null;
-                        int viewFieldCount = 0;
-                        foreach (var f in fields)
-                        {
-                            var fv = f.GetValue(arg);
-                            if (fv is IArrayView fva)
-                            {
-                                singleViewField = fva;
-                                viewFieldCount++;
-                                if (viewFieldCount > 1) break;
-                            }
-                            else if (fv != null)
-                            {
-                                var fvRc = GetOrCreateReflectionCache(f.FieldType);
-                                if (fvRc.BaseViewProperty != null
-                                    && fvRc.BaseViewProperty.GetValue(fv) is IArrayView fvbv)
-                                {
-                                    singleViewField = fvbv;
-                                    viewFieldCount++;
-                                    if (viewFieldCount > 1) break;
-                                }
-                            }
-                        }
-                        if (viewFieldCount == 1)
-                            arrayView = singleViewField;
-                    }
+                    // The IR unwraps a struct whose only field is an ArrayView<T> to that view, so the kernel has a view parameter.
+                    arrayView ??= SpawnDev.ILGPU.CodeGen.KernelArgumentFields.SingleView(arg);
                 }
 
                 if (arrayView != null)
@@ -1127,41 +1091,18 @@ namespace SpawnDev.ILGPU.WebGL
                     if (contiguous == null)
                         throw new Exception($"Argument {pIdx} is not a contiguous buffer");
 
-                    var memBuffer = contiguous.Buffer as WebGLMemoryBuffer;
-                    if (memBuffer == null)
-                        throw new Exception($"Argument {pIdx} has no WebGL memory buffer");
-
-                    var elementSize = contiguous.ElementSize;
-                    var length = (int)contiguous.Length;
-
-                    // Get GLSL type from parameter binding
                     var binding = compiledKernel.ParameterBindings
                         .FirstOrDefault(b => b.ParamIndex == glslParamIndex && b.Kind == KernelParamKind.Buffer);
-                    string bufferGlslType = binding.GlslType ?? "float";
+                    AddViewArgument(webGlAccel, contiguous, glslParamIndex, binding.GlslType ?? "float", $"Argument {pIdx}", jsParams, bound);
 
-                    // Ensure buffer is allocated and uploaded in the worker
-                    webGlAccel.EnsureBufferInWorker(memBuffer, bufferGlslType);
-
-                    // Send buffer reference with SubView element offset
-                    // When a SubView starts at a non-zero index within the parent buffer,
-                    // the shader must add this offset to all texelFetch indices.
-                    int elementOffset = (int)contiguous.Index;
-                    jsParams.Add(new GLParamBufferRef
+                    // The extents and strides of a 2D / 3D view or a strided 1D view: the parameter's IR fields 1 and up
+                    if (arg is IArrayViewShape shaped)
+                        strideMap[glslParamIndex] = shaped.GetShape(out _);
+                    else if (compiledKernel.ParameterBindings.Any(b => b.ParamIndex == glslParamIndex && b.Kind == KernelParamKind.Stride))
                     {
-                        bufferId = memBuffer.WorkerBufferId,
-                        paramIndex = glslParamIndex,
-                        elementCount = length,
-                        elementOffset = elementOffset
-                    });
-
-                    // Extract stride dimensions for multi-dim views
-                    if (arg != null)
-                    {
-                        int[] dims = ExtractViewDimensions(arg, arg.GetType());
-                        if (dims.Length >= 2)
-                        {
-                            strideMap[glslParamIndex] = dims;
-                        }
+                        var numbers = new List<object?>();
+                        SpawnDev.ILGPU.CodeGen.KernelArgumentFields.AddValues(arg!, numbers);
+                        strideMap[glslParamIndex] = numbers.Skip(1).Select(IntegerUniform).ToArray();
                     }
                 }
                 else
@@ -1355,132 +1296,75 @@ namespace SpawnDev.ILGPU.WebGL
                 }
             }
 
-            // Build output varying descriptors — reference bufferIds instead of argIndex.
-            // For body-struct output view fields, the OutputVaryingInfo's ParamIndex is
-            // a synthetic encoding (paramIdx+1)*1000 + irFieldIdx — look up the manifest
-            // entry to get the C# field index for reflection (IR + C# indices diverge
-            // when ArrayView1D wrappers expand into multiple IR fields).
+            // Build output varying descriptors — reference bufferIds instead of argIndex. An output's parameter index is the one its
+            // view was bound with above (for a view in a struct the synthetic (paramIdx + 1) * 1000 + IR field).
             var outputs = new List<object>();
-            var outputVaryings = compiledKernel.OutputVaryings;
-            var manifest = compiledKernel.BodyStructManifest;
-            for (int outIdx = 0; outIdx < outputVaryings.Count; outIdx++)
+            foreach (var outputInfo in compiledKernel.OutputVaryings)
             {
-                var outputInfo = outputVaryings[outIdx];
                 if (outputInfo.IsStoreMeta) continue; // a store group's base / mask word, read through the outputs
-                int paramIndexEffective = outputInfo.ParamIndex;
-                int bodyStructClrFieldIdx = -1;
-                if (paramIndexEffective >= 1000)
+                if (!bound.TryGetValue(outputInfo.ParamIndex, out var target))
+                    throw new InvalidOperationException(
+                        $"WebGL: kernel output '{outputInfo.VaryingName}' (parameter {outputInfo.ParamIndex}) found no buffer in the arguments; its writes would be lost.");
+                var contiguous = target.View;
+
+                // Detect sub-word element types for TF packing
+                int subWordElementSize = 0;
+                if (contiguous.ElementSize < 4)
+                    subWordElementSize = contiguous.ElementSize;
+
+                outputs.Add(new GLOutputEntry
                 {
-                    var manifestEntry = manifest.FirstOrDefault(e => e.SyntheticParamIndex == paramIndexEffective);
-                    if (manifestEntry != null)
-                    {
-                        bodyStructClrFieldIdx = manifestEntry.ClrFieldIndex;
-                        paramIndexEffective = manifestEntry.ParamIndex;
-                    }
-                }
-                var argsIdx = paramIndexEffective - glslParamOffset;
-
-                if (argsIdx >= 0 && argsIdx < args.Length)
-                {
-                    var arg = args[argsIdx];
-                    IArrayView? arrView = arg as IArrayView;
-                    if (arrView == null && arg != null && bodyStructClrFieldIdx >= 0)
-                    {
-                        // Body-struct output view field — extract via reflection on
-                        // the user's struct value using the C# field index.
-                        var bsFields = FlattenedStructLeaves(arg.GetType());
-                        if (bodyStructClrFieldIdx < bsFields.Count)
-                        {
-                            var fieldValue = bsFields[bodyStructClrFieldIdx].GetValue(arg);
-                            arrView = fieldValue as IArrayView;
-                            if (arrView == null && fieldValue != null)
-                            {
-                                var rc = GetOrCreateReflectionCache(bsFields[bodyStructClrFieldIdx].Field.FieldType);
-                                if (rc.BaseViewProperty != null)
-                                    arrView = rc.BaseViewProperty.GetValue(fieldValue) as IArrayView;
-                            }
-                        }
-                    }
-                    if (arrView == null && arg != null)
-                    {
-                        var refCache = GetOrCreateReflectionCache(arg.GetType());
-                        if (refCache.BaseViewProperty != null)
-                            arrView = refCache.BaseViewProperty.GetValue(arg) as IArrayView;
-                    }
-                    // a struct whose only view field the IR unwrapped to that view (as the input binding above does): writes through it
-                    // were dropped here, with no error (2026-12-18, ReadOnlyBuffers_EveryWriteReachesTheHost)
-                    if (arrView == null && arg != null && arg.GetType().IsValueType && !arg.GetType().IsPrimitive)
-                        arrView = SingleViewField(arg);
-                    if (arrView == null)
-                        throw new InvalidOperationException(
-                            $"WebGL: kernel output '{outputInfo.VaryingName}' (parameter {paramIndexEffective}) found no buffer in argument {argsIdx} " +
-                            $"({arg?.GetType().Name ?? "null"}); its writes would be lost.");
-
-                    if (arrView != null)
-                    {
-                        var contiguous = arrView as IContiguousArrayView;
-                        if (contiguous == null)
-                        {
-                            var viewRefCache = GetOrCreateReflectionCache(arrView.GetType());
-                            contiguous = (viewRefCache.BaseViewProperty != null ? viewRefCache.BaseViewProperty.GetValue(arrView) : arrView) as IContiguousArrayView;
-                        }
-
-                        if (contiguous?.Buffer is WebGLMemoryBuffer webGlMem)
-                        {
-                            // Detect sub-word element types for TF packing
-                            int subWordElementSize = 0;
-                            if (contiguous.ElementSize < 4)
-                                subWordElementSize = contiguous.ElementSize;
-
-                            outputs.Add(new GLOutputEntry
-                            {
-                                bufferId = webGlMem.WorkerBufferId,
-                                paramIndex = outputInfo.ParamIndex,
-                                outputIndex = outputInfo.OutputIndex,
-                                varyingName = outputInfo.VaryingName,
-                                isEmulated = outputInfo.IsEmulated,
-                                emulatedSuffix = outputInfo.EmulatedSuffix ?? "",
-                                fieldIndex = outputInfo.FieldIndex,
-                                storeSlot = outputInfo.StoreSlot,
-                                storeCount = outputInfo.StoreCount,
-                                isAtomicVote = outputInfo.IsAtomicVote,
-                                fieldByteOffset = outputInfo.FieldByteOffset,
-                                fieldByteSize = outputInfo.FieldByteSize,
-                                structByteSize = outputInfo.StructByteSize,
-                                writeByteOffset = (int)(contiguous.Index * contiguous.ElementSize),
-                                writeLengthBytes = (int)contiguous.LengthInBytes,
-                                subWordElementSize = subWordElementSize,
-                                siteConst = outputInfo.SiteConst,
-                                baseIndex = outputInfo.BaseOutputIndex,
-                                maskIndex = outputInfo.MaskOutputIndex,
-                                maskBit = outputInfo.MaskBit,
-                            });
-                        }
-                    }
-                }
+                    bufferId = target.Buffer.WorkerBufferId,
+                    paramIndex = outputInfo.ParamIndex,
+                    outputIndex = outputInfo.OutputIndex,
+                    varyingName = outputInfo.VaryingName,
+                    isEmulated = outputInfo.IsEmulated,
+                    emulatedSuffix = outputInfo.EmulatedSuffix ?? "",
+                    fieldIndex = outputInfo.FieldIndex,
+                    storeSlot = outputInfo.StoreSlot,
+                    storeCount = outputInfo.StoreCount,
+                    isAtomicVote = outputInfo.IsAtomicVote,
+                    fieldByteOffset = outputInfo.FieldByteOffset,
+                    fieldByteSize = outputInfo.FieldByteSize,
+                    structByteSize = outputInfo.StructByteSize,
+                    writeByteOffset = contiguous.Length == 0 ? 0 : (int)(contiguous.Index * contiguous.ElementSize),
+                    writeLengthBytes = (int)contiguous.LengthInBytes,
+                    subWordElementSize = subWordElementSize,
+                    siteConst = outputInfo.SiteConst,
+                    baseIndex = outputInfo.BaseOutputIndex,
+                    maskIndex = outputInfo.MaskOutputIndex,
+                    maskBit = outputInfo.MaskBit,
+                });
             }
 
             return (jsParams, strideMap, outputs);
         }
 
-        /// <summary>The view of a struct that holds exactly one (the IR unwraps such a struct to it), else null.</summary>
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.StructureLayout)]
-        private static IArrayView? SingleViewField(object arg)
+        /// <summary>The buffers empty views are bound to, one per texture type: such a view may have no buffer, and the draw needs one.</summary>
+        private readonly Dictionary<string, WebGLMemoryBuffer> _emptyViewBuffers = new();
+
+        /// <summary>Binds one view of a launch: a reference to its buffer, its length and where it starts.</summary>
+        private static void AddViewArgument(WebGLAccelerator accelerator, IContiguousArrayView view, int paramIndex, string glslType, string what,
+            List<object> jsParams, Dictionary<int, (IContiguousArrayView View, WebGLMemoryBuffer Buffer)> bound)
         {
-            IArrayView? single = null;
-            int count = 0;
-            foreach (var f in arg.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
+            WebGLMemoryBuffer? buffer;
+            if (view.Length == 0)
             {
-                var fv = f.GetValue(arg);
-                IArrayView? view = fv as IArrayView;
-                if (view == null && fv != null)
-                {
-                    var rc = GetOrCreateReflectionCache(f.FieldType);
-                    if (rc.BaseViewProperty != null) view = rc.BaseViewProperty.GetValue(fv) as IArrayView;
-                }
-                if (view != null) { single = view; if (++count > 1) return null; }
+                if (!accelerator._emptyViewBuffers.TryGetValue(glslType, out buffer))
+                    accelerator._emptyViewBuffers.Add(glslType, buffer = new WebGLMemoryBuffer(accelerator, 1, sizeof(int)));
             }
-            return single;
+            else
+                buffer = view.Buffer as WebGLMemoryBuffer ?? throw new Exception($"{what} has no WebGL memory buffer");
+
+            accelerator.EnsureBufferInWorker(buffer, glslType);   // allocated and uploaded
+            jsParams.Add(new GLParamBufferRef
+            {
+                bufferId = buffer.WorkerBufferId,
+                paramIndex = paramIndex,
+                elementCount = (int)view.Length,
+                elementOffset = view.Length == 0 ? 0 : (int)view.Index   // the shader adds it to every index
+            });
+            bound[paramIndex] = (view, buffer);
         }
 
         // ReceiveTransferredBuffers removed — no longer needed with GPU-resident buffers.
@@ -1612,81 +1496,6 @@ namespace SpawnDev.ILGPU.WebGL
         /// <returns>False.</returns>
         protected override bool CanAccessPeerInternal(Accelerator other) => false;
 
-        /// <summary>
-        /// Extracts [width, height] or [width, height, depth] dimensions from an ArrayView2D/3D argument.
-        /// Used for setting stride uniforms in multi-dimensional view parameters.
-        /// </summary>
-        [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
-        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
-        private static int[] ExtractViewDimensions(object arg, Type argType)
-        {
-            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
-
-            // Try Extent property first (gives the logical dimensions)
-            var extentProp = argType.GetProperty("Extent", flags) ?? argType.GetProperty("IntExtent", flags);
-            if (extentProp != null)
-            {
-                try
-                {
-                    var extent = extentProp.GetValue(arg);
-                    if (extent != null)
-                    {
-                        var extType = extent.GetType();
-                        int x = -1, y = -1, z = -1;
-
-                        var fX = extType.GetField("X", flags);
-                        if (fX != null) x = Convert.ToInt32(fX.GetValue(extent));
-                        else { var pX = extType.GetProperty("X", flags); if (pX != null) x = Convert.ToInt32(pX.GetValue(extent)); }
-
-                        var fY = extType.GetField("Y", flags);
-                        if (fY != null) y = Convert.ToInt32(fY.GetValue(extent));
-                        else { var pY = extType.GetProperty("Y", flags); if (pY != null) y = Convert.ToInt32(pY.GetValue(extent)); }
-
-                        var fZ = extType.GetField("Z", flags);
-                        if (fZ != null) z = Convert.ToInt32(fZ.GetValue(extent));
-                        else { var pZ = extType.GetProperty("Z", flags); if (pZ != null) z = Convert.ToInt32(pZ.GetValue(extent)); }
-
-                        if (x > 0 && y > 0 && z > 0) return new[] { x, y, z };
-                        if (x > 0 && y > 0) return new[] { x, y };
-                    }
-                }
-                catch { }
-            }
-
-            // Fallback: scan non-primitive fields/properties looking for struct with X, Y, Z
-            foreach (var field in argType.GetFields(flags))
-            {
-                if (field.FieldType.IsPrimitive || field.FieldType.IsPointer) continue;
-                try
-                {
-                    var val = field.GetValue(arg);
-                    if (val == null) continue;
-                    var t = val.GetType();
-                    var xF = t.GetField("X", flags);
-                    var yF = t.GetField("Y", flags);
-                    if (xF != null && yF != null)
-                    {
-                        int x = Convert.ToInt32(xF.GetValue(val));
-                        int y = Convert.ToInt32(yF.GetValue(val));
-                        if (x > 0 && y > 0)
-                        {
-                            var zF = t.GetField("Z", flags);
-                            if (zF != null)
-                            {
-                                int z = Convert.ToInt32(zF.GetValue(val));
-                                if (z > 0) return new[] { x, y, z };
-                            }
-                            return new[] { x, y };
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            return Array.Empty<int>();
-        }
-
         private class WebGLStream : AcceleratorStream
         {
             public WebGLStream(Accelerator acc) : base(acc) { }
@@ -1737,6 +1546,9 @@ namespace SpawnDev.ILGPU.WebGL
                     // are exact f32 subsets) so the existing f32-bits uniform path delivers the value.
                     global::ILGPU.Half h => (float)h,
                     global::ILGPU.BFloat16 bf => (float)bf,
+                    global::ILGPU.Float8E4M3 e4 => (float)e4,
+                    global::ILGPU.Float8E5M2 e5 => (float)e5,
+                    global::ILGPU.Float4E2M1 e2 => (float)e2,
                     null => 0f,
                     _ => Convert.ToSingle(value)
                 };
@@ -1804,130 +1616,80 @@ namespace SpawnDev.ILGPU.WebGL
         }
 
         /// <summary>
-        /// Decomposes a body-struct kernel argument into per-field buffer_ref dispatch
-        /// entries. For each ArrayView field of the user struct, emits a buffer_ref
-        /// with synthetic paramIndex = (glslParamIndex + 1) * 1000 + fieldIdx so the
-        /// GLSL kernel's per-field samplers (u_param{N}_f{M}) can be located by
-        /// glWorker.js. Scalar (primitive) fields are emitted as standard scalar
-        /// uniforms with the same synthetic param index encoding.
+        /// Passes a struct argument that holds views field by field: a buffer reference for every view, a uniform for every number, each
+        /// with the synthetic parameter index (glslParamIndex + 1) * 1000 + IR field, which glWorker.js turns into u_param{N}_f{M}.
         /// </summary>
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.StructureLayout)]
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, List<SpawnDev.ILGPU.CodeGen.ClrStructLeaf>> s_structLeaves = new();
-
-        /// <summary>A user struct's leaves in IR order (see <see cref="SpawnDev.ILGPU.CodeGen.KernelParameterKinds.FlattenUserStruct"/>), cached per type.</summary>
-        private static List<SpawnDev.ILGPU.CodeGen.ClrStructLeaf> FlattenedStructLeaves(Type structType) =>
-            s_structLeaves.GetOrAdd(structType, SpawnDev.ILGPU.CodeGen.KernelParameterKinds.FlattenUserStruct);
-
         private static void EmitBodyStructDispatch(
             object structArg,
             int glslParamIndex,
             WebGLCompiledKernel compiledKernel,
             WebGLAccelerator webGlAccel,
-            List<object> jsParams)
+            List<object> jsParams,
+            Dictionary<int, (IContiguousArrayView View, WebGLMemoryBuffer Buffer)> bound)
         {
-            var manifestEntries = compiledKernel.BodyStructManifest
-                .Where(e => e.ParamIndex == glslParamIndex)
-                .OrderBy(e => e.FieldIndex)
-                .ToList();
-            // the struct's leaves in IR order (a nested struct contributes its own fields): the manifest's
-            // ClrFieldIndex counts these, not the struct's direct fields
-            var clrFields = FlattenedStructLeaves(structArg.GetType());
+            // one value per IR field, in the order the generator numbered them
+            var values = new List<object?>();
+            SpawnDev.ILGPU.CodeGen.KernelArgumentFields.AddValues(structArg, values);
 
-            foreach (var entry in manifestEntries)
+            foreach (var entry in compiledKernel.BodyStructManifest)
             {
-                if (entry.ClrFieldIndex < 0 || entry.ClrFieldIndex >= clrFields.Count)
-                    throw new Exception(
-                        $"Body struct on param {glslParamIndex} has manifest C# field index " +
-                        $"{entry.ClrFieldIndex} (IR field index {entry.FieldIndex}) but the C# struct " +
-                        $"has {clrFields.Count} leaf fields.");
-                var clrField = clrFields[entry.ClrFieldIndex];
-                var fieldValue = clrField.GetValue(structArg);
-
+                if (entry.ParamIndex != glslParamIndex) continue;
+                if (entry.FieldIndex >= values.Count)
+                    throw new InvalidOperationException(
+                        $"WebGL: the kernel's struct parameter {glslParamIndex} has a field {entry.FieldIndex} ('{entry.ClrFieldName}'), " +
+                        $"the argument {structArg.GetType().Name} has {values.Count}.");
+                object? value = values[entry.FieldIndex];
                 if (entry.IsView)
                 {
-                    var view = fieldValue as IArrayView;
+                    var view = value as IContiguousArrayView;
+                    if (view == null && value != null)
+                        view = GetOrCreateReflectionCache(value.GetType()).BaseViewProperty?.GetValue(value) as IContiguousArrayView;
                     if (view == null)
-                    {
-                        var rc = GetOrCreateReflectionCache(clrField.Field.FieldType);
-                        if (rc.BaseViewProperty != null && fieldValue != null)
-                            view = rc.BaseViewProperty.GetValue(fieldValue) as IArrayView;
-                    }
-                    if (view == null)
-                        throw new Exception(
-                            $"Body struct field '{clrField.Name}' on param {glslParamIndex} " +
-                            $"is declared as a view but the runtime value is not an IArrayView.");
-
-                    var contiguous = view as IContiguousArrayView;
-                    if (contiguous == null)
-                    {
-                        var rc2 = GetOrCreateReflectionCache(view.GetType());
-                        contiguous = (rc2.BaseViewProperty != null
-                            ? rc2.BaseViewProperty.GetValue(view)
-                            : view) as IContiguousArrayView;
-                    }
-                    if (contiguous == null)
-                        throw new Exception(
-                            $"Body struct field '{clrField.Name}' on param {glslParamIndex} " +
-                            $"is not a contiguous buffer.");
-
-                    var memBuffer = contiguous.Buffer as WebGLMemoryBuffer;
-                    if (memBuffer == null)
-                        throw new Exception(
-                            $"Body struct field '{clrField.Name}' has no WebGL memory buffer.");
-
-                    int length = (int)contiguous.Length;
-                    int elementOffset = (int)contiguous.Index;
-
-                    webGlAccel.EnsureBufferInWorker(memBuffer, entry.GlslElementType);
-
-                    jsParams.Add(new GLParamBufferRef
-                    {
-                        bufferId = memBuffer.WorkerBufferId,
-                        paramIndex = entry.SyntheticParamIndex,
-                        elementCount = length,
-                        elementOffset = elementOffset
-                    });
+                        throw new InvalidOperationException($"WebGL: field '{entry.ClrFieldName}' of struct argument {glslParamIndex} is not a contiguous view.");
+                    AddViewArgument(webGlAccel, view, entry.SyntheticParamIndex, entry.GlslElementType,
+                        $"Field '{entry.ClrFieldName}' of struct argument {glslParamIndex}", jsParams, bound);
                 }
-                else if (entry.IsScalar)
+                else if (entry.ScalarKind != KernelParamKind.Scalar)
                 {
-                    // Scalar field of body struct — emit as standard scalar uniform
-                    // with the synthetic param index. glWorker.js will resolve the
-                    // u_param{realN}_f{M} uniform name from the synthetic encoding.
-                    string scalarType = fieldValue switch
-                    {
-                        int => "int",
-                        uint => "uint",
-                        float => "float",
-                        double => "float",
-                        bool => "bool",
-                        byte or sbyte or short or ushort or long => "int",
-                        ulong => "uint",
-                        _ => "float"
-                    };
-                    object scalarValue = fieldValue switch
-                    {
-                        int iv => iv,
-                        uint uv => uv,
-                        float fv => fv,
-                        double dv => (float)dv,
-                        bool bv => bv ? 1 : 0,
-                        byte bv => (int)bv,
-                        sbyte sbv => (int)sbv,
-                        short sv => (int)sv,
-                        ushort usv => (int)usv,
-                        long lv => (int)lv,
-                        ulong ulv => (uint)ulv,
-                        _ => fieldValue ?? 0
-                    };
+                    ulong bits = value is double d ? BitConverter.DoubleToUInt64Bits(d) : IntegerBits(value);
+                    jsParams.Add(new GLParamScalarEmu64 { paramIndex = entry.SyntheticParamIndex, lo = (uint)bits, hi = (uint)(bits >> 32) });
+                }
+                else
+                {
+                    // by the uniform's type, not the value's: the IR has one 32-bit integer type, so a uint field is an int uniform
+                    string type = entry.GlslElementType;
                     jsParams.Add(new GLParamScalar
                     {
                         paramIndex = entry.SyntheticParamIndex,
-                        scalarType = scalarType,
-                        value = EncodeUniformScalarValue(scalarValue, scalarType)
+                        scalarType = type,
+                        value = type == "float" ? EncodeUniformScalarValue(value, type) : IntegerUniform(value)
                     });
                 }
             }
         }
+
+        /// <summary>An integer or bool value for an int, uint or bool uniform: its low 32 bits (glWorker.js reads them as the uniform's type).</summary>
+        private static int IntegerUniform(object? value) => (int)(uint)IntegerBits(value);
+
+        private static ulong IntegerBits(object? value) => value switch
+        {
+            null => 0,
+            int v => (ulong)v,
+            uint v => v,
+            long v => (ulong)v,
+            ulong v => v,
+            bool v => v ? 1u : 0u,
+            byte v => v,
+            sbyte v => (ulong)v,
+            short v => (ulong)v,
+            ushort v => v,
+            char v => v,
+            nint v => (ulong)(long)v,
+            nuint v => v,
+            QInt4 v => (ulong)(int)v,
+            QUInt4 v => (ulong)(int)v,
+            _ => throw new NotSupportedException($"WebGL: a struct field of type {value.GetType()} is not passed as an integer.")
+        };
 
         #endregion
     }

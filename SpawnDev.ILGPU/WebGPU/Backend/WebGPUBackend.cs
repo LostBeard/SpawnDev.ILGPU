@@ -122,6 +122,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public static bool ReuseArgumentLayout { get; set; } = true;
 
         /// <summary>
+        /// True (default): a launch with a known argument layout, 1D views and plain scalars writes its batch record straight from
+        /// its arguments. False: every launch takes the general path, which builds binding objects first. For comparisons; needs
+        /// <see cref="ReuseArgumentLayout"/>. With <see cref="VerifyScalarPacking"/> launches take the general path and the direct
+        /// one is compared with it.
+        /// </summary>
+        public static bool DirectLaunch { get; set; } = true;
+
+        /// <summary>
         /// Controls whether verbose logging is enabled. Set to true to enable console output.
         /// Setting this to true also sets <see cref="DiagnosticFlags"/> to <see cref="WGSLDiagnostics.All"/>.
         /// </summary>
@@ -515,7 +523,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public static long ProfileCpuAllocBytes;
         /// <summary>Profiling: <see cref="ProfileCpuAllocBytes"/> split by phase [shader, args, bindGroup, encode].</summary>
         public static readonly long[] ProfileCpuAllocByPhase = new long[4];
-        /// <summary>Profiling: the "args" phase split [expand + scalar-manifest lookup, view bindings, scalar pack + upload + checks].</summary>
+        /// <summary>Profiling: the "args" phase split [expand + scalar-manifest lookup, view bindings, scalar pack + upload + checks].
+        /// A direct launch (<see cref="DirectLaunch"/>) has no such steps: all of its time after the shader is in the second.</summary>
         public static readonly double[] ProfileCpuArgsSplitMs = new double[3];
         /// <summary>Profiling: WHO submitted each record batch (a short caller chain), counted - small batches mean
         /// something is flushing the stream between dispatches. Filled only with <see cref="ProfileSubmitCallers"/>.</summary>
@@ -2346,6 +2355,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         internal readonly Func<object, IContiguousArrayView>?[] OneDAccessors;
         /// <summary>Bits per element of each 1D view argument, filled at its first use (0 = not yet).</summary>
         internal readonly int[] BitsPerElement;
+        /// <summary>Writes a launch's batch record straight from its arguments; null when these launches need the general path.</summary>
+        internal WebGPUDirectLaunch? Direct;
 
         internal WebGPUArgumentLayout(object[] args, Dictionary<int, ScalarPackingEntry> packedScalars, int[] argsToEffectiveOffset,
             Func<object, IContiguousArrayView>?[] oneDAccessors)

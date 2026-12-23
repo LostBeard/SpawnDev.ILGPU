@@ -45,8 +45,10 @@ public sealed record CapabilityProfile
     /// does not, and a struct view not starting on a 256-byte boundary would read the wrong elements.
     /// 5 (5.4.96): arrays created in a kernel changed meaning on WebGPU and WebGL (every index of an array with several dimensions
     /// counts, an array created in a loop starts at zero in every pass), and an artifact records the values of the static fields
-    /// compiled into it. An older one has neither.</remarks>
-    public const int CurrentSchemaVersion = 5;
+    /// compiled into it. An older one has neither.
+    /// 6 (5.4.96): WebGPU and WebGL kernels read the strides of 2D and 3D views from the view (they were taken to be dense), and the
+    /// numbers of a struct argument are packed by their field.</remarks>
+    public const int CurrentSchemaVersion = 6;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's

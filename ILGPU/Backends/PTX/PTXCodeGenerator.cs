@@ -886,12 +886,32 @@ namespace ILGPU.Backends.PTX
         protected void EmitLoadParam(
             string paramName,
             Register register,
-            HardwareRegister tempRegister) =>
+            HardwareRegister tempRegister)
+        {
+            // A bool parameter has one byte (AppendParamDeclaration). The shared IO path takes
+            // the four bytes a bool has in memory and in structures: a misaligned address
+            // behind a byte parameter, or the values of the neighbours read as true.
+            if (register is HardwareRegister predicate &&
+                predicate.BasicValueType == BasicValueType.Int1)
+            {
+                var valueRegister = AllocateInt32Register();
+                using (var command = BeginCommand(PTXInstructions.LoadParamOperation))
+                {
+                    command.AppendSuffix("u8");
+                    command.AppendArgument(valueRegister);
+                    command.AppendRawValue(paramName, 0);
+                }
+                ConvertValueToPredicate(valueRegister, predicate);
+                FreeRegister(valueRegister);
+                return;
+            }
+
             EmitComplexCommandWithOffsets(
                 PTXInstructions.LoadParamOperation,
                 new LoadParamEmitter(paramName, tempRegister),
                 register,
                 0);
+        }
 
         /// <summary>
         /// Emits complex store parameter instructions.
@@ -992,6 +1012,22 @@ namespace ILGPU.Backends.PTX
         /// <param name="register">The target register.</param>
         protected void EmitStoreParam(string paramName, Register register)
         {
+            // A bool argument or return value has one byte (see EmitLoadParam)
+            if (register is PrimitiveRegister predicate &&
+                predicate.BasicValueType == BasicValueType.Int1)
+            {
+                var valueRegister = AllocateInt32Register();
+                ConvertPredicateToValue(EnsureHardwareRegister(predicate), valueRegister);
+                using (var command = BeginCommand(PTXInstructions.StoreParamOperation))
+                {
+                    command.AppendSuffix("b8");
+                    command.AppendRawValue(paramName, 0);
+                    command.AppendArgument(valueRegister);
+                }
+                FreeRegister(valueRegister);
+                return;
+            }
+
             // Allocate a temporary pointer register to cast the address spaces of
             // pointer arguments
             var tempRegister = AllocatePlatformRegister(out var _);

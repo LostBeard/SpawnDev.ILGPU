@@ -639,15 +639,15 @@ namespace SpawnDev.ILGPU.Wasm
             lock (_pendingTcsLock) _pendingTcs.Remove(tcs);
         }
 
-        // --- Reflection caches for hot-path stride extraction and struct marshaling ---
-        private static readonly ConcurrentDictionary<Type, StrideReflectionCache> _strideCache = new();
-
+        // --- Reflection caches for hot-path view placement and struct marshaling ---
         /// <summary>Per view type: what RunKernelAsync needs to place a view (see its SubView offset code).</summary>
         private sealed class ViewTypeInfo
         {
             public PropertyInfo? BaseProp;
             public PropertyInfo? IndexProp;
             public int ElemSize;
+            /// <summary>A strided 1D view: it has numbers besides its length, and no <see cref="IArrayViewShape"/>.</summary>
+            public bool IsStrided1D;
 
             [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
             [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
@@ -660,64 +660,37 @@ namespace SpawnDev.ILGPU.Wasm
                     info.ElemSize = global::ILGPU.Interop.SizeOf(viewObjType.GetGenericArguments()[0]);
                 info.IndexProp = viewObjType.GetProperty("Index",
                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                info.IsStrided1D = viewType.IsGenericType && viewType.GetGenericTypeDefinition() == typeof(ArrayView1D<,>)
+                    && SpawnDev.ILGPU.CodeGen.KernelArgumentFields.HasShapeValues(viewType);
                 return info;
             }
         }
         private static readonly ConcurrentDictionary<Type, ViewTypeInfo> s_viewTypeInfo = new();
 
-        /// <summary>Instance fields of a struct kernel argument, per type (the launcher scans them for views).</summary>
-        private static readonly ConcurrentDictionary<Type, FieldInfo[]> s_structFields = new();
-        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.StructureLayout)]
-        private static FieldInfo[] GetStructFields(Type t) => s_structFields.GetOrAdd(t,
-            tt => tt.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance));
+        /// <summary>The buffer of empty views without one (a default <c>ArrayView</c>): a view argument always has a buffer.</summary>
+        private WasmMemoryBuffer? _emptyViewBuffer;
+
+        /// <summary>The buffer a view is placed with; for an empty view that has none, one of the accelerator's own.</summary>
+        private WasmMemoryBuffer BufferOf(IArrayView view) =>
+            view.Buffer as WasmMemoryBuffer
+            ?? (view.Length == 0 ? _emptyViewBuffer ??= new WasmMemoryBuffer(this, 1, sizeof(long))
+                : throw new InvalidOperationException($"Wasm: a view argument of {view.Length} elements has no Wasm memory buffer."));
+
+        /// <summary>The numbers of a view besides its length, extents first, then the fields of its stride; null for a view that has none.</summary>
+        private static int[]? ViewShape(object view, ViewTypeInfo info, out int dimensions)
+        {
+            dimensions = 0;
+            if (view is IArrayViewShape shaped) return shaped.GetShape(out dimensions);
+            if (!info.IsStrided1D) return null;
+            dimensions = 1;
+            var values = new List<object?>();
+            SpawnDev.ILGPU.CodeGen.KernelArgumentFields.AddValues(view, values);
+            var shape = new int[values.Count - 1];
+            for (int i = 0; i < shape.Length; i++) shape[i] = Convert.ToInt32(values[i + 1], System.Globalization.CultureInfo.InvariantCulture);
+            return shape;
+        }
+
         private static readonly ConcurrentDictionary<Type, MethodInfo> _unsafeWriteCache = new();
-
-        private sealed class StrideReflectionCache
-        {
-            public PropertyInfo? StrideProp;
-            public PropertyInfo? YStrideProp;
-            public PropertyInfo? XStrideProp;
-            public PropertyInfo? ZStrideProp;
-        }
-
-        /// <summary>Per-axis extents of an ArrayView2D/3D argument (matching the kernel's extra extent params), else null.</summary>
-        [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
-        private static int[]? ViewExtents(object? arg)
-        {
-            if (arg == null) return null;
-            var t = arg.GetType();
-            if (!t.IsGenericType) return null;
-            var def = t.GetGenericTypeDefinition();
-            int rank = def == typeof(ArrayView2D<,>) ? 2 : def == typeof(ArrayView3D<,>) ? 3 : 0;
-            if (rank == 0) return null;
-            var ext = t.GetProperty("IntExtent")!.GetValue(arg)!;
-            var et = ext.GetType();
-            var r = new int[rank];
-            r[0] = (int)et.GetProperty("X")!.GetValue(ext)!;
-            r[1] = (int)et.GetProperty("Y")!.GetValue(ext)!;
-            if (rank == 3) r[2] = (int)et.GetProperty("Z")!.GetValue(ext)!;
-            return r;
-        }
-
-        [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
-        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
-        private static StrideReflectionCache GetOrCreateStrideCache(Type argType, Type strideType)
-        {
-            // Two-level cache: argType → StrideProp, strideType → YStride/XStride/ZStride
-            var argCache = _strideCache.GetOrAdd(argType, t => new StrideReflectionCache
-            {
-                StrideProp = t.GetProperty("Stride"),
-            });
-            if (argCache.StrideProp != null && argCache.YStrideProp == null && argCache.XStrideProp == null)
-            {
-                // Populate stride sub-properties from the stride object's type (done once per stride type)
-                argCache.YStrideProp = strideType.GetProperty("YStride");
-                argCache.XStrideProp = strideType.GetProperty("XStride");
-                argCache.ZStrideProp = strideType.GetProperty("ZStride");
-            }
-            return argCache;
-        }
 
         // Backend instance
         /// <summary>
@@ -946,21 +919,13 @@ namespace SpawnDev.ILGPU.Wasm
                 }
                 else if (arg != null && arg.GetType().IsValueType && !arg.GetType().IsPrimitive)
                 {
-                    // Struct-with-embedded-views (e.g. body-struct kernel params): walk
-                    // fields and register intent on any IArrayView's underlying buffer.
-                    try
-                    {
-                        var fields = GetStructFields(arg.GetType());
-                        foreach (var f in fields)
-                        {
-                            var fv = f.GetValue(arg);
-                            if (fv is IArrayView fav && fav.Buffer is WasmMemoryBuffer fwb && !argDispatchIntents.ContainsKey(fwb))
-                            {
-                                argDispatchIntents[fwb] = fwb.RegisterDispatchIntent();
-                            }
-                        }
-                    }
-                    catch { /* defensive — non-fatal */ }
+                    // Struct-with-embedded-views (e.g. body-struct kernel params): register intent on every view's buffer.
+                    if (!SpawnDev.ILGPU.CodeGen.KernelArgumentFields.HoldsViews(arg.GetType())) continue;
+                    var values = new List<object?>();
+                    SpawnDev.ILGPU.CodeGen.KernelArgumentFields.AddValues(arg, values);
+                    foreach (var value in values)
+                        if (value is IArrayView fav && fav.Buffer is WasmMemoryBuffer fwb && !argDispatchIntents.ContainsKey(fwb))
+                            argDispatchIntents[fwb] = fwb.RegisterDispatchIntent();
                 }
             }
 
@@ -1298,57 +1263,16 @@ namespace SpawnDev.ILGPU.Wasm
                     int paramIdx = i - argOffset;
                     bool isView = paramIdx < paramInfos.Count && paramInfos[paramIdx].IsView;
 
-                    // If the codegen marked this as a view but the CLR arg isn't IArrayView,
-                    // it's a struct-with-embedded-view (e.g., ViewSourceSequencer). Extract
-                    // the first IArrayView field to use as the view arg.
-                    IArrayView iav = args[i] as IArrayView;
-                    if (isView && iav == null)
-                    {
-                        // Find first IArrayView field in the struct
-                        var structFields = args[i]?.GetType().GetFields(
-                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                        if (structFields != null)
-                        {
-                            foreach (var sf in structFields)
-                            {
-                                try
-                                {
-                                    if (sf.GetValue(args[i]) is IArrayView innerView)
-                                    {
-                                        iav = innerView;
-                                        break;
-                                    }
-                                    // Check nested structs (e.g., ViewSourceSequencer.ViewSource is ArrayView1D)
-                                    var val = sf.GetValue(args[i]);
-                                    if (val != null && val.GetType().IsValueType && !val.GetType().IsPrimitive)
-                                    {
-                                        var innerFields = val.GetType().GetFields(
-                                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                                        foreach (var inf in innerFields)
-                                        {
-                                            if (inf.GetValue(val) is IArrayView deepView)
-                                            {
-                                                iav = deepView;
-                                                break;
-                                            }
-                                        }
-                                        if (iav != null) break;
-                                    }
-                                }
-                                catch (Exception ex)
-                                {
-                                    if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm] Embedded view extraction failed for param {i}: {ex.GetType().Name}: {ex.Message}");
-                                }
-                            }
-                        }
-                    }
+                    // A struct whose only field is an ArrayView<T> is that view in the IR.
+                    IArrayView? iav = args[i] as IArrayView;
+                    if (isView) iav ??= SpawnDev.ILGPU.CodeGen.KernelArgumentFields.SingleView(args[i])
+                        ?? throw new InvalidOperationException($"Wasm: parameter {paramIdx} is a view, argument {i} is {args[i]?.GetType().Name ?? "null"}.");
 
                     if (isView && iav != null)
                     {
                         // ArrayView<T> is a value struct that implements IArrayView.
                         // Extract the underlying MemoryBuffer via .Buffer property.
-                        var wasmBuf = iav.Buffer as WasmMemoryBuffer;
-                        if (wasmBuf != null)
+                        var wasmBuf = BufferOf(iav);
                         {
                             // Deduplicate: add each unique buffer only once
                             if (!uniqueBuffers.TryGetValue(wasmBuf, out int bufIdx))
@@ -1395,13 +1319,17 @@ namespace SpawnDev.ILGPU.Wasm
                             // bytes wide where it should be 8).
                             int viewElemSizeForLength = wasmBuf.ElementSize;
                             int subViewByteOffset = 0;
+                            // Per view TYPE: the BaseView property (strided views), the element size and
+                            // the Index property are looked up once (s_viewTypeInfo); the view's Index is
+                            // read through IContiguousArrayView when the view implements it.
+                            var vinfo = s_viewTypeInfo.GetOrAdd(iav.GetType(), ViewTypeInfo.Create);
+                            int[]? shape = ViewShape(iav, vinfo, out int dimensions);
+                            int viewLength = (int)iav.Length;
                             try
                             {
-                                // Per view TYPE: the BaseView property (strided views), the element size and
-                                // the Index property are looked up once (s_viewTypeInfo); the view's Index is
-                                // read through IContiguousArrayView when the view implements it.
-                                var vinfo = s_viewTypeInfo.GetOrAdd(args[i].GetType(), ViewTypeInfo.Create);
-                                object viewObj = vinfo.BaseProp != null ? vinfo.BaseProp.GetValue(args[i])! : args[i];
+                                object viewObj = vinfo.BaseProp != null ? vinfo.BaseProp.GetValue(iav)! : iav;
+                                // the memory of a view with a shape is its base view's: strides may skip elements
+                                if (shape != null) viewLength = (int)((IArrayView)viewObj).Length;
                                 if (vinfo.ElemSize > 0)
                                     viewElemSizeForLength = vinfo.ElemSize;
                                 // IndexInBytes counts bits: a packed 4-bit view's element offset is half that
@@ -1429,7 +1357,7 @@ namespace SpawnDev.ILGPU.Wasm
                             // Update the buffer's used byte range to include this SubView.
                             // Use the VIEW's element size (computed above) — NOT the
                             // buffer's — so Cast views produce the right byte length.
-                            int viewByteLen = (int)iav.Length * viewElemSizeForLength;
+                            int viewByteLen = viewLength * viewElemSizeForLength;
                             int viewEnd = subViewByteOffset + viewByteLen;
                             var (curMin, curMax) = bufferRanges[bufIdx];
                             bufferRanges[bufIdx] = (Math.Min(curMin, subViewByteOffset), Math.Max(curMax, viewEnd));
@@ -1438,74 +1366,24 @@ namespace SpawnDev.ILGPU.Wasm
                             if (dispNum >= 1 && dispNum <= 20)
                                 if (WasmBackend.VerboseLogging) _dispatchLog += $"|D{dispNum}V{i}:buf={wasmBuf.GetHashCode()%1000},sub={subViewByteOffset},len={iav.Length}";
 
-                            // Extract stride via cached reflection for multi-dimensional views
-                            int stride = 1;
-                            int stride2 = 0;
-                            var argType = args[i].GetType();
-                            var argCache = _strideCache.GetOrAdd(argType, t => new StrideReflectionCache
+                            // A view with a shape: its first two stride fields, then its extents and any further stride field, as
+                            // WasmKernelFunctionGenerator.SetupParameters declares them.
+                            int stride = 1, stride2 = 0;
+                            int[]? extents = null;
+                            if (shape != null)
                             {
-                                StrideProp = t.GetProperty("Stride"),
-                            });
-                            if (argCache.StrideProp != null)
-                            {
-                                var strideObj = argCache.StrideProp.GetValue(args[i]);
-                                if (strideObj != null)
-                                {
-                                    var strideType = strideObj.GetType();
-                                    // Lazily populate stride sub-properties (once per type)
-                                    if (argCache.YStrideProp == null && argCache.XStrideProp == null)
-                                    {
-                                        argCache.YStrideProp = strideType.GetProperty("YStride");
-                                        argCache.XStrideProp = strideType.GetProperty("XStride");
-                                        argCache.ZStrideProp = strideType.GetProperty("ZStride");
-                                    }
-
-                                    if (argCache.YStrideProp != null)
-                                        stride = (int)argCache.YStrideProp.GetValue(strideObj)!;
-                                    else if (argCache.XStrideProp != null)
-                                        stride = (int)argCache.XStrideProp.GetValue(strideObj)!;
-
-                                    if (argCache.ZStrideProp != null)
-                                        stride2 = (int)argCache.ZStrideProp.GetValue(strideObj)!;
-                                }
+                                if (shape.Length > dimensions) stride = shape[dimensions];
+                                if (shape.Length > dimensions + 1) stride2 = shape[dimensions + 1];
+                                extents = new int[dimensions + Math.Max(0, shape.Length - dimensions - 2)];
+                                System.Array.Copy(shape, extents, dimensions);
+                                if (extents.Length > dimensions) System.Array.Copy(shape, dimensions + 2, extents, dimensions, extents.Length - dimensions);
                             }
-                            if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm] View arg[{i}]: length={iav.Length}, stride={stride}, stride2={stride2}");
-                            // 2D/3D views also carry their per-axis extents (see WasmKernelFunctionGenerator._viewExtentLocals).
-                            wasmArgs.Add((true, wasmBuf, (int)iav.Length, stride, stride2, null, ViewExtents(args[i])));
-                        }
-                        else
-                        {
-                            wasmArgs.Add((false, null, 0, 0, 0, 0, null));
+                            if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm] View arg[{i}]: length={viewLength}, stride={stride}, stride2={stride2}");
+                            wasmArgs.Add((true, wasmBuf, viewLength, stride, stride2, null, extents));
                         }
                     }
                     else
                     {
-                        // Check if this is a struct with embedded views — decompose it
-                        bool decomposed = false;
-                        if (args[i] != null && ((args[i].GetType().IsValueType
-                            && !args[i].GetType().IsPrimitive && !args[i].GetType().IsEnum)
-                            || args[i].GetType().IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)))
-                        {
-                            var structFields = args[i].GetType().GetFields(
-                                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                            bool hasViews = false;
-                            foreach (var sf in structFields)
-                            {
-                                try { if (sf.GetValue(args[i]) is IArrayView) { hasViews = true; break; } }
-                                catch (Exception ex) { if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm] Struct view check failed for field {sf.Name}: {ex.Message}"); }
-                            }
-
-                            if (hasViews)
-                            {
-                                // Struct with embedded views: extract their buffers for
-                                // copy-in/copy-out. The struct itself is serialized to scratch
-                                // (NOT decomposed — ILGPU keeps it as a single param).
-                                // NativePtr patching ensures the view pointer in the serialized
-                                // bytes points to the correct Wasm memory offset.
-                                ExtractBuffersFromStruct(args[i], uniqueBuffers, bufferInfos, bufferRanges);
-                            }
-                        }
-
                         // Map dispatch user-arg index to IR parameter index (see IrUserParamIndexOffset).
                         int irParamIndexForArg = paramIdx + compiledKernel.IrUserParamIndexOffset;
                         WasmParamInfo? piForArg = null;
@@ -1518,7 +1396,8 @@ namespace SpawnDev.ILGPU.Wasm
                             }
                         }
 
-                        if (!decomposed && piForArg?.IsBodyStruct == true && args[i] != null)
+                        // the views of a struct argument come first, as arguments of their own; the struct itself goes to scratch memory
+                        if (piForArg?.IsBodyStruct == true && args[i] != null)
                         {
                             AddBodyStructExpandedViewWasmArgs(
                                 args[i],
@@ -1537,24 +1416,21 @@ namespace SpawnDev.ILGPU.Wasm
                                 dispNum);
                         }
 
-                        if (!decomposed)
+                        // Unwrap LongIndex types to their underlying long value
+                        object arg = args[i];
+                        if (arg is LongIndex1D li1) arg = li1.X;
+                        // an explicit kernel's Index1D argument: its IR type is the int X
+                        else if (arg is Index1D i1) arg = i1.X;
+                        else if (arg is LongIndex2D)
+                            throw new NotSupportedException("LongIndex2D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
+                        else if (arg is LongIndex3D)
+                            throw new NotSupportedException("LongIndex3D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
+                        wasmArgs.Add((false, null, 0, 0, 0, arg, null));
+                        if (arg != null && (
+                            (arg.GetType().IsValueType && !arg.GetType().IsPrimitive && !arg.GetType().IsEnum)
+                            || arg.GetType().IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)))
                         {
-                            // Unwrap LongIndex types to their underlying long value
-                            object arg = args[i];
-                            if (arg is LongIndex1D li1) arg = li1.X;
-                            // an explicit kernel's Index1D argument: its IR type is the int X
-                            else if (arg is Index1D i1) arg = i1.X;
-                            else if (arg is LongIndex2D)
-                                throw new NotSupportedException("LongIndex2D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
-                            else if (arg is LongIndex3D)
-                                throw new NotSupportedException("LongIndex3D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
-                            wasmArgs.Add((false, null, 0, 0, 0, arg, null));
-                            if (arg != null && (
-                                (arg.GetType().IsValueType && !arg.GetType().IsPrimitive && !arg.GetType().IsEnum)
-                                || arg.GetType().IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)))
-                            {
-                                wasmStructIrParamIndices.Add(piForArg?.Index ?? irParamIndexForArg);
-                            }
+                            wasmStructIrParamIndices.Add(piForArg?.Index ?? irParamIndexForArg);
                         }
                     }
                 }
@@ -2245,11 +2121,9 @@ namespace SpawnDev.ILGPU.Wasm
                                 int clrStructSize = global::ILGPU.Interop.SizeOf(value.GetType());
                                 _lastImplicitIndexDebug += $" | IRLayout: fields={irLayout.Count}, size={structSize}, clrSize={clrStructSize}";
 
-                                // Cross-assembly body structs (e.g. SpawnDev.ILGPU.ML.Tensors.TensorView<T>)
-                                // share the same CLR sequential layout as same-assembly mirrors, but
-                                // CLR flatten order can diverge from IR leaf order. When sizes match,
-                                // blit the CLR struct verbatim then patch only the view-pointer slots.
-                                if (clrStructSize == irStructSize)
+                                // A struct without views has the same bytes on both sides when the sizes agree. (A view does not: its
+                                // .NET struct is a buffer reference, an index and a length, in the IR it is one address.)
+                                if (clrStructSize == irStructSize && !SpawnDev.ILGPU.CodeGen.KernelArgumentFields.HoldsViews(value.GetType()))
                                 {
                                     var handle = System.Runtime.InteropServices.GCHandle.Alloc(
                                         bytes, System.Runtime.InteropServices.GCHandleType.Pinned);
@@ -2267,86 +2141,34 @@ namespace SpawnDev.ILGPU.Wasm
                                     }
                                     finally { handle.Free(); }
 
-                                    var viewsInStruct = new List<IArrayView>();
-                                    CollectArrayViewsFromStruct(value, viewsInStruct);
-                                    int viewPatchIdx = 0;
-                                    for (int fi = 0; fi < irLayout.Count; fi++)
-                                    {
-                                        var field = irLayout[fi];
-                                        if (!field.IsViewPtr)
-                                            continue;
-
-                                        IArrayView? iavInner = viewPatchIdx < viewsInStruct.Count
-                                            ? viewsInStruct[viewPatchIdx++]
-                                            : null;
-                                        WriteViewPtrToStructBytes(
-                                            bytes, field.Offset, field.Size, iavInner,
-                                            uniqueBuffers, bufferOffsets);
-                                    }
                                 }
                                 else
                                 {
-                                    var flatValues = new List<object>();
-                                    FlattenCLRStruct(value, flatValues);
-
-                                    _lastImplicitIndexDebug += $" | clrFlat={flatValues.Count}";
-
-                                    // When CLR flatten count matches IR leaf count, write field-by-field
-                                    // in lockstep. The view/non-view split path mis-orders cross-assembly
-                                    // TensorView<T> (clrSize 64, irSize 48, flatCount 8) — surfaced by
-                                    // ML_TensorView_Half_RoundTrip_CrossAssembly (2026-05-28).
-                                    if (flatValues.Count == irLayout.Count)
+                                    // one value per IR field (KernelArgumentFields); a view's is its address
+                                    var fieldValues = new List<object?>();
+                                    SpawnDev.ILGPU.CodeGen.KernelArgumentFields.AddValues(value, fieldValues);
+                                    var fieldKinds = SpawnDev.ILGPU.CodeGen.KernelArgumentFields.Describe(value.GetType());
+                                    if (fieldValues.Count != irLayout.Count)
+                                        throw new InvalidOperationException(
+                                            $"Wasm: struct argument {value.GetType().Name} has {fieldValues.Count} fields, the kernel's parameter {irParamIdx} has {irLayout.Count}.");
+                                    for (int fi = 0; fi < irLayout.Count; fi++)
                                     {
-                                        var viewsInStruct = new List<IArrayView>();
-                                        CollectArrayViewsFromStruct(value, viewsInStruct);
-                                        int viewPatchIdx = 0;
-                                        for (int fi = 0; fi < irLayout.Count; fi++)
+                                        var field = irLayout[fi];
+                                        var target = bytes.AsSpan(field.Offset, field.Size);
+                                        switch (fieldKinds[fi].Kind)
                                         {
-                                            var field = irLayout[fi];
-                                            object? fieldVal = field.IsViewPtr
-                                                ? (viewPatchIdx < viewsInStruct.Count ? viewsInStruct[viewPatchIdx++] : null)
-                                                : flatValues[fi];
-                                            _lastImplicitIndexDebug += $" | f{fi}:off={field.Offset},t=0x{field.WasmType:X2},vp={field.IsViewPtr},v={fieldVal?.GetType().Name}";
-
-                                            if (field.IsViewPtr)
-                                            {
-                                                WriteViewPtrToStructBytes(
-                                                    bytes, field.Offset, field.Size, fieldVal as IArrayView,
-                                                    uniqueBuffers, bufferOffsets);
-                                            }
-                                            else
-                                            {
-                                                WritePrimitiveToBytes(bytes, field.Offset, fieldVal, field.WasmType, field.Size);
-                                            }
-                                        }
-                                    }
-                                    else
-                                    {
-                                        var viewValues = flatValues.Where(v => v is IArrayView).ToList();
-                                        var nonViewValues = flatValues.Where(v => !(v is IArrayView)).ToList();
-                                        int viewIdx = 0, nonViewIdx = 0;
-                                        for (int fi = 0; fi < irLayout.Count; fi++)
-                                        {
-                                            var field = irLayout[fi];
-                                            object? fieldVal;
-                                            if (field.IsViewPtr && viewIdx < viewValues.Count)
-                                                fieldVal = viewValues[viewIdx++];
-                                            else if (!field.IsViewPtr && nonViewIdx < nonViewValues.Count)
-                                                fieldVal = nonViewValues[nonViewIdx++];
-                                            else
-                                                fieldVal = null;
-                                            _lastImplicitIndexDebug += $" | f{fi}:off={field.Offset},t=0x{field.WasmType:X2},vp={field.IsViewPtr},v={fieldVal?.GetType().Name}";
-
-                                            if (field.IsViewPtr)
-                                            {
-                                                WriteViewPtrToStructBytes(
-                                                    bytes, field.Offset, field.Size, fieldVal as IArrayView,
-                                                    uniqueBuffers, bufferOffsets);
-                                            }
-                                            else
-                                            {
-                                                WritePrimitiveToBytes(bytes, field.Offset, fieldVal, field.WasmType, field.Size);
-                                            }
+                                            case SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.View:
+                                                var view = (IArrayView)fieldValues[fi]!;
+                                                long address = bufferOffsets[uniqueBuffers[BufferOf(view)]] + ViewByteOffset(view);
+                                                if (field.Size >= 8) BitConverter.TryWriteBytes(target, address);
+                                                else BitConverter.TryWriteBytes(target, (int)address);
+                                                break;
+                                            case SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.ViewLength:
+                                                WriteFieldBytes(target, ((IArrayView)fieldValues[fieldKinds[fi].ViewField]!).Length);
+                                                break;
+                                            case SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.Value:
+                                                WriteFieldBytes(target, fieldValues[fi]);
+                                                break;
                                         }
                                     }
                                 }
@@ -4255,12 +4077,9 @@ namespace SpawnDev.ILGPU.Wasm
         }
 
         /// <summary>
-        /// TensorView-style body structs: emit flat view kernel args (offset, length, strides)
-        /// before the struct-scratch arg so Wasm codegen can route GetField/LEA through view locals.
+        /// The views of a struct argument as arguments of their own (address and length), before the struct itself, so the kernel's element
+        /// addresses and lengths need no memory access.
         /// </summary>
-        [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
-        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
         private void AddBodyStructExpandedViewWasmArgs(
             object structArg,
             int argsIndex,
@@ -4277,17 +4096,12 @@ namespace SpawnDev.ILGPU.Wasm
             HashSet<int> writtenBufferIndices,
             int dispNum)
         {
-            var views = new List<IArrayView>();
-            CollectArrayViewsFromStruct(structArg, views);
-            foreach (var iav in views)
+            var values = new List<object?>();
+            SpawnDev.ILGPU.CodeGen.KernelArgumentFields.AddValues(structArg, values);
+            foreach (var value in values)
             {
-                var wasmBuf = iav.Buffer as WasmMemoryBuffer;
-                if (wasmBuf == null)
-                {
-                    wasmArgs.Add((false, null, 0, 0, 0, 0, null));
-                    continue;
-                }
-
+                if (value is not IArrayView iav) continue;
+                var wasmBuf = BufferOf(iav);
                 if (!uniqueBuffers.TryGetValue(wasmBuf, out int bufIdx))
                 {
                     bufIdx = bufferInfos.Count;
@@ -4295,332 +4109,56 @@ namespace SpawnDev.ILGPU.Wasm
                     bufferInfos.Add((wasmBuf, 0));
                     bufferRanges.Add((0, (int)wasmBuf.LengthInBytes));
                 }
+                else
+                    bufferRanges[bufIdx] = (0, (int)wasmBuf.LengthInBytes);
 
                 viewBufferIdx.Add(bufIdx);
-
-                int irParamIdx = paramIdx + compiledKernel.IrUserParamIndexOffset;
-                if (compiledKernel.WrittenParamIndices.Contains(irParamIdx))
+                if (compiledKernel.WrittenParamIndices.Contains(paramIdx + compiledKernel.IrUserParamIndexOffset))
                     writtenBufferIndices.Add(bufIdx);
-
-                int viewElemSizeForLength = wasmBuf.ElementSize;
-                int subViewByteOffset = 0;
-                try
-                {
-                    var viewType = iav.GetType();
-                    var baseProp = viewType.GetProperty("BaseView");
-                    object viewObj = baseProp != null ? baseProp.GetValue(iav)! : iav;
-                    var viewGenericType = viewObj.GetType();
-                    if (viewGenericType.IsGenericType)
-                    {
-                        var elemType = viewGenericType.GetGenericArguments()[0];
-                        int actualSize = global::ILGPU.Interop.SizeOf(elemType);
-                        if (actualSize > 0)
-                            viewElemSizeForLength = actualSize;
-                    }
-
-                    var indexProp = viewObj.GetType().GetProperty("Index",
-                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                    // IndexInBytes counts bits: a packed 4-bit view's element offset is half that many bytes
-                    if (viewObj is IContiguousArrayView contiguousView)
-                        subViewByteOffset = (int)contiguousView.IndexInBytes;
-                    else if (indexProp?.GetValue(viewObj) is long longIdx)
-                        subViewByteOffset = (int)(longIdx * viewElemSizeForLength);
-                }
-                catch { }
-
-                viewSubOffsets.Add(subViewByteOffset);
-                viewElemSizes.Add(viewElemSizeForLength);
-
-                int stride = 1;
-                int stride2 = 0;
-                var argType = iav.GetType();
-                var argCache = _strideCache.GetOrAdd(argType, t => new StrideReflectionCache
-                {
-                    StrideProp = t.GetProperty("Stride"),
-                });
-                if (argCache.StrideProp != null)
-                {
-                    var strideObj = argCache.StrideProp.GetValue(iav);
-                    if (strideObj != null)
-                    {
-                        var strideType = strideObj.GetType();
-                        if (argCache.YStrideProp == null && argCache.XStrideProp == null)
-                        {
-                            argCache.YStrideProp = strideType.GetProperty("YStride");
-                            argCache.XStrideProp = strideType.GetProperty("XStride");
-                            argCache.ZStrideProp = strideType.GetProperty("ZStride");
-                        }
-
-                        if (argCache.YStrideProp != null)
-                            stride = (int)argCache.YStrideProp.GetValue(strideObj)!;
-                        else if (argCache.XStrideProp != null)
-                            stride = (int)argCache.XStrideProp.GetValue(strideObj)!;
-
-                        if (argCache.ZStrideProp != null)
-                            stride2 = (int)argCache.ZStrideProp.GetValue(strideObj)!;
-                    }
-                }
+                viewSubOffsets.Add(ViewByteOffset(iav));
+                int elementSize = s_viewTypeInfo.GetOrAdd(iav.GetType(), ViewTypeInfo.Create).ElemSize;
+                viewElemSizes.Add(elementSize > 0 ? elementSize : wasmBuf.ElementSize);
 
                 if (WasmBackend.VerboseLogging)
-                    WasmBackend.Log($"[Wasm] BodyStruct expanded view arg[{argsIndex}]: length={iav.Length}, stride={stride}, stride2={stride2}");
-                wasmArgs.Add((true, wasmBuf, (int)iav.Length, stride, stride2, null, null));
+                    WasmBackend.Log($"[Wasm] BodyStruct expanded view arg[{argsIndex}]: length={iav.Length}");
+                wasmArgs.Add((true, wasmBuf, (int)iav.Length, -1, -1, null, null));   // -1: no stride arguments
             }
         }
 
-        /// <summary>
-        /// Recursively scans a struct for IArrayView fields and adds their
-        /// buffers to the buffer collection (for copy-in/copy-out and NativePtr patching).
-        /// </summary>
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.StructureLayout)]
-        private static void ExtractBuffersFromStruct(
-            object structValue,
-            Dictionary<WasmMemoryBuffer, int> uniqueBuffers,
-            List<(WasmMemoryBuffer buffer, int byteOffset)> bufferInfos,
-            List<(int minByte, int maxByte)>? bufferRanges = null)
+        /// <summary>Where a view starts in its buffer, in bytes (a packed 4-bit view's element is half a byte: IndexInBytes counts bits).</summary>
+        private static int ViewByteOffset(IArrayView view)
         {
-            try
-            {
-                var type = structValue.GetType();
-                var fields = type.GetFields(
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                _lastImplicitIndexDebug += $" | ExtractBuf: type={type.Name}, fields={fields.Length}";
-                foreach (var field in fields)
-                {
-                    object? val;
-                    try { val = field.GetValue(structValue); }
-                    catch (Exception ex) { WasmBackend.Log($"[Wasm] ExtractBuffers: field '{field.Name}' get failed: {ex.Message}"); continue; }
-                    if (val == null) continue;
-                    _lastImplicitIndexDebug += $" | field='{field.Name}' type={val.GetType().Name} isView={val is IArrayView}";
-
-                    if (val is IArrayView iav)
-                    {
-                        var wasmBuf = iav.Buffer as WasmMemoryBuffer;
-                        _lastImplicitIndexDebug += $" | buf={wasmBuf?.GetType().Name ?? "null"} len={iav.Length} inDict={wasmBuf != null && uniqueBuffers.ContainsKey(wasmBuf)}";
-                        if (wasmBuf != null)
-                        {
-                            // Struct-embedded views use FULL buffer range for safety.
-                            // Extracting SubView ranges from structs breaks RadixSort's
-                            // ViewSourceSequencer (struct with ArrayView1D) — the range
-                            // extraction doesn't account for how the struct's view may be
-                            // reinterpreted across multi-pass dispatches.
-                            if (!uniqueBuffers.ContainsKey(wasmBuf))
-                            {
-                                int bufIdx = bufferInfos.Count;
-                                uniqueBuffers[wasmBuf] = bufIdx;
-                                bufferInfos.Add((wasmBuf, 0));
-                                bufferRanges?.Add((0, (int)wasmBuf.LengthInBytes));
-                                _lastImplicitIndexDebug += $" | ADDED buf#{bufIdx} range=[0,{wasmBuf.LengthInBytes}) (full/struct)";
-                            }
-                            else if (bufferRanges != null)
-                            {
-                                // Buffer already known — expand to full range
-                                int bufIdx = uniqueBuffers[wasmBuf];
-                                bufferRanges[bufIdx] = (0, (int)wasmBuf.LengthInBytes);
-                            }
-                        }
-                    }
-                    else if (val.GetType().IsValueType && !val.GetType().IsPrimitive && !val.GetType().IsEnum)
-                    {
-                        ExtractBuffersFromStruct(val, uniqueBuffers, bufferInfos, bufferRanges);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                WasmBackend.Log($"[Wasm-CRITICAL] ExtractBuffersFromStruct FAILED: {ex.GetType().Name}: {ex.Message}");
-            }
+            if (view.Length == 0) return 0;
+            var info = s_viewTypeInfo.GetOrAdd(view.GetType(), ViewTypeInfo.Create);
+            return (int)((IContiguousArrayView)(info.BaseProp != null ? info.BaseProp.GetValue(view)! : view)).IndexInBytes;
         }
 
-        /// <summary>
-        /// Patches ArrayView pointer fields inside a serialized struct.
-        /// Scans the struct's fields for IArrayView instances and writes the correct
-        /// Wasm buffer offset at the view's NativePtr position in the serialized bytes.
-        /// </summary>
-        [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
-        private static void PatchViewPointersInStruct(
-            object structValue,
-            byte[] bytes,
-            List<(WasmMemoryBuffer buffer, int byteOffset)> bufferInfos,
-            List<int> bufferOffsets,
-            List<int> viewSubOffsets,
-            List<int> viewBufferIdx)
+        /// <summary>Writes a number as the kernel reads it from a struct in memory: its own bytes, in a field of its own size.</summary>
+        private static void WriteFieldBytes(Span<byte> target, object? value)
         {
-            try
+            switch (value)
             {
-                // Find ALL IArrayView fields in the struct (including nested)
-                var viewFields = new List<(IArrayView view, int bytePos)>();
-                FindViewFieldsInStruct(structValue, structValue.GetType(), 0, viewFields);
-
-                foreach (var (view, bytePos) in viewFields)
-                {
-                    var wasmBuf = view.Buffer as WasmMemoryBuffer;
-                    if (wasmBuf == null || bytePos + 4 > bytes.Length) continue;
-
-                    // Find this buffer's Wasm offset
-                    for (int bi = 0; bi < bufferInfos.Count; bi++)
-                    {
-                        if (bufferInfos[bi].buffer == wasmBuf)
-                        {
-                            int wasmOffset = bufferOffsets[bi];
-
-                            // Get SubView byte offset
-                            int subOffset = 0;
-                            try
-                            {
-                                var baseProp = view.GetType().GetProperty("BaseView");
-                                object viewObj = baseProp != null ? baseProp.GetValue(view)! : view;
-                                var indexProp = viewObj.GetType().GetProperty("Index",
-                                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                                if (indexProp?.GetValue(viewObj) is long idx)
-                                    subOffset = (int)(idx * GetViewElementSizeBytes(view));
-                            }
-                            catch { }
-
-                            int correctPtr = wasmOffset + subOffset;
-                            BitConverter.TryWriteBytes(bytes.AsSpan(bytePos), correctPtr);
-                            break;
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                WasmBackend.Log($"[Wasm-CRITICAL] PatchViewPointersInStruct FAILED: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
-
-        /// <summary>
-        /// Element size for SubView byte-offset math. Uses the view's generic element
-        /// type, not <see cref="MemoryBuffer.ElementSize"/> (can disagree after Cast).
-        /// </summary>
-        [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
-        private static int GetViewElementSizeBytes(IArrayView view)
-        {
-            int elemSize = view.Buffer.ElementSize;
-            try
-            {
-                var viewType = view.GetType();
-                var baseProp = viewType.GetProperty("BaseView");
-                object viewObj = baseProp != null ? baseProp.GetValue(view)! : view;
-                var genericType = viewObj.GetType();
-                if (genericType.IsGenericType)
-                {
-                    int actualSize = global::ILGPU.Interop.SizeOf(genericType.GetGenericArguments()[0]);
-                    if (actualSize > 0)
-                        return actualSize;
-                }
-            }
-            catch { }
-            return elemSize;
-        }
-
-        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.StructureLayout)]
-        private static void FindViewFieldsInStruct(
-            object obj, Type type, int baseOffset,
-            List<(IArrayView view, int bytePos)> results)
-        {
-            // Use Unsafe.SizeOf via ILGPU's Interop to get the struct size
-            int runningOffset = baseOffset;
-            var fields = type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
-            foreach (var field in fields)
-            {
-                object? val;
-                try { val = field.GetValue(obj); }
-                catch { runningOffset += IntPtr.Size; continue; }
-                if (val == null) { runningOffset += IntPtr.Size; continue; }
-
-                if (val is IArrayView iav)
-                {
-                    // The NativePtr is at the start of the ArrayView's memory layout
-                    results.Add((iav, runningOffset));
-                    runningOffset += global::ILGPU.Interop.SizeOf(field.FieldType);
-                }
-                else if (val.GetType().IsValueType && !val.GetType().IsPrimitive && !val.GetType().IsEnum)
-                {
-                    // Recurse into nested struct
-                    FindViewFieldsInStruct(val, field.FieldType, runningOffset, results);
-                    runningOffset += global::ILGPU.Interop.SizeOf(field.FieldType);
-                }
-                else
-                {
-                    try { runningOffset += System.Runtime.InteropServices.Marshal.SizeOf(field.FieldType); }
-                    catch { runningOffset += IntPtr.Size; }
-                }
-            }
-        }
-
-        [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
-        private static void WriteViewPtrToStructBytes(
-            byte[] bytes,
-            int fieldOffset,
-            int fieldSize,
-            IArrayView? fieldVal,
-            Dictionary<WasmMemoryBuffer, int> uniqueBuffers,
-            List<int> bufferOffsets)
-        {
-            if (fieldVal is IArrayView iavInner)
-            {
-                var wasmBuf = iavInner.Buffer as WasmMemoryBuffer;
-                if (wasmBuf != null && uniqueBuffers.TryGetValue(wasmBuf, out int bufIdxInner))
-                {
-                    int wasmOffset = bufferOffsets[bufIdxInner];
-                    int subOffset = 0;
-                    try
-                    {
-                        var viewType = fieldVal.GetType();
-                        var baseProp = viewType.GetProperty("BaseView");
-                        object viewObj = baseProp != null ? baseProp.GetValue(fieldVal)! : fieldVal;
-                        var indexProp = viewObj.GetType().GetProperty("Index",
-                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                        if (indexProp?.GetValue(viewObj) is long idx)
-                            subOffset = (int)(idx * GetViewElementSizeBytes(iavInner));
-                    }
-                    catch { }
-
-                    long ptr = wasmOffset + subOffset;
-                    if (fieldSize >= 8)
-                        BitConverter.TryWriteBytes(bytes.AsSpan(fieldOffset, 8), ptr);
-                    else
-                        BitConverter.TryWriteBytes(bytes.AsSpan(fieldOffset, Math.Min(4, fieldSize)), (int)ptr);
-                    return;
-                }
-            }
-
-            if (fieldSize >= 8)
-                BitConverter.TryWriteBytes(bytes.AsSpan(fieldOffset, 8), 0L);
-            else
-                BitConverter.TryWriteBytes(bytes.AsSpan(fieldOffset, Math.Min(4, fieldSize)), 0);
-        }
-
-        /// <summary>
-        /// Depth-first collection of every <see cref="IArrayView"/> in a struct, in
-        /// declaration order. Used to patch IR view-pointer slots after a CLR blit.
-        /// </summary>
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.StructureLayout)]
-        private static void CollectArrayViewsFromStruct(object structValue, List<IArrayView> results)
-        {
-            var fields = structValue.GetType().GetFields(
-                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
-            foreach (var field in fields)
-            {
-                object? val;
-                try { val = field.GetValue(structValue); }
-                catch { continue; }
-                if (val == null) continue;
-
-                if (val is IArrayView iav)
-                {
-                    results.Add(iav);
-                }
-                else if (val.GetType().IsValueType && !val.GetType().IsPrimitive && !val.GetType().IsEnum)
-                {
-                    CollectArrayViewsFromStruct(val, results);
-                }
+                case null: break;   // the bytes are zero
+                case bool v: target[0] = v ? (byte)1 : (byte)0; break;
+                case byte v: target[0] = v; break;
+                case sbyte v: target[0] = (byte)v; break;
+                case short v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case ushort v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case char v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case int v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case uint v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case long v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case ulong v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case float v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case double v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case global::ILGPU.Half v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case global::ILGPU.BFloat16 v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case global::ILGPU.Float8E4M3 v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case global::ILGPU.Float8E5M2 v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case global::ILGPU.Float4E2M1 v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case global::ILGPU.QInt4 v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                case global::ILGPU.QUInt4 v: System.Runtime.InteropServices.MemoryMarshal.Write(target, in v); break;
+                default: throw new NotSupportedException($"Wasm: a struct field of type {value.GetType()} cannot be passed to a kernel.");
             }
         }
 

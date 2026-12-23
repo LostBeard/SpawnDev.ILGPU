@@ -56,9 +56,9 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// </summary>
         private readonly Dictionary<int, int> _viewStrideStartField = new();
         /// <summary>
-        /// Per 2D/3D view PARAMETER: the locals holding its real per-axis extents (extra i32 params after stride2,
-        /// appended by the launcher for ArrayView2D/3D arguments). Without them every extent field of the view struct
-        /// was answered from the view's total length - IntExtent.X and .Y were both X*Y
+        /// Per view PARAMETER with numbers besides its length (2D, 3D, a strided 1D view): the locals holding its extents and any stride
+        /// fields past the two of <see cref="_paramLocals"/> (extra i32 params after stride2, appended by the launcher). Without them every
+        /// extent field of the view struct was answered from the view's total length - IntExtent.X and .Y were both X*Y
         /// (View2D_RowLoop_ExtentAndElements, 2026-09-30).
         /// </summary>
         private readonly Dictionary<int, uint[]> _viewExtentLocals = new();
@@ -759,8 +759,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             {
                 var param = parameters[i];
                 var paramType = param.Type;
-                // A user struct holding a view is a body struct, never a single view (KernelParameterKinds)
-                bool isView = IsViewType(paramType) && !IsUserStructBody(i, paramType);
+                // decided by the .NET type: a user struct holding a view has the same fields as an ArrayView1D/2D/3D
+                bool isView = IsViewParam(param);
 
                 if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-Setup] param[{i}] id={param.Id} type={paramType} isView={isView} _nextLocalIndex={_nextLocalIndex}");
 
@@ -789,45 +789,25 @@ namespace SpawnDev.ILGPU.Wasm.Backend
 
                     if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-Setup]   View: {GetValueKey(param)}=local_{offsetLocal} (length=local_{lengthLocal}, stride=local_{strideLocal}, stride2=local_{stride2Local})");
 
-                    // Determine stride field start index from the IR struct type
-                    // The struct layout is: [View, Int64..., Int32...] where Int32 fields are strides
-                    int strideStart = 1; // default: right after field 0
-                    if (paramType is StructureType structType)
-                    {
-                        int fieldCount = structType.NumFields;
-                        // Find first Int32 field after field 0 - these are stride fields
-                        strideStart = fieldCount; // default to end (no strides)
-                        for (int fi = 1; fi < fieldCount; fi++)
-                        {
-                            var fieldType = structType.Fields[fi];
-                            if (fieldType is PrimitiveType pft && pft.BasicValueType == BasicValueType.Int32)
-                            {
-                                strideStart = fi;
-                                break;
-                            }
-                        }
-                    }
+                    // An ArrayView1D/2D/3D is a struct in the IR: its pointer, its extents (one per dimension), the fields of its stride.
+                    int dimensions = SpawnDev.ILGPU.CodeGen.KernelParameterKinds.ViewDimensions(_generatorArgs.EntryPoint, i);
+                    int strideStart = 1 + dimensions;
                     _viewStrideStartField[i] = strideStart;
                     if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-Setup]   View strideStartField={strideStart}");
 
-                    // 2D/3D views: one extra i32 param per extent axis (the Int64 extent fields ahead of the strides).
-                    // A 1D view has one extent, which IS the length, and keeps the four-param layout.
-                    if (paramType is StructureType extStruct)
+                    // A view with numbers besides its length (every one except a dense 1D view): one i32 param per extent, and one for
+                    // every stride field past the two above. WasmAccelerator passes them in the same order.
+                    if (paramType is StructureType extStruct && dimensions > 0
+                        && SpawnDev.ILGPU.CodeGen.KernelArgumentFields.OfParameter(_generatorArgs.EntryPoint, i)!.Any(f => f.Kind == SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.Value))
                     {
-                        int extentFields = 0;
-                        for (int fi = 1; fi < strideStart && fi < extStruct.NumFields; fi++)
-                            if (extStruct.Fields[fi] is PrimitiveType ept && ept.BasicValueType == BasicValueType.Int64) extentFields++;
-                        if (extentFields >= 2)
+                        var extLocals = new uint[dimensions + Math.Max(0, extStruct.NumFields - strideStart - 2)];
+                        for (int e = 0; e < extLocals.Length; e++)
                         {
-                            var extLocals = new uint[extentFields];
-                            for (int e = 0; e < extentFields; e++)
-                            {
-                                FuncParamTypes.Add(WasmOpCodes.I32);
-                                extLocals[e] = _nextLocalIndex++;
-                                _paramCount++;
-                            }
-                            _viewExtentLocals[i] = extLocals;
+                            FuncParamTypes.Add(WasmOpCodes.I32);
+                            extLocals[e] = _nextLocalIndex++;
+                            _paramCount++;
                         }
+                        _viewExtentLocals[i] = extLocals;
                     }
 
                     var elemType = GetViewElementType(paramType);
@@ -846,8 +826,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         ElementSize = elemSize,
                     });
                 }
-                else if (paramType is StructureType bodySt && (IsBodyStruct(bodySt) || IsUserStructBody(i, bodySt))
-                    && _bodyStructFields.TryGetValue(i, out var bsFields))
+                else if (paramType is StructureType bodySt && _bodyStructFields.TryGetValue(i, out var bsFields))
                 {
                     _hasViews = true;
                     foreach (var bf in bsFields)
@@ -861,19 +840,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         FuncParamTypes.Add(WasmOpCodes.I32);
                         uint lengthLocal = _nextLocalIndex++;
                         _paramCount++;
-                        FuncParamTypes.Add(WasmOpCodes.I32);
-                        uint strideLocal = _nextLocalIndex++;
-                        _paramCount++;
-                        FuncParamTypes.Add(WasmOpCodes.I32);
-                        uint stride2Local = _nextLocalIndex++;
-                        _paramCount++;
-
-                        _bodyStructViewLocals[(i, bf.FieldIndex)] = new[]
-                        {
-                            offsetLocal, lengthLocal, strideLocal, stride2Local,
-                        };
+                        // (its extents and strides, if any, are read from the struct in memory like its other numbers)
+                        _bodyStructViewLocals[(i, bf.FieldIndex)] = new[] { offsetLocal, lengthLocal };
                         if (WasmBackend.VerboseLogging)
-                            WasmBackend.Log($"[Wasm-Setup]   BodyStruct view: param[{i}] field[{bf.FieldIndex}] -> locals {offsetLocal},{lengthLocal},{strideLocal},{stride2Local}");
+                            WasmBackend.Log($"[Wasm-Setup]   BodyStruct view: param[{i}] field[{bf.FieldIndex}] -> locals {offsetLocal},{lengthLocal}");
                     }
 
                     var wasmType = GetWasmTypeFromIR(paramType);
@@ -2609,15 +2579,11 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 if (bsParamIdx >= 0
                     && _bodyStructFields.TryGetValue(bsParamIdx, out var bsFieldsTraced))
                 {
+                    // only for a struct with ONE view: with several, which one this is is not known here, and the source's own
+                    // local (its GetField) holds the address
                     int viewFi = -1;
-                    for (int fi = 0; fi < bsFieldsTraced.Count; fi++)
-                    {
-                        if (bsFieldsTraced[fi].IsView)
-                        {
-                            viewFi = bsFieldsTraced[fi].FieldIndex;
-                            break;
-                        }
-                    }
+                    foreach (var field in bsFieldsTraced)
+                        if (field.IsView) viewFi = viewFi == -1 ? field.FieldIndex : -2;
 
                     if (viewFi >= 0
                         && _bodyStructViewLocals.TryGetValue((bsParamIdx, viewFi), out var bsViewLocalsTraced))
@@ -2812,56 +2778,14 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 }
             }
 
-            if (TryResolveBodyStructField(value, out var bsParam, out var bsInfo, out _)
-                && bsInfo.IsView
-                && _bodyStructViewLocals.TryGetValue((bsParam.Index, bsInfo.FieldIndex), out var bsViewLocals))
+            // A view of a struct argument, or the length of one: both came as arguments of their own. Every other field is read from the
+            // struct in memory below.
+            if (TryFindBodyStructRoot(value, out var bsParam, out var bsInfo, out _) && (bsInfo.IsView || bsInfo.IsLengthField)
+                && _bodyStructViewLocals.TryGetValue((bsParam.Index, bsInfo.IsView ? bsInfo.FieldIndex : bsInfo.ViewField), out var bsViewLocals))
             {
-                var targetWasmType = GetWasmType(value);
-                int strideStartField = 3;
-                if (fieldIndex == 0)
-                {
-                    WasmModuleBuilder.EmitLocalGet(Code, bsViewLocals[0]);
-                }
-                else if (fieldIndex < strideStartField)
-                {
-                    if (fieldIndex == 1)
-                    {
-                        WasmModuleBuilder.EmitLocalGet(Code, bsViewLocals[1]);
-                        if (targetWasmType == WasmOpCodes.I64)
-                            Code.Add(WasmOpCodes.I64ExtendI32S);
-                    }
-                    else
-                    {
-                        if (targetWasmType == WasmOpCodes.I64)
-                            WasmModuleBuilder.EmitI64Const(Code, 0);
-                        else
-                            WasmModuleBuilder.EmitI32Const(Code, 0);
-                    }
-                }
-                else if (fieldIndex - strideStartField == 0)
-                {
-                    WasmModuleBuilder.EmitLocalGet(Code, bsViewLocals[2]);
-                    if (targetWasmType == WasmOpCodes.I64)
-                        Code.Add(WasmOpCodes.I64ExtendI32S);
-                }
-                else if (fieldIndex - strideStartField == 1)
-                {
-                    WasmModuleBuilder.EmitLocalGet(Code, bsViewLocals[3]);
-                    if (targetWasmType == WasmOpCodes.I64)
-                        Code.Add(WasmOpCodes.I64ExtendI32S);
-                }
-                else
-                {
-                    if (targetWasmType == WasmOpCodes.I64)
-                        WasmModuleBuilder.EmitI64Const(Code, 1);
-                    else
-                        WasmModuleBuilder.EmitI32Const(Code, 1);
-                }
-
-                if (targetWasmType == WasmOpCodes.I32
-                    && GetWasmTypeFromIR(value.Type) == WasmOpCodes.I64)
-                    Code.Add(WasmOpCodes.I32WrapI64);
-
+                WasmModuleBuilder.EmitLocalGet(Code, bsViewLocals[bsInfo.IsView ? 0 : 1]);
+                if (GetWasmType(value) == WasmOpCodes.I64)
+                    Code.Add(WasmOpCodes.I64ExtendI32S);
                 WasmModuleBuilder.EmitLocalSet(Code, target);
                 return;
             }
@@ -2972,11 +2896,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     }
                     else
                     {
-                        // Unknown/higher stride field
+                        // a third stride field (Stride3D.General): behind the extents
+                        WasmModuleBuilder.EmitLocalGet(Code, _viewExtentLocals[paramIdx][strideStartField - 1 + strideFieldOffset - 2]);
                         if (targetWasmType == WasmOpCodes.I64)
-                            WasmModuleBuilder.EmitI64Const(Code, 0);
-                        else
-                            WasmModuleBuilder.EmitI32Const(Code, 0);
+                            Code.Add(WasmOpCodes.I64ExtendI32S);
                     }
                     WasmModuleBuilder.EmitLocalSet(Code, target);
                     return;
@@ -4801,6 +4724,12 @@ EmitSaveAllLocals();
         /// </summary>
         private bool TryEmitParameterViewLength(Value view)
         {
+            if (TryGetStructViewLength(view, out uint structViewLength))
+            {
+                WasmModuleBuilder.EmitLocalGet(Code, structViewLength);
+                Code.Add(WasmOpCodes.I64ExtendI32S);
+                return true;
+            }
             int paramIdx = TraceToParameter(view);
             if (paramIdx < 0) return false;
             uint lengthLocal;
@@ -4815,6 +4744,32 @@ EmitSaveAllLocals();
             WasmModuleBuilder.EmitLocalGet(Code, lengthLocal);
             Code.Add(WasmOpCodes.I64ExtendI32S);
             return true;
+        }
+
+        /// <summary>The local with the length of a view that is a field of a struct argument, through casts.</summary>
+        private bool TryGetStructViewLength(Value view, out uint lengthLocal)
+        {
+            lengthLocal = 0;
+            if (_bodyStructFields.Count == 0) return false;
+            Value? current = view.Resolve();
+            for (int i = 0; i < 20 && current != null; i++)
+            {
+                if (current is GetField field && TryResolveBodyStructField(field, out var bodyParam, out var info, out _)
+                    && _bodyStructViewLocals.TryGetValue((bodyParam.Index, info.FieldIndex), out var locals))
+                {
+                    lengthLocal = locals[1];
+                    return true;
+                }
+                current = current switch
+                {
+                    global::ILGPU.IR.Values.Parameter p when _inlineParamAliases.TryGetValue(p, out var aliased) => aliased.Resolve(),
+                    NewView newView => newView.Pointer.Resolve(),
+                    AddressSpaceCast cast => cast.Value.Resolve(),
+                    AsAligned aligned => aligned.Source.Resolve(),
+                    _ => null,
+                };
+            }
+            return false;
         }
 
         /// <summary>
@@ -4842,6 +4797,7 @@ EmitSaveAllLocals();
             if (current is Predicate pred && pred.Type is ViewType)
                 return depth < 16 && CanEmitViewLength(pred.TrueValue, depth + 1) && CanEmitViewLength(pred.FalseValue, depth + 1);
             if (current is PhiValue) return false;
+            if (TryGetStructViewLength(current, out _)) return true;
             int paramIdx = TraceToParameter(current);
             if (paramIdx < 0) return false;
             return _isHelperFunction
@@ -4910,9 +4866,11 @@ EmitSaveAllLocals();
             }
             else
             {
-                // Fallback: emit 0 as i64 (should not happen for well-formed kernels)
-                WasmModuleBuilder.EmitI64Const(Code, 0);
-                if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-GetViewLength] WARN: could not resolve view to parameter (source={viewSource?.GetType().Name}), emitting 0L");
+                // this was a silent 0, so a loop to view.Length ran zero times
+                throw new SpawnDev.ILGPU.UnsupportedKernelFeatureException(
+                    feature: $"the length of a view that traces to no parameter and no local array ({viewSource.GetType().Name})",
+                    backend: global::ILGPU.Runtime.AcceleratorType.Wasm,
+                    remediation: "Read the length where the view is a kernel parameter, or pass it as a number.");
             }
 
             if (lengthIs32) Code.Add(WasmOpCodes.I32WrapI64);
@@ -6293,8 +6251,9 @@ EmitSaveAllLocals();
         {
             public int FieldIndex { get; set; }
             public bool IsView { get; set; }
-            public bool IsViewMetadata { get; set; }
-            public bool IsScalar { get; set; }
+            /// <summary>The length of the view in field <see cref="ViewField"/>.</summary>
+            public bool IsLengthField { get; set; }
+            public int ViewField { get; set; } = -1;
         }
 
         private static bool IsViewFieldType(TypeNode type)
@@ -6314,95 +6273,44 @@ EmitSaveAllLocals();
             _bodyStructFields.Clear();
             foreach (var param in Method.Parameters)
             {
-                if (param.ParameterType is not StructureType st || !(IsBodyStruct(st) || IsUserStructBody(param.Index, st)))
-                    continue;
+                if (param.ParameterType is not StructureType st || IsViewParam(param)) continue;
+                bool holdsView = false;
+                for (int i = 0; i < st.NumFields && !holdsView; i++) holdsView = IsViewFieldType(st.Fields[i]);
+                if (!holdsView) continue;
 
+                // what each IR field is, from the .NET type; WasmAccelerator reads the argument through the same description
+                var described = SpawnDev.ILGPU.CodeGen.KernelArgumentFields.OfParameter(_generatorArgs.EntryPoint, param.Index);
+                if (described == null || described.Count != st.NumFields)
+                    throw new InvalidOperationException(
+                        $"Wasm: struct parameter {param.Index} has {st.NumFields} IR fields, its .NET type {described?.Count ?? 0}.");
                 var fields = new List<BodyStructFieldInfoWasm>(st.NumFields);
-                int viewMetadataPhase = 0;
                 for (int fi = 0; fi < st.NumFields; fi++)
                 {
-                    var fieldType = st.Fields[fi];
-                    bool isView = IsViewFieldType(fieldType);
-                    bool isViewMetadata = false;
-                    if (isView)
-                        viewMetadataPhase = 1;
-                    else if (viewMetadataPhase == 1)
-                    {
-                        if (fieldType.ToString().Contains("Int64", StringComparison.Ordinal))
-                        {
-                            isViewMetadata = true;
-                            viewMetadataPhase = 2;
-                        }
-                        else
-                            viewMetadataPhase = 0;
-                    }
-                    else if (viewMetadataPhase == 2)
-                    {
-                        if (fieldType.ToString().Contains("Int8", StringComparison.Ordinal))
-                        {
-                            isViewMetadata = true;
-                            viewMetadataPhase = 0;
-                        }
-                        else
-                            viewMetadataPhase = 0;
-                    }
-
+                    var field = described[fi];
+                    bool isView = field.Kind == SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.View;
+                    if (isView != IsViewFieldType(st.Fields[fi]))
+                        throw new InvalidOperationException(
+                            $"Wasm: field {fi} ('{field.Name}') of struct parameter {param.Index} is {st.Fields[fi]} in the IR and {field.Type} in .NET.");
                     fields.Add(new BodyStructFieldInfoWasm
                     {
                         FieldIndex = fi,
                         IsView = isView,
-                        IsViewMetadata = isViewMetadata,
-                        IsScalar = !isView && !isViewMetadata && fieldType is PrimitiveType,
+                        IsLengthField = field.Kind == SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.ViewLength,
+                        ViewField = field.ViewField,
                     });
                 }
-
                 _bodyStructFields[param.Index] = fields;
             }
         }
 
         /// <summary>
-        /// True when IR parameter <paramref name="irIndex"/> is a user struct (by its .NET type) holding a view: a body
-        /// struct whatever its field count. The structural rules read `{ ArrayView&lt;byte&gt; Bytes; int A, B; }` as an
-        /// ArrayView1D (2026-10-25, see KernelParameterKinds).
+        /// True when <paramref name="param"/> is a single view, not a user struct holding one. A kernel's parameter is decided by its .NET
+        /// type (the structures look the same in the IR, see KernelParameterKinds), a helper function's by its IR type.
         /// </summary>
-        /// <summary>True when kernel parameter <paramref name="param"/> is a single view (not a user struct holding one).</summary>
         private bool IsViewParam(global::ILGPU.IR.Values.Parameter param) =>
-            IsViewType(param.Type) && !IsUserStructBody(param.Index, param.Type);
-
-        private bool IsUserStructBody(int irIndex, TypeNode type)
-        {
-            if (type is not StructureType st) return false;
-            bool hasView = false;
-            for (int i = 0; i < st.NumFields && !hasView; i++)
-                hasView = IsViewFieldType(st.Fields[i]);
-            return hasView && SpawnDev.ILGPU.CodeGen.KernelParameterKinds.IsUserStruct(_generatorArgs.EntryPoint, irIndex);
-        }
-
-        private static bool IsBodyStruct(StructureType st)
-        {
-            if (IsTensorViewLikeBodyStruct(st))
-                return true;
-
-            int viewFieldCount = 0;
-            for (int i = 0; i < st.NumFields; i++)
-            {
-                if (IsViewFieldType(st.Fields[i]))
-                    viewFieldCount++;
-            }
-
-            if (viewFieldCount == 0)
-                return false;
-            if (viewFieldCount >= 2)
-                return true;
-
-            if (st.NumFields > 0 && IsViewFieldType(st.Fields[0]))
-            {
-                if (st.NumFields == 3 || st.NumFields == 4 || st.NumFields == 6)
-                    return false;
-            }
-
-            return true;
-        }
+            _isHelperFunction
+                ? IsViewType(param.Type)
+                : param.Type is AddressSpaceType || SpawnDev.ILGPU.CodeGen.KernelParameterKinds.ViewDimensions(_generatorArgs.EntryPoint, param.Index) > 0;
 
         private bool TryResolveBodyStructField(
             GetField value,
@@ -6429,7 +6337,7 @@ EmitSaveAllLocals();
             chainDepth = 0;
 
             Value? current = value;
-            int outerFi = -1;
+            int fieldIndex = 0;   // in the parameter: a field of a struct that is itself a field starts where that one does
             int depth = 0;
             while (current != null && depth < 20)
             {
@@ -6437,7 +6345,7 @@ EmitSaveAllLocals();
                 if (current is not GetField gf)
                     return false;
 
-                outerFi = gf.FieldSpan.Index;
+                fieldIndex += gf.FieldSpan.Index;
                 current = PeelStructAccessRoot(gf.ObjectValue);
                 if (current is global::ILGPU.IR.Values.Parameter param)
                 {
@@ -6447,15 +6355,11 @@ EmitSaveAllLocals();
                         continue;
                     }
 
-                    if (param.ParameterType is not StructureType st || !(IsBodyStruct(st) || IsUserStructBody(param.Index, st)))
-                        return false;
-                    if (!_bodyStructFields.TryGetValue(param.Index, out var fields))
-                        return false;
-                    if (outerFi < 0 || outerFi >= fields.Count)
+                    if (!_bodyStructFields.TryGetValue(param.Index, out var fields) || fieldIndex >= fields.Count)
                         return false;
 
                     bodyParam = param;
-                    rootFieldInfo = fields[outerFi];
+                    rootFieldInfo = fields[fieldIndex];
                     chainDepth = depth;
                     return true;
                 }

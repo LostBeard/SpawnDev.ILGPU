@@ -63,5 +63,228 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                                       + "take effect, which is what an invalidated CommandBuffer looks "
                                       + "like from the outside");
         });
+
+        static void EmptyView_OptionalKernel(Index1D i, ArrayView<int> data, ArrayView<int> first, ArrayView1D<int, Stride1D.Dense> second, ArrayView<int> o)
+        {
+            int v = data[i];
+            if (i < first.Length) v += first[i] * 1000;
+            if (i < second.Length) v += second[i] * 100000;
+            o[i] = v + (int)first.Length * 7 + (int)second.Length * 13;
+        }
+
+        // Launches of one kernel with and without elements in its two optional views, queued back to back. at = -1: a view without a buffer.
+        async Task EmptyView_OptionalCheck(Accelerator accelerator, (int FirstAt, int First, int SecondAt, int Second)[] launches)
+        {
+            const int N = 64;   // 256 bytes: views at multiples of N do not share a WebGPU binding range
+            var ints = new int[4 * N];
+            for (int i = 0; i < ints.Length; i++) ints[i] = i + 1;
+            using var a = accelerator.Allocate1D(ints);
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView1D<int, Stride1D.Dense>, ArrayView<int>>(
+                EmptyView_OptionalKernel);
+            var o = new MemoryBuffer1D<int, Stride1D.Dense>[launches.Length];
+            for (int n = 0; n < o.Length; n++) o[n] = accelerator.Allocate1D<int>(N);
+            try
+            {
+                for (int n = 0; n < o.Length; n++)
+                {
+                    var l = launches[n];
+                    kernel(N, a.View.SubView(0, N).BaseView, l.FirstAt < 0 ? ArrayView<int>.Empty : a.View.SubView(l.FirstAt, l.First).BaseView,
+                        l.SecondAt < 0 ? default : a.View.SubView(l.SecondAt, l.Second), o[n].View.BaseView);
+                }
+                for (int n = 0; n < o.Length; n++)
+                {
+                    var l = launches[n];
+                    var got = await o[n].CopyToHostAsync<int>();
+                    for (int i = 0; i < N; i++)
+                    {
+                        int want = ints[i] + (i < l.First ? ints[l.FirstAt + i] * 1000 : 0) + (i < l.Second ? ints[l.SecondAt + i] * 100000 : 0) + l.First * 7 + l.Second * 13;
+                        if (got[i] != want) throw new Exception($"launch {n} {l} on {BackendName}: o[{i}] = {got[i]}, expected {want}");
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var b in o) b.Dispose();
+            }
+        }
+
+        /// <summary>An empty view into a buffer another argument uses. It names no element, so it overlaps nothing: WebGPU refused the launch
+        /// ("Storage buffer aliasing detected"), because the 4 bytes bound for the empty view lay inside the other view.</summary>
+        [TestMethod]
+        public async Task EmptyView_IntoABufferAnotherArgumentUses() => await RunTest(async accelerator =>
+            await EmptyView_OptionalCheck(accelerator, new[] { (0, 0, 0, 0), (64, 10, 5, 0), (5, 0, 5, 0), (0, 0, 128, 3), (192, 64, 64, 64), (70, 0, 70, 0) }));
+
+        /// <summary><c>ArrayView.Empty</c> and a default view have no buffer at all.</summary>
+        [TestMethod]
+        public async Task EmptyView_WithoutABuffer() => await RunTest(async accelerator =>
+            await EmptyView_OptionalCheck(accelerator, new[] { (-1, 0, -1, 0), (64, 10, -1, 0), (-1, 0, 128, 3), (192, 64, 64, 64), (-1, 0, -1, 0) }));
+
+        static void EmptyView_WideKernel(Index1D i, ArrayView<AsAlignedF4> four, ArrayView<SubViewF3> three, ArrayView<SubViewF5> five, ArrayView<float> o)
+        {
+            float v = i + 1;
+            if (i < four.Length) { var e = four[i]; v += e.A + e.B * 2 + e.C * 4 + e.D * 8; }
+            if (i < three.Length) { var e = three[i]; v += e.A + e.B * 2 + e.C * 4; }
+            if (i < five.Length) { var e = five[i]; v += e.A + e.B * 2 + e.C * 4 + e.D * 8 + e.E * 16; }
+            o[i] = v + (int)four.Length * 3 + (int)three.Length * 5 + (int)five.Length * 7;
+        }
+
+        /// <summary>Empty views of elements wider than 4 bytes: a WebGPU binding must hold at least one whole element of the shader's array.</summary>
+        [TestMethod]
+        public async Task EmptyView_OfWideElements() => await RunTest(async accelerator =>
+        {
+            const int N = 40;
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<AsAlignedF4>, ArrayView<SubViewF3>, ArrayView<SubViewF5>, ArrayView<float>>(EmptyView_WideKernel);
+            using var src = accelerator.Allocate1D(StructSubViewData());
+            using var none4 = accelerator.Allocate1D<AsAlignedF4>(0);
+            using var none3 = accelerator.Allocate1D<SubViewF3>(0);
+            using var none5 = accelerator.Allocate1D<SubViewF5>(0);
+            using var o = accelerator.Allocate1D<float>(N);
+            var all = src.View.BaseView;
+            foreach (string mode in new[] { "empty buffers", "full", "empty views of the buffer", "no buffer" })
+            {
+                bool full = mode == "full";
+                if (mode == "empty buffers") kernel(N, none4.View.BaseView, none3.View.BaseView, none5.View.BaseView, o.View.BaseView);
+                else if (mode == "no buffer") kernel(N, default, default, default, o.View.BaseView);
+                else kernel(N, all.SubView(0, full ? N * 4 : 0).Cast<AsAlignedF4>(), all.SubView(full ? 192 : 0, full ? N * 3 : 0).Cast<SubViewF3>(),
+                    all.SubView(full ? 320 : 0, full ? N * 5 : 0).Cast<SubViewF5>(), o.View.BaseView);
+                var got = await o.CopyToHostAsync<float>();
+                for (int i = 0; i < N; i++)
+                {
+                    float want = i + 1;
+                    if (full) want += StructSubViewWeighted(i * 4, 4) + StructSubViewWeighted(192 + i * 3, 3) + StructSubViewWeighted(320 + i * 5, 5) + N * 15;
+                    if (got[i] != want) throw new Exception($"{mode} on {BackendName}: o[{i}] = {got[i]}, expected {want}");
+                }
+            }
+        });
+
+        public struct EmptyViewHolder { public ArrayView<int> First; public int Scale; public ArrayView1D<int, Stride1D.Dense> Second; public ArrayView<float> Third; }
+
+        static void EmptyView_StructKernel(Index1D i, EmptyViewHolder h, ArrayView<int> o)
+        {
+            int v = i + 1;
+            if (i < h.First.Length) v += h.First[i] * h.Scale;
+            if (i < h.Second.Length) v += h.Second[i] * 1000;
+            if (i < h.Third.Length) v += (int)h.Third[i] * 100000;
+            o[i] = v + (int)h.First.Length * 3 + (int)h.Second.Length * 5 + (int)h.Third.Length * 7;
+        }
+
+        /// <summary>Optional views as fields of a struct argument: empty ones of a buffer in use, and ones without a buffer.</summary>
+        [TestMethod]
+        public async Task EmptyView_InAStruct() => await RunTest(async accelerator =>
+        {
+            const int N = 40;
+            var ints = new int[256];
+            var floats = new float[64];
+            for (int i = 0; i < ints.Length; i++) ints[i] = i + 1;
+            for (int i = 0; i < floats.Length; i++) floats[i] = 2 * i + 1;
+            using var a = accelerator.Allocate1D(ints);
+            using var f = accelerator.Allocate1D(floats);
+            using var o = accelerator.Allocate1D<int>(N);
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, EmptyViewHolder, ArrayView<int>>(EmptyView_StructKernel);
+            foreach (var (first, second, third, noBuffer) in new[] { (N, 20, 10, false), (0, 20, 0, false), (N, 0, 10, false), (0, 0, 0, false), (N, 0, 0, true), (0, 20, 10, true), (0, 0, 0, true) })
+            {
+                kernel(N, new EmptyViewHolder
+                {
+                    First = first == 0 && noBuffer ? default : a.View.SubView(0, first).BaseView,
+                    Scale = 10,
+                    Second = second == 0 && noBuffer ? default : a.View.SubView(second == 0 ? 0 : 128, second),
+                    Third = third == 0 && noBuffer ? default : f.View.SubView(0, third).BaseView,
+                }, o.View.BaseView);
+                var got = await o.CopyToHostAsync<int>();
+                for (int i = 0; i < N; i++)
+                {
+                    int want = i + 1 + (i < first ? ints[i] * 10 : 0) + (i < second ? ints[128 + i] * 1000 : 0) + (i < third ? (int)floats[i] * 100000 : 0)
+                        + first * 3 + second * 5 + third * 7;
+                    if (got[i] != want) throw new Exception($"lengths {first}, {second}, {third}{(noBuffer ? ", empty = no buffer" : "")} on {BackendName}: o[{i}] = {got[i]}, expected {want}");
+                }
+            }
+        });
+
+        public struct TwelveViews { public ArrayView<int> A, B, C, D, E, F; public ArrayView1D<int, Stride1D.Dense> G, H, I, J, K, L; }
+
+        static void EmptyView_TwelveKernel(Index1D i, TwelveViews s, ArrayView<int> o)
+        {
+            int v = 0;
+            if (i < s.A.Length) v += s.A[i];
+            if (i < s.B.Length) v += s.B[i] * 2;
+            if (i < s.C.Length) v += s.C[i] * 3;
+            if (i < s.D.Length) v += s.D[i] * 4;
+            if (i < s.E.Length) v += s.E[i] * 5;
+            if (i < s.F.Length) v += s.F[i] * 6;
+            if (i < s.G.Length) v += s.G[i] * 7;
+            if (i < s.H.Length) v += s.H[i] * 8;
+            if (i < s.I.Length) v += s.I[i] * 9;
+            if (i < s.J.Length) v += s.J[i] * 10;
+            if (i < s.K.Length) v += s.K[i] * 11;
+            if (i < s.L.Length) v += s.L[i] * 12;
+            o[i] = v;
+        }
+
+        // Over 10 storage bindings: WebGPU copies the views of the struct into one buffer. A thread adds element i of every view longer than i.
+        async Task EmptyView_TwelveCheck(int[] lengths, bool noBuffer) => await RunTest(async accelerator =>
+        {
+            const int N = 40;
+            var ints = new int[12 * 64];
+            for (int i = 0; i < ints.Length; i++) ints[i] = i % 89 + 1;
+            using var a = accelerator.Allocate1D(ints);
+            using var o = accelerator.Allocate1D<int>(N);
+            ArrayView<int> V(int k) => lengths[k] == 0 && noBuffer ? default : a.View.SubView(k * 64, lengths[k]).BaseView;
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, TwelveViews, ArrayView<int>>(EmptyView_TwelveKernel);
+            kernel(N, new TwelveViews { A = V(0), B = V(1), C = V(2), D = V(3), E = V(4), F = V(5), G = V(6), H = V(7), I = V(8), J = V(9), K = V(10), L = V(11) }, o.View.BaseView);
+            var got = await o.CopyToHostAsync<int>();
+            for (int i = 0; i < N; i++)
+            {
+                int want = 0;
+                for (int k = 0; k < 12; k++) if (i < lengths[k]) want += ints[k * 64 + i] * (k + 1);
+                if (got[i] != want) throw new Exception($"on {BackendName}: o[{i}] = {got[i]}, expected {want}");
+            }
+        });
+
+        /// <summary>The kernel reads the length of every merged view.</summary>
+        [TestMethod]
+        public async Task Coalesce_ReadLengthOfStructFields_IsEachFieldsLength() => await EmptyView_TwelveCheck(new[] { 5, 40, 13, 30, 1, 22, 8, 40, 17, 35, 3, 28 }, false);
+
+        [TestMethod]
+        public async Task EmptyView_InAStructOfManyViews() => await EmptyView_TwelveCheck(new[] { 0, 40, 0, 0, 1, 22, 8, 0, 17, 35, 3, 0 }, false);
+
+        [TestMethod]
+        public async Task EmptyView_InAStructOfManyViews_WithoutABuffer() => await EmptyView_TwelveCheck(new[] { 0, 40, 0, 0, 1, 22, 8, 0, 17, 35, 3, 0 }, true);
+
+        static void EmptyView_2DKernel(Index1D i, ArrayView2D<int, Stride2D.DenseX> m, ArrayView<int> o)
+        {
+            int v = i + 1;
+            if (i < m.IntExtent.X && m.IntExtent.Y > 1) v += m[i, 1] * 10;
+            o[i] = v + (int)m.Length * 1000 + m.IntExtent.X * 100000 + m.IntExtent.Y * 1000000;
+        }
+
+        /// <summary>A 2D view: full, starting inside its buffer, empty, and without a buffer. The kernel reads its length and extents.</summary>
+        [TestMethod]
+        public async Task EmptyView_2D() => await RunTest(async accelerator =>
+        {
+            const int N = 20, X = 16, Y = 3;
+            var data = new int[X, Y];
+            for (int x = 0; x < X; x++) for (int y = 0; y < Y; y++) data[x, y] = x * 7 + y * 3 + 1;
+            using var m = accelerator.Allocate2DDenseX(data);
+            using var o = accelerator.Allocate1D<int>(N);
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView2D<int, Stride2D.DenseX>, ArrayView<int>>(EmptyView_2DKernel);
+            foreach (string mode in new[] { "full", "part", "empty", "no buffer" })
+            {
+                ArrayView2D<int, Stride2D.DenseX> view = mode switch
+                {
+                    "full" => m.View,
+                    "part" => m.View.SubView(new Index2D(4, 0), new Index2D(8, Y)),
+                    "empty" => m.View.SubView(new Index2D(0, 0), new Index2D(0, 0)),
+                    _ => default,
+                };
+                int fromX = mode == "part" ? 4 : 0, ex = view.IntExtent.X, ey = view.IntExtent.Y, length = (int)view.Length;
+                kernel(N, view, o.View.BaseView);
+                var got = await o.CopyToHostAsync<int>();
+                for (int i = 0; i < N; i++)
+                {
+                    int want = i + 1 + (i < ex && ey > 1 ? data[fromX + i, 1] * 10 : 0) + length * 1000 + ex * 100000 + ey * 1000000;
+                    if (got[i] != want) throw new Exception($"{mode} ({ex} x {ey}, length {length}) on {BackendName}: o[{i}] = {got[i]}, expected {want}");
+                }
+            }
+        });
     }
 }

@@ -407,7 +407,7 @@ namespace ILGPU.Runtime
     [DebuggerDisplay("Extent = {Extent}, Stride = {Stride}, Length = {Length}")]
     [StructLayout(LayoutKind.Sequential)]
     public readonly partial struct ArrayView1D<T, TStride> :
-        IArrayView<T, Index1D, LongIndex1D, TStride>
+        IArrayView<T, Index1D, LongIndex1D, TStride>, IArrayViewBinding
         where T : unmanaged
         where TStride : struct, IStride1D
     {
@@ -476,6 +476,16 @@ namespace ILGPU.Runtime
         {
             [NotInsideKernel]
             get => BaseView.Buffer;
+        }
+
+        /// <inheritdoc/>
+        [NotInsideKernel]
+        readonly void IArrayViewBinding.GetBinding(out MemoryBuffer buffer, out long index, out long length)
+        {
+            var view = BaseView;
+            buffer = view.Buffer;
+            index = view.Index;
+            length = view.Length;
         }
 
         /// <summary>
@@ -714,7 +724,7 @@ namespace ILGPU.Runtime
     [DebuggerDisplay("Extent = {Extent}, Stride = {Stride}, Length = {Length}")]
     [StructLayout(LayoutKind.Sequential)]
     public readonly partial struct ArrayView2D<T, TStride> :
-        IArrayView<T, Index2D, LongIndex2D, TStride>
+        IArrayView<T, Index2D, LongIndex2D, TStride>, IArrayViewShape
         where T : unmanaged
         where TStride : struct, IStride2D
     {
@@ -783,6 +793,24 @@ namespace ILGPU.Runtime
         {
             [NotInsideKernel]
             get => BaseView.Buffer;
+        }
+
+        /// <inheritdoc/>
+        [NotInsideKernel]
+        readonly int[] IArrayViewShape.GetShape(out int rank)
+        {
+            var extent = IntExtent;
+            var stride = Stride;
+            // the stride's own fields; a stride without any has a size of 1 byte and adds nothing
+            var strides = MemoryMarshal.Cast<TStride, int>(
+                MemoryMarshal.CreateReadOnlySpan(ref stride, 1));
+            rank = 2;
+            var shape = new int[2 + strides.Length];
+            shape[0] = extent.X;
+            shape[1] = extent.Y;
+            strides.CopyTo(
+                System.MemoryExtensions.AsSpan(shape, 2));
+            return shape;
         }
 
         /// <summary>
@@ -1051,7 +1079,7 @@ namespace ILGPU.Runtime
     [DebuggerDisplay("Extent = {Extent}, Stride = {Stride}, Length = {Length}")]
     [StructLayout(LayoutKind.Sequential)]
     public readonly partial struct ArrayView3D<T, TStride> :
-        IArrayView<T, Index3D, LongIndex3D, TStride>
+        IArrayView<T, Index3D, LongIndex3D, TStride>, IArrayViewShape
         where T : unmanaged
         where TStride : struct, IStride3D
     {
@@ -1120,6 +1148,25 @@ namespace ILGPU.Runtime
         {
             [NotInsideKernel]
             get => BaseView.Buffer;
+        }
+
+        /// <inheritdoc/>
+        [NotInsideKernel]
+        readonly int[] IArrayViewShape.GetShape(out int rank)
+        {
+            var extent = IntExtent;
+            var stride = Stride;
+            // the stride's own fields; a stride without any has a size of 1 byte and adds nothing
+            var strides = MemoryMarshal.Cast<TStride, int>(
+                MemoryMarshal.CreateReadOnlySpan(ref stride, 1));
+            rank = 3;
+            var shape = new int[3 + strides.Length];
+            shape[0] = extent.X;
+            shape[1] = extent.Y;
+            shape[2] = extent.Z;
+            strides.CopyTo(
+                System.MemoryExtensions.AsSpan(shape, 3));
+            return shape;
         }
 
         /// <summary>

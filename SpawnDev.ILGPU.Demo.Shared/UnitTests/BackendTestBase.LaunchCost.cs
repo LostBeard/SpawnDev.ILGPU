@@ -96,6 +96,21 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         }
                     }
                     finally { WebGPUBackend.ReuseArgumentLayout = prevReuse; }
+                    var directOn = new System.Collections.Generic.List<string>();
+                    var directOff = new System.Collections.Generic.List<string>();
+                    bool prevDirect = WebGPUBackend.DirectLaunch;
+                    try
+                    {
+                        for (int r = 0; r < 4; r++)
+                        {
+                            WebGPUBackend.DirectLaunch = false;
+                            directOff.Add($"{(await Measure(true)).LaunchUs:F1}/{(await Measure(false)).LaunchUs:F1}");
+                            WebGPUBackend.DirectLaunch = true;
+                            directOn.Add($"{(await Measure(true)).LaunchUs:F1}/{(await Measure(false)).LaunchUs:F1}");
+                        }
+                    }
+                    finally { WebGPUBackend.DirectLaunch = prevDirect; }
+                    Console.WriteLine($"[LaunchCost] WebGPU direct launch, us/launch (7 views / 1 view): on [{string.Join(", ", directOn)}], off [{string.Join(", ", directOff)}]");
                     Console.WriteLine($"[LaunchCost] WebGPU argument layout, us/launch (7 views): reused [{string.Join(", ", on)}], every launch [{string.Join(", ", off)}]");
 
                     WebGPUBackend.EnableDispatchProfiling = true;

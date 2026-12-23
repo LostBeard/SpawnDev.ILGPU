@@ -242,11 +242,17 @@ namespace SpawnDev.ILGPU.WebGPU
             }, view);
 
         /// <summary>Keeps what the launch code worked out for a launch without struct arguments (see <see cref="WebGPUArgumentLayout"/>).</summary>
-        private static WebGPUArgumentLayout BuildArgumentLayout(object[] args, Dictionary<int, ScalarPackingEntry> packedScalars, int[] argsToEffectiveOffset)
+        private static WebGPUArgumentLayout BuildArgumentLayout(WebGPUAccelerator accelerator, WebGPUCompiledKernel kernel, object[] args,
+            Dictionary<int, ScalarPackingEntry> packedScalars, int[] argsToEffectiveOffset, int skippedArgs)
         {
             var oneD = new Func<object, IContiguousArrayView>?[args.Length];
             for (int i = 0; i < args.Length; i++) oneD[i] = args[i] is { } a ? GetOneDViewAccessor(a.GetType()) : null;
-            return new WebGPUArgumentLayout(args, packedScalars, argsToEffectiveOffset, oneD);
+            return new WebGPUArgumentLayout(args, packedScalars, argsToEffectiveOffset, oneD)
+            {
+                Direct = WebGPUDirectLaunch.TryCreate(kernel, args, packedScalars, skippedArgs, accelerator.MaxStorageBufferBindings,
+                    WebGPUStream.ArenaSlotBytes, accelerator.Backend.EnableF64Emulation,
+                    static view => GetOneDViewAccessor(view.GetType()) is { } baseView ? BitsPerElementOf(baseView(view)) : null),
+            };
         }
 
         private static ulong Gcd(ulong a, ulong b) { while (b != 0) (a, b) = (b, a % b); return a; }
@@ -301,8 +307,6 @@ namespace SpawnDev.ILGPU.WebGPU
         private static List<GPUBindGroupEntry>? _reusableEntryList;
         [ThreadStatic]
         private static List<object?>? _reusableExpandedArgs;
-        [ThreadStatic]
-        private static Dictionary<int, List<int>>? _reusableBodyStructMap;
         [ThreadStatic]
         private static HashSet<int>? _reusableBodyStructScalarSet;
         [ThreadStatic]
@@ -670,6 +674,11 @@ namespace SpawnDev.ILGPU.WebGPU
         private long _argumentLayoutReuses;
         /// <summary>Launches that reused their kernel's argument layout (<see cref="WebGPUBackend.ReuseArgumentLayout"/>).</summary>
         public long ArgumentLayoutReuses => _argumentLayoutReuses;
+        private long _directLaunches, _directLaunchChecks;
+        /// <summary>Launches written straight from their arguments (<see cref="WebGPUBackend.DirectLaunch"/>).</summary>
+        public long DirectLaunches => _directLaunches;
+        /// <summary>Launches whose direct form was compared with the general one (<see cref="WebGPUBackend.VerifyScalarPacking"/>).</summary>
+        public long DirectLaunchChecks => _directLaunchChecks;
         private long _shaderResolveCacheMisses;
 
         /// <summary>Number of dispatches that reused a cached resolved shader (skipped GetOrCreateComputeShader + its O(WGSL) hash).</summary>
@@ -883,36 +892,22 @@ namespace SpawnDev.ILGPU.WebGPU
         }
 
         /// <summary>
-        /// Flattens a body struct into its constituent field values (in declaration order).
-        /// This mirrors what the ILGPU compiler does when it inlines struct parameters into
-        /// separate IR parameters.
+        /// Whether a launch splits an argument of type <paramref name="type"/> into its fields, one value for each field the parameter
+        /// has in the IR (<see cref="SpawnDev.ILGPU.CodeGen.KernelArgumentFields"/>): a struct holding views, and a view with numbers of
+        /// its own (a strided 1D view; in an explicitly grouped kernel a 2D or 3D view too, which other kernels bind with a buffer for
+        /// those numbers). The WGSL generator decides the same way.
         /// </summary>
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.StructureLayout)]
-        private static List<object?> FlattenStructFields(object structValue)
-        {
-            var result = new List<object?>();
-            var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            var type = structValue.GetType();
-            foreach (var field in type.GetFields(flags))
+        private static bool SplitsIntoFields(Type type, bool explicitlyGrouped) =>
+            (_splitsIntoFields.GetOrAdd(type, static t =>
             {
-                var fieldVal = field.GetValue(structValue);
-                var ft = field.FieldType;
-                // Recursively flatten nested structs, as the IR does, but stop at IArrayView (leaf nodes handled by the
-                // view binding path). A plain nested struct used to stay ONE entry while the IR has one field per leaf:
-                // every later field was off by one (2026-10-26, NestedStructParam_ViewsAroundNestedStruct_ReadEveryField:
-                // 3039 instead of -21941; SpawnDev.Codecs SilkPulsesInputs on WebGL). ILGPU's own scalar types stay whole.
-                if (fieldVal != null && (SpawnDev.ILGPU.CodeGen.KernelParameterKinds.IsNestedStructToFlatten(ft)
-                    || (ft.IsValueType && !ft.IsPrimitive && !typeof(IArrayView).IsAssignableFrom(ft) && ContainsPointerFields(ft))))
-                {
-                    result.AddRange(FlattenStructFields(fieldVal));
-                }
-                else
-                {
-                    result.Add(fieldVal);
-                }
-            }
-            return result;
-        }
+                if (!t.IsValueType || t.IsPrimitive) return 0;
+                if (!typeof(IArrayView).IsAssignableFrom(t)) return ContainsPointerFields(t) ? 3 : 0;
+                if (!t.IsGenericType) return 0;
+                var definition = t.GetGenericTypeDefinition();
+                if (definition != typeof(ArrayView1D<,>) && definition != typeof(ArrayView2D<,>) && definition != typeof(ArrayView3D<,>)) return 0;
+                return !SpawnDev.ILGPU.CodeGen.KernelArgumentFields.HasShapeValues(t) ? 0 : definition == typeof(ArrayView1D<,>) ? 3 : 2;
+            }) & (explicitlyGrouped ? 2 : 1)) != 0;
+        private static readonly ConcurrentDictionary<Type, int> _splitsIntoFields = new();
 
         private class ReflectionMetadataCache
         {
@@ -1274,10 +1269,6 @@ namespace SpawnDev.ILGPU.WebGPU
             return dynamicMethod;
         }
 
-        // Cache for dimension extraction: per-type function that extracts int[] dimensions from a view
-        private static readonly ConcurrentDictionary<Type, Func<object, int[]>> _dimensionExtractorCache = new();
-
-        // Helper to robustly extract dimensions (X, Y, Z) using Duck Typing, with caching
         /// <summary>
         /// Per argument type: a delegate returning the contiguous base view of a 1D view argument (<c>ArrayView&lt;T&gt;</c>
         /// or <c>ArrayView1D&lt;T, TStride&gt;</c>), or null for anything else (2D/3D views, structs, scalars), which take the
@@ -1307,123 +1298,6 @@ namespace SpawnDev.ILGPU.WebGPU
         private static IContiguousArrayView OneDBaseView<T, TStride>(object o)
             where T : unmanaged where TStride : struct, IStride1D
             => ((ArrayView1D<T, TStride>)o).BaseView;
-
-        private static int[] ExtractDimensionsFromView(object view, Type viewType)
-        {
-            var extractor = _dimensionExtractorCache.GetOrAdd(viewType, BuildDimensionExtractor);
-            return extractor(view);
-        }
-
-        [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
-        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
-        private static Func<object, int[]> BuildDimensionExtractor(Type viewType)
-        {
-            var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-
-            // Strategy 1: Find a sub-struct field with X/Y/Z members (e.g., Extent, Index)
-            foreach (var field in viewType.GetFields(flags))
-            {
-                if (field.FieldType.IsPrimitive || field.FieldType.IsPointer) continue;
-                var xyzAccessor = BuildXYZAccessor(field.FieldType);
-                if (xyzAccessor != null)
-                {
-                    var capturedField = field;
-                    var capturedAccessor = xyzAccessor;
-                    return (obj) =>
-                    {
-                        try
-                        {
-                            var val = capturedField.GetValue(obj);
-                            if (val != null)
-                            {
-                                var res = capturedAccessor(val);
-                                if (res.Length > 0 && res[0] > 0) return res;
-                            }
-                        }
-                        catch { }
-                        return Array.Empty<int>();
-                    };
-                }
-            }
-
-            // Strategy 2: IntLength property (1D ArrayView)
-            var pIntLength = viewType.GetProperty("IntLength", flags);
-            if (pIntLength != null)
-                return (obj) => { try { return new int[] { (int)pIntLength.GetValue(obj)! }; } catch { return Array.Empty<int>(); } };
-
-            // Strategy 3: Length property
-            var pLength = viewType.GetProperty("Length", flags);
-            if (pLength != null && (pLength.PropertyType == typeof(int) || pLength.PropertyType == typeof(long)))
-                return (obj) => { try { return new int[] { Convert.ToInt32(pLength.GetValue(obj)) }; } catch { return Array.Empty<int>(); } };
-
-            // Strategy 4: Properties with X/Y/Z sub-structs
-            foreach (var prop in viewType.GetProperties(flags))
-            {
-                if (prop.GetIndexParameters().Length > 0) continue;
-                if (prop.PropertyType.IsPrimitive || prop.PropertyType.IsPointer) continue;
-                var xyzAccessor = BuildXYZAccessor(prop.PropertyType);
-                if (xyzAccessor != null)
-                {
-                    var capturedProp = prop;
-                    var capturedAccessor = xyzAccessor;
-                    return (obj) =>
-                    {
-                        try
-                        {
-                            var val = capturedProp.GetValue(obj);
-                            if (val != null)
-                            {
-                                var res = capturedAccessor(val);
-                                if (res.Length > 0 && res[0] > 0) return res;
-                            }
-                        }
-                        catch { }
-                        return Array.Empty<int>();
-                    };
-                }
-            }
-
-            // Strategy 5: Direct Width property
-            var directWidth = viewType.GetProperty("Width", flags);
-            if (directWidth != null)
-                return (obj) => { try { int x = Convert.ToInt32(directWidth.GetValue(obj)); return x > 0 ? new int[] { x, 0 } : Array.Empty<int>(); } catch { return Array.Empty<int>(); } };
-
-            // No dimension info found
-            return (_) => Array.Empty<int>();
-        }
-
-        // Build a function that extracts X/Y/Z from a sub-struct type. Returns null if type has no X/Y/Z.
-        [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
-        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
-        private static Func<object, int[]>? BuildXYZAccessor(Type type)
-        {
-            var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-
-            // Resolve X accessor
-            var fX = type.GetField("X", flags);
-            var pX = fX == null ? type.GetProperty("X", flags) : null;
-            if (fX == null && pX == null) return null;
-
-            // Resolve Y accessor
-            var fY = type.GetField("Y", flags);
-            var pY = fY == null ? type.GetProperty("Y", flags) : null;
-
-            // Resolve Z accessor
-            var fZ = type.GetField("Z", flags);
-            var pZ = fZ == null ? type.GetProperty("Z", flags) : null;
-
-            return (obj) =>
-            {
-                int x = fX != null ? Convert.ToInt32(fX.GetValue(obj)) : (pX != null ? Convert.ToInt32(pX.GetValue(obj)) : -1);
-                if (x < 0) return Array.Empty<int>();
-
-                int y = fY != null ? Convert.ToInt32(fY.GetValue(obj)) : (pY != null ? Convert.ToInt32(pY.GetValue(obj)) : -1);
-                if (y < 0) return new int[] { x };
-
-                int z = fZ != null ? Convert.ToInt32(fZ.GetValue(obj)) : (pZ != null ? Convert.ToInt32(pZ.GetValue(obj)) : -1);
-                return z >= 0 ? new int[] { x, y, z } : new int[] { x, y };
-            };
-        }
 
         /// <summary>
         /// DIAGNOSTIC ABLATION - NOTHING IS DISPATCHED WHILE SET (results are garbage). <see cref="RunKernel"/> returns at
@@ -1871,6 +1745,112 @@ namespace SpawnDev.ILGPU.WebGPU
             buffers.Clear();
         }
 
+        /// <summary>The workgroup counts of a launch, folded where one dimension is over WebGPU's 65535.</summary>
+        private static (uint X, uint Y, uint Z) GetWorkgroupCounts(object dimension, WebGPUCompiledKernel compiledKernel)
+        {
+            uint workX = 1, workY = 1, workZ = 1;
+
+            // Handle KernelConfig for explicit launches
+            if (dimension is KernelConfig config)
+            {
+                workX = (uint)config.GridDim.X;
+                workY = (uint)config.GridDim.Y;
+                workZ = (uint)config.GridDim.Z;
+                // 2D fallback for 1D explicitly grouped kernels exceeding 65535 workgroups.
+                // Splits workX into (workX, workY) — Grid.IdxX/DimX linearization in the
+                // WGSL code generator handles reconstructing the flat workgroup index.
+                // Only applies when the grid is logically 1D (Y=1, Z=1).
+                if (workX > 65535u && workY == 1u && workZ == 1u)
+                {
+                    uint totalWG = workX;
+                    workX = 65535u;
+                    workY = (totalWG + 65534u) / 65535u;
+                }
+                // 2D grid (workY>1) with X over the per-dimension limit, Z FREE and not used by the
+                // kernel: fold the X overflow into Z with an EXACT factorization (X*Z == origX, both
+                // <= 65535) so Grid.DimX = num_workgroups.x*num_workgroups.z is exact (no padding /
+                // bounds-check) and the WGSL multi-dim Grid.IdxX reconstructs via group_id.z. This is
+                // the SD-Turbo 4096x4096 attention matmul case: GridDim (65536,5,1) -> (32768,5,2).
+                else if (workX > 65535u && workZ == 1u && !compiledKernel.UsesGridIdxZ)
+                {
+                    uint origX = workX;
+                    uint z = (origX + 65534u) / 65535u;            // min Z to bring X under the limit
+                    while (z <= 65535u && (origX % z != 0u || origX / z > 65535u)) z++;
+                    if (z > 65535u)
+                        throw new NotSupportedException(
+                            $"WebGPU/WebGL dispatch GridDim.X={origX} exceeds 65535 and has no exact 2D " +
+                            $"fold (no Z in [{(origX + 65534u) / 65535u}, 65535] divides it with X<=65535). " +
+                            "A padded fold with a kernel-prologue bounds-check is a tracked follow-up; " +
+                            "use a factorable GridDim.X for now.");
+                    workX = origX / z;
+                    workZ = z;
+                }
+            }
+            else if (dimension is Index1D i1)
+            {
+                // WebGPU limits each dispatch dimension to 65535 workgroups.
+                // For large 1D ranges (e.g. 14.7M elements → 229,954 workgroups),
+                // spill into workY. The kernel's index formula accounts for this via
+                // group_id.y * num_workgroups.x in WGSLKernelFunctionGenerator.
+                uint totalWG = (uint)Math.Ceiling(i1.X / 64.0);
+                if (totalWG > 65535u) { workX = 65535u; workY = (totalWG + 65534u) / 65535u; }
+                else workX = totalWG;
+            }
+            else if (dimension is Index2D i2) { workX = (uint)Math.Ceiling(i2.X / 8.0); workY = (uint)Math.Ceiling(i2.Y / 8.0); }
+            else if (dimension is Index3D i3) { workX = (uint)Math.Ceiling(i3.X / 4.0); workY = (uint)Math.Ceiling(i3.Y / 4.0); workZ = (uint)Math.Ceiling(i3.Z / 4.0); }
+            else if (dimension is LongIndex1D l1)
+            {
+                uint totalWG = (uint)Math.Ceiling(l1.X / 64.0);
+                if (totalWG > 65535u) { workX = 65535u; workY = (totalWG + 65534u) / 65535u; }
+                else workX = totalWG;
+            }
+            else if (dimension is LongIndex2D l2) { workX = (uint)Math.Ceiling(l2.X / 8.0); workY = (uint)Math.Ceiling(l2.Y / 8.0); }
+            else if (dimension is LongIndex3D l3) { workX = (uint)Math.Ceiling(l3.X / 4.0); workY = (uint)Math.Ceiling(l3.Y / 4.0); workZ = (uint)Math.Ceiling(l3.Z / 4.0); }
+            return (workX, workY, workZ);
+        }
+
+        private static void LogDispatch(WebGPUAccelerator webGpuAccel, WebGPUStream webGpuStream, WebGPUCompiledKernel compiledKernel,
+            object dimension, bool wasPatched, bool batchMode, uint workX, uint workY, uint workZ)
+        {
+            // Log dispatch for post-mortem debugging. Use the memoized compiled @workgroup_size
+            // (or the patched GroupDim.X when this dispatch patched it) instead of a per-dispatch
+            // full-WGSL regex.
+            var dispatchKernelName = compiledKernel.EntryPoint.MethodInfo?.Name ?? "unknown";
+            int dispatchWgSize = wasPatched
+                ? ((KernelConfig)dimension).GroupDim.X
+                : compiledKernel.CompiledWorkgroupSize.X;
+            _dispatchLog.Enqueue(new DispatchRecord(
+                dispatchKernelName, dispatchWgSize, workX, workY, workZ,
+                compiledKernel.ExpectedBindingCount, wasPatched, DateTime.UtcNow));
+            if (batchMode && WebGPUBackend.EnableDispatchTimestamps && webGpuAccel.NativeAccelerator.HasTimestampQuery)
+            {
+                // reported by the kernel's method name; the pass label the JS side times is the pipeline label, the entry
+                // point name (GetOrCreateComputeShader), kept to check the two lists line up
+                webGpuAccel._timedDispatches.Add((dispatchKernelName, compiledKernel.EntryPoint?.Name ?? dispatchKernelName, dispatchWgSize, workX, workY, workZ));
+                webGpuStream.NoteTimedDispatch();
+            }
+            while (_dispatchLog.Count > MaxDispatchLogSize)
+                _dispatchLog.Dequeue();
+        }
+
+        private static void SubmitAfterLargeFunctionArrays(WebGPUAccelerator webGpuAccel, WebGPUStream webGpuStream,
+            WebGPUCompiledKernel compiledKernel, WebGPUDispatchPlan? capturePlan)
+        {
+            // WORKAROUND: https://github.com/LostBeard/SpawnDev.ILGPU/issues/10 (upstream crbug 585125915).
+            // On NVIDIA, a kernel with large function-scope arrays followed by any other dispatch in the SAME
+            // submit leaves the device to die on a later kernel (DXGI_ERROR_DEVICE_HUNG, measured on an RTX 4070).
+            // Submit right after it (no wait) so nothing shares its submit; a captured plan gets the same
+            // boundary at replay. See WebGPUBackend.NvidiaLargeFunctionArrayFlush. Remove when upstream is fixed.
+            if (WebGPUBackend.NvidiaLargeFunctionArrayFlush
+                && compiledKernel.FunctionArrayBytes > WebGPUBackend.NvidiaLargeFunctionArrayFlushBytes
+                && webGpuAccel.IsNvidiaAdapter)
+            {
+                capturePlan?.MarkSubmitAfterLastDispatch();
+                webGpuStream.FlushPending();
+                webGpuAccel.LargeFunctionArrayFlushCount++;
+            }
+        }
+
         /// <summary>
         /// Executes a WebGPU kernel with the specified parameters.
         /// </summary>
@@ -2035,6 +2015,47 @@ namespace SpawnDev.ILGPU.WebGPU
             if (_prof) { _profTsShader = System.Diagnostics.Stopwatch.GetTimestamp(); _profA1 = GC.GetAllocatedBytesForCurrentThread(); } // end shader-resolve phase
             if (DiagRunKernelStopAfter == 1) return;   // DIAGNOSTIC ABLATION - see DiagRunKernelStopAfter
 
+            // A launch with a known argument layout, 1D views and plain scalars: its batch record is written straight from the arguments.
+            // Everything else, and every launch with something irregular, goes on below (see WebGPUDirectLaunch).
+            if (WebGPUBackend.DirectLaunch && WebGPUBackend.ReuseArgumentLayout && !WebGPUBackend.VerifyScalarPacking
+                && compiledKernel.ArgumentLayout is { Direct: { } direct } known
+                && !WebGPUBackend.VerboseLogging && DiagRunKernelStopAfter == 0
+                && !WebGPUBackend.EnableBindGroupCaching && webGpuAccel.RecordingPlan == null && known.Matches(args))
+            {
+                var directStream = stream as WebGPUStream ?? (WebGPUStream)webGpuAccel.DefaultStream;
+                if (directStream.BatchingAvailable)
+                {
+                    directStream.EnsureNoOpenEncoder();
+                    directStream.EnsureTimingMode(WebGPUBackend.EnableDispatchTimestamps && webGpuAccel.NativeAccelerator.HasTimestampQuery);
+                    var (groupsX, groupsY, groupsZ) = GetWorkgroupCounts(dimension, compiledKernel);
+                    if (directStream.TryDirectDispatch(direct, args, shader.BatchPipelineRef, shader.BatchLayoutRef,
+                        dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, groupsX, groupsY, groupsZ))
+                    {
+                        if (_prof) { _profTsArgs = System.Diagnostics.Stopwatch.GetTimestamp(); _profA3 = GC.GetAllocatedBytesForCurrentThread(); }
+                        webGpuAccel._argumentLayoutReuses++;
+                        webGpuAccel._directLaunches++;
+                        directStream.IncrementPassCount();
+                        LogDispatch(webGpuAccel, directStream, compiledKernel, dimension, wasPatched, true, groupsX, groupsY, groupsZ);
+                        SubmitAfterLargeFunctionArrays(webGpuAccel, directStream, compiledKernel, null);
+                        if (_prof)
+                        {
+                            double ms = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                            long end = System.Diagnostics.Stopwatch.GetTimestamp(), allocated = GC.GetAllocatedBytesForCurrentThread();
+                            WebGPUBackend.ProfileCpuShaderResolveMs += (_profTsShader - _profTs0) * ms;
+                            WebGPUBackend.ProfileCpuArgBuildMs += (_profTsArgs - _profTsShader) * ms;
+                            WebGPUBackend.ProfileCpuArgsSplitMs[1] += (_profTsArgs - _profTsShader) * ms;
+                            WebGPUBackend.ProfileCpuEncodeMs += (end - _profTsArgs) * ms;
+                            WebGPUBackend.ProfileCpuDispatchCount++;
+                            WebGPUBackend.ProfileCpuAllocBytes += allocated - _profAlloc0;
+                            WebGPUBackend.ProfileCpuAllocByPhase[0] += _profA1 - _profAlloc0;
+                            WebGPUBackend.ProfileCpuAllocByPhase[1] += _profA3 - _profA1;
+                            WebGPUBackend.ProfileCpuAllocByPhase[3] += allocated - _profA3;
+                        }
+                        return;
+                    }
+                }
+            }
+
             // Track scalar buffers for pool return (reuse list to avoid per-frame allocation)
             _reusableScalarReturnList ??= new List<GPUBuffer>();
             _reusableScalarReturnList.Clear();
@@ -2113,6 +2134,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 var layout = WebGPUBackend.ReuseArgumentLayout ? compiledKernel.ArgumentLayout : null;
                 bool layoutMatches = layout != null && layout.Matches(args);
                 bool layoutHit = layoutMatches && !WebGPUBackend.VerifyScalarPacking;
+                bool anySplit = false;   // an argument was split into its fields: field f of args[i] is at argsToEffectiveOffset[i] + f
                 // argsToEffectiveOffset[i] = index in effectiveArgs where args[i] starts
                 var argsToEffectiveOffset = layoutHit ? layout!.ArgsToEffectiveOffset : new int[args.Length];
                 if (layoutHit) { expandedArgs.AddRange(args); webGpuAccel._argumentLayoutReuses++; }
@@ -2120,11 +2142,12 @@ namespace SpawnDev.ILGPU.WebGPU
                 {
                     argsToEffectiveOffset[i] = expandedArgs.Count;
                     var a = args[i];
-                    if (a != null && a.GetType().IsValueType && !(a is IArrayView) && ContainsPointerFields(a.GetType()))
+                    if (a != null && SplitsIntoFields(a.GetType(), effectiveOffset == 0))
                     {
                         if (WebGPUBackend.VerboseLogging)
                             WebGPUBackend.Log($"[WebGPU-Debug] Pre-expand: Flattening body struct {a.GetType().Name} at args[{i}]");
-                        expandedArgs.AddRange(FlattenStructFields(a));
+                        SpawnDev.ILGPU.CodeGen.KernelArgumentFields.AddValues(a, expandedArgs);
+                        anySplit = true;
                     }
                     else
                     {
@@ -2200,53 +2223,18 @@ namespace SpawnDev.ILGPU.WebGPU
                         bgWillCache = !webGpuAccel._bindGroupSeen.Add(bgCacheKey);
                 }
 
-                // Build packed scalar lookup mapping effectiveArgs index → ScalarPackingEntry.
-                //
-                // For regular params: effectiveArgsIdx = paramIndex - kernelParamOffset
-                // For body struct scalar fields: ScalarPackingManifest uses synthetic ParamIndex
-                //   = bodyStructParamIndex * 1000 + irFieldIndex
-                // We need to find the effectiveArgs index for the non-view backing field.
-                //
-                // Strategy: track which effectiveArgs indices are non-view backing fields of body structs.
-                // bodyStructScalarEffectiveIdx[argsIdx][nthNonViewField] = effectiveArgsIdx
-                _reusableBodyStructMap ??= new Dictionary<int, List<int>>();
-                if (_reusableBodyStructMap.Count != 0) _reusableBodyStructMap.Clear();
-                var bodyStructScalarEffectiveIdxMap = _reusableBodyStructMap;   // stays empty on a layout hit: no struct arguments
-                if (!layoutHit) for (int i = 0; i < args.Length; i++)
-                {
-                    var a = args[i];
-                    if (a != null && a.GetType().IsValueType && !(a is IArrayView) && ContainsPointerFields(a.GetType()))
-                    {
-                        // This is a body struct — track which effectiveArgs entries are non-view fields.
-                        // Classify the ACTUAL flattened leaves (expandedArgs over this arg's range),
-                        // NOT the shallow direct fields. FlattenStructFields recurses through
-                        // view-wrapper structs (e.g. SequentialGroupExecutor's VariableView<int> field
-                        // unwraps to its ArrayView<int> BaseView leaf — an IArrayView) and through
-                        // nested body structs, so a direct field's type does not reliably indicate
-                        // whether the leaf it produces is a view or a scalar, nor how many leaves it
-                        // produces. Walking the produced leaves keeps this classification in lock-step
-                        // with the expansion (and therefore with the WGSL bindings). The old shallow
-                        // walk misclassified the VariableView field as a scalar — so Phase-1 skipped the
-                        // executor's view binding (built 3 of the WGSL's 4 → "bind group mismatch") —
-                        // and also drifted indices for nested body structs.
-                        var nonViewIndices = new List<int>();
-                        int baseIdx = argsToEffectiveOffset[i];
-                        int endIdx = (i + 1 < args.Length) ? argsToEffectiveOffset[i + 1] : effectiveArgsCount;
-                        for (int j = baseIdx; j < endIdx; j++)
-                        {
-                            if (!(expandedArgs[j] is IArrayView))
-                                nonViewIndices.Add(j); // Non-view leaf → scalar
-                        }
-                        bodyStructScalarEffectiveIdxMap[i] = nonViewIndices;
-                    }
-                }
-
+                // The fields of split arguments that are no views: numbers (packed below when the shader has a slot for them) and
+                // fields without a value. None of them is a binding.
                 _reusableBodyStructScalarSet ??= new HashSet<int>();
                 if (_reusableBodyStructScalarSet.Count != 0) _reusableBodyStructScalarSet.Clear();
                 var allBodyStructScalarEffectiveIdxSet = _reusableBodyStructScalarSet;
-                foreach (var kvp in bodyStructScalarEffectiveIdxMap)
-                    foreach (var idx in kvp.Value)
-                        allBodyStructScalarEffectiveIdxSet.Add(idx);
+                if (anySplit) for (int i = 0; i < args.Length; i++)
+                {
+                    int start = argsToEffectiveOffset[i], end = i + 1 < args.Length ? argsToEffectiveOffset[i + 1] : effectiveArgsCount;
+                    if (args[i] == null || !SplitsIntoFields(args[i].GetType(), effectiveOffset == 0)) continue;
+                    for (int j = start; j < end; j++)
+                        if (expandedArgs[j] is not IArrayView) allBodyStructScalarEffectiveIdxSet.Add(j);
+                }
 
                 // ── COALESCE PROCESSING ──────────────────────────────────────
                 // For kernels whose raw binding count would exceed maxStorageBuffersPerShaderStage,
@@ -2323,10 +2311,7 @@ namespace SpawnDev.ILGPU.WebGPU
                                     $"[WebGPU-Coalesce] Body-struct param index {group.BodyStructParamIndex} (kernelParamOffset={kernelParamOffset}) maps to args[{bsArgsIdx}] which is out of range.");
                             int baseEffArgsIdx = argsToEffectiveOffset[bsArgsIdx];
 
-                            // Map IR field index → effectiveArgs index. v1 assumes flat body struct
-                            // (no nested struct fields with pointer recursion); FlattenStructFields
-                            // walks fields in declaration order so fieldIdx N ↔ expandedArgs[baseIdx + N]
-                            // for a flat struct. We defensively verify each member is an IArrayView.
+                            // Field N of the struct is value N behind its start (KernelArgumentFields).
                             foreach (int fieldIdx in group.MemberFieldIndices)
                             {
                                 int effIdx = baseEffArgsIdx + fieldIdx;
@@ -2394,16 +2379,17 @@ namespace SpawnDev.ILGPU.WebGPU
                         long runningElementCount = 0; // counted in the group's logical element units
                         foreach (var m in memberInfos)
                         {
-                            var srcBuffer = (m.contig.Buffer as WebGPUMemoryBuffer)!.NativeBuffer.NativeBuffer!;
-                            ulong srcByteOffset = (ulong)m.contig.IndexInBytes;
-                            ulong copySize = (ulong)WebGPUAlignment.AlignTo4((long)m.lengthBytes);
-                            // Clamp to actual source buffer length (some buffers are 4-byte padded already).
-                            ulong srcBufferSize = (ulong)WebGPUAlignment.AlignTo4(((WebGPUMemoryBuffer)m.contig.Buffer).LengthInBytes);
-                            if (srcByteOffset + copySize > srcBufferSize)
-                                copySize = srcBufferSize - srcByteOffset;
-
-                            if (copySize > 0)
+                            ulong copySize = 0;
+                            if (m.lengthBytes > 0)   // an empty view may have no buffer at all
                             {
+                                var srcMemory = (WebGPUMemoryBuffer)m.contig.Buffer;
+                                var srcBuffer = srcMemory.NativeBuffer.NativeBuffer!;
+                                ulong srcByteOffset = (ulong)m.contig.IndexInBytes;
+                                copySize = (ulong)WebGPUAlignment.AlignTo4((long)m.lengthBytes);
+                                // Clamp to actual source buffer length (some buffers are 4-byte padded already).
+                                ulong srcBufferSize = (ulong)WebGPUAlignment.AlignTo4(srcMemory.LengthInBytes);
+                                if (srcByteOffset + copySize > srcBufferSize)
+                                    copySize = srcBufferSize - srcByteOffset;
                                 if (copyEnc != null) copyEnc.CopyBufferToBuffer(srcBuffer, srcByteOffset, coalescedBuffer, runningByteOffset, copySize);
                                 else batchStream.BatchCopy(srcBuffer, srcByteOffset, coalescedBuffer, runningByteOffset, copySize);
                                 // Dispatch-plan capture: the coalesce gather reads tensor data that is
@@ -2453,10 +2439,10 @@ namespace SpawnDev.ILGPU.WebGPU
                                 ? (m.fieldIdx, -1)
                                 : (group.BodyStructParamIndex, m.fieldIdx);
                             coalesceFieldElementOffsets[offsetKey] = slotValue;
-                            // A direct-param member's OWN element count (the shared binding's arrayLength is the sum
-                            // of all members): read by its count slot, keyed -(param + 1) like the manifest entry.
-                            if (group.IsDirectParam)
-                                viewElementCounts[-(m.fieldIdx + 1)] = (int)m.elementCount;
+                            // A member's OWN element count (the shared binding's arrayLength is the sum of all members): read by its
+                            // count slot, keyed like the manifest entry: -(param + 1), for a struct field with its synthetic index.
+                            int countKey = group.IsDirectParam ? m.fieldIdx : (group.BodyStructParamIndex + 1) * 1000 + m.fieldIdx;
+                            viewElementCounts[-(countKey + 1)] = (int)m.elementCount;
 
                             runningByteOffset += copySize;
                             runningElementCount += m.elementCount;
@@ -2488,77 +2474,19 @@ namespace SpawnDev.ILGPU.WebGPU
                 var packedScalarLookup = layoutHit ? layout!.PackedScalars : _reusablePackedScalarLookup;   // only read below
                 if (!layoutHit && compiledKernel.HasScalarPacking)
                 {
-                    // Pre-compute total manifest entry count per body-struct param index.
-                    // The WGSL generator may add scalar manifest entries for IR-level fields that
-                    // live *inside* an IArrayView (e.g. Extent from ArrayView1D<long, Dense>).
-                    // Those do NOT have corresponding C# runtime args — they are derived from
-                    // arrayLength() in the WGSL itself. We must skip the leading "IR-only" entries
-                    // and only map the trailing entries (actual user scalar fields) to runtime slots.
-                    //
-                    // IMPORTANT: The WGSL generator encodes the body-struct param index as
-                    //   (param.Index + 1) * 1000 + fieldIndex
-                    // so that grid-stride kernels with param.Index = 0 still produce synthetic
-                    // values >= 1000 (distinguishable from real param indices).
-                    // Decoding: bodyStructIRParamIdx = (entry.ParamIndex / 1000) - 1
-                    var manifestCountPerBodyStructParam = new Dictionary<int, int>();
-                    foreach (var e in compiledKernel.ScalarPackingManifest)
-                    {
-                        if (e.ParamIndex >= 1000 && !e.IsViewOffset && !e.IsViewCount)
-                        {
-                            int bsIdx = (e.ParamIndex / 1000) - 1; // true IR param index
-                            manifestCountPerBodyStructParam.TryGetValue(bsIdx, out int c);
-                            manifestCountPerBodyStructParam[bsIdx] = c + 1;
-                        }
-                    }
-
                     foreach (var entry in compiledKernel.ScalarPackingManifest)
                     {
                         if (entry.ParamIndex >= 1000)
                         {
-                            // View offset/count entries for body struct fields are handled in a
-                            // separate phase — don't try to map them to C# struct fields.
-                            if (entry.IsViewOffset || entry.IsViewCount) continue;
+                            // the start and the length of a view field are written with the views
+                            if (entry.IsViewOffset || entry.IsViewCount || entry.IsCoalesceFieldOffset) continue;
 
-                            // Synthetic param index: body struct scalar field
-                            // Decoded: bodyStructIRParamIdx = (entry.ParamIndex / 1000) - 1
-                            int bodyStructIRParamIdx = (entry.ParamIndex / 1000) - 1;
-                            int bodyStructArgsIdx = bodyStructIRParamIdx - kernelParamOffset;
-
-                            // Count how many non-view-offset scalar manifest entries for this
-                            // body struct come before this one (by ByteOffset order).
-                            int nthManifestEntry = 0;
-                            foreach (var e2 in compiledKernel.ScalarPackingManifest)
-                            {
-                                if (e2.ParamIndex >= 1000 && !e2.IsViewOffset && !e2.IsViewCount && (e2.ParamIndex / 1000) - 1 == bodyStructIRParamIdx)
-                                {
-                                    if (e2.ByteOffset < entry.ByteOffset)
-                                        nthManifestEntry++;
-                                }
-                            }
-
-                            if (bodyStructScalarEffectiveIdxMap.TryGetValue(bodyStructArgsIdx, out var nonViewIdxList))
-                            {
-                                // Total manifest entries may exceed C# non-view fields because the WGSL
-                                // generator also emits manifest entries for IR-level fields inside IArrayView
-                                // (e.g., the Extent i32 from ArrayView1D<long, Dense>). These leading
-                                // entries don't correspond to any runtime arg — skip them.
-                                int totalManifest = manifestCountPerBodyStructParam.TryGetValue(bodyStructIRParamIdx, out int tc) ? tc : 0;
-                                int extraIROnlyEntries = totalManifest - nonViewIdxList.Count;
-                                int nthCSharpScalarField = nthManifestEntry - extraIROnlyEntries;
-
-                                if (nthCSharpScalarField >= 0 && nthCSharpScalarField < nonViewIdxList.Count)
-                                {
-                                    int effectiveArgsIdx = nonViewIdxList[nthCSharpScalarField];
-                                    packedScalarLookup[effectiveArgsIdx] = entry;
-                                    if (WebGPUBackend.VerboseLogging)
-                                        WebGPUBackend.Log($"[WebGPU-Debug] Body struct scalar: ParamIndex={entry.ParamIndex}, effectiveArgsIdx={effectiveArgsIdx}, nthManifest={nthManifestEntry}, nthCSharp={nthCSharpScalarField}");
-                                }
-                                else
-                                {
-                                    if (WebGPUBackend.VerboseLogging)
-                                        WebGPUBackend.Log($"[WebGPU-Debug] Body struct scalar: ParamIndex={entry.ParamIndex}, SKIPPED (IR-only, nthManifest={nthManifestEntry}, extra={extraIROnlyEntries})");
-                                }
-                            }
+                            // field f of a split argument: ParamIndex = (IR parameter index + 1) * 1000 + f, never below 1000
+                            int structArgsIdx = entry.ParamIndex / 1000 - 1 - kernelParamOffset;
+                            if (structArgsIdx < 0 || structArgsIdx >= args.Length)
+                                throw new InvalidOperationException(
+                                    $"[WebGPU] Kernel '{compiledKernel.Name}' packs a field of argument {structArgsIdx}, but has {args.Length} arguments.");
+                            packedScalarLookup[argsToEffectiveOffset[structArgsIdx] + entry.ParamIndex % 1000] = entry;
                         }
                         else
                         {
@@ -2585,10 +2513,10 @@ namespace SpawnDev.ILGPU.WebGPU
                     }
                 }
 
-                if (!layoutHit && WebGPUBackend.ReuseArgumentLayout && bodyStructScalarEffectiveIdxMap.Count == 0)
+                if (!layoutHit && WebGPUBackend.ReuseArgumentLayout && !anySplit)
                 {
                     if (layoutMatches) layout!.ThrowIfDifferent(packedScalarLookup, argsToEffectiveOffset, compiledKernel.Name);
-                    else compiledKernel.ArgumentLayout = BuildArgumentLayout(args, packedScalarLookup, argsToEffectiveOffset);
+                    else compiledKernel.ArgumentLayout = BuildArgumentLayout(webGpuAccel, compiledKernel, args, packedScalarLookup, argsToEffectiveOffset, runtimeIndexSkip);
                 }
 
                 long _profTsP1 = _prof ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
@@ -2601,6 +2529,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 // A flush here is clean: what this dispatch recorded so far (coalesce copies) is submitted in order, and
                 // its pooled/coalesce buffers are only handed to the stream for release at the end of the dispatch.
                 if (batchMode) batchStream.EnsureArenaRoom(Math.Max(compiledKernel.ExpectedBindingCount, effectiveArgsCount) + 1);
+                ulong emptyViewBytes = 0;   // used of the buffer empty views are bound to
                 // --- Phase 1: Emit bindings for non-packed params (views, structs, atomics) ---
                 // effectiveArgs[] has body structs pre-expanded into their constituent fields.
                 // Skip the index param (effectiveArgs[0..runtimeIndexSkip-1]) and packed scalars.
@@ -2664,10 +2593,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     {
                         var argType = arg.GetType();
                         var argCache = GetOrCreateReflectionCache(argType);
-                        if (argType.Name.Contains("ArrayView"))
-                        {
-                            dims = ExtractDimensionsFromView(arg, argType);
-                        }
+                        if (arg is IArrayViewShape shape) dims = shape.GetShape(out _);
 
                         if (arrayView == null && argCache.BaseViewProperty != null)
                         {
@@ -2688,133 +2614,124 @@ namespace SpawnDev.ILGPU.WebGPU
 
                         if (contiguous == null) throw new Exception($"Argument {i} is not a contiguous WebGPU buffer");
 
-                        var nativeBuffer = contiguous.Buffer as WebGPUMemoryBuffer;
-                        var wrapper = nativeBuffer!.NativeBuffer;
-                        var gpuBuffer = wrapper.NativeBuffer;
-
-                        // 🔴 NEVER HAND JS A NULL BUFFER. A disposed WebGPUBuffer returns null here, and
-                        // binding it surfaces as an opaque DOM error - "Failed to execute
-                        // 'createBindGroup' on 'GPUDevice': Failed to convert value to 'GPUBuffer'" -
-                        // which names neither the buffer, the argument, nor the fact that the real problem
-                        // is a USE-AFTER-DISPOSE. MEASURED 2026-09-04 on a 250-character ZipVoice
-                        // utterance (2076 frames), inside the relative-position If's else branch. The
-                        // label survives disposal precisely so this message can say which buffer it was.
-                        if (gpuBuffer == null)
-                            throw new InvalidOperationException(
-                                $"Argument {i} binds a DISPOSED WebGPU buffer "
-                                + $"({wrapper.Label ?? "(unlabeled)"}, disposed={wrapper.IsDisposed}, "
-                                + $"{contiguous.LengthInBytes} bytes at offset {contiguous.IndexInBytes}). "
-                                + "Something freed it while a dispatch still referenced it."
-                                + (wrapper.DestroyStack is { } ds
-                                    ? $"\nIT WAS DISPOSED HERE:\n{ds}"
-                                    : "\nSet WebGPUBackend.TraceBufferDestroy to this buffer's label "
-                                      + "substring (e.g. \":4B\") and re-run to capture the destroy site."));
-
-                        if (WebGPUBackend.VerboseLogging)
-                            WebGPUBackend.Log($"[WebGPU-Debug] Arg {i}: Binding Buffer. Size={contiguous.LengthInBytes}, Offset={contiguous.IndexInBytes}");
-
-                        // WebGPU requires storage buffer binding offsets to be aligned
-                        // to minStorageBufferOffsetAlignment (256 bytes). ILGPU sub-views
-                        // may have arbitrary element-aligned offsets (e.g., 4612 bytes).
-                        //
-                        // FIX: Round the byte offset DOWN to the nearest 256-byte boundary.
-                        // The remainder (padding) becomes an element offset packed into
-                        // _scalar_params so the WGSL reads the correct slice.
-                        //
-                        // This avoids aliasing: two sub-views of the same buffer at
-                        // different 256-aligned positions get NON-OVERLAPPING binding ranges,
-                        // satisfying WebGPU's writable storage buffer aliasing rules.
-                        ulong rawOffset = (ulong)((long)contiguous.IndexInBytes);
-                        ulong alignedOffset = rawOffset & ~(MinStorageBufferOffsetAlignment - 1);
-                        // Elements that are not whole u32 words (byte, short, Half, the packed 4-bit types,
-                        // a struct whose size is not a multiple of 4) get their shader offset in ELEMENTS.
-                        // An element size that does not divide 256 (a 6-byte struct) also needs the binding
-                        // start on a whole element: align to lcm(256, size), still 256-aligned.
-                        int bitsPerElement;
-                        if (layoutHit && oneD != null)
+                        // An empty view needs a binding too (the shader declares one) and may have no buffer, or the same one as another
+                        // argument, where any bytes of it would overlap that argument's: it gets bytes of its own.
+                        if (contiguous.Length == 0)
                         {
-                            // the base view's type follows from the argument's type, which the layout has checked
-                            bitsPerElement = layout!.BitsPerElement[i];
-                            if (bitsPerElement == 0) layout.BitsPerElement[i] = bitsPerElement = BitsPerElementOf(contiguous);
+                            var slot = webGpuAccel.EmptyViewSlot(ref emptyViewBytes, compiledKernel.ViewElementWordsAt(currentBindingIndex),
+                                out ulong emptyOffset, out ulong emptySize);
+                            resource = new GPUBufferBinding { Buffer = slot, Offset = emptyOffset, Size = emptySize };
+                            viewElementOffsets[currentBindingIndex] = 0;
+                            viewElementCounts[currentBindingIndex] = 0;
                         }
-                        else bitsPerElement = BitsPerElementOf(contiguous);
-                        bool wholeWords = bitsPerElement % 32 == 0;
-                        if (!wholeWords && bitsPerElement >= 8)
+                        else
                         {
-                            ulong elemBytes = (ulong)(bitsPerElement / 8);
-                            ulong unit = MinStorageBufferOffsetAlignment * elemBytes / Gcd(MinStorageBufferOffsetAlignment, elemBytes);
-                            alignedOffset = rawOffset - rawOffset % unit;
-                        }
-                        // Whole elements wider than a word (a 16-byte struct bound as vec4, a plain struct): the shader adds the offset to
-                        // an ELEMENT index, so the binding must start a whole number of elements before the view. 256 is one for 8 or
-                        // 16 bytes; a 12-byte element may need an earlier boundary.
-                        int elementWords = compiledKernel.ViewElementWordsAt(currentBindingIndex);
-                        ulong indexedBytes = (ulong)elementWords * 4UL;
-                        for (int step = 0; elementWords > 1 && (rawOffset - alignedOffset) % indexedBytes != 0; step++)
-                        {
-                            if (alignedOffset < MinStorageBufferOffsetAlignment || step >= elementWords)
-                                throw new NotSupportedException(
-                                    $"WebGPU: argument {i} is a view of {indexedBytes}-byte elements that starts at byte {rawOffset} of its buffer. " +
-                                    $"The shader reads such an element as a whole, so the view must start on a multiple of {indexedBytes} bytes.");
-                            alignedOffset -= MinStorageBufferOffsetAlignment;
-                        }
-                        ulong padding = rawOffset - alignedOffset;
-                        ulong bindingSize = (ulong)WebGPUAlignment.AlignTo4((long)(padding + (ulong)contiguous.LengthInBytes));
-                        // Clamp to actual GPU buffer size (which was allocated with AlignTo4)
-                        ulong bufferSize = (ulong)Math.Max(4L, WebGPUAlignment.AlignTo4(nativeBuffer.LengthInBytes));
-                        if (alignedOffset + bindingSize > bufferSize)
-                            bindingSize = bufferSize - alignedOffset;
-                        // ⚠️ NEVER bind zero bytes. An EMPTY view is legal (an ONNX Slice that selects
-                        // nothing, a "no padding" tensor), but WebGPU rejects a zero-sized storage binding
-                        // against minBindingSize: 4 and invalidates the entire CommandBuffer - so one
-                        // legitimately empty tensor takes down the whole dispatch.
-                        // MEASURED 2026-09-01: ZipVoice's decoder at 2054 frames died at node 896 ReduceSum
-                        // with "Binding size for [Buffer (unlabeled)] is zero" on WebGPU, while the same
-                        // graph produced correct values on OpenCL, which tolerates it silently.
-                        // Binding the 4-byte floor is safe: the view's length is still 0, so nothing reads it.
-                        // ⚠️ Math.Min can never yield 0 here, and the reason is an ILGPU invariant rather
-                        // than luck - worth writing down, because "what if the empty view sits at the very
-                        // END of its buffer, leaving nothing ahead of the offset to bind?" is the obvious
-                        // objection and it costs an hour to re-derive.
-                        // `StrideTypes.ComputeElementIndexChecked` asserts `index < extent`, with ONE
-                        // exemption for `index == 0 && extent == 0`. So a view at index == Length does not
-                        // exist: SubView(Length, 0) trips "X index out of bounds" (MEASURED - a test that
-                        // tried to build one died there, and on WASM an unhandled assert EXITS the runtime
-                        // and takes every later test on the page with it). Therefore alignedOffset is
-                        // either 0 (the zero-length allocation, whose bufferSize is the 4-byte floor) or
-                        // strictly less than bufferSize. Both are multiples of 4, so the remainder is a
-                        // positive multiple of 4 - at least 4.
-                        if (bindingSize == 0)
-                            bindingSize = Math.Min(4UL, bufferSize - alignedOffset);
+                            var nativeBuffer = contiguous.Buffer as WebGPUMemoryBuffer;
+                            var wrapper = nativeBuffer!.NativeBuffer;
+                            var gpuBuffer = wrapper.NativeBuffer;
+
+                            // 🔴 NEVER HAND JS A NULL BUFFER. A disposed WebGPUBuffer returns null here, and
+                            // binding it surfaces as an opaque DOM error - "Failed to execute
+                            // 'createBindGroup' on 'GPUDevice': Failed to convert value to 'GPUBuffer'" -
+                            // which names neither the buffer, the argument, nor the fact that the real problem
+                            // is a USE-AFTER-DISPOSE. MEASURED 2026-09-04 on a 250-character ZipVoice
+                            // utterance (2076 frames), inside the relative-position If's else branch. The
+                            // label survives disposal precisely so this message can say which buffer it was.
+                            if (gpuBuffer == null)
+                                throw new InvalidOperationException(
+                                    $"Argument {i} binds a DISPOSED WebGPU buffer "
+                                    + $"({wrapper.Label ?? "(unlabeled)"}, disposed={wrapper.IsDisposed}, "
+                                    + $"{contiguous.LengthInBytes} bytes at offset {contiguous.IndexInBytes}). "
+                                    + "Something freed it while a dispatch still referenced it."
+                                    + (wrapper.DestroyStack is { } ds
+                                        ? $"\nIT WAS DISPOSED HERE:\n{ds}"
+                                        : "\nSet WebGPUBackend.TraceBufferDestroy to this buffer's label "
+                                          + "substring (e.g. \":4B\") and re-run to capture the destroy site."));
+
+                            if (WebGPUBackend.VerboseLogging)
+                                WebGPUBackend.Log($"[WebGPU-Debug] Arg {i}: Binding Buffer. Size={contiguous.LengthInBytes}, Offset={contiguous.IndexInBytes}");
+
+                            // WebGPU requires storage buffer binding offsets to be aligned
+                            // to minStorageBufferOffsetAlignment (256 bytes). ILGPU sub-views
+                            // may have arbitrary element-aligned offsets (e.g., 4612 bytes).
+                            //
+                            // FIX: Round the byte offset DOWN to the nearest 256-byte boundary.
+                            // The remainder (padding) becomes an element offset packed into
+                            // _scalar_params so the WGSL reads the correct slice.
+                            //
+                            // This avoids aliasing: two sub-views of the same buffer at
+                            // different 256-aligned positions get NON-OVERLAPPING binding ranges,
+                            // satisfying WebGPU's writable storage buffer aliasing rules.
+                            ulong rawOffset = (ulong)((long)contiguous.IndexInBytes);
+                            ulong alignedOffset = rawOffset & ~(MinStorageBufferOffsetAlignment - 1);
+                            // Elements that are not whole u32 words (byte, short, Half, the packed 4-bit types,
+                            // a struct whose size is not a multiple of 4) get their shader offset in ELEMENTS.
+                            // An element size that does not divide 256 (a 6-byte struct) also needs the binding
+                            // start on a whole element: align to lcm(256, size), still 256-aligned.
+                            int bitsPerElement;
+                            if (layoutHit && oneD != null)
+                            {
+                                // the base view's type follows from the argument's type, which the layout has checked
+                                bitsPerElement = layout!.BitsPerElement[i];
+                                if (bitsPerElement == 0) layout.BitsPerElement[i] = bitsPerElement = BitsPerElementOf(contiguous);
+                            }
+                            else bitsPerElement = BitsPerElementOf(contiguous);
+                            bool wholeWords = bitsPerElement % 32 == 0;
+                            if (!wholeWords && bitsPerElement >= 8)
+                            {
+                                ulong elemBytes = (ulong)(bitsPerElement / 8);
+                                ulong unit = MinStorageBufferOffsetAlignment * elemBytes / Gcd(MinStorageBufferOffsetAlignment, elemBytes);
+                                alignedOffset = rawOffset - rawOffset % unit;
+                            }
+                            // Whole elements wider than a word (a 16-byte struct bound as vec4, a plain struct): the shader adds the offset to
+                            // an ELEMENT index, so the binding must start a whole number of elements before the view. 256 is one for 8 or
+                            // 16 bytes; a 12-byte element may need an earlier boundary.
+                            int elementWords = compiledKernel.ViewElementWordsAt(currentBindingIndex);
+                            ulong indexedBytes = (ulong)elementWords * 4UL;
+                            for (int step = 0; elementWords > 1 && (rawOffset - alignedOffset) % indexedBytes != 0; step++)
+                            {
+                                if (alignedOffset < MinStorageBufferOffsetAlignment || step >= elementWords)
+                                    throw new NotSupportedException(
+                                        $"WebGPU: argument {i} is a view of {indexedBytes}-byte elements that starts at byte {rawOffset} of its buffer. " +
+                                        $"The shader reads such an element as a whole, so the view must start on a multiple of {indexedBytes} bytes.");
+                                alignedOffset -= MinStorageBufferOffsetAlignment;
+                            }
+                            ulong padding = rawOffset - alignedOffset;
+                            ulong bindingSize = (ulong)WebGPUAlignment.AlignTo4((long)(padding + (ulong)contiguous.LengthInBytes));
+                            // Clamp to actual GPU buffer size (which was allocated with AlignTo4)
+                            ulong bufferSize = (ulong)Math.Max(4L, WebGPUAlignment.AlignTo4(nativeBuffer.LengthInBytes));
+                            if (alignedOffset + bindingSize > bufferSize)
+                                bindingSize = bufferSize - alignedOffset;
+
+                            resource = new GPUBufferBinding
+                            {
+                                Buffer = gpuBuffer,
+                                Offset = alignedOffset,
+                                Size = bindingSize
+                            };
+
+                            // Record the u32 offset for this binding so Phase 2 can pack it.
+                            // We store padding/4 (u32 units) rather than padding/elementSize (element units)
+                            // because the WGSL formula is: base_idx = u32Offset + i * packed_stride
+                            // This correctly handles packed structs where CPU element size != GPU packed size.
+                            // For regular 4-byte views: u32Offset == elementOffset (no change in behavior).
+                            // A view the shader indexes by whole wider elements (elementWords > 1) gets it in those elements: padding / 4
+                            // made a float4 view at byte 192 read element 48 + i instead of 12 + i (Tuvok, 2026-12-22).
+                            // For emu_f64/i64 (8-byte CPU, 2 u32s): formulas are mathematically equivalent.
+                            // Sub-word views used to get padding / 4 too, which the shader adds to an ELEMENT
+                            // index: a byte SubView(5) read from element 1 (SubWordView_SubViewAtOddOffset_*).
+                            // For them the offset is exact from Index (IndexInBytes floors a 4-bit index).
+                            int elementOffset = wholeWords
+                                ? (int)(padding / indexedBytes)
+                                : (int)(contiguous.Index - (long)(alignedOffset * 8UL / (ulong)bitsPerElement));
+                            viewElementOffsets[currentBindingIndex] = elementOffset;
+                            // Record the logical element count for packed-struct views.
+                            // contiguous.Length gives the exact count regardless of CPU vs GPU element size.
+                            viewElementCounts[currentBindingIndex] = (int)contiguous.Length;
                         
-                        resource = new GPUBufferBinding
-                        {
-                            Buffer = gpuBuffer,
-                            Offset = alignedOffset,
-                            Size = bindingSize
-                        };
-
-                        // Record the u32 offset for this binding so Phase 2 can pack it.
-                        // We store padding/4 (u32 units) rather than padding/elementSize (element units)
-                        // because the WGSL formula is: base_idx = u32Offset + i * packed_stride
-                        // This correctly handles packed structs where CPU element size != GPU packed size.
-                        // For regular 4-byte views: u32Offset == elementOffset (no change in behavior).
-                        // A view the shader indexes by whole wider elements (elementWords > 1) gets it in those elements: padding / 4
-                        // made a float4 view at byte 192 read element 48 + i instead of 12 + i (Tuvok, 2026-12-22).
-                        // For emu_f64/i64 (8-byte CPU, 2 u32s): formulas are mathematically equivalent.
-                        // Sub-word views used to get padding / 4 too, which the shader adds to an ELEMENT
-                        // index: a byte SubView(5) read from element 1 (SubWordView_SubViewAtOddOffset_*).
-                        // For them the offset is exact from Index (IndexInBytes floors a 4-bit index).
-                        int elementOffset = wholeWords
-                            ? (int)(padding / indexedBytes)
-                            : (int)(contiguous.Index - (long)(alignedOffset * 8UL / (ulong)bitsPerElement));
-                        viewElementOffsets[currentBindingIndex] = elementOffset;
-                        // Record the logical element count for packed-struct views.
-                        // contiguous.Length gives the exact count regardless of CPU vs GPU element size.
-                        viewElementCounts[currentBindingIndex] = (int)contiguous.Length;
-                        
-                        if (WebGPUBackend.VerboseLogging)
-                            WebGPUBackend.Log($"[WebGPU-Debug] Arg {i}: rawOffset={rawOffset}, alignedOffset={alignedOffset}, padding={padding}, elemOffset={elementOffset}, bindingSize={bindingSize}");
+                            if (WebGPUBackend.VerboseLogging)
+                                WebGPUBackend.Log($"[WebGPU-Debug] Arg {i}: rawOffset={rawOffset}, alignedOffset={alignedOffset}, padding={padding}, elemOffset={elementOffset}, bindingSize={bindingSize}");
+                        }
                     }
                     else
                     {
@@ -2889,7 +2806,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     entries.Add(new GPUBindGroupEntry { Binding = (uint)currentBindingIndex, Resource = resource! });
                     currentBindingIndex++;
 
-                    if (dims.Length > 1)
+                    if (dims.Length > 0)
                     {
                         if (WebGPUBackend.VerboseLogging)
                             WebGPUBackend.Log($"[WebGPU-Debug] Arg {i}: Binding Stride Buffer. Values=[{string.Join(", ", dims)}]");
@@ -3264,64 +3181,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     }
                 }
 
-                uint workX = 1, workY = 1, workZ = 1;
-
-                // Handle KernelConfig for explicit launches
-                if (dimension is KernelConfig config)
-                {
-                    workX = (uint)config.GridDim.X;
-                    workY = (uint)config.GridDim.Y;
-                    workZ = (uint)config.GridDim.Z;
-                    // 2D fallback for 1D explicitly grouped kernels exceeding 65535 workgroups.
-                    // Splits workX into (workX, workY) — Grid.IdxX/DimX linearization in the
-                    // WGSL code generator handles reconstructing the flat workgroup index.
-                    // Only applies when the grid is logically 1D (Y=1, Z=1).
-                    if (workX > 65535u && workY == 1u && workZ == 1u)
-                    {
-                        uint totalWG = workX;
-                        workX = 65535u;
-                        workY = (totalWG + 65534u) / 65535u;
-                    }
-                    // 2D grid (workY>1) with X over the per-dimension limit, Z FREE and not used by the
-                    // kernel: fold the X overflow into Z with an EXACT factorization (X*Z == origX, both
-                    // <= 65535) so Grid.DimX = num_workgroups.x*num_workgroups.z is exact (no padding /
-                    // bounds-check) and the WGSL multi-dim Grid.IdxX reconstructs via group_id.z. This is
-                    // the SD-Turbo 4096x4096 attention matmul case: GridDim (65536,5,1) -> (32768,5,2).
-                    else if (workX > 65535u && workZ == 1u && !compiledKernel.UsesGridIdxZ)
-                    {
-                        uint origX = workX;
-                        uint z = (origX + 65534u) / 65535u;            // min Z to bring X under the limit
-                        while (z <= 65535u && (origX % z != 0u || origX / z > 65535u)) z++;
-                        if (z > 65535u)
-                            throw new NotSupportedException(
-                                $"WebGPU/WebGL dispatch GridDim.X={origX} exceeds 65535 and has no exact 2D " +
-                                $"fold (no Z in [{(origX + 65534u) / 65535u}, 65535] divides it with X<=65535). " +
-                                "A padded fold with a kernel-prologue bounds-check is a tracked follow-up; " +
-                                "use a factorable GridDim.X for now.");
-                        workX = origX / z;
-                        workZ = z;
-                    }
-                }
-                else if (dimension is Index1D i1)
-                {
-                    // WebGPU limits each dispatch dimension to 65535 workgroups.
-                    // For large 1D ranges (e.g. 14.7M elements → 229,954 workgroups),
-                    // spill into workY. The kernel's index formula accounts for this via
-                    // group_id.y * num_workgroups.x in WGSLKernelFunctionGenerator.
-                    uint totalWG = (uint)Math.Ceiling(i1.X / 64.0);
-                    if (totalWG > 65535u) { workX = 65535u; workY = (totalWG + 65534u) / 65535u; }
-                    else workX = totalWG;
-                }
-                else if (dimension is Index2D i2) { workX = (uint)Math.Ceiling(i2.X / 8.0); workY = (uint)Math.Ceiling(i2.Y / 8.0); }
-                else if (dimension is Index3D i3) { workX = (uint)Math.Ceiling(i3.X / 4.0); workY = (uint)Math.Ceiling(i3.Y / 4.0); workZ = (uint)Math.Ceiling(i3.Z / 4.0); }
-                else if (dimension is LongIndex1D l1)
-                {
-                    uint totalWG = (uint)Math.Ceiling(l1.X / 64.0);
-                    if (totalWG > 65535u) { workX = 65535u; workY = (totalWG + 65534u) / 65535u; }
-                    else workX = totalWG;
-                }
-                else if (dimension is LongIndex2D l2) { workX = (uint)Math.Ceiling(l2.X / 8.0); workY = (uint)Math.Ceiling(l2.Y / 8.0); }
-                else if (dimension is LongIndex3D l3) { workX = (uint)Math.Ceiling(l3.X / 4.0); workY = (uint)Math.Ceiling(l3.Y / 4.0); workZ = (uint)Math.Ceiling(l3.Z / 4.0); }
+                var (workX, workY, workZ) = GetWorkgroupCounts(dimension, compiledKernel);
 
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU] Dispatching: ({workX}, {workY}, {workZ})");
 
@@ -3339,6 +3199,9 @@ namespace SpawnDev.ILGPU.WebGPU
                 if (batchMode)
                 {
                     webGpuStream.BatchDispatch(shader.BatchPipelineRef, shader.BatchLayoutRef, entries, workX, workY, workZ);
+                    if (WebGPUBackend.VerifyScalarPacking && WebGPUBackend.ReuseArgumentLayout && compiledKernel.ArgumentLayout?.Direct is { } checkedLaunch
+                        && webGpuStream.CompareDirectDispatch(checkedLaunch, args, dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, packedDataForCache, compiledKernel.Name))
+                        webGpuAccel._directLaunchChecks++;
                 }
                 else
                 {
@@ -3361,25 +3224,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     return;
                 }
 
-                // Log dispatch for post-mortem debugging. Use the memoized compiled @workgroup_size
-                // (or the patched GroupDim.X when this dispatch patched it) instead of a per-dispatch
-                // full-WGSL regex.
-                var dispatchKernelName = compiledKernel.EntryPoint.MethodInfo?.Name ?? "unknown";
-                int dispatchWgSize = wasPatched
-                    ? ((KernelConfig)dimension).GroupDim.X
-                    : compiledKernel.CompiledWorkgroupSize.X;
-                _dispatchLog.Enqueue(new DispatchRecord(
-                    dispatchKernelName, dispatchWgSize, workX, workY, workZ,
-                    compiledKernel.ExpectedBindingCount, wasPatched, DateTime.UtcNow));
-                if (batchMode && WebGPUBackend.EnableDispatchTimestamps && webGpuAccel.NativeAccelerator.HasTimestampQuery)
-                {
-                    // reported by the kernel's method name; the pass label the JS side times is the pipeline label, the entry
-                    // point name (GetOrCreateComputeShader), kept to check the two lists line up
-                    webGpuAccel._timedDispatches.Add((dispatchKernelName, compiledKernel.EntryPoint?.Name ?? dispatchKernelName, dispatchWgSize, workX, workY, workZ));
-                    webGpuStream.NoteTimedDispatch();
-                }
-                while (_dispatchLog.Count > MaxDispatchLogSize)
-                    _dispatchLog.Dequeue();
+                LogDispatch(webGpuAccel, webGpuStream, compiledKernel, dimension, wasPatched, batchMode, workX, workY, workZ);
 
                 // Dispatch-plan capture: record this dispatch for single-crossing replay. The JS plan
                 // array holds the pipeline + bind group JS objects (keeping them alive independent of
@@ -3416,19 +3261,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     coalescedBuffersToDestroyAfterDispatch.Clear();
                 }
 
-                // WORKAROUND: https://github.com/LostBeard/SpawnDev.ILGPU/issues/10 (upstream crbug 585125915).
-                // On NVIDIA, a kernel with large function-scope arrays followed by any other dispatch in the SAME
-                // submit leaves the device to die on a later kernel (DXGI_ERROR_DEVICE_HUNG, measured on an RTX 4070).
-                // Submit right after it (no wait) so nothing shares its submit; a captured plan gets the same
-                // boundary at replay. See WebGPUBackend.NvidiaLargeFunctionArrayFlush. Remove when upstream is fixed.
-                if (WebGPUBackend.NvidiaLargeFunctionArrayFlush
-                    && compiledKernel.FunctionArrayBytes > WebGPUBackend.NvidiaLargeFunctionArrayFlushBytes
-                    && webGpuAccel.IsNvidiaAdapter)
-                {
-                    capturePlan?.MarkSubmitAfterLastDispatch();
-                    webGpuStream.FlushPending();
-                    webGpuAccel.LargeFunctionArrayFlushCount++;
-                }
+                SubmitAfterLargeFunctionArrays(webGpuAccel, webGpuStream, compiledKernel, capturePlan);
 
                 // CPU-prologue profiling: record this dispatch's phase split (encode phase includes the
                 // post-encode dispatch-record bookkeeping). Only reached on the success path.
@@ -3529,8 +3362,42 @@ namespace SpawnDev.ILGPU.WebGPU
             // retain the GPUDevice wrapper as a dictionary key and park buffers that can never be
             // rented again (their device is gone).
             ReleaseScalarPool(NativeAccelerator.NativeDevice);
+            if (_emptyViewBuffer != null) _outgrownEmptyViewBuffers.Add(_emptyViewBuffer);
+            _emptyViewBuffer = null;
+            foreach (var buffer in _outgrownEmptyViewBuffers)
+            {
+                try { buffer.Destroy(); buffer.Dispose(); } catch { /* device may already be gone */ }
+            }
+            _outgrownEmptyViewBuffers.Clear();
             NativeAccelerator.Dispose();
         }
+
+        /// <summary>
+        /// Bytes for an empty view of a launch: a view of length 0 is bound to a place of its own in a buffer nobody reads, of one
+        /// element's size (WebGPU rejects a smaller binding). <paramref name="used"/> counts the bytes the launch has taken so far.
+        /// </summary>
+        internal GPUBuffer EmptyViewSlot(ref ulong used, int elementWords, out ulong offset, out ulong size)
+        {
+            size = (ulong)Math.Max(1, elementWords) * 4;
+            offset = used;
+            used += (size + MinStorageBufferOffsetAlignment - 1) & ~(MinStorageBufferOffsetAlignment - 1);
+            if (_emptyViewBuffer == null || used > _emptyViewBufferBytes)
+            {
+                // A bind group or a plan may still hold the smaller one, so it stays
+                if (_emptyViewBuffer != null) _outgrownEmptyViewBuffers.Add(_emptyViewBuffer);
+                _emptyViewBufferBytes = Math.Max(4096UL, used * 2);
+                _emptyViewBuffer = NativeAccelerator.NativeDevice!.CreateBuffer(new GPUBufferDescriptor
+                {
+                    Label = "EmptyViews",
+                    Size = _emptyViewBufferBytes,
+                    Usage = GPUBufferUsage.Storage,
+                });
+            }
+            return _emptyViewBuffer;
+        }
+        private GPUBuffer? _emptyViewBuffer;
+        private ulong _emptyViewBufferBytes;
+        private readonly List<GPUBuffer> _outgrownEmptyViewBuffers = new();
 
         /// <summary>
         /// Destroys and forgets every pooled scalar buffer belonging to <paramref name="device"/>.
@@ -4064,23 +3931,87 @@ namespace SpawnDev.ILGPU.WebGPU
                 if (!WebGPUBackend.BatchScalarArena || len > ArenaSlotBytes) return false;
                 int a = writable ? 1 : 0;
                 int k = _arenaUsed[a];
-                if (k >= _arenaCap[a]) throw new InvalidOperationException("[WebGPU] scalar arena slot not reserved (EnsureArenaRoom)");
-                var buffer = _arena[a];
-                if (buffer == null)
-                {
-                    var device = _webGpuAccelerator.NativeAccelerator.NativeDevice!;
-                    buffer = _arena[a] = device.CreateBuffer(new GPUBufferDescriptor
-                    {
-                        Label = writable ? "ScalarArenaRW" : "ScalarArena",
-                        Size = (ulong)(_arenaCap[a] * ArenaSlotBytes),
-                        Usage = GPUBufferUsage.Storage | GPUBufferUsage.CopyDst,
-                    });
-                    _arenaData[a] = new byte[_arenaCap[a] * ArenaSlotBytes];
-                }
+                var buffer = ArenaBuffer(a);
                 System.Buffer.BlockCopy(bytes, 0, _arenaData[a]!, k * ArenaSlotBytes, len);
                 _arenaUsed[a] = k + 1;
                 WebGPUBackend.ScalarArenaSlotsUsed[a]++;
                 binding = new GPUBufferBinding { Buffer = buffer, Offset = (ulong)(k * ArenaSlotBytes), Size = ArenaSlotBytes };
+                return true;
+            }
+
+            /// <summary>The buffer of arena <paramref name="a"/> (0 read, 1 read_write), created at its first use, with room for one more slot.</summary>
+            private GPUBuffer ArenaBuffer(int a)
+            {
+                if (_arenaUsed[a] >= _arenaCap[a]) throw new InvalidOperationException("[WebGPU] scalar arena slot not reserved (EnsureArenaRoom)");
+                if (_arena[a] is { } existing) return existing;
+                var device = _webGpuAccelerator.NativeAccelerator.NativeDevice!;
+                var buffer = _arena[a] = device.CreateBuffer(new GPUBufferDescriptor
+                {
+                    Label = a == 1 ? "ScalarArenaRW" : "ScalarArena",
+                    Size = (ulong)(_arenaCap[a] * ArenaSlotBytes),
+                    Usage = GPUBufferUsage.Storage | GPUBufferUsage.CopyDst,
+                });
+                _arenaData[a] = new byte[_arenaCap[a] * ArenaSlotBytes];
+                return buffer;
+            }
+
+            /// <summary>
+            /// Records a dispatch straight from its arguments (the same record as <see cref="BatchDispatch"/>, the scalars in an arena
+            /// slot). False, with nothing recorded, when the launch needs the general path.
+            /// </summary>
+            internal bool TryDirectDispatch(WebGPUDirectLaunch launch, object[] args, SpawnDev.SpawnJS.SpawnJSObject pipeline,
+                SpawnDev.SpawnJS.SpawnJSObject layout, uint dimX, uint dimY, uint dimZ, uint x, uint y, uint z)
+            {
+                int scalarBytes = launch.ScalarBytes, slot = 0;
+                GPUBuffer? arena = null;
+                Span<byte> data = default;
+                if (scalarBytes > 0)
+                {
+                    if (!WebGPUBackend.BatchScalarArena) return false;
+                    EnsureArenaRoom(1);
+                    arena = ArenaBuffer(0);
+                    slot = _arenaUsed[0] * ArenaSlotBytes;
+                    data = _arenaData[0].AsSpan(slot, scalarBytes);
+                    data.Clear();
+                }
+                int count = 7 + 4 * launch.BindingCount, rooted = _batchRoots.Count;
+                EnsureRecords(count);
+                var r = _batchRec.AsSpan(_batchLen, count);
+                if (!launch.TryWrite(_webGpuAccelerator, args, dimX, dimY, dimZ, r.Slice(7), data, _batchRoots))
+                {
+                    _batchRoots.RemoveRange(rooted, _batchRoots.Count - rooted);
+                    return false;
+                }
+                r[0] = 0; r[1] = IdOf(pipeline, "pipeline"); r[2] = IdOf(layout, "bind group layout");
+                r[3] = launch.BindingCount; r[4] = x; r[5] = y; r[6] = z;
+                if (arena != null)
+                {
+                    int at = count - 4;
+                    r[at] = launch.BindingCount - 1; r[at + 1] = IdOf(arena, "scalar arena"); r[at + 2] = slot; r[at + 3] = ArenaSlotBytes;
+                    _arenaUsed[0]++;
+                    WebGPUBackend.ScalarArenaSlotsUsed[0]++;
+                }
+                _batchDispatchCount++;
+                _batchLen += count;
+                return true;
+            }
+
+            /// <summary>
+            /// Test check (<see cref="WebGPUBackend.VerifyScalarPacking"/>): the direct form of the dispatch recorded last has the same
+            /// bindings and scalar bytes. False when that launch needs the general path.
+            /// </summary>
+            internal bool CompareDirectDispatch(WebGPUDirectLaunch launch, object[] args, uint dimX, uint dimY, uint dimZ, byte[]? packed, string kernelName)
+            {
+                var entries = new double[4 * launch.BindingCount];
+                var data = new byte[launch.ScalarBytes];
+                if (!launch.TryWrite(_webGpuAccelerator, args, dimX, dimY, dimZ, entries, data, null)) return false;
+                int viewNumbers = 4 * (launch.BindingCount - (data.Length > 0 ? 1 : 0));   // the scalar binding is another slot by nature
+                bool same = _batchRec.AsSpan(_batchLen - entries.Length, viewNumbers).SequenceEqual(entries.AsSpan(0, viewNumbers))
+                    && (data.Length == 0 || (packed != null && packed.AsSpan(0, data.Length).SequenceEqual(data)));
+                if (!same)
+                    throw new InvalidOperationException($"[WebGPU] the direct launch of kernel '{kernelName}' differs from the general one: bindings "
+                        + $"[{string.Join(", ", entries[..viewNumbers])}] vs [{string.Join(", ", _batchRec.AsSpan(_batchLen - entries.Length, viewNumbers).ToArray())}], "
+                        + $"scalars {Convert.ToHexString(data)} vs {(packed == null ? "none" : Convert.ToHexString(packed, 0, data.Length))}");
                 return true;
             }
 

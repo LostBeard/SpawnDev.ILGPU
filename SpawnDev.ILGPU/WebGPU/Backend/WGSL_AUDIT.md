@@ -24,23 +24,14 @@ The current generator avoids most alignment issues by **flattening** types in `G
 - Current uses `@group(0) @binding(N)`.
 - **correctness**: Valid. Simple monotonically increasing bindings.
 
-## 5. ArrayView3D Stride Logic
-- The custom logic for Field 9 (StrideY) and Field 11 (StrideZ) maps to `stride[0]` (`width`) and `stride[0]*stride[1]` (`width*height`).
-- **correctness**: This assumes `DenseXY` packing. 
-- **Conflict**: If the user passes a strided view (e.g. `Slice` of 3D array), the expected strides are NOT `width` and `width*height`. They should be loaded from the stride buffer values if provided.
-- **Bug**: The generator *hardcodes* calculation of Dense strides from Width/Height instead of using the values passed in the stride buffer (which comes from `ExtractDimensions`).
-- **Fix**: The stride buffer values (if passed correctly from `ExtractDimensions`) should be used directly if possible, or `ExtractDimensions` should extract actual strides, not just logical dimensions. `Ensure stride buffer contains STRIDES, not DIMENSIONS.`
-
-**Critical Logic Flaw Identified**:
-`WebGPUAccelerator.cs` `ExtractDimensionsFromView` extracts `X`, `Y`, `Z` (Dimensions).
-`WGSLKernelFunctionGenerator.cs` calculates strides from these dimensions: `width * height`.
-This **forces** Dense layout.
-If `ArrayView3D` is a subview/slice, `dimensions` are small, but `strides` should be large (parent array strides).
-**Current implementation breaks slicing.**
-For the *Failing Test* (`Allocate3DDenseXY`), it *should* work because it is dense.
-However, if `ArrayView3D` expects `Field 9` to be StrideY.
-My code: `let {target} = {width};` (StrideY = Width).
-This is correct for DenseXY.
+## 5. Extents and Strides of 2D / 3D Views
+Until 5.4.96 the shader worked its strides out from the extents (`width`, `width * height`), so a view that is a part of another one, or
+has padded rows, read other elements. Fixed:
+- The launch takes the numbers from the view itself (`IArrayViewShape.GetShape`): its extents, then the fields of its stride. They are the
+  view's IR fields 1 and up, so field `k` is `param{N}_stride[k - 1]`.
+- In an explicitly grouped kernel, and for a strided 1D view, the same numbers are packed with the scalars instead of a buffer of their own.
+- `KernelArgumentFields` describes the fields of a struct argument (and of the views in it) for the generators and the launches alike.
+- Tests: `BackendTestBase.ViewStrides.cs`.
 
 ## 6. Type Mismatch in `GetBufferElementType`
 - If `ArrayView<Vector3>` is used. IR Type is `View<Vector3>`.

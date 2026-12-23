@@ -243,23 +243,20 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             public int FieldIndex { get; init; }
             public TypeNode FieldType { get; init; } = null!;
             public bool IsView { get; init; }   // true → gets its own buffer binding
-            public bool IsScalar { get; init; } // true → packed into _scalar_params OR is view metadata
             // For view fields: the WGSL binding name (e.g. "param1_f0")
             public string BindingName { get; set; } = "";
             // For scalar fields: the slot index in _scalar_params (-1 if view metadata)
             public int ScalarSlot { get; set; } = -1;
-            // True if this scalar field is metadata of a preceding view field (e.g. ArrayView1D.Length)
-            // These fields use arrayLength(&bindingName) instead of _scalar_params
-            public bool IsViewMetadata { get; set; } = false;
-            // For IsViewMetadata fields: the binding name of the associated view field
-            public string AssociatedViewBindingName { get; set; } = "";
-            // True if this is a length field (Int64 following a view), false if flag (Int8 following a view)
-            public bool IsLengthField { get; set; } = false;
+            // A field the host does not pack as a number: the length of a dense 1D view (IsLengthField), which reads the view's
+            // count slot, or a field without a value (an empty stride)
+            public bool IsViewMetadata { get; init; }
+            public bool IsLengthField { get; init; }
+            // For length fields: the field index of the view
+            public int ViewField { get; init; } = -1;
             // For view fields: the scalar slot index for the view offset (-1 if none)
             // Populated during GenerateHeader so LoadElementAddress can inject _scalar_params[slot]
             public int ViewOffsetSlot { get; set; } = -1;
-            // For packed-struct view fields: the scalar slot index for the element count (-1 if none)
-            // Used by the length field generator to read the true element count from the CPU.
+            // For view and length fields: the scalar slot of the view's element count, sent by the host
             public int ViewCountSlot { get; set; } = -1;
         }
         // Coalesce-group manifest: one entry per group of view fields that share a
@@ -1007,84 +1004,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     && IsBodyStruct(bodyStructType)
                     && (KernelParamOffset == 0 || !earlyIsMultiDimInit))
                 {
-                    var fieldInfos = new List<BodyStructFieldInfo>();
-                    string lastViewBindingName = "";
-                    int viewMetadataPhase = 0; // 0=idle, 1=after view ptr, 2=after Int64 (expect optional Int8)
-
-                    for (int fi = 0; fi < bodyStructType.NumFields; fi++)
+                    var fieldInfos = DescribeBodyStruct(param, bodyStructType);
+                    foreach (var info in fieldInfos)
                     {
-                        var fieldType = bodyStructType.Fields[fi];
-                        bool fieldIsView = IsViewFieldType(fieldType);
-                        // Capture before any reset
-                        string capturedViewBindingName = lastViewBindingName;
+                        int fi = info.FieldIndex;
+                        var fieldType = info.FieldType;
 
-                        // State machine for view metadata detection (see GenerateHeader for full comments)
-                        bool isViewMetadata = false;
-                        bool isLengthField = false;
-                        if (fieldIsView)
+                        if (info.IsView)
                         {
-                            viewMetadataPhase = 1;
-                        }
-                        else if (viewMetadataPhase == 1)
-                        {
-                            string typeStr = fieldType.ToString();
-                            // Only mark as view-length metadata if:
-                            // 1. The type is Int64 (view lengths are always Int64), AND
-                            // 2. This is NOT the last field in the struct.
-                            // Reason: ILGPU's DCE can remove the Output view's Length field when it's
-                            // never accessed (e.g., Finish() only writes to Output[0], never reads Output.Length).
-                            // When DCE removes Output.Length, the ReducedValue field (e.g., long/ulong) becomes
-                            // the field immediately after the Output view ptr — and ReducedValue can also be
-                            // Int64! With no next field following it, we can reliably distinguish:
-                            // - If last field: it's ReducedValue (user scalar), NOT Output.length
-                            // - If not last field: it's the view length (some field follows it)
-                            bool isLastField = (fi == bodyStructType.NumFields - 1);
-                            if (typeStr.Contains("Int64") && !isLastField)
-                            {
-                                isViewMetadata = true;
-                                isLengthField = true;
-                                viewMetadataPhase = 2;
-                            }
-                            else
-                            {
-                                viewMetadataPhase = 0;
-                                lastViewBindingName = "";
-                            }
-                        }
-                        else if (viewMetadataPhase == 2)
-                        {
-                            string typeStr = fieldType.ToString();
-                            if (typeStr.Contains("Int8"))
-                            {
-                                isViewMetadata = true;
-                                isLengthField = false;
-                                viewMetadataPhase = 0;
-                                lastViewBindingName = "";
-                            }
-                            else
-                            {
-                                viewMetadataPhase = 0;
-                                lastViewBindingName = "";
-                            }
-                        }
-
-                        var info = new BodyStructFieldInfo
-                        {
-                            FieldIndex = fi,
-                            FieldType = fieldType,
-                            IsView = fieldIsView,
-                            IsScalar = !fieldIsView,
-                            IsViewMetadata = isViewMetadata,
-                            IsLengthField = isLengthField,
-                            BindingName = fieldIsView ? $"param{param.Index}_f{fi}" : "",
-                            AssociatedViewBindingName = isViewMetadata ? capturedViewBindingName : "",
-                        };
-                        fieldInfos.Add(info);
-
-                        if (fieldIsView)
-                        {
-                            lastViewBindingName = $"param{param.Index}_f{fi}";
-
                             // Detect packed struct: view field element type is struct with emu field(s)
                             var bsViewElemType = GetBufferElementType(fieldType);
                             if (bsViewElemType is StructureType bsViewStructType)
@@ -1094,7 +1021,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                     _packedStructBSFieldLayouts[(param.Index, fi)] = bsPsLayout;
                             }
                         }
-                        else if (!isViewMetadata)
+                        else if (!info.IsViewMetadata)
                         {
                             // User scalar field: assign scalar slot
                             var scalarElemType = GetBufferElementType(fieldType);
@@ -1104,7 +1031,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             int slotCount = (fieldIsEmuF64 || fieldIsEmuI64) ? 2 : 1;
                             info.ScalarSlot = globalScalarSlotOffset;
                             globalScalarSlotOffset += slotCount;
-                            lastViewBindingName = "";
                         }
                     }
                     _bodyStructParams[param.Index] = fieldInfos;
@@ -1177,13 +1103,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                 // on one read its padding as elements (the 5.4.28 release sweep, 2026-11-11).
                                 {
                                     fieldInfo.ViewCountSlot = globalScalarSlotOffset;
-                                    // Propagate to associated metadata fields (length field, etc.)
-                                    string viewBindName = $"param{param.Index}_f{fieldInfo.FieldIndex}";
-                                    foreach (var metaField in bsFields)
-                                    {
-                                        if (metaField.IsViewMetadata && metaField.AssociatedViewBindingName == viewBindName)
-                                            metaField.ViewCountSlot = globalScalarSlotOffset;
-                                    }
+                                    foreach (var lengthField in bsFields)
+                                        if (lengthField.IsLengthField && lengthField.ViewField == fieldInfo.FieldIndex)
+                                            lengthField.ViewCountSlot = globalScalarSlotOffset;
                                     globalScalarSlotOffset++;
                                 }
                             }
@@ -1983,6 +1905,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 return ChosenViewVar(view, "vl");
             if (view is global::ILGPU.IR.Values.Parameter param && param.Index >= KernelParamOffset)
                 return ParamViewLengthExpr(param, _chosenViewLengthType);
+            if (BodyStructViewOf(view) is { } structView)
+                return BodyStructViewLengthExpr(structView, _chosenViewLengthType);
             throw new UnsupportedKernelFeatureException(
                 $"the length of a view chosen at run time from a {view.GetType().Name} in kernel '{Method.Name}'",
                 global::ILGPU.Runtime.AcceleratorType.WebGPU,
@@ -2130,59 +2054,73 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
+        /// The fields of body-struct parameter <paramref name="param"/> (a user struct holding views, or a view that is a struct in the
+        /// IR), as <see cref="SpawnDev.ILGPU.CodeGen.KernelArgumentFields"/> describes them: the launch code splits the argument by the
+        /// same list, so field N here is value N there.
+        /// </summary>
+        private List<BodyStructFieldInfo> DescribeBodyStruct(global::ILGPU.IR.Values.Parameter param, StructureType type)
+        {
+            var described = ArgumentFieldsOf(param);
+            if (described == null || described.Count != type.NumFields)
+                throw new InvalidOperationException(
+                    $"WGSL: parameter {param.Index} of kernel '{Method.Name}' has {type.NumFields} fields in the IR and {described?.Count ?? 0} by its .NET type ({type}).");
+            var fields = new List<BodyStructFieldInfo>(described.Count);
+            for (int i = 0; i < described.Count; i++)
+            {
+                var field = described[i];
+                bool isView = field.Kind == SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.View;
+                if (isView != IsViewFieldType(type.Fields[i]))
+                    throw new InvalidOperationException(
+                        $"WGSL: field {i} ('{field.Name}') of parameter {param.Index} of kernel '{Method.Name}' is a {field.Kind} by its .NET type and {type.Fields[i]} in the IR.");
+                fields.Add(new BodyStructFieldInfo
+                {
+                    FieldIndex = i,
+                    FieldType = type.Fields[i],
+                    IsView = isView,
+                    IsViewMetadata = field.Kind is SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.ViewLength or SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.Padding,
+                    IsLengthField = field.Kind == SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.ViewLength,
+                    ViewField = field.ViewField,
+                    BindingName = isView ? $"param{param.Index}_f{i}" : "",
+                });
+            }
+            return fields;
+        }
+
+        private IReadOnlyList<SpawnDev.ILGPU.CodeGen.KernelArgumentField>? ArgumentFieldsOf(global::ILGPU.IR.Values.Parameter param) =>
+            SpawnDev.ILGPU.CodeGen.KernelArgumentFields.OfParameter(EntryPoint, param.Index);
+
+        /// <summary>The view field of a body-struct parameter that <paramref name="view"/> is as a whole, or null.</summary>
+        private BodyStructFieldInfo? BodyStructViewOf(Value view) =>
+            StripViewCasts(view) is GetField field
+            && field.ObjectValue.Resolve() is global::ILGPU.IR.Values.Parameter param
+            && _bodyStructParams.TryGetValue(param.Index, out var fields)
+            && field.FieldSpan.Index < fields.Count && fields[field.FieldSpan.Index] is { IsView: true } info ? info : null;
+
+        /// <summary>The element count of a body struct's view field, as a WGSL expression of type <paramref name="targetWgslType"/>.</summary>
+        private string BodyStructViewLengthExpr(BodyStructFieldInfo field, string targetWgslType)
+        {
+            _bodyReferencesScalarParams = true;
+            string length = $"i32(_scalar_params[{field.ViewCountSlot}])";
+            return Backend.EnableI64Emulation && (targetWgslType == "emu_i64" || targetWgslType == "emu_u64") ? $"i64_from_i32({length})" : length;
+        }
+
+        /// <summary>
         /// Whether the sub-word view in field <paramref name="fieldIndex"/> of body-struct parameter
-        /// <paramref name="param"/> holds an UNSIGNED element (byte, ushort, QUInt4), read from the kernel's .NET
-        /// parameter type. The IR cannot tell: byte and sbyte are both Int8, ushort and short both Int16, QUInt4 and QInt4
-        /// both QInt4, so the packed-word load takes the sign from the .NET type. A direct view parameter gets it in
-        /// PreScanEmulatedParameters; a view inside a body struct (an ArrayView1D / 2D / 3D parameter, bound as
-        /// paramN_f0, or a view field of a user struct) had no sign and was loaded SIGN-extended: a byte 255 was -1 in
-        /// the register, so PrecisionConvert.ConvertToSingle&lt;byte&gt; gave f32(bitcast&lt;u32&gt;(-1)) = 4294967295
-        /// (5.4.61, Tuvok's UINT8 repro) and a QUInt4 code 15 read back as -1. The view is matched by ordinal: the n-th
-        /// view field of the IR struct is the n-th view leaf of the .NET struct (KernelParameterKinds.FlattenUserStruct,
-        /// the order the dispatchers bind them in); when the counts differ the sign stays unknown (signed).
+        /// <paramref name="param"/> holds an UNSIGNED element (byte, ushort, QUInt4), read from the field's .NET type. The IR cannot
+        /// tell: byte and sbyte are both Int8, ushort and short both Int16, QUInt4 and QInt4 both QInt4. Without the sign a byte 255
+        /// was -1 in the register, so PrecisionConvert.ConvertToSingle&lt;byte&gt; gave f32(bitcast&lt;u32&gt;(-1)) = 4294967295
+        /// (5.4.61, Tuvok's UINT8 repro) and a QUInt4 code 15 read back as -1.
         /// </summary>
         private bool IsUnsignedBodyStructSubWordView(global::ILGPU.IR.Values.Parameter param, int fieldIndex, BasicValueType elementType)
         {
-            if (elementType != BasicValueType.Int8 && elementType != BasicValueType.Int16 && elementType != BasicValueType.QInt4)
-                return false;
-            if (param.ParameterType is not global::ILGPU.IR.Types.StructureType st || fieldIndex >= st.NumFields)
-                return false;
-            int userIdx = param.Index - KernelParamOffset;
-            if (userIdx < 0 || userIdx >= EntryPoint.Parameters.Count)
-                return false;
-            var clrType = EntryPoint.Parameters[userIdx];
-            if (clrType.IsByRef) clrType = clrType.GetElementType()!;
-
-            int viewOrdinal = 0, irViews = 0;
-            for (int j = 0; j < st.NumFields; j++)
-            {
-                if (!IsViewFieldType(st.Fields[j])) continue;
-                if (j < fieldIndex) viewOrdinal++;
-                irViews++;
-            }
-
-            Type? viewClrType = null;
-            if (typeof(IArrayView).IsAssignableFrom(clrType))
-            {
-                // ArrayView1D / 2D / 3D<T, TStride>: one view
-                if (irViews == 1) viewClrType = clrType;
-            }
-            else if (SpawnDev.ILGPU.CodeGen.KernelParameterKinds.IsUserStruct(EntryPoint, param.Index))
-            {
-                var viewLeaves = new List<Type>();
-                foreach (var leaf in SpawnDev.ILGPU.CodeGen.KernelParameterKinds.FlattenUserStruct(clrType))
-                    if (leaf.IsView) viewLeaves.Add(leaf.Field.FieldType);
-                if (viewLeaves.Count == irViews && viewOrdinal < viewLeaves.Count)
-                    viewClrType = viewLeaves[viewOrdinal];
-            }
-            if (viewClrType == null || !viewClrType.IsGenericType)
-                return false;
-            var element = viewClrType.GetGenericArguments()[0];
+            if (ArgumentFieldsOf(param) is not { } fields || fieldIndex >= fields.Count || !fields[fieldIndex].Type.IsGenericType) return false;
+            var element = fields[fieldIndex].Type.GetGenericArguments()[0];
             return elementType switch
             {
                 BasicValueType.Int8 => element == typeof(byte),
                 BasicValueType.Int16 => element == typeof(ushort),
-                _ => element == typeof(QUInt4),
+                BasicValueType.QInt4 => element == typeof(QUInt4),
+                _ => false,
             };
         }
 
@@ -2571,103 +2509,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     && IsBodyStruct(earlyBodyStructType)
                     && (KernelParamOffset == 0 || !earlyIsMultiDim))
                 {
-                    var fieldInfos = new List<BodyStructFieldInfo>();
-                    string lastViewBindingName = "";
-                    int viewMetadataPhase = 0; // 0=idle, 1=after view ptr (expect Int64), 2=after Int64 (expect optional Int8)
-
-                    for (int fi = 0; fi < earlyBodyStructType.NumFields; fi++)
+                    var fieldInfos = DescribeBodyStruct(param, earlyBodyStructType);
+                    foreach (var info in fieldInfos)
                     {
-                        var fieldType = earlyBodyStructType.Fields[fi];
-                        bool fieldIsView = IsViewFieldType(fieldType);
-                        if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Field] param.Index={param.Index} fi={fi} type={fieldType} IsView={fieldIsView} phase={viewMetadataPhase} lastViewName='{lastViewBindingName}'");
-                        // Capture lastViewBindingName BEFORE any potential reset in the state machine below,
-                        // so AssociatedViewBindingName is correctly set for metadata fields.
-                        string capturedViewBindingName = lastViewBindingName;
+                        int fi = info.FieldIndex;
+                        var fieldType = info.FieldType;
 
-                        // Detect view metadata: Int64 or Int8 fields immediately following a view field
-                        // These are internal fields of ArrayView1D (Length, flag) — not user scalars
-                        //
-                        // ArrayView1D<T, Dense> IR structure: [ptr(ViewType), Int64(length), Int8(valid_flag)]
-                        // ArrayView<T>          IR structure: [ptr(ViewType), Int64(length)] (no flag)
-                        //
-                        // We use a state machine (viewMetadataPhase) to track position in this sequence:
-                        //   0 = no view being tracked (reset state)
-                        //   1 = saw a view ptr; expecting Int64 length next
-                        //   2 = saw the Int64 length; expecting optional Int8 flag next
-                        // Any field outside expected sequence → reset to 0.
-                        //
-                        // CRITICAL: This prevents ReducedValue:long (Int64) from being misclassified
-                        // as a second view's length metadata when it immediately follows a view's
-                        // Int64 length field (which occurs in ArrayView<T> with no Int8 flag).
-                        bool isViewMetadata = false;
-                        bool isLengthField = false;
-                        if (fieldIsView)
-                        {
-                            // View pointer encountered — next field should be Int64 length
-                            viewMetadataPhase = 1;
-                        }
-                        else if (viewMetadataPhase == 1)
-                        {
-                            string typeStr = fieldType.ToString();
-                            // Only mark as view-length metadata if:
-                            // 1. The type is Int64 (view lengths are always Int64), AND
-                            // 2. This is NOT the last field in the struct.
-                            // Reason: ILGPU's DCE can remove the Output view's Length field when it's
-                            // never accessed. When DCE removes Output.Length, ReducedValue (e.g., long/ulong)
-                            // becomes the field immediately after the Output view ptr — and it's also Int64!
-                            // If there's no next field, this must be ReducedValue, not a view length.
-                            bool isLastField = (fi == earlyBodyStructType.NumFields - 1);
-                            if (typeStr.Contains("Int64") && !isLastField)
-                            {
-                                isViewMetadata = true;
-                                isLengthField = true;
-                                viewMetadataPhase = 2; // Now expecting optional Int8 flag
-                            }
-                            else
-                            {
-                                // Unexpected type where length should be, OR last field — reset
-                                viewMetadataPhase = 0;
-                                lastViewBindingName = "";
-                            }
-                        }
-                        else if (viewMetadataPhase == 2)
-                        {
-                            // Just after Int64 length: expecting optional Int8 flag
-                            string typeStr = fieldType.ToString();
-                            if (typeStr.Contains("Int8"))
-                            {
-                                isViewMetadata = true;
-                                isLengthField = false;
-                                viewMetadataPhase = 0; // Int8 is the last metadata field — reset
-                                lastViewBindingName = "";
-                            }
-                            else
-                            {
-                                // No Int8 flag (e.g., ArrayView<T> vs ArrayView1D) — this is a user scalar
-                                // Reset phase and treat this field normally (user scalar)
-                                viewMetadataPhase = 0;
-                                lastViewBindingName = "";
-                            }
-                        }
-                        else
-                        {
-                            // Not in metadata tracking (viewMetadataPhase == 0) — user scalar or another view
-                            // lastViewBindingName is already "" here; no action needed
-                        }
-
-                        var info = new BodyStructFieldInfo
-                        {
-                            FieldIndex = fi,
-                            FieldType = fieldType,
-                            IsView = fieldIsView,
-                            IsScalar = !fieldIsView,
-                            IsViewMetadata = isViewMetadata,
-                            IsLengthField = isLengthField,
-                            AssociatedViewBindingName = isViewMetadata ? capturedViewBindingName : "",
-                        };
-                        fieldInfos.Add(info);
-
-                        if (fieldIsView)
+                        if (info.IsView)
                         {
                             // View field: create a separate buffer binding (or share a coalesced one).
                             // If DecideCoalesceGroups marked this field as a coalesce member, use the
@@ -2677,7 +2525,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             bool isCoalesceLeader = isCoalesceMember && _coalesceLeaders.Contains((param.Index, fi));
                             string bindingName = isCoalesceMember ? coalesceGroup!.BindingName : $"param{param.Index}_f{fi}";
                             info.BindingName = bindingName;
-                            lastViewBindingName = bindingName;
 
                             // Determine element type for this view field
                             var viewElemType = GetBufferElementType(fieldType);
@@ -2832,17 +2679,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             }
                             viewParamBindingIndices.Add((syntheticViewParamIdx, recordedBindingIdx));
                         }
-                        else if (isViewMetadata)
+                        else if (info.IsViewMetadata)
                         {
-                            // View metadata field: NOT packed into _scalar_params
-                            // Will use arrayLength(&bindingName) or 0 in SetupParameterBindings
-                            builder.AppendLine($"// Body struct field {fi}: {fieldType} (view metadata, {(isLengthField ? "length" : "flag")})");
-                            // Don't reset lastViewBindingName — there may be more metadata fields
+                            // not a number of its own: SetupParameterBindings reads the view's count slot or 0
+                            builder.AppendLine($"// Body struct field {fi}: {fieldType} (view metadata, {(info.IsLengthField ? "length" : "no value")})");
                         }
                         else
                         {
                             // User scalar field: pack into _scalar_params
-                            lastViewBindingName = ""; // Reset view tracking
                             var scalarElemType = GetBufferElementType(fieldType);
                             var scalarWgslType = TypeGenerator[scalarElemType];
 
@@ -3211,7 +3055,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             ByteSize = 4,
                             WgslType = "u32",
                             IsViewCount = true,
-                            ViewCountBindingIndex = viewBindIdx,
+                            // a coalesce member shares the leader's binding: its own count rides under -(synthetic index + 1)
+                            ViewCountBindingIndex = _coalesceMembership.ContainsKey((realParamIndex2, fieldIndex2)) ? -(viewParamIndex + 1) : viewBindIdx,
                         };
                         scalarManifest.Add(countEntry);
                         builder.AppendLine($"// View element count for param{viewParamIndex} (packed struct) at scalar slot {scalarSlotOffset}");
@@ -3220,13 +3065,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             && fieldIndex2 < bsFields2.Count)
                         {
                             bsFields2[fieldIndex2].ViewCountSlot = scalarSlotOffset;
-                            // Propagate to associated metadata (length) fields
-                            string viewBindName2 = $"param{realParamIndex2}_f{fieldIndex2}";
-                            foreach (var metaField2 in bsFields2)
-                            {
-                                if (metaField2.IsViewMetadata && metaField2.AssociatedViewBindingName == viewBindName2)
-                                    metaField2.ViewCountSlot = scalarSlotOffset;
-                            }
+                            foreach (var lengthField in bsFields2)
+                                if (lengthField.IsLengthField && lengthField.ViewField == fieldIndex2)
+                                    lengthField.ViewCountSlot = scalarSlotOffset;
                         }
                         scalarSlotOffset++;
                     }
@@ -5805,40 +5646,16 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         case BasicValueType.Int8:
                             _subWordParams[param.Index] = 1;
                             // Detect unsigned (byte) via CLR param type
-                            {
-                                int userIdx8 = param.Index - KernelParamOffset;
-                                if (userIdx8 >= 0 && userIdx8 < EntryPoint.Parameters.Count)
-                                {
-                                    var clrType8 = EntryPoint.Parameters[userIdx8];
-                                    if (clrType8.IsGenericType)
-                                    {
-                                        var genArgs8 = clrType8.GetGenericArguments();
-                                        if (genArgs8.Length > 0 && genArgs8[0] == typeof(byte))
-                                            _subWordUnsignedParams.Add(param.Index);
-                                    }
-                                }
-                            }
+                            if (SpawnDev.ILGPU.CodeGen.KernelParameterKinds.IsUnsignedSmallElement(
+                                SpawnDev.ILGPU.CodeGen.KernelParameterKinds.ViewElementType(EntryPoint, param.Index)))
+                                _subWordUnsignedParams.Add(param.Index);
                             break;
                         case BasicValueType.Int16:
                             _subWordParams[param.Index] = 2;
-                            // Detect unsigned (ushort) via CLR param type from EntryPoint.Parameters.
-                            // EntryPoint.Parameters[N] is the CLR Type of user param N (0-based).
-                            // For stream kernels with KernelParamOffset=1, IR param.Index=1 maps to
-                            // user param 0 (the first user param after the auto-generated Index1D).
-                            {
-                                int userIdx = param.Index - KernelParamOffset;
-                                if (userIdx >= 0 && userIdx < EntryPoint.Parameters.Count)
-                                {
-                                    var clrParamType = EntryPoint.Parameters[userIdx];
-                                    // Check if this is ArrayView<ushort> or similar generic with ushort element
-                                    if (clrParamType.IsGenericType)
-                                    {
-                                        var genArgs = clrParamType.GetGenericArguments();
-                                        if (genArgs.Length > 0 && genArgs[0] == typeof(ushort))
-                                            _subWordUnsignedParams.Add(param.Index);
-                                    }
-                                }
-                            }
+                            // Detect unsigned (ushort) via CLR param type
+                            if (SpawnDev.ILGPU.CodeGen.KernelParameterKinds.IsUnsignedSmallElement(
+                                SpawnDev.ILGPU.CodeGen.KernelParameterKinds.ViewElementType(EntryPoint, param.Index)))
+                                _subWordUnsignedParams.Add(param.Index);
                             break;
                         case BasicValueType.Float16:
                             if (!Backend.HasShaderF16)
@@ -5869,19 +5686,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             // Detect unsigned (QUInt4) via CLR param type - BasicValueType.QInt4 is
                             // shared by signed QInt4 and unsigned QUInt4, so the packed load must
                             // zero-extend (0..15) instead of sign-extend (-8..7) for QUInt4.
-                            {
-                                int userIdxQ4 = param.Index - KernelParamOffset;
-                                if (userIdxQ4 >= 0 && userIdxQ4 < EntryPoint.Parameters.Count)
-                                {
-                                    var clrTypeQ4 = EntryPoint.Parameters[userIdxQ4];
-                                    if (clrTypeQ4.IsGenericType)
-                                    {
-                                        var genArgsQ4 = clrTypeQ4.GetGenericArguments();
-                                        if (genArgsQ4.Length > 0 && genArgsQ4[0] == typeof(QUInt4))
-                                            _subWordUnsignedParams.Add(param.Index);
-                                    }
-                                }
-                            }
+                            if (SpawnDev.ILGPU.CodeGen.KernelParameterKinds.IsUnsignedSmallElement(
+                                SpawnDev.ILGPU.CodeGen.KernelParameterKinds.ViewElementType(EntryPoint, param.Index)))
+                                _subWordUnsignedParams.Add(param.Index);
                             break;
                     }
                 }
@@ -6020,6 +5827,17 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 && SpawnDev.ILGPU.CodeGen.KernelParameterKinds.IsUserStruct(EntryPoint, param.Index))
             {
                 isMultiDim = isView = is1DView = is2DView = is3DView = false;
+                return;
+            }
+            // ArrayView1D/2D/3D by type as well: how many fields one has depends on its stride (a 2D view has 4 or 5)
+            int dimensions = SpawnDev.ILGPU.CodeGen.KernelParameterKinds.ViewDimensions(EntryPoint, param.Index);
+            if (dimensions > 0)
+            {
+                isView = true;
+                is1DView = dimensions == 1;
+                is2DView = dimensions == 2;
+                is3DView = dimensions == 3;
+                isMultiDim = dimensions > 1;
                 return;
             }
             IsMultiDim(param.ParameterType, out isMultiDim, out isView, out is1DView, out is2DView, out is3DView);
@@ -6181,12 +5999,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 {
                     // The param variable itself is allocated but not used directly.
                     // Instead, create individual variables for each field.
-                    // Record each view field's element BasicValueType keyed by its binding name, so the
-                    // length field (processed later in this same loop) can derive elements-per-word from
-                    // the ELEMENT TYPE directly - robust against the scattered, order-dependent
-                    // _subWordParams registration (QInt4 was missing from several sites -> view.Length
-                    // was the bare WORD count -> the radix sort processed half its packed keys).
-                    var bsViewElemTypes = new Dictionary<string, BasicValueType>();
                     for (int fi = 0; fi < fieldInfos.Count; fi++)
                     {
                         var fieldInfo = fieldInfos[fi];
@@ -6200,62 +6012,17 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             // Track the var name as a pointer alias so the post-processor won't
                             // convert 'let v_28 = v_27_f0;' to 'v_28 = v_27_f0;' (pointer→i32 error).
                             _viewPointerVarNames.Add(fieldVarName);
-                            if (GetBufferElementType(fieldInfo.FieldType) is PrimitiveType bsViewPt)
-                                bsViewElemTypes[fieldInfo.BindingName] = bsViewPt.BasicValueType;
                             AppendLine($"let {fieldVarName} = &{fieldInfo.BindingName};");
                         }
                         else if (fieldInfo.IsViewMetadata)
                         {
-                            // View metadata field: use arrayLength() for length, 0 for flags
                             if (fieldInfo.IsLengthField)
                             {
-                                // Length field: use arrayLength(&bindingName) cast to i32
-                                // The IR type is Int64, but we use i32 since WGSL doesn't have i64 natively
-                                var scalarElemType = GetBufferElementType(fieldInfo.FieldType);
-                                var scalarWgslType = TypeGenerator[scalarElemType];
+                                // The element count the host sent. arrayLength() is not it: see the slot's reservation in ScanBodyStructParams.
+                                var scalarWgslType = TypeGenerator[GetBufferElementType(fieldInfo.FieldType)];
                                 bool isEmuI64 = Backend.EnableI64Emulation && (scalarWgslType == "emu_i64" || scalarWgslType == "emu_u64");
-
-                                // For packed-struct view fields, the CPU sends the true element count
-                                // in a dedicated scalar slot (ViewCountSlot). Use that instead of
-                                // arrayLength(), because arrayLength() returns CPU-allocation-bytes/4 u32s
-                                // which does NOT equal element_count when CPU_element_size != GPU_packed_size.
-                                // E.g. RadixSortPair<double,int>: CPU=16 bytes=4 u32s, GPU-packed=3 u32s.
-                                // So arrayLength()/3 = (count*4)/3 ≠ count. Use _scalar_params[slot] instead.
-                                string lengthExpr;
-                                if (fieldInfo.ViewCountSlot >= 0)
-                                {
-                                    lengthExpr = $"i32(_scalar_params[{fieldInfo.ViewCountSlot}])";
-                                }
-                                else
-                                {
-                                    lengthExpr = $"i32(arrayLength(&{fieldInfo.AssociatedViewBindingName}))";
-                                    // SUB-WORD VIEWS: the buffer is packed into atomic<u32> (N elements
-                                    // per word), so arrayLength() returns the WORD count, not the logical
-                                    // element count. Multiply by elements-per-word (4 / elementByteSize) to
-                                    // recover view.Length — mirrors the GetViewLength override, keyed off the
-                                    // same _subWordParams registration. Without this, view.Length read off
-                                    // the view-struct metadata field was HALF for bf16/Int16 (quarter for
-                                    // Int8), so e.g. the native bf16 radix sort only processed half its keys
-                                    // and sorted wrong. _subWordParams holds bf16/Int8/Int16 always and Half
-                                    // only when emulated (native shader-f16 = array<f16>, length is exact).
-                                    // Packed QInt4 (8/word) is derived straight from the view field's
-                                    // ELEMENT TYPE (recorded above), NOT _subWordParams - that
-                                    // registration is path/order-dependent and had QInt4 gaps, so some
-                                    // radix kernels emitted bare arrayLength() (HALF the count).
-                                    if (bsViewElemTypes.TryGetValue(fieldInfo.AssociatedViewBindingName, out var bsLenElem)
-                                        && (bsLenElem == BasicValueType.QInt4
-                                            || bsLenElem == BasicValueType.Float4E2M1))
-                                    {
-                                        // Packed 4-bit (QInt4/QUInt4 AND FP4): TRUE 8 nibbles per word.
-                                        lengthExpr = $"({lengthExpr} * 8)";
-                                    }
-                                    else if (_subWordParams.TryGetValue(param.Index, out var swMetaElemSize))
-                                    {
-                                        int swElemsPerWord = 4 / swMetaElemSize; // 4 Int8/FP8, 2 Int16/F16/bf16
-                                        if (swElemsPerWord > 1)
-                                            lengthExpr = $"({lengthExpr} * {swElemsPerWord})";
-                                    }
-                                }
+                                _bodyReferencesScalarParams = true;
+                                string lengthExpr = $"i32(_scalar_params[{fieldInfo.ViewCountSlot}])";
 
                                 if (isEmuI64)
                                     AppendLine($"var {fieldVarName} = i64_from_i32({lengthExpr});");
@@ -6264,7 +6031,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             }
                             else
                             {
-                                // Flag field: use 0 (unused in WGSL)
+                                // a field without a value
                                 AppendLine($"var {fieldVarName} = 0;");
                             }
                         }
@@ -8765,26 +8532,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             // Metadata handling (Length and Strides)
                             if (isMultiDim && rawType is StructureType st1)
                             {
-                                // Direct-param coalesce member: arrayLength on the SHARED binding
-                                // returns the sum of all members' u32 counts (wrong for view.Length
-                                // queries on a coalesce member, but compiles cleanly). v1 doesn't
-                                // allocate a per-member count slot; tracked for v2.
-                                string totalLen = $"i32(arrayLength(&{(_directParamCoalesceMembership.TryGetValue(param.Index, out var dpLenMdGroup) ? dpLenMdGroup.BindingName : $"param{param.Index}")}))";
-                                // For packed struct params, arrayLength() returns u32 count — divide by stride
-                                if (_packedStructLayouts.TryGetValue(param.Index, out var psLenLayout2))
-                                {
-                                    int psStride2 = psLenLayout2[0].StrideU32s;
-                                    totalLen = psLenLayout2[0].ByteAddressed
-                                        ? $"({totalLen} * 4 / {psLenLayout2[0].ElemBytes})"
-                                        : $"({totalLen} / {psStride2})";
-                                }
-                                // For sub-word params, arrayLength() returns atomic<u32> count
-                                if (_subWordParams.TryGetValue(param.Index, out var swMdElemSize))
-                                {
-                                    int elemsPerWord2 = 4 / swMdElemSize;
-                                    totalLen = $"({totalLen} * {elemsPerWord2})";
-                                }
-
                                 // Check hoisting to prevent shadowing
                                 string prefix = _hoistedPrimitives.Contains(value) ? "" : "let ";
 
@@ -8794,74 +8541,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                     (targetWgslType == "emu_i64" || targetWgslType == "emu_u64");
                                 string WrapI32(string expr) => needsI64Wrap ? $"i64_from_i32({expr})" : expr;
 
-                                if (is3DView)
-                                {
-                                    var width = $"param{param.Index}_stride[0]";
-                                    var height = $"param{param.Index}_stride[1]";
-                                    var depth = $"param{param.Index}_stride[2]";
-
-                                    // Flattened Access:
-                                    // 1: Width
-                                    // 2: Height
-                                    // 3: Depth
-                                    // 4: StrideY (Width)
-                                    // 5: StrideZ (Width*Height)
-
-                                    switch (value.FieldSpan.Index)
-                                    {
-                                        case 1: AppendLine($"{prefix}{target} = {WrapI32(width)};"); return;
-                                        case 2: AppendLine($"{prefix}{target} = {WrapI32(height)};"); return;
-                                        case 3: AppendLine($"{prefix}{target} = {WrapI32(depth)};"); return;
-                                        case 4: AppendLine($"{prefix}{target} = {WrapI32(width)};"); return;
-                                        case 5: AppendLine($"{prefix}{target} = {WrapI32($"{width} * {height}")};"); return;
-                                    }
-                                }
-                                else if (is2DView)
-                                {
-                                    var width = $"param{param.Index}_stride[0]";
-                                    var height = $"param{param.Index}_stride[1]";
-
-                                    // Flattened Access:
-                                    // 1: Width
-                                    // 2: Height
-                                    // 3: StrideY (Width)
-
-                                    switch (value.FieldSpan.Index)
-                                    {
-                                        case 1: AppendLine($"{prefix}{target} = {WrapI32(width)};"); return;
-                                        case 2: AppendLine($"{prefix}{target} = {WrapI32(height)};"); return;
-                                        case 3: AppendLine($"{prefix}{target} = {WrapI32(width)};"); return;
-                                    }
-                                }
-                                else if (is1DView)
-                                {
-                                    // For 1D, we verify if mapped to standard structure
-                                    // 1D ArrayView is (View, Index, Length) or (View, Length)?
-                                    // If base View, it has (Buffer, Index, Length).
-                                    // Usually accessed: Field 2 (Length).
-
-                                    switch (value.FieldSpan.Index)
-                                    {
-                                        case 1:
-                                        {
-                                            // Index/Offset: read from packed scalars if a view offset slot exists.
-                                            // The runtime packs the element offset (contiguous.Index) at this slot
-                                            // so sub-views correctly offset array accesses.
-                                            if (_viewOffsetScalarSlots.TryGetValue(param.Index, out int viewOffSlot))
-                                            {
-                                                _bodyReferencesScalarParams = true;
-                                                AppendLine($"{prefix}{target} = i32(_scalar_params[{viewOffSlot}]);");
-                                            }
-                                            else
-                                                AppendLine($"{prefix}{target} = {WrapI32("0")};");
-                                            return;
-                                        }
-                                        case 2: AppendLine($"{prefix}{target} = {WrapI32(totalLen)};"); return; // Length
-                                    }
-                                }
-
-                                // Fallback for unknown length access
-                                AppendLine($"{prefix}{target} = {WrapI32(totalLen)};");
+                                // The host sends the numbers behind the pointer in the order of the fields: the extents, then
+                                // the fields of the stride (IArrayViewShape)
+                                AppendLine($"{prefix}{target} = {WrapI32($"param{param.Index}_stride[{value.FieldSpan.Index - 1}]")};");
                                 return;
                             }
                         }
@@ -9140,6 +8822,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 string length = Load(localView.Length).ToString();
                 bool lengthIs64 = Backend.EnableI64Emulation && localView.Length.Resolve().BasicValueType == BasicValueType.Int64;
                 AppendLine($"{prefix}{target} = {ConvertLengthExpr(length, lengthIs64 ? "emu_i64" : "i32", TypeGenerator[value.Type])};");
+                return;
+            }
+
+            // a view of a struct argument
+            if (BodyStructViewOf(value.View) is { } structView)
+            {
+                string structPrefix = _hoistedPrimitives.Contains(value) ? "" : "let ";
+                AppendLine($"{structPrefix}{target} = {BodyStructViewLengthExpr(structView, TypeGenerator[value.Type])};");
                 return;
             }
 

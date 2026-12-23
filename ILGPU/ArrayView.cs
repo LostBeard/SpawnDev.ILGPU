@@ -51,6 +51,35 @@ namespace ILGPU
     }
 
     /// <summary>
+    /// Tells a backend in one call, without boxing a view, what it needs to bind a 1D view.
+    /// </summary>
+    public interface IArrayViewBinding
+    {
+        /// <summary>
+        /// Returns where the elements of this view are.
+        /// </summary>
+        /// <param name="buffer">The underlying buffer.</param>
+        /// <param name="index">The first element, counted from the start of the buffer.</param>
+        /// <param name="length">The number of elements.</param>
+        /// <remarks>This method is not supported on accelerators.</remarks>
+        void GetBinding(out MemoryBuffer buffer, out long index, out long length);
+    }
+
+    /// <summary>
+    /// Tells a backend the extents and strides of a 2D or 3D view.
+    /// </summary>
+    public interface IArrayViewShape
+    {
+        /// <summary>
+        /// Returns the numbers behind the view's pointer in the order of its fields inside a kernel: the extents (X, Y and
+        /// Z), then the fields of its stride (<c>Stride2D.DenseX</c> has one, the Y stride; <c>Stride2D.General</c> has two).
+        /// </summary>
+        /// <param name="rank">The number of extents.</param>
+        /// <remarks>This method is not supported on accelerators.</remarks>
+        int[] GetShape(out int rank);
+    }
+
+    /// <summary>
     /// Represents a contiguous array view.
     /// </summary>
     public interface IContiguousArrayView : IArrayView
@@ -171,7 +200,8 @@ namespace ILGPU
     [DebuggerDisplay("Extent = {Extent}, Length = {Length}")]
     public readonly struct ArrayView<T> :
         IArrayView<T, Index1D, LongIndex1D, Stride1D.Dense>,
-        IContiguousArrayView<T>
+        IContiguousArrayView<T>,
+        IArrayViewBinding
         where T : unmanaged
     {
         #region Static
@@ -264,6 +294,15 @@ namespace ILGPU
         {
             [NotInsideKernel]
             get => GetIndexInBytes();
+        }
+
+        /// <inheritdoc/>
+        [NotInsideKernel]
+        readonly void IArrayViewBinding.GetBinding(out MemoryBuffer buffer, out long index, out long length)
+        {
+            buffer = Buffer;
+            index = Index;
+            length = Length;
         }
 
         /// <summary>

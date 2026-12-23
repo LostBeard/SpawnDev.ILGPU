@@ -19,7 +19,23 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   the old one** compiled in. A stored shader records the values of the static fields its kernel reads now, and one with other values is generated again
   (`ShaderArtifactCache.StaleRejected`). With `StaticFieldMode.MutableStaticFields` kernels are not stored at all: a second accelerator in the same session
   could get the values of the first. Tests `ShaderStore_ChangedStaticReadonlyValue_IsGeneratedAgain`, `ShaderCache_MutableStaticField_NewContextGetsTheCurrentValue`.
-- **Shader schema version 5** (`CapabilityProfile.CurrentSchemaVersion`): shader bundles built with an older version count as stale, and their kernels compile
+- **FIX (WebGPU, WebGL, Wasm): a 2D or 3D view whose rows do not lie directly behind each other read and wrote other elements, without an error**: a part of
+  a wider view, padded rows, or (on all three) the layouts `Stride2D.DenseY`, `Stride2D.General`, `Stride3D.DenseZY` and `Stride3D.General`. WebGPU and WebGL
+  sent only the extents and used the width as the distance between rows, so writing to a part of a view also changed elements outside it. The kernels use
+  the view's own strides now, as CUDA, OpenCL and the CPU always did. Views with a stride in one dimension (`Stride1D.General`) and views passed to a helper
+  that is not inlined were wrong too. Tests `ViewStrides_*`.
+- **FIX (WebGPU, WebGL, Wasm): numbers next to a view in a struct argument** could arrive as another field's value: a `long`, an `Index2D` or a private field
+  beside an `ArrayView`. One description of an argument's fields (`KernelArgumentFields`) serves the shader and the launch now. Tests `ViewInAStruct_*`.
+- **FIX (WebGPU, WebGL, Wasm): empty views.** WebGPU refused a launch with an empty view into a buffer another argument uses ("Storage buffer aliasing
+  detected"). `ArrayView.Empty`, a default view, empty 2D views, and empty views in a struct argument work. Tests `EmptyView_*`.
+- **FIX (CUDA): a `bool` kernel argument next to a smaller one.** After a `byte` it arrived as true when it was false or stopped with "misaligned address", and
+  an argument behind the two could make the launch fail with "too many resources requested for launch". Tests `BoolArguments_*`.
+- **FIX (WebGL): an `Index1D` or `LongIndex1D` passed as an ordinary argument arrived as 0.** Test `DirectLaunch_SameResultsAsTheGeneralPath`.
+- **FIX (OpenCL): `Half` (on devices without `cl_khr_fp16`), `BFloat16`, FP8 and FP4 fields of a struct** were laid out as 4-byte floats, so they and every
+  field behind them were read and written at the wrong place, in arguments and in buffer elements.
+- **PERF (WebGPU): a launch with 1D views and plain numbers is written straight from its arguments**, without the objects the general path builds.
+  `WebGPUBackend.DirectLaunch = false` switches it off, `WebGPUAccelerator.DirectLaunches` counts. Tests `DirectLaunch_*`.
+- **Shader schema version 6** (`CapabilityProfile.CurrentSchemaVersion`): shader bundles built with an older version count as stale, and their kernels compile
   at run time until the library is rebuilt with this version.
 - **PERF (WebGPU): a kernel launch costs over a third less host time.** Which argument goes to which binding or scalar slot was worked out again at every
   launch, although it never changes for a kernel; the first launch's result is kept now. 7 views + 2 ints, interpreted .NET in Chrome: 12-13 us a launch,

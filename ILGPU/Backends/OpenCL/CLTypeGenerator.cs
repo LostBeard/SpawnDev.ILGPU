@@ -409,6 +409,25 @@ namespace ILGPU.Backends.OpenCL
         }
 
         /// <summary>
+        /// The type a structure field is declared with. The small floats OpenCL has no type
+        /// for compute as <c>float</c> but have 1 or 2 bytes in a structure, as on the host:
+        /// declared as float they moved every field behind them. The code generator converts
+        /// where a field is read or written (CLCodeGenerator.TryGetSubWordFloatHelpers).
+        /// </summary>
+        private string GetFieldStorageType(TypeNode fieldType) =>
+            fieldType is PrimitiveType primitiveType
+            ? primitiveType.BasicValueType switch
+            {
+                BasicValueType.Float16 when !Capabilities.Float16Native => "ushort",
+                BasicValueType.BFloat16 => "ushort",
+                BasicValueType.Float8E4M3 => "uchar",
+                BasicValueType.Float8E5M2 => "uchar",
+                BasicValueType.Float4E2M1 => "uchar",
+                _ => mapping[fieldType],
+            }
+            : mapping[fieldType];
+
+        /// <summary>
         /// Generates a new structure definition in OpenCL format.
         /// </summary>
         /// <param name="structureType">The structure type.</param>
@@ -439,7 +458,7 @@ namespace ILGPU.Backends.OpenCL
                 }
 
                 builder.Append('\t');
-                builder.Append(mapping[structureType[access]]);
+                builder.Append(GetFieldStorageType(structureType[access]));
                 builder.Append(' ');
                 builder.Append(GetFieldName(access.Index));
                 builder.AppendLine(";");

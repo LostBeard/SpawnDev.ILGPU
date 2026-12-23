@@ -99,6 +99,7 @@ namespace ILGPU.Runtime
 <#      var indexType = "Long" + intIndexType; #>
 <#      var strideName = $"Stride{dimension}D"; #>
 <#      var iStrideName = $"I{strideName}"; #>
+<#      var bindingInterface = dimension == 1 ? ", IArrayViewBinding" : ", IArrayViewShape"; #>
 <#      var indexTypes = new []
         {
             (intIndexType, "int", "32"),
@@ -113,7 +114,7 @@ namespace ILGPU.Runtime
     [DebuggerDisplay("Extent = {Extent}, Stride = {Stride}, Length = {Length}")]
     [StructLayout(LayoutKind.Sequential)]
     public readonly partial struct <#= typeName #><T, TStride> :
-        IArrayView<T, <#= intIndexType #>, <#= indexType #>, TStride>
+        IArrayView<T, <#= intIndexType #>, <#= indexType #>, TStride><#= bindingInterface #>
         where T : unmanaged
         where TStride : struct, <#= iStrideName #>
     {
@@ -184,6 +185,38 @@ namespace ILGPU.Runtime
             get => BaseView.Buffer;
         }
 
+<#  if (dimension == 1) { #>
+        /// <inheritdoc/>
+        [NotInsideKernel]
+        readonly void IArrayViewBinding.GetBinding(out MemoryBuffer buffer, out long index, out long length)
+        {
+            var view = BaseView;
+            buffer = view.Buffer;
+            index = view.Index;
+            length = view.Length;
+        }
+
+<#  } else { #>
+        /// <inheritdoc/>
+        [NotInsideKernel]
+        readonly int[] IArrayViewShape.GetShape(out int rank)
+        {
+            var extent = IntExtent;
+            var stride = Stride;
+            // the stride's own fields; a stride without any has a size of 1 byte and adds nothing
+            var strides = MemoryMarshal.Cast<TStride, int>(
+                MemoryMarshal.CreateReadOnlySpan(ref stride, 1));
+            rank = <#= dimension #>;
+            var shape = new int[<#= dimension #> + strides.Length];
+<#      foreach (var (axis, position) in new [] { "X", "Y", "Z" }.Take(dimension).Select((a, k) => (a, k))) { #>
+            shape[<#= position #>] = extent.<#= axis #>;
+<#      } #>
+            strides.CopyTo(
+                System.MemoryExtensions.AsSpan(shape, <#= dimension #>));
+            return shape;
+        }
+
+<#  } #>
         /// <summary>
         /// Returns the underlying element size.
         /// </summary>
