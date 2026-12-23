@@ -366,12 +366,17 @@ namespace ILGPU.IR.Construction
             /// first value found in a predecessor (<paramref name="peekedValue"/>); every
             /// argument is converted to it. A comparison result is an Int1 here but an int32
             /// on the IL evaluation stack, so when the first value found is an Int1 and
-            /// another predecessor carries a wider integer, the phi takes the integer type:
+            /// another path carries a wider integer, the phi takes the integer type:
             /// Roslyn compiles `v >= 40 ? 2 : (v >= 15 ? 1 : 0)` to a stack slot that merges
             /// the constant 2 with `!(v &lt; 15)`, and an Int1 phi turned the 2 into `true`
             /// (stored as 1) on every GPU backend (SpawnDev.Codecs VP8 loop filter,
             /// 2026-10-22). Which value is found first depends on predecessor order, so the
             /// same shape compiled correctly in other kernels.
+            /// All values that reach this block count, not the first one of each predecessor:
+            /// in `f(k == 3 ? type : type != 0 ? 1 : 0, k == 3 ? 3 : 2)` the first argument is
+            /// read behind the branches of the second one, where every predecessor leads to
+            /// the same two values, and the type 2 became a 1 (SpawnDev.Codecs AV1 loop
+            /// restoration, 2026-12-23).
             /// </summary>
             private TypeNode GetPhiType(
                 TVariable var,
@@ -382,13 +387,21 @@ namespace ILGPU.IR.Construction
                     return peekedValue.Type;
 
                 var widest = BasicValueType.Int1;
+                int marker = markerProvider.CreateMarker();
+                var toVisit = new Stack<BasicBlock>();
                 foreach (var predecessor in Block.Predecessors)
+                    toVisit.Push(predecessor);
+                while (toVisit.Count > 0)
                 {
-                    var other = Parent[predecessor].PeekValue(
-                        var,
-                        markerProvider.CreateMarker());
-                    if (other is null)
+                    var container = Parent[toVisit.Pop()];
+                    if (!container.IsProcessed || !container.Mark(marker))
                         continue;
+                    if (!container.values.TryGetValue(var, out Value? other))
+                    {
+                        foreach (var predecessor in container.Block.Predecessors)
+                            toVisit.Push(predecessor);
+                        continue;
+                    }
                     var otherType = other.BasicValueType;
                     if (otherType >= BasicValueType.Int8 &&
                         otherType <= BasicValueType.Int64 &&

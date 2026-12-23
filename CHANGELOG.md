@@ -17,6 +17,11 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   One algorithm (`StructuredFlowWriter`) writes every function now, except WebGPU kernels with barriers, which keep the older writer, corrected: it knows
   WGSL's rules for conditions around a barrier. Tests `StructuredJoins_*` (21) and `RandomControlFlow_*`: 44 generated kernels and functions with random jumps,
   loops, switches and returns, 32 of them also behind a barrier. `Scripts/ControlFlowTests` compares thousands more with .NET, without a GPU.
+- **FIX (every backend but the CPU): a conditional value could become 1 when another conditional follows it in the same expression.**
+  `f(kind == 3 ? type : type != 0 ? 1 : 0, kind == 3 ? 3 : 2)` passed 1 for a `type` of 2: the C# compiler makes `type != 0 ? 1 : 0` a plain comparison, and
+  ILGPU took the whole value for a `bool`. It needs an integer in one arm and a comparison in the other, and a second conditional before the value is used.
+  5.4.3 corrected the same fault for a value that is used at once. Test `NestedTernary_WaitingForTheNextArgument_MatchesDotNet` (found by Anakin and Geordi in
+  SpawnDev.Codecs' AV1 encoder).
 - **WebGPU, WebGL: code that several paths run into is written once.** A mixed condition such as `if (a || (b && c)) continue;` copied the rest of the loop body
   into every path, and nested ones multiplied: a shader could be many times larger than its kernel, and slow to build. Such a block stands behind a flag
   now. Kernels written without `continue`, `break` or early `return` for this reason no longer need that (found by Geordi in SpawnDev.Codecs).
