@@ -301,13 +301,18 @@ namespace ILGPU.IR.Transformations
                 targetAddressSpace);
             var phiBuilder = builder.CreatePhi(location, targetType, phiValue.Count);
 
-            // Convert all phi values
+            // Convert all phi values, each in the block it comes from: a value a loop
+            // carries is defined after this phi
             for (int i = 0, e = phiValue.Count; i < e; ++i)
             {
-                var argument = builder.CreateAddressSpaceCast(
+                var source = builder.MethodBuilder[phiValue.Sources[i]];
+                int insertPosition = source.InsertPosition;
+                source.SetupInsertPositionToEnd();
+                var argument = source.CreateAddressSpaceCast(
                     location,
                     phiValue.Nodes[i],
                     targetAddressSpace);
+                source.InsertPosition = insertPosition;
                 phiBuilder.AddArgument(phiValue.Sources[i], argument);
             }
             context.ReplaceAndRemove(phiValue, phiBuilder.Seal());

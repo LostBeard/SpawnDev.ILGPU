@@ -33,8 +33,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>The emitted fn definitions, appended after the entry point.</summary>
         private readonly List<string> _monomorphizedHelperFns = new();
 
-        /// <summary>Per helper: its view parameters whose length it reads, with the length's IR type.</summary>
-        private readonly Dictionary<Method, Dictionary<Parameter, TypeNode>> _helperViewLengthTypes = new();
+        /// <summary>Per helper: its view parameters whose length it reads.</summary>
+        private readonly Dictionary<Method, HashSet<Parameter>> _helperLengthParams = new();
 
         /// <summary>
         /// The view parameters of the helper being emitted whose root is a LOCAL array of a caller (LocalMemory): each is
@@ -91,36 +91,30 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
         }
 
-        /// <summary>The view parameters of <paramref name="helper"/> whose length it reads, with the length type.</summary>
-        private Dictionary<Parameter, TypeNode> HelperViewLengthTypes(Method helper)
+        /// <summary>The view parameters of <paramref name="helper"/> whose length it reads.</summary>
+        private HashSet<Parameter> HelperLengthParams(Method helper)
         {
-            if (_helperViewLengthTypes.TryGetValue(helper, out var types))
-                return types;
-            types = new Dictionary<Parameter, TypeNode>();
-            _helperViewLengthTypes[helper] = types;
+            if (_helperLengthParams.TryGetValue(helper, out var read))
+                return read;
+            _helperLengthParams[helper] = read = new HashSet<Parameter>();
             foreach (var block in helper.Blocks)
                 foreach (var entry in block)
                     if (entry.Value is GetViewLength gvl
                         && StripViewCasts(gvl.View) is Parameter p && p.Method == helper)
-                    {
-                        if (types.TryGetValue(p, out var known) && known != gvl.Type)
-                            throw new InvalidOperationException(
-                                $"WGSL view helper '{helper.Name}' reads the length of parameter {p.Index} as both {known} and {gvl.Type}");
-                        types[p] = gvl.Type;
-                    }
+                        read.Add(p);
             // a view parameter passed WHOLE to a nested view helper that reads its length: the nested call needs it
             foreach (var block in helper.Blocks)
                 foreach (var entry in block)
                     if (entry.Value is MethodCall call && call.Target != helper
                         && WGSLFunctionGenerator.IsMonomorphizedViewHelper(call.Target))
                     {
-                        var inner = HelperViewLengthTypes(call.Target);
+                        var inner = HelperLengthParams(call.Target);
                         for (int i = 0; i < call.Count && i < call.Target.Parameters.Count; i++)
-                            if (inner.TryGetValue(call.Target.Parameters[i], out var innerType)
+                            if (inner.Contains(call.Target.Parameters[i])
                                 && StripViewCasts(call[i]) is Parameter p && p.Method == helper)
-                                types.TryAdd(p, innerType);
+                                read.Add(p);
                     }
-            return types;
+            return read;
         }
 
         /// <summary>
@@ -156,72 +150,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 _ => $"V{root.Id}",
             };
 
-        /// <summary>The element offset of view argument <paramref name="argument"/> relative to its root (<see cref="ViewArgumentRoot"/>).</summary>
-        private string ViewArgumentOffsetExpr(Value argument)
-        {
-            var value = StripViewCasts(argument);
-            var parts = new List<string>();
-            while (true)
-            {
-                if (value is SubViewValue sv)
-                {
-                    parts.Add($"({SubViewOffsetExpr(sv)})");
-                    value = StripViewCasts(sv.Source);
-                }
-                else if (IsHelperViewParam(value))
-                {
-                    parts.Add(ChosenViewVar(value, "vo")); // relative to the root already
-                    break;
-                }
-                else break;
-            }
-            return parts.Count == 0 ? "0" : string.Join(" + ", parts);
-        }
-
         /// <summary>A length expression of WGSL type <paramref name="from"/> as type <paramref name="to"/> (i32 / emulated i64).</summary>
         private string ConvertLengthExpr(string expr, string from, string to)
         {
             bool from64 = from == "emu_i64" || from == "emu_u64", to64 = to == "emu_i64" || to == "emu_u64";
             if (!Backend.EnableI64Emulation || from64 == to64) return expr;
             return to64 ? $"i64_from_i32({expr})" : $"i64_to_i32({expr})";
-        }
-
-        /// <summary>The element count of view argument <paramref name="argument"/> as a WGSL expression of <paramref name="lengthType"/>.</summary>
-        private string ViewArgumentLengthExpr(Value argument, string lengthType)
-        {
-            var value = StripViewCasts(argument);
-            bool wants64 = lengthType == "emu_i64" || lengthType == "emu_u64";
-            // a whole local array: its view's length operand
-            if (value is NewView localView && LocalArrayOf(localView) is not null)
-            {
-                string localLength = Load(localView.Length).ToString();
-                bool localIs64 = localView.Length.Resolve().BasicValueType == BasicValueType.Int64;
-                return ConvertLengthExpr(localLength, localIs64 && Backend.EnableI64Emulation ? "emu_i64" : "i32", lengthType);
-            }
-            // a view parameter of the helper being emitted: its own length parameter
-            if (value is Parameter hp && IsHelperViewParam(hp))
-            {
-                if (!HelperViewLengthTypes(hp.Method).TryGetValue(hp, out var hpType))
-                    throw new InvalidOperationException(
-                        $"WGSL view helper '{hp.Method.Name}' passes parameter {hp.Index} whole to a helper reading its length, without a length of its own");
-                return ConvertLengthExpr(ChosenViewVar(hp, "vl"), TypeGenerator[hpType], lengthType);
-            }
-            if (value is SubViewValue sv)
-            {
-                string length = Load(sv.Length).ToString();
-                bool lengthIs64 = sv.Length.Resolve().BasicValueType == BasicValueType.Int64;
-                if (Backend.EnableI64Emulation && wants64 && !lengthIs64) return $"i64_from_i32({length})";
-                if (Backend.EnableI64Emulation && !wants64 && lengthIs64) return $"i64_to_i32({length})";
-                return length;
-            }
-            // a view of a struct argument
-            if (BodyStructViewOf(value) is { } structView)
-                return BodyStructViewLengthExpr(structView, lengthType);
-            // the whole parameter view: exactly what GenerateCode(GetViewLength) emits for it in the kernel
-            if (ResolveToParameter(value) is Parameter p && p.Index >= KernelParamOffset)
-                return ParamViewLengthExpr(p, lengthType);
-            throw new InvalidOperationException(
-                $"WGSL view helper argument: no length for a {value.GetType().Name} view in kernel '{Method.Name}'");
         }
 
         /// <summary>
@@ -251,13 +185,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 key.Append(',').Append(i).Append('=').Append(
                     IsLocalRoot(roots[i]!) ? "L:" + LocalRootArrayType(roots[i]!) : ViewRootKeyString(roots[i]!));
             }
-            var lengthTypes = HelperViewLengthTypes(callee);
+            var lengthParams = HelperLengthParams(callee);
             string keyString = key.ToString();
             if (!_monomorphizedHelperNames.TryGetValue(keyString, out var fnName))
             {
                 fnName = $"{WGSLFunctionGenerator.GetMethodName(callee)}_m{_monomorphizedHelperNames.Count}";
                 _monomorphizedHelperNames[keyString] = fnName;
-                EmitMonomorphizedHelper(callee, roots, lengthTypes, fnName);
+                EmitMonomorphizedHelper(callee, roots, lengthParams, fnName);
             }
 
             var args = new List<string>(parameters.Count + 2);
@@ -279,9 +213,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         ? Load(forwarded).Name
                         : "&" + Load(LocalArrayOf(roots[i]!)!).Name);
                 }
-                args.Add(ViewArgumentOffsetExpr(methodCall[i]));
-                if (lengthTypes.TryGetValue(parameters[i], out var lengthType))
-                    args.Add(ViewArgumentLengthExpr(methodCall[i], TypeGenerator[lengthType]));
+                args.Add(ViewOffsetExpr(methodCall[i]));
+                if (lengthParams.Contains(parameters[i]))
+                    args.Add(ViewLengthExpr(methodCall[i]) ?? throw new InvalidOperationException(
+                        $"WGSL view helper '{callee.Name}': no length for argument {i} in kernel '{Method.Name}'"));
             }
             string argList = string.Join(", ", args);
             if (methodCall.Type.IsVoidType)
@@ -304,7 +239,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private void EmitMonomorphizedHelper(
             Method callee,
             Value?[] roots,
-            Dictionary<Parameter, TypeNode> lengthTypes,
+            HashSet<Parameter> lengthParams,
             string fnName)
         {
             // the kernel walk this one interrupts (the helper is generated at its first call site)
@@ -365,8 +300,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     localViewParams.Add((param, arrayType));
                     signature.Add($"{name} : ptr<function, {arrayType}>");
                     signature.Add($"{name}_vo : i32");
-                    if (lengthTypes.TryGetValue(param, out var localLengthType))
-                        signature.Add($"{name}_vl : {TypeGenerator[localLengthType]}");
+                    if (lengthParams.Contains(param))
+                        signature.Add($"{name}_vl : i32");
                 }
                 else if (roots[i] is Value root)
                 {
@@ -375,10 +310,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     _chosenViewRoots[param] = root;
                     helperViewParams.Add(param);
                     signature.Add($"{name}_vo : i32");
-                    if (lengthTypes.TryGetValue(param, out var lengthType))
+                    if (lengthParams.Contains(param))
                     {
                         _chosenViewNeedsLength.Add(param);
-                        signature.Add($"{name}_vl : {TypeGenerator[lengthType]}");
+                        signature.Add($"{name}_vl : i32");
                     }
                 }
                 else if (param.ParameterType is PointerType pointerParam)
@@ -490,15 +425,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         /// <summary>
         /// A sub-view is an alias whose offset is applied where it is indexed (the base emits <c>let v = source;</c>). Of a
-        /// view parameter of a helper being emitted there is nothing to alias: that parameter is an offset (and length),
-        /// not a WGSL value, and every use walks the IR back to it.
+        /// view chosen at run time or a view parameter of a helper being emitted there is nothing to alias: that is an offset
+        /// (and length), not a WGSL value, and every use walks the IR back to it.
         /// </summary>
         public override void GenerateCode(SubViewValue value)
         {
             var source = StripViewCasts(value.Source);
             while (source is SubViewValue inner)
                 source = StripViewCasts(inner.Source);
-            if (IsHelperViewParam(source))
+            if (_chosenViewRoots.ContainsKey(source) || IsHelperViewParam(source))
             {
                 valueVariables[value] = Load(source);
                 return;

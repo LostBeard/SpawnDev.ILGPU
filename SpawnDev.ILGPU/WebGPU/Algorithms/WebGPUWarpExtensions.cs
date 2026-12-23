@@ -12,6 +12,7 @@
 using ILGPU;
 using ILGPU.Algorithms.ScanReduceOperations;
 using System.Runtime.CompilerServices;
+using SpawnDev.ILGPU.WebGPU.Backend;
 
 namespace SpawnDev.ILGPU.WebGPU.Algorithms
 {
@@ -37,7 +38,7 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
         {
             // Warp-level reduce using shared memory.
             // Each thread in the warp writes to shared memory, then lane 0 reduces.
-            var sharedMemory = SharedMemory.Allocate<T>(1024);
+            var sharedMemory = SharedMemory.Allocate<T>(SharedMemoryResolver.OnePerThread);
             int warpOffset = Warp.WarpIdx * Warp.WarpSize;
             sharedMemory[warpOffset + Warp.LaneIdx] = value;
             Group.Barrier();
@@ -66,7 +67,7 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             where T : unmanaged
             where TScanOperation : struct, IScanReduceOperation<T>
         {
-            var sharedMemory = SharedMemory.Allocate<T>(1024);
+            var sharedMemory = SharedMemory.Allocate<T>(SharedMemoryResolver.OnePerThread);
             int warpOffset = Warp.WarpIdx * Warp.WarpSize;
             sharedMemory[warpOffset + Warp.LaneIdx] = value;
             Group.Barrier();
@@ -97,7 +98,7 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             where T : unmanaged
             where TScanOperation : struct, IScanReduceOperation<T>
         {
-            var sharedMemory = SharedMemory.Allocate<T>(1024);
+            var sharedMemory = SharedMemory.Allocate<T>(SharedMemoryResolver.OnePerThread);
             int warpOffset = Warp.WarpIdx * Warp.WarpSize;
             sharedMemory[warpOffset + Warp.LaneIdx] = value;
             Group.Barrier();

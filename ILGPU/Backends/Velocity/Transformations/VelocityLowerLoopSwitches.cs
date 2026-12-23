@@ -140,20 +140,14 @@ namespace ILGPU.Backends.Velocity.Transformations
                     tests[k],
                     targets[k],
                     next?.BasicBlock ?? defaultBlock);
-                if (chain.BasicBlock != block)
-                {
-                    builder[targets[k]].RemapPhiArguments(
-                        new PhiValue.BlockRemapper(block, chain.BasicBlock));
-                }
+                builder[targets[k]].RemapPhiArguments(
+                    new PhiValue.EdgeRemapper(block, chain.BasicBlock));
                 if (next is null)
                     break;
                 chain = next;
             }
-            if (chain.BasicBlock != block)
-            {
-                builder[defaultBlock].RemapPhiArguments(
-                    new PhiValue.BlockRemapper(block, chain.BasicBlock));
-            }
+            builder[defaultBlock].RemapPhiArguments(
+                new PhiValue.EdgeRemapper(block, chain.BasicBlock));
         }
     }
 }

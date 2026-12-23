@@ -39,11 +39,14 @@ namespace ILGPU.Algorithms.IL
 
             // Allocate one slot per warp so each warp's first lane can write its
             // reduced value without contention — no AtomicApply needed.
-            // MaxNumWarps = 2048 max threads / 32 min warp size (CPUDevice.Nvidia).
-            const int MaxNumWarps = 64;
+            // MaxNumWarps = 2048 max threads (see the scan below) / 2, the smallest warp
+            // (Velocity's Scalar2).
+            const int MaxNumWarps = 1024;
             var warpResults = SharedMemory.Allocate<T>(MaxNumWarps);
             int warpIdx = Warp.WarpIdx;
-            int numWarps = IntrinsicMath.DivRoundUp(Group.DimX, Warp.WarpSize);
+            int numWarps = IntrinsicMath.DivRoundUp(
+                Group.Dimension.Size,
+                Warp.WarpSize);
 
             // Same reused-shared-region write-after-read hazard as
             // InclusiveScanImplementation: warpResults is reused across multi-tile
@@ -210,7 +213,7 @@ namespace ILGPU.Algorithms.IL
             var nextBoundary = scanOperation.Apply(leftBoundary, rightBoundary);
             return scanOperation.Apply(
                 nextBoundary,
-                Group.Broadcast(currentValue, Group.DimX - 1));
+                Group.Broadcast(currentValue, Group.Dimension.Size - 1));
         }
 
         /// <summary>

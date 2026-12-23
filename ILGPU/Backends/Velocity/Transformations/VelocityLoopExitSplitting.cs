@@ -101,7 +101,7 @@ namespace ILGPU.Backends.Velocity.Transformations
 
                 terminator.RemapTargets(builder[source], new Remapper(header, exitBlock.BasicBlock));
                 builder[header].RemapPhiArguments(
-                    new PhiValue.BlockRemapper(source, exitBlock.BasicBlock));
+                    new PhiValue.EdgeRemapper(source, exitBlock.BasicBlock));
             }
 
             return edges.Count > 0;

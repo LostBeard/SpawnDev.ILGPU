@@ -414,18 +414,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         protected bool HasSubgroups => Backend.HasSubgroups;
 
         /// <summary>
-        /// When set to true, the kernel generator emits the group-reduce workgroup variables
-        /// (atomic&lt;i32&gt;, atomic&lt;u32&gt;, per-subgroup result array) at module scope.
-        /// Set by GenerateGroupAllReduce during body generation so the header knows to include them.
+        /// Set by a group reduction that combines subgroup results: the entry point then takes the subgroup builtins.
         /// </summary>
         public virtual bool UsesGroupReduce { get; set; } = false;
-
-        /// <summary>
-        /// When set to true, the kernel generator emits the warp shuffle emulation shared memory buffer
-        /// (_warp_shuffle_buf) at module scope. Set by the Reduce handler when subgroups are unavailable
-        /// and a workgroup-level shared-memory reduction is needed.
-        /// </summary>
-        public virtual bool UsesWarpShuffleEmulation { get; set; } = false;
 
         #endregion
 
@@ -3943,193 +3934,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
 
 
-            // --- Smart Fallback: Reduction Method Detection ---
-            // When GroupExtensions.Reduce / WarpExtensions.Reduce is not registered as an
-            // intrinsic for the current backend, ILGPU falls back to the IL implementation
-            // (PTXWarpExtensions.Reduce, ILWarpExtensions.Reduce, etc.). The resulting IR
-            // MethodCall has a source MethodInfo for the specialized generic variant (e.g.
-            // Reduce<int, MaxInt32>). We detect this pattern and emit the appropriate WGSL
-            // subgroup intrinsic based on TReduction.CLCommand.
-            //
-            // CRITICAL: ILGroupExtensions.AllReduce compiles Warp.IsFirstLane as Group.IsFirstThread
-            // (i.e. local_id.x==0 && local_id.y==0 && local_id.z==0), which is only TRUE for thread 0
-            // of the workgroup. This means only subgroup 0's result ever reaches shared memory.
-            // FIX: After the warp-level subgroup op, we emit a complete cross-subgroup barrier
-            // accumulation using _grp_sg_results[]. ALL threads then hold the workgroup-wide result,
-            // so the subsequent (broken) thread-0-only atomicMax correctly writes the final value.
-            var sourceMethodInfo = methodCall.Target.Source as MethodInfo;
-            if (sourceMethodInfo != null &&
-                (sourceMethodInfo.Name == "Reduce" || sourceMethodInfo.Name == "AllReduce") &&
-                sourceMethodInfo.IsGenericMethod)
-            {
-                string? subgroupOp = GetSubgroupReduceOp(sourceMethodInfo);
-                // Early-compute wgslType to check if 64-bit emulated
-                string earlyIrType = TypeGenerator[methodCall.Type];
-                string earlyWgslType = GetReductionWgslType(sourceMethodInfo) ?? earlyIrType;
-                bool is64BitReduce = earlyWgslType.StartsWith("emu_");
-
-                // CRITICAL: subgroupMax/Min/Add do NOT work on vec2<u32> (emulated 64-bit types).
-                // Force 64-bit types to the no-subgroups shared-memory path.
-                if (subgroupOp != null && HasSubgroups && !is64BitReduce)
-                {
-                    AppendLine($"// Reduce fallback (group-level): {methodCall.Target.Name} -> {subgroupOp}");
-                    var reduceSrc = methodCall.Count > 0 ? Load(methodCall[0]) : null;
-                    if (reduceSrc != null)
-                    {
-                        // Signal kernel generator to declare _grp_sg_results workgroup array
-                        UsesGroupReduce = true;
-
-                        // Determine effective WGSL type from TReduction (handles u32, f32, emu_* correctly)
-                        string irType = earlyIrType;
-                        string wgslType = earlyWgslType;
-                        bool needsBitcast = wgslType != irType;
-
-                        // Determine scalar accumulation op from subgroupOp name
-                        string wgslAccumOp;
-                        if (subgroupOp.EndsWith("Max", StringComparison.Ordinal))
-                            wgslAccumOp = "max";
-                        else if (subgroupOp.EndsWith("Min", StringComparison.Ordinal))
-                            wgslAccumOp = "min";
-                        else
-                            wgslAccumOp = "+";
-
-                        // Step 1: intra-subgroup reduce (with correct type for subgroup op)
-                        string warpResult = $"_warp_sg_result_{target.Name}";
-                        string srcExpr = needsBitcast ? $"bitcast<{wgslType}>({reduceSrc})" : $"{reduceSrc}";
-                        AppendLine($"var {warpResult} : {wgslType} = {subgroupOp}({srcExpr});");
-
-                        // Step 2: first lane of each subgroup stores to _grp_sg_results
-                        AppendLine($"if (subgroup_invocation_id == 0u) {{");
-                        PushIndent();
-                        AppendLine($"_grp_sg_results[subgroup_id] = {BitcastToU32(warpResult, wgslType)};");
-                        PopIndent();
-                        AppendLine("}");
-
-                        // Step 3: workgroup barrier so all subgroups have written
-                        AppendLine("workgroupBarrier();");
-
-                        // Step 4: all threads cooperatively reduce across subgroups
-                        string load0Expr = BitcastFromU32("_grp_sg_results[0u]", wgslType);
-                        string loadNExpr = BitcastFromU32("_grp_sg_results[_sgi]", wgslType);
-                        AppendLine("{");
-                        PushIndent();
-                        AppendLine($"var _grp_accum : {wgslType} = {load0Expr};");
-                        AppendLine("let _num_sgs : u32 = workgroup_size.x / subgroup_size;");
-                        AppendLine("for (var _sgi : u32 = 1u; _sgi < _num_sgs; _sgi++) {");
-                        PushIndent();
-                        string elemExpr = loadNExpr;
-                        if (wgslAccumOp == "+")
-                            AppendLine($"_grp_accum = _grp_accum + {elemExpr};");
-                        else
-                            AppendLine($"_grp_accum = {wgslAccumOp}(_grp_accum, {elemExpr});");
-                        PopIndent();
-                        AppendLine("}");
-                        // Write back, bitcasting to IR type if needed
-                        if (needsBitcast)
-                            AppendLine($"{target} = bitcast<{irType}>(_grp_accum);");
-                        else
-                            AppendLine($"{target} = _grp_accum;");
-                        PopIndent();
-                        AppendLine("}");
-                        return;
-                    }
-                }
-                else if (subgroupOp != null || (subgroupOp != null && is64BitReduce))
-                {
-                    // No subgroups (or 64-bit emulated type): workgroup-level shared-memory reduction.
-                    var reduceSrc = methodCall.Count > 0 ? Load(methodCall[0]) : null;
-                    if (reduceSrc != null)
-                    {
-                        UsesWarpShuffleEmulation = true;
-
-                        // Determine effective WGSL type from TReduction
-                        string irType = earlyIrType;
-                        string wgslType = earlyWgslType;
-                        bool needsBitcast = wgslType != irType;
-
-                        string wgslAccumOp;
-                        if (subgroupOp.EndsWith("Max", StringComparison.Ordinal))
-                            wgslAccumOp = "max";
-                        else if (subgroupOp.EndsWith("Min", StringComparison.Ordinal))
-                            wgslAccumOp = "min";
-                        else
-                            wgslAccumOp = "+";
-
-                        AppendLine($"// Reduce via shared memory{(is64BitReduce ? " (64-bit emulated)" : " (subgroups unavailable)")}: {methodCall.Target.Name}");
-
-                        bool is64Bit = is64BitReduce;
-
-                        // Step 1: all threads write their value to shared memory
-                        string storeVal = needsBitcast ? $"bitcast<{wgslType}>({reduceSrc})" : $"{reduceSrc}";
-                        bool isOzakiF64 = wgslType == "emu_f64" && Backend.UseOzakiF64Emulation;
-                        if (is64Bit)
-                        {
-                            if (isOzakiF64)
-                            {
-                                // Ozaki emu_f64 = vec4<f32>: store all 4 components
-                                AppendLine($"_warp_shuffle_buf[local_index * 4u] = bitcast<u32>({storeVal}.x);");
-                                AppendLine($"_warp_shuffle_buf[local_index * 4u + 1u] = bitcast<u32>({storeVal}.y);");
-                                AppendLine($"_warp_shuffle_buf[local_index * 4u + 2u] = bitcast<u32>({storeVal}.z);");
-                                AppendLine($"_warp_shuffle_buf[local_index * 4u + 3u] = bitcast<u32>({storeVal}.w);");
-                            }
-                            else
-                            {
-                                // Dekker emu_f64 = vec2<f32> or emu_i64/emu_u64 = vec2<u32>: store 2 components
-                                AppendLine($"_warp_shuffle_buf[local_index * 2u] = bitcast<u32>({storeVal}.x);");
-                                AppendLine($"_warp_shuffle_buf[local_index * 2u + 1u] = bitcast<u32>({storeVal}.y);");
-                            }
-                        }
-                        else
-                        {
-                            AppendLine($"_warp_shuffle_buf[local_index] = {BitcastToU32(storeVal, wgslType)};");
-                        }
-                        AppendLine("workgroupBarrier();");
-
-                        // Step 2: all threads cooperatively reduce across the workgroup
-                        string componentType = wgslType == "emu_f64" ? Backend.F64ComponentType : "u32";
-                        string load0, loadN;
-                        if (is64Bit)
-                        {
-                            if (isOzakiF64)
-                            {
-                                // Ozaki: reconstruct vec4<f32> from 4 u32 slots
-                                load0 = $"{wgslType}(bitcast<{componentType}>(_warp_shuffle_buf[0u]), bitcast<{componentType}>(_warp_shuffle_buf[1u]), bitcast<{componentType}>(_warp_shuffle_buf[2u]), bitcast<{componentType}>(_warp_shuffle_buf[3u]))";
-                                loadN = $"{wgslType}(bitcast<{componentType}>(_warp_shuffle_buf[_ri * 4u]), bitcast<{componentType}>(_warp_shuffle_buf[_ri * 4u + 1u]), bitcast<{componentType}>(_warp_shuffle_buf[_ri * 4u + 2u]), bitcast<{componentType}>(_warp_shuffle_buf[_ri * 4u + 3u]))";
-                            }
-                            else
-                            {
-                                // Dekker or integer: reconstruct from 2 u32 slots
-                                load0 = $"{wgslType}(bitcast<{componentType}>(_warp_shuffle_buf[0u]), bitcast<{componentType}>(_warp_shuffle_buf[1u]))";
-                                loadN = $"{wgslType}(bitcast<{componentType}>(_warp_shuffle_buf[_ri * 2u]), bitcast<{componentType}>(_warp_shuffle_buf[_ri * 2u + 1u]))";
-                            }
-                        }
-                        else
-                        {
-                            load0 = BitcastFromU32("_warp_shuffle_buf[0u]", wgslType);
-                            loadN = BitcastFromU32("_warp_shuffle_buf[_ri]", wgslType);
-                        }
-                        AppendLine("{");
-                        PushIndent();
-                        AppendLine($"var _reduce_accum : {wgslType} = {load0};");
-                        AppendLine("for (var _ri : u32 = 1u; _ri < workgroup_size.x; _ri++) {");
-                        PushIndent();
-                        // For 64-bit emulated types, use emulated math helpers instead of
-                        // WGSL built-ins (max/min do component-wise on vec2, + lacks carry propagation)
-                        string accumExpr = GetEmulated64BitAccumExpr(is64Bit, wgslType, wgslAccumOp, "_reduce_accum", loadN);
-                        AppendLine($"_reduce_accum = {accumExpr};");
-                        PopIndent();
-                        AppendLine("}");
-                        if (needsBitcast)
-                            AppendLine($"{target} = bitcast<{irType}>(_reduce_accum);");
-                        else
-                            AppendLine($"{target} = _reduce_accum;");
-                        PopIndent();
-                        AppendLine("}");
-                        AppendLine("workgroupBarrier();");
-                        return;
-                    }
-                }
-            }
+            // Reductions by name: WarpExtensions / GroupExtensions Reduce and AllReduce and what stands in for them (WebGPU*, IL*, PTX*
+            // Extensions). An operation WGSL has (add, min, max, and, or, xor) is written here; any other TReduction runs its IL.
+            if (methodCall.Target.Source is MethodInfo { IsGenericMethod: true, Name: "Reduce" or "AllReduce" } reduction &&
+                methodCall.Count > 0 &&
+                TryEmitReduction(methodCall, reduction, reduction.DeclaringType?.Name.Contains("Warp", StringComparison.Ordinal) == true))
+                return;
 
 
             // Nothing implements the call. This used to emit a zero ("// Call: X (Unmapped)") and run: the unremapped
@@ -4684,9 +4494,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         // Warp Operations
         /// <summary>
-        /// Emits a broadcast. Group-level: the origin thread writes <c>_broadcast_temp</c> between workgroup
-        /// barriers. Warp-level: <c>subgroupBroadcastFirst</c> when subgroups are available, otherwise lane 0's
-        /// value read through <c>_warp_shuffle_buf</c>.
+        /// Emits a broadcast. Group-level: the origin thread writes a workgroup variable between barriers.
+        /// Warp-level: a subgroup broadcast (shuffle for a lane known only at run time) when subgroups are available,
+        /// otherwise the exchange through a workgroup array (<see cref="EmitExchange"/>).
         /// </summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(Broadcast value)
@@ -4704,70 +4514,103 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // 3. All threads read from shared memory
                 AppendLine($"if (i32(local_index) == {origin}) {{");
                 PushIndent();
-                AppendLine($"_broadcast_temp = {source};");
+                AppendLine($"{BroadcastTemp(source.Type)} = {source};");
                 PopIndent();
                 AppendLine("}");
                 AppendLine("workgroupBarrier();");
-                AppendLine($"{target} = _broadcast_temp;");
+                AppendLine($"{target} = {BroadcastTemp(source.Type)};");
                 AppendLine("workgroupBarrier();");
             }
             else
             {
-                // WarpLevel broadcast — broadcast from lane 0 of the warp
-                if (HasSubgroups)
-                {
-                    AppendLine($"{target} = subgroupBroadcastFirst({source});");
-                }
+                int? lane = value.Origin.Resolve() is PrimitiveValue { Int32Value: >= 0 } constant ? constant.Int32Value : null;
+                if (!HasSubgroups)
+                    EmitExchange(target, source, _ => $"u32({origin})");
+                else if (source.Type == "bool")
+                    AppendLine($"{target} = subgroupShuffle(select(0u, 1u, {source}), u32({origin})) != 0u;");
                 else
-                {
-                    // Shared-memory emulation: write all values, read from warp-base (lane 0)
-                    var warpBase = $"_warp_base_{target.Name}";
-                    AppendLine($"_warp_shuffle_buf[local_index] = {BitcastToU32($"{source}", source.Type)};");
-                    AppendLine("workgroupBarrier();");
-                    AppendLine($"let {warpBase} = (local_index / workgroup_size.x) * workgroup_size.x;");
-                    AppendLine($"{target} = {BitcastFromU32($"_warp_shuffle_buf[{warpBase}]", target.Type)};");
-                    AppendLine("workgroupBarrier();");
-                }
+                    AppendLine(lane switch
+                    {
+                        0 => $"{target} = subgroupBroadcastFirst({source});",
+                        < 128 => $"{target} = subgroupBroadcast({source}, {lane}u);",   // the lane must be a constant
+                        _ => $"{target} = subgroupShuffle({source}, u32({origin}));",
+                    });
             }
         }
 
         /// <summary>
         /// Emits a warp shuffle: <c>subgroupShuffle</c>/<c>Xor</c>/<c>Up</c>/<c>Down</c> per shuffle kind when
-        /// subgroups are available, otherwise a shared-memory exchange through <c>_warp_shuffle_buf</c> with
-        /// workgroup barriers.
+        /// subgroups are available, otherwise the exchange through a workgroup array (<see cref="EmitExchange"/>).
         /// </summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(WarpShuffle value)
+        public virtual void GenerateCode(WarpShuffle value) => EmitShuffle(value);
+
+        /// <summary>
+        /// The matching WGSL subgroup builtin (a plain <c>subgroupShuffle</c>, absolute source lane, is wrong for Xor / Up / Down),
+        /// or the exchange through a workgroup array.
+        /// </summary>
+        private void EmitShuffle(ShuffleOperation value)
         {
             var target = Load(value);
             var source = Load(value.Variable);
             var origin = Load(value.Origin);
             Declare(target);
-            if (HasSubgroups)
-            {
-                // Map the shuffle KIND to the matching WGSL subgroup builtin. Emitting plain
-                // subgroupShuffle (absolute source lane) for an Xor/Up/Down shuffle is wrong:
-                // ShuffleXor's butterfly reduce reads lane (id ^ mask), not lane (mask). The
-                // idiomatic subgroupShuffleXor is also what Tint accepts for the butterfly.
-                AppendLine($"{target} = {SubgroupShuffleBuiltin(value.Kind)}({source}, u32({origin}));");
-            }
+            if (!HasSubgroups)
+                EmitExchange(target, source, lane => EmulatedShuffleSrcLane(value.Kind, lane, $"u32({origin})"));
+            else if (source.Type == "bool")   // no subgroup operation takes a bool
+                AppendLine($"{target} = {SubgroupShuffleBuiltin(value.Kind)}(select(0u, 1u, {source}), u32({origin})) != 0u;");
             else
+                AppendLine($"{target} = {SubgroupShuffleBuiltin(value.Kind)}({source}, u32({origin}));");
+        }
+
+        // Exchange between the threads of a group through a workgroup array: warp operations without subgroups, 64-bit reductions.
+        // One array per value size (1, 2 or 4 words: an emulated 64-bit value has 2, an Ozaki f64 has 4), each with one value per
+        // thread of the group. WebGPUBackend declares the arrays and the broadcast variables a kernel's text uses.
+
+        /// <summary>The threads of a workgroup (a constant expression).</summary>
+        internal const string GroupThreads = "workgroup_size.x * workgroup_size.y * workgroup_size.z";
+
+        /// <summary>The workgroup variable of <c>Group.Broadcast</c> for a type (one per type: a kernel may broadcast several).</summary>
+        private static string BroadcastTemp(string wgslType) => $"_broadcast_temp_{wgslType}";
+
+        private int ExchangeWords(string wgslType) =>
+            !wgslType.StartsWith("emu_", StringComparison.Ordinal) ? 1 : wgslType == "emu_f64" && Backend.UseOzakiF64Emulation ? 4 : 2;
+
+        /// <summary>Writes a value, bit by bit, to one place of the exchange array.</summary>
+        private void EmitExchangeStore(string slot, string value, string wgslType)
+        {
+            int words = ExchangeWords(wgslType);
+            if (words == 1)
             {
-                // Shared-memory emulation: 'origin' is a lane-relative operand (not a global
-                // thread index). Compute the source lane WITHIN the warp per shuffle kind:
-                //   warp_base = (local_index / warp_size) * warp_size
-                //   lane      = local_index - warp_base
-                //   src_lane  = Generic: origin | Xor: lane^origin | Up: lane-origin | Down: lane+origin
-                var warpBase = $"_wb_{target.Name}";
-                var lane = $"_wl_{target.Name}";
-                AppendLine($"_warp_shuffle_buf[local_index] = {BitcastToU32($"{source}", source.Type)};");
-                AppendLine("workgroupBarrier();");
-                AppendLine($"let {warpBase} = (local_index / u32(workgroup_size.x)) * u32(workgroup_size.x);");
-                AppendLine($"let {lane} = local_index - {warpBase};");
-                var srcLane = EmulatedShuffleSrcLane(value.Kind, lane, $"u32({origin})");
-                AppendLine($"{target} = {BitcastFromU32($"_warp_shuffle_buf[{warpBase} + ({srcLane})]", target.Type)};");
-                AppendLine("workgroupBarrier();");
+                AppendLine($"_exchange1[{slot}] = {BitcastToU32(value, wgslType)};");
+                return;
             }
+            AppendLine($"{{ let _xv = {value}; let _xi = ({slot}) * {words}u; " +
+                string.Concat(Enumerable.Range(0, words).Select(w => $"_exchange{words}[_xi + {w}u] = bitcast<u32>(_xv.{"xyzw"[w]}); ")) + "}");
+        }
+
+        /// <summary>The expression that reads a value back from one place of the exchange array.</summary>
+        private string ExchangeLoad(string slot, string wgslType)
+        {
+            int words = ExchangeWords(wgslType);
+            if (words == 1) return BitcastFromU32($"_exchange1[{slot}]", wgslType);
+            string component = wgslType == "emu_f64" ? Backend.F64ComponentType : "u32";
+            return $"{wgslType}({string.Join(", ", Enumerable.Range(0, words).Select(w => $"bitcast<{component}>(_exchange{words}[({slot}) * {words}u + {w}u])"))})";
+        }
+
+        /// <summary>A shuffle or warp broadcast without subgroups, where the warp is a row of the group (<c>workgroup_size.x</c>).</summary>
+        /// <param name="target">The result.</param>
+        /// <param name="source">The thread's value.</param>
+        /// <param name="sourceLane">The lane to read, from the thread's own lane.</param>
+        private void EmitExchange(Variable target, Variable source, Func<string, string> sourceLane)
+        {
+            string lane = $"_wl_{target.Name}", warp = $"_wb_{target.Name}";
+            EmitExchangeStore("local_index", $"{source}", source.Type);
+            AppendLine("workgroupBarrier();");
+            AppendLine($"let {lane} = local_index % workgroup_size.x;");
+            AppendLine($"let {warp} = local_index - {lane};");
+            AppendLine($"{target} = {ExchangeLoad($"{warp} + ({sourceLane(lane)})", target.Type)};");
+            AppendLine("workgroupBarrier();");
         }
 
         /// <summary>
@@ -4795,33 +4638,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         /// <summary>
         /// Emits a sub-warp shuffle: the matching WGSL subgroup builtin when subgroups are available, otherwise
-        /// a shared-memory exchange through <c>_warp_shuffle_buf</c> with workgroup barriers.
+        /// the exchange through a workgroup array (<see cref="EmitExchange"/>).
         /// </summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(SubWarpShuffle value)
-        {
-            var target = Load(value);
-            var source = Load(value.Variable);
-            var origin = Load(value.Origin);
-            Declare(target);
-            if (HasSubgroups)
-            {
-                AppendLine($"{target} = {SubgroupShuffleBuiltin(value.Kind)}({source}, u32({origin}));");
-            }
-            else
-            {
-                // Same fix as WarpShuffle: origin is lane-relative, buffer is global.
-                var warpBase = $"_wb_{target.Name}";
-                var lane = $"_wl_{target.Name}";
-                AppendLine($"_warp_shuffle_buf[local_index] = {BitcastToU32($"{source}", source.Type)};");
-                AppendLine("workgroupBarrier();");
-                AppendLine($"let {warpBase} = (local_index / u32(workgroup_size.x)) * u32(workgroup_size.x);");
-                AppendLine($"let {lane} = local_index - {warpBase};");
-                var srcLane = EmulatedShuffleSrcLane(value.Kind, lane, $"u32({origin})");
-                AppendLine($"{target} = {BitcastFromU32($"_warp_shuffle_buf[{warpBase} + ({srcLane})]", target.Type)};");
-                AppendLine("workgroupBarrier();");
-            }
-        }
+        public virtual void GenerateCode(SubWarpShuffle value) => EmitShuffle(value);
 
         // Debug/IO
         /// <summary>Debug assertions are dropped; emits nothing.</summary>
@@ -4854,14 +4674,23 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine($"{target} = select({falseVal}, {trueVal}, {cond});");
         }
 
-        /// <summary>Base implementation emits a placeholder 0 for the dynamic shared memory length.</summary>
+        /// <summary>
+        /// Emits the length of a dynamic shared array: the override constant its declaration is sized with. A launch gives one number of
+        /// bytes for all dynamic arrays, so arrays with elements of one size have one length.
+        /// </summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(DynamicMemoryLengthValue value)
         {
             var target = Load(value);
             Declare(target);
-            // Use i32 literal (not u32) since the target variable is i32
-            AppendLine($"{target} = 0; // dynamic memory length (placeholder)");
+            foreach (var alloca in _baseArgs.DynamicSharedAllocations)
+            {
+                if (alloca.ElementSize != value.ElementType.Size) continue;
+                AppendLine($"{target} = i32({SharedMemoryResolver.DynamicLengthName(alloca.Index)});");
+                return;
+            }
+            throw new UnsupportedKernelFeatureException("the length of a dynamic shared array the kernel does not allocate", global::ILGPU.Runtime.AcceleratorType.WebGPU,
+                "allocate it with SharedMemory.GetDynamic<T>() in the kernel");
         }
 
         /// <summary>Emits a plain copy of the source; alignment is not applied.</summary>
@@ -5275,436 +5104,98 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
         }
 
-        /// <summary>
-        /// Generates WGSL code for a warp-level reduction (WarpExtensions.Reduce).
-        /// Emits subgroupMax/Min/Add when subgroups are available, otherwise falls back
-        /// to a shared-memory butterfly reduction within the warp.
-        /// The reduction operation type is determined by TReduction.CLCommand.
-        /// </summary>
-        public static void GenerateWarpReduce(WebGPUBackend backend, WGSLCodeGenerator codeGenerator, Value value)
+        /// <summary>WarpExtensions.Reduce / AllReduce: every thread of the warp gets the result.</summary>
+        /// <param name="backend">The backend.</param>
+        /// <param name="codeGenerator">The code generator.</param>
+        /// <param name="value">The call.</param>
+        public static void GenerateWarpReduce(WebGPUBackend backend, WGSLCodeGenerator codeGenerator, Value value) =>
+            codeGenerator.EmitReduction(value, ofWarp: true);
+
+        /// <summary>GroupExtensions.Reduce / AllReduce: every thread of the group gets the result.</summary>
+        /// <param name="backend">The backend.</param>
+        /// <param name="codeGenerator">The code generator.</param>
+        /// <param name="value">The call.</param>
+        public static void GenerateGroupReduce(WebGPUBackend backend, WGSLCodeGenerator codeGenerator, Value value) =>
+            codeGenerator.EmitReduction(value, ofWarp: false);
+
+        private void EmitReduction(Value value, bool ofWarp)
         {
-            if (value is not MethodCall methodCall) return;
-
-            var target = codeGenerator.LoadIntrinsicValue(value);
-            var operand = codeGenerator.LoadIntrinsicValue(methodCall[0].Resolve());
-            codeGenerator.Declare(target);
-
-            var srcMethodInfo = methodCall.Target.Source as MethodInfo;
-            string wgslOp = GetSubgroupReduceOp(srcMethodInfo);
-
-            if (backend.HasSubgroups && wgslOp != null)
-            {
-                codeGenerator.AppendLine($"{target} = {wgslOp}({operand});");
-                return;
-            }
-
-            // Shared-memory binary-tree warp reduce (subgroups unavailable).
-            // Each "warp" is workgroup_size.x threads (consistent with WarpShuffle emulation).
-            // Lane 0..workgroup_size.x-1 all contribute; after the loop, lane 0 holds the
-            // final result and all lanes read from their warp's slot 0.
-            string irType = codeGenerator.TypeGenerator[methodCall.Type];
-            string wgslType = codeGenerator.GetReductionWgslType(srcMethodInfo) ?? irType;
-            bool needsBitcast = wgslType != irType;
-            bool is64Bit = wgslType.StartsWith("emu_");
-            bool isOzakiF64 = wgslType == "emu_f64" && backend.UseOzakiF64Emulation;
-            string wgslAccumOp = GetWarpReduceAccumOp(wgslOp);
-            string sfx = target.Name.Replace("v_", "_").TrimStart('_');
-
-            codeGenerator.UsesWarpShuffleEmulation = true;
-
-            // Step 1: all threads write their value into the shared buffer.
-            string storeVal = needsBitcast ? $"bitcast<{wgslType}>({operand})" : $"{operand}";
-            if (isOzakiF64)
-            {
-                codeGenerator.AppendLine($"{{ _warp_shuffle_buf[local_index * 4u] = bitcast<u32>({storeVal}.x); _warp_shuffle_buf[local_index * 4u + 1u] = bitcast<u32>({storeVal}.y); _warp_shuffle_buf[local_index * 4u + 2u] = bitcast<u32>({storeVal}.z); _warp_shuffle_buf[local_index * 4u + 3u] = bitcast<u32>({storeVal}.w); }}");
-            }
-            else if (is64Bit && wgslType == "emu_f64")
-            {
-                codeGenerator.AppendLine($"{{ let _wbits_{sfx} = f64_to_ieee754_bits({storeVal}); _warp_shuffle_buf[local_index * 2u] = _wbits_{sfx}.x; _warp_shuffle_buf[local_index * 2u + 1u] = _wbits_{sfx}.y; }}");
-            }
-            else if (is64Bit)
-            {
-                codeGenerator.AppendLine($"_warp_shuffle_buf[local_index * 2u] = {storeVal}.x;");
-                codeGenerator.AppendLine($"_warp_shuffle_buf[local_index * 2u + 1u] = {storeVal}.y;");
-            }
-            else
-            {
-                codeGenerator.AppendLine($"_warp_shuffle_buf[local_index] = {BitcastToU32(storeVal, wgslType)};");
-            }
-            codeGenerator.AppendLine("workgroupBarrier();");
-
-            // Build load expressions for "self" and "neighbor at local_index + _ws_<sfx>".
-            // These strings are WGSL fragments referencing the loop variable _ws_<sfx>.
-            string loadSelf, loadNeighbor;
-            if (isOzakiF64)
-            {
-                loadSelf     = $"emu_f64(bitcast<f32>(_warp_shuffle_buf[local_index * 4u]), bitcast<f32>(_warp_shuffle_buf[local_index * 4u + 1u]), bitcast<f32>(_warp_shuffle_buf[local_index * 4u + 2u]), bitcast<f32>(_warp_shuffle_buf[local_index * 4u + 3u]))";
-                loadNeighbor = $"emu_f64(bitcast<f32>(_warp_shuffle_buf[(local_index + _ws_{sfx}) * 4u]), bitcast<f32>(_warp_shuffle_buf[(local_index + _ws_{sfx}) * 4u + 1u]), bitcast<f32>(_warp_shuffle_buf[(local_index + _ws_{sfx}) * 4u + 2u]), bitcast<f32>(_warp_shuffle_buf[(local_index + _ws_{sfx}) * 4u + 3u]))";
-            }
-            else if (is64Bit && wgslType == "emu_f64")
-            {
-                loadSelf     = $"f64_from_ieee754_bits(_warp_shuffle_buf[local_index * 2u], _warp_shuffle_buf[local_index * 2u + 1u])";
-                loadNeighbor = $"f64_from_ieee754_bits(_warp_shuffle_buf[(local_index + _ws_{sfx}) * 2u], _warp_shuffle_buf[(local_index + _ws_{sfx}) * 2u + 1u])";
-            }
-            else if (is64Bit)
-            {
-                loadSelf     = $"{wgslType}(_warp_shuffle_buf[local_index * 2u], _warp_shuffle_buf[local_index * 2u + 1u])";
-                loadNeighbor = $"{wgslType}(_warp_shuffle_buf[(local_index + _ws_{sfx}) * 2u], _warp_shuffle_buf[(local_index + _ws_{sfx}) * 2u + 1u])";
-            }
-            else
-            {
-                loadSelf     = BitcastFromU32("_warp_shuffle_buf[local_index]", wgslType);
-                loadNeighbor = BitcastFromU32($"_warp_shuffle_buf[local_index + _ws_{sfx}]", wgslType);
-            }
-
-            // Build write-back expressions for self slot after accumulation.
-            string writeSelf;
-            if (isOzakiF64)
-                writeSelf = $"{{ _warp_shuffle_buf[local_index * 4u] = bitcast<u32>(_wr_{sfx}.x); _warp_shuffle_buf[local_index * 4u + 1u] = bitcast<u32>(_wr_{sfx}.y); _warp_shuffle_buf[local_index * 4u + 2u] = bitcast<u32>(_wr_{sfx}.z); _warp_shuffle_buf[local_index * 4u + 3u] = bitcast<u32>(_wr_{sfx}.w); }}";
-            else if (is64Bit && wgslType == "emu_f64")
-                writeSelf = $"{{ let _wb_{sfx} = f64_to_ieee754_bits(_wr_{sfx}); _warp_shuffle_buf[local_index * 2u] = _wb_{sfx}.x; _warp_shuffle_buf[local_index * 2u + 1u] = _wb_{sfx}.y; }}";
-            else if (is64Bit)
-                writeSelf = $"{{ _warp_shuffle_buf[local_index * 2u] = _wr_{sfx}.x; _warp_shuffle_buf[local_index * 2u + 1u] = _wr_{sfx}.y; }}";
-            else
-                writeSelf = $"_warp_shuffle_buf[local_index] = {BitcastToU32($"_wr_{sfx}", wgslType)};";
-
-            // Build load-result expression that reads from warp base (lane 0 of this warp).
-            string warpBase0 = "(local_index / workgroup_size.x) * workgroup_size.x";
-            string resultExpr;
-            if (isOzakiF64)
-                resultExpr = $"emu_f64(bitcast<f32>(_warp_shuffle_buf[{warpBase0} * 4u]), bitcast<f32>(_warp_shuffle_buf[{warpBase0} * 4u + 1u]), bitcast<f32>(_warp_shuffle_buf[{warpBase0} * 4u + 2u]), bitcast<f32>(_warp_shuffle_buf[{warpBase0} * 4u + 3u]))";
-            else if (is64Bit && wgslType == "emu_f64")
-                resultExpr = $"f64_from_ieee754_bits(_warp_shuffle_buf[{warpBase0} * 2u], _warp_shuffle_buf[{warpBase0} * 2u + 1u])";
-            else if (is64Bit)
-                resultExpr = $"{wgslType}(_warp_shuffle_buf[{warpBase0} * 2u], _warp_shuffle_buf[{warpBase0} * 2u + 1u])";
-            else
-                resultExpr = BitcastFromU32($"_warp_shuffle_buf[{warpBase0}]", wgslType);
-
-            string accumExpr = GetEmulated64BitAccumExpr(is64Bit, wgslType, wgslAccumOp, $"_wr_{sfx}", $"_wn_{sfx}");
-            string assignResult = needsBitcast
-                ? $"    {target} = bitcast<{irType}>({resultExpr});"
-                : $"    {target} = {resultExpr};";
-
-            // Step 2: binary-tree butterfly — upper half contributes to lower half each round.
-            codeGenerator.AppendLine("{");
-            codeGenerator.AppendLine($"    var _wr_{sfx} : {wgslType} = {loadSelf};");
-            codeGenerator.AppendLine($"    let _wl_{sfx} = local_index % workgroup_size.x;");
-            codeGenerator.AppendLine($"    for (var _ws_{sfx} = workgroup_size.x / 2u; _ws_{sfx} > 0u; _ws_{sfx} = _ws_{sfx} / 2u) {{");
-            codeGenerator.AppendLine($"        if (_wl_{sfx} < _ws_{sfx}) {{");
-            codeGenerator.AppendLine($"            let _wn_{sfx} = {loadNeighbor};");
-            codeGenerator.AppendLine($"            _wr_{sfx} = {accumExpr};");
-            codeGenerator.AppendLine("        }");
-            codeGenerator.AppendLine("        workgroupBarrier();");
-            codeGenerator.AppendLine($"        {writeSelf}");
-            codeGenerator.AppendLine("        workgroupBarrier();");
-            codeGenerator.AppendLine("    }");
-            // Step 3: all threads read the final result from their warp's lane-0 slot.
-            codeGenerator.AppendLine(assignResult);
-            codeGenerator.AppendLine("}");
-            codeGenerator.AppendLine("workgroupBarrier();");
+            if (value is not MethodCall call) return;
+            if (call.Target.Source is not MethodInfo method || !TryEmitReduction(call, method, ofWarp))
+                throw new UnsupportedKernelFeatureException(
+                    $"a reduction with {(call.Target.Source as MethodInfo)?.GetGenericArguments().LastOrDefault()?.Name ?? "an unknown operation"}", global::ILGPU.Runtime.AcceleratorType.WebGPU,
+                    "without EnableWebGPUAlgorithms() only operations whose CLCommand is add, min, max, and, or, xor are supported");
         }
 
         /// <summary>
-        /// Generates WGSL code for a group-level reduction (GroupExtensions.Reduce/AllReduce,
-        /// ILGroupExtensions.Reduce/AllReduce).
-        /// Emits a full cross-subgroup reduction: per-subgroup native reduce (subgroupMax/Min/Add),
-        /// then aggregates partial results across all subgroups via the _grp_sg_results workgroup array.
-        /// Requires subgroup_id and subgroup_invocation_id builtins (added to kernel signature automatically).
+        /// Writes a reduction over the warp or over the group; false for an operation WGSL does not have. With subgroups a 32-bit value is
+        /// reduced by the subgroup operation and, over a group, the subgroups' results are combined through a workgroup array; everything
+        /// else (no subgroups, emulated 64-bit types, which subgroup operations would take component by component) is reduced
+        /// through the exchange array, a warp of 64-bit values through shuffles.
         /// </summary>
-        public static void GenerateGroupReduce(WebGPUBackend backend, WGSLCodeGenerator codeGenerator, Value value)
-            => GenerateGroupAllReduce(backend, codeGenerator, value);
-
-        /// <summary>
-        /// Core implementation for group-level AllReduce. Emits inline WGSL that:
-        /// <list type="number">
-        ///   <item>Does a per-subgroup native reduce (subgroupMax / subgroupMin / subgroupAdd).</item>
-        ///   <item>Lane 0 of each subgroup stores its partial result to _grp_sg_results[subgroup_id].</item>
-        ///   <item>workgroupBarrier() synchronises.</item>
-        ///   <item>All threads in subgroup 0 load from _grp_sg_results[their_lane] (padded with identity) and do a
-        ///         second subgroup reduce — thread 0 of subgroup 0 then holds the workgroup-wide result.</item>
-        ///   <item>Thread 0,0 writes the result back to slot 0; another workgroupBarrier(); all threads read slot 0.</item>
-        /// </list>
-        /// Sets UsesGroupReduce = true so the kernel header emits _grp_sg_results/atomic vars and the
-        /// signature includes subgroup_id / subgroup_size / subgroup_invocation_id.
-        /// </summary>
-        public static void GenerateGroupAllReduce(WebGPUBackend backend, WGSLCodeGenerator codeGenerator, Value value)
+        private bool TryEmitReduction(MethodCall call, MethodInfo method, bool ofWarp)
         {
-            if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-DBG] GenerateGroupAllReduce called, value type={value?.GetType().Name}, isMethodCall={value is MethodCall}");
-            if (value is not MethodCall methodCall)
+            string? subgroupOp = GetSubgroupReduceOp(method);
+            if (subgroupOp == null) return false;
+            var source = Load(call[0].Resolve());
+            var target = Load(call);
+            Declare(target);
+            string irType = TypeGenerator[call.Type], type = GetReductionWgslType(method) ?? irType;   // the IR has no unsigned types
+            bool wide = ExchangeWords(type) > 1;
+            string sfx = target.Name;
+            string operand = type == irType ? $"{source}" : $"bitcast<{type}>({source})";
+            string Combine(string a, string b) => ReductionExpr(subgroupOp, type, a, b);
+
+            if (ofWarp && HasSubgroups && !wide)
             {
-                if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log("[WGSL-DBG] GenerateGroupAllReduce: early exit - not a MethodCall");
-                return;
+                AppendLine($"{target} = {ToIR($"{subgroupOp}({operand})")};");
+                return true;
+            }
+            AppendLine($"// {(ofWarp ? "warp" : "group")} {method.Name}: {subgroupOp["subgroup".Length..]}, {type}");
+            if (ofWarp && HasSubgroups)
+            {
+                AppendLine($"var _ra_{sfx} : {type} = {operand};");
+                AppendLine($"for (var _ro_{sfx} = subgroup_size / 2u; _ro_{sfx} > 0u; _ro_{sfx} /= 2u) {{ " +
+                    $"_ra_{sfx} = {Combine($"_ra_{sfx}", $"subgroupShuffleXor(_ra_{sfx}, _ro_{sfx})")}; }}");
+                AppendLine($"{target} = {ToIR($"_ra_{sfx}")};");
+                return true;
             }
 
-            // Signal that the kernel needs the workgroup-level shared arrays and subgroup_id builtin.
-            codeGenerator.UsesGroupReduce = true;
-
-            var target = codeGenerator.LoadIntrinsicValue(value);
-            var operand = codeGenerator.LoadIntrinsicValue(methodCall[0].Resolve());
-            codeGenerator.Declare(target);
-
-            // Determine the WGSL subgroup operation and identity value from TReduction type argument.
-            var srcMethodInfo = methodCall.Target.Source as MethodInfo;
-            if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-DBG] srcMethodInfo={srcMethodInfo?.Name}, isGeneric={srcMethodInfo?.IsGenericMethod}, genericArgs={string.Join(",", srcMethodInfo?.GetGenericArguments()?.Select(t => t.Name) ?? Array.Empty<string>())}");
-            string? wgslOp = GetSubgroupReduceOp(srcMethodInfo);
-            string? identityExpr = GetReductionIdentityExpr(srcMethodInfo);
-
-            // Determine the WGSL scalar type for this reduction early (needed for is64Bit check)
-            string irType = codeGenerator.TypeGenerator[methodCall.Type];
-            string wgslType = codeGenerator.GetReductionWgslType(srcMethodInfo) ?? irType;
-            bool needsBitcast = wgslType != irType;
-            bool is64Bit = wgslType.StartsWith("emu_"); // emu_i64, emu_u64, emu_f64 are vec2 types
-
-            if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-DBG] HasSubgroups={backend.HasSubgroups}, wgslOp={wgslOp}, identityExpr={identityExpr}");
-
-            if (is64Bit && wgslOp != null && identityExpr != null)
+            string first = "0u", count;
+            if (HasSubgroups && !wide)
             {
-                if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-DBG] GenerateGroupAllReduce: 64-bit shared-memory reduction, wgslType={wgslType}");
-                // For 64-bit emulated types, perform a complete shared-memory reduction
-                // since subgroup ops don't support vec2<u32>.
-                codeGenerator.UsesWarpShuffleEmulation = true;
-
-                // Determine accumulation op
-                string wgslAccumOp;
-                if (wgslOp.EndsWith("Max", StringComparison.Ordinal))
-                    wgslAccumOp = "max";
-                else if (wgslOp.EndsWith("Min", StringComparison.Ordinal))
-                    wgslAccumOp = "min";
-                else
-                    wgslAccumOp = "+";
-
-                string sfx64 = target.Name.Replace("v_", "_").TrimStart('_');
-
-                // Step 1: all threads write their value to shared memory (2 u32 slots per thread)
-                string storeVal = needsBitcast ? $"bitcast<{wgslType}>({operand})" : $"{operand}";
-
-                bool isOzakiF64 = wgslType == "emu_f64" && backend.UseOzakiF64Emulation;
-                if (isOzakiF64)
-                {
-                    // Ozaki emu_f64 = vec4<f32>: store all 4 components
-                    codeGenerator.AppendLine($"{{ _warp_shuffle_buf[local_index * 4u] = bitcast<u32>({storeVal}.x); _warp_shuffle_buf[local_index * 4u + 1u] = bitcast<u32>({storeVal}.y); _warp_shuffle_buf[local_index * 4u + 2u] = bitcast<u32>({storeVal}.z); _warp_shuffle_buf[local_index * 4u + 3u] = bitcast<u32>({storeVal}.w); }}");
-                }
-                else if (wgslType == "emu_f64")
-                {
-                    // Dekker emu_f64 = vec2<f32>: convert to IEEE-754 bits (2 u32 slots)
-                    codeGenerator.AppendLine($"{{ let _bits = f64_to_ieee754_bits({storeVal}); _warp_shuffle_buf[local_index * 2u] = _bits.x; _warp_shuffle_buf[local_index * 2u + 1u] = _bits.y; }}");
-                }
-                else
-                {
-                    codeGenerator.AppendLine($"_warp_shuffle_buf[local_index * 2u] = {storeVal}.x;");
-                    codeGenerator.AppendLine($"_warp_shuffle_buf[local_index * 2u + 1u] = {storeVal}.y;");
-                }
-                codeGenerator.AppendLine("workgroupBarrier();");
-
-                // Step 2: all threads cooperatively reduce across the workgroup
-                string load0;
-                string loadN;
-                if (isOzakiF64)
-                {
-                    // Ozaki: reconstruct vec4<f32> from 4 u32 slots
-                    load0 = $"emu_f64(bitcast<f32>(_warp_shuffle_buf[0u]), bitcast<f32>(_warp_shuffle_buf[1u]), bitcast<f32>(_warp_shuffle_buf[2u]), bitcast<f32>(_warp_shuffle_buf[3u]))";
-                    loadN = $"emu_f64(bitcast<f32>(_warp_shuffle_buf[_ri_{sfx64} * 4u]), bitcast<f32>(_warp_shuffle_buf[_ri_{sfx64} * 4u + 1u]), bitcast<f32>(_warp_shuffle_buf[_ri_{sfx64} * 4u + 2u]), bitcast<f32>(_warp_shuffle_buf[_ri_{sfx64} * 4u + 3u]))";
-                }
-                else if (wgslType == "emu_f64")
-                {
-                    // Dekker: convert from IEEE-754 bits (2 u32 slots)
-                    load0 = $"f64_from_ieee754_bits(_warp_shuffle_buf[0u], _warp_shuffle_buf[1u])";
-                    loadN = $"f64_from_ieee754_bits(_warp_shuffle_buf[_ri_{sfx64} * 2u], _warp_shuffle_buf[_ri_{sfx64} * 2u + 1u])";
-                }
-                else if (wgslType.Contains("emu_"))
-                {
-                    load0 = $"{wgslType}(_warp_shuffle_buf[0u], _warp_shuffle_buf[1u])";
-                    loadN = $"{wgslType}(_warp_shuffle_buf[_ri_{sfx64} * 2u], _warp_shuffle_buf[_ri_{sfx64} * 2u + 1u])";
-                }
-                else
-                {
-                    load0 = $"{wgslType}(_warp_shuffle_buf[0u], _warp_shuffle_buf[1u])";
-                    loadN = $"{wgslType}(_warp_shuffle_buf[_ri_{sfx64} * 2u], _warp_shuffle_buf[_ri_{sfx64} * 2u + 1u])";
-                }
-
-                codeGenerator.AppendLine("{");
-                codeGenerator.AppendLine($"    var _reduce_accum_{sfx64} : {wgslType} = {load0};");
-                codeGenerator.AppendLine($"    for (var _ri_{sfx64} : u32 = 1u; _ri_{sfx64} < workgroup_size.x; _ri_{sfx64}++) {{");
-                string accumExpr = GetEmulated64BitAccumExpr(true, wgslType, wgslAccumOp, $"_reduce_accum_{sfx64}", loadN);
-                codeGenerator.AppendLine($"        _reduce_accum_{sfx64} = {accumExpr};");
-                codeGenerator.AppendLine("    }");
-                if (needsBitcast)
-                    codeGenerator.AppendLine($"    {target} = bitcast<{irType}>(_reduce_accum_{sfx64});");
-                else
-                    codeGenerator.AppendLine($"    {target} = _reduce_accum_{sfx64};");
-                codeGenerator.AppendLine("}");
-                codeGenerator.AppendLine("workgroupBarrier();");
-                return;
-            }
-
-            if (!backend.HasSubgroups || wgslOp == null || identityExpr == null)
-            {
-                if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-DBG] GenerateGroupAllReduce: fallback, reason: HasSubgroups={backend.HasSubgroups}, wgslOp={wgslOp}, identityExpr={identityExpr}");
-                // Fallback: can't do cross-subgroup reduce without subgroups — emit identity.
-                codeGenerator.AppendLine($"{target} = {identityExpr ?? "0"}; // group reduce (subgroups unavailable)");
-                return;
-            }
-
-            // Generate unique variable names using target name as a suffix to avoid clashes in inlined code.
-            string sfx = target.Name.Replace("v_", "_").TrimStart('_');
-
-            // Wrap operand in bitcast if needed (e.g., i32 -> u32 for unsigned reductions)
-            string operandExpr = needsBitcast ? $"bitcast<{wgslType}>({operand})" : $"{operand}";
-
-            // === Step 1: Per-subgroup reduction ===
-            codeGenerator.AppendLine($"let _sg_part_{sfx} = {wgslOp}({operandExpr}); // per-subgroup partial reduce");
-
-            // === Step 2: Lane 0 of each subgroup stores partial result ===
-            codeGenerator.AppendLine($"if (subgroup_invocation_id == 0u) {{");
-            if (is64Bit)
-            {
-                // 64-bit emulated types need 2 consecutive u32 slots per subgroup
-                codeGenerator.AppendLine($"    _grp_sg_results[subgroup_id * 2u] = bitcast<u32>(_sg_part_{sfx}.x);");
-                codeGenerator.AppendLine($"    _grp_sg_results[subgroup_id * 2u + 1u] = bitcast<u32>(_sg_part_{sfx}.y);");
+                UsesGroupReduce = true;   // asks for the subgroup builtins
+                AppendLine($"let _rs_{sfx} = {subgroupOp}({operand});");
+                AppendLine("if (subgroup_invocation_id == 0u) {");
+                PushIndent();
+                EmitExchangeStore("subgroup_id", $"_rs_{sfx}", type);
+                PopIndent();
+                AppendLine("}");
+                count = $"(({GroupThreads} + subgroup_size - 1u) / subgroup_size)";
             }
             else
             {
-                codeGenerator.AppendLine($"    _grp_sg_results[subgroup_id] = {BitcastToU32($"_sg_part_{sfx}", wgslType)};");
-            }
-            codeGenerator.AppendLine($"}}");
-
-            // === Step 3: Synchronise so all subgroup slots are visible ===
-            codeGenerator.AppendLine($"workgroupBarrier();");
-
-            // === Step 4: Subgroup 0's threads reduce across all subgroup slots ===
-            // Number of subgroups = ceil(workgroup_size.x / subgroup_size)
-            // Lane i of subgroup 0 reads slot i (padded with identity if i >= num_subgroups)
-            codeGenerator.AppendLine($"let _num_sg_{sfx} = (workgroup_size.x + subgroup_size - 1u) / subgroup_size;");
-            if (is64Bit)
-            {
-                string loadExpr = $"{wgslType}(bitcast<{(wgslType == "emu_f64" ? backend.F64ComponentType : "u32")}>(_grp_sg_results[subgroup_invocation_id * 2u]), bitcast<{(wgslType == "emu_f64" ? backend.F64ComponentType : "u32")}>(_grp_sg_results[subgroup_invocation_id * 2u + 1u]))";
-                codeGenerator.AppendLine($"let _sg0_val_{sfx} = select({identityExpr}, {loadExpr},");
-            }
-            else
-            {
-                string loadExpr = BitcastFromU32("_grp_sg_results[subgroup_invocation_id]", wgslType);
-                codeGenerator.AppendLine($"let _sg0_val_{sfx} = select({identityExpr}, {loadExpr},");
-            }
-            codeGenerator.AppendLine($"    subgroup_invocation_id < _num_sg_{sfx});");
-            codeGenerator.AppendLine($"let _final_{sfx} = {wgslOp}(_sg0_val_{sfx}); // second-level reduce across subgroup slots");
-
-            // === Step 5: Thread (0,0) writes final result back so all threads can read it ===
-            codeGenerator.AppendLine($"if (subgroup_id == 0u && subgroup_invocation_id == 0u) {{");
-            if (is64Bit)
-            {
-                codeGenerator.AppendLine($"    _grp_sg_results[0] = bitcast<u32>(_final_{sfx}.x);");
-                codeGenerator.AppendLine($"    _grp_sg_results[1] = bitcast<u32>(_final_{sfx}.y);");
-            }
-            else
-            {
-                codeGenerator.AppendLine($"    _grp_sg_results[0] = {BitcastToU32($"_final_{sfx}", wgslType)};");
-            }
-            codeGenerator.AppendLine($"}}");
-
-            // === Step 6: Sync and all threads read the final group-wide result ===
-            codeGenerator.AppendLine($"workgroupBarrier();");
-            if (is64Bit)
-            {
-                string comp = wgslType == "emu_f64" ? backend.F64ComponentType : "u32";
-                string readExpr = $"{wgslType}(bitcast<{comp}>(_grp_sg_results[0]), bitcast<{comp}>(_grp_sg_results[1]))";
-                codeGenerator.AppendLine($"{target} = {(needsBitcast ? $"bitcast<{irType}>({readExpr})" : readExpr)};");
-            }
-            else
-            {
-                string readExpr = BitcastFromU32("_grp_sg_results[0]", wgslType);
-                codeGenerator.AppendLine($"{target} = {(needsBitcast ? $"bitcast<{irType}>({readExpr})" : readExpr)};");
-            };
-        }
-
-        /// <summary>
-        /// Returns the WGSL identity literal for the IScanReduceOperation TReduction type.
-        /// E.g. MaxInt32 → "-2147483648", MinInt32 → "2147483647", AddInt32 → "0".
-        /// Returns null if the identity cannot be determined.
-        /// </summary>
-        [UnconditionalSuppressMessage("Trimming", "IL2062", Justification = "TReduction is the reduction-operation value type (AddInt32, MaxFloat, ...) that the kernel's own IL passes to an ILGPU.Algorithms Scan/Reduce call. That IL invokes IScanReduceOperation<T>.Identity / CLCommand through a constrained call, so the trimmer keeps this type's implementations of them. Activator.CreateInstance on a value type needs no constructor: it yields the default value.")]
-        [UnconditionalSuppressMessage("Trimming", "IL2065", Justification = "TReduction is the reduction-operation value type (AddInt32, MaxFloat, ...) that the kernel's own IL passes to an ILGPU.Algorithms Scan/Reduce call. That IL invokes IScanReduceOperation<T>.Identity / CLCommand through a constrained call, so the trimmer keeps this type's implementations of them. Activator.CreateInstance on a value type needs no constructor: it yields the default value.")]
-        private static string? GetReductionIdentityExpr(MethodInfo? sourceMethod)
-        {
-            if (sourceMethod == null) return null;
-            try
-            {
-                Type[] genericArgs = sourceMethod.IsGenericMethod
-                    ? sourceMethod.GetGenericArguments()
-                    : null;
-                if (genericArgs == null || genericArgs.Length < 2) return null;
-
-                Type treductionType = genericArgs[1];
-                var instance = Activator.CreateInstance(treductionType);
-
-                // IScanReduceOperation<T>.Identity property
-                var identityProp = treductionType.GetProperty(
-                    "Identity",
-                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
-                if (identityProp == null) return null;
-
-                object? identity = identityProp.GetValue(instance);
-                return identity switch
+                EmitExchangeStore("local_index", operand, type);
+                if (ofWarp)
                 {
-                    int i => i.ToString(),
-                    uint u => $"{u}u",
-                    float f => float.IsNegativeInfinity(f)
-                        ? "_f32_neg_inf()"
-                        : float.IsPositiveInfinity(f)
-                            ? "_f32_pos_inf()"
-                            : float.IsNaN(f)
-                                ? "_f32_qnan()"
-                                : f == 0f && float.IsNegative(f)
-                                    ? "_f32_neg_zero()"
-                                    : f.ToString("G9", System.Globalization.CultureInfo.InvariantCulture) + "f",
-                    long l => LongToEmuI64(l),
-                    ulong ul => ULongToEmuU64(ul),
-                    double d => DoubleToEmuF64(d),
-                    _ => identity?.ToString() ?? "0",
-                };
+                    first = $"_rf_{sfx}";
+                    AppendLine($"let {first} = local_index - local_index % workgroup_size.x;");
+                    count = "workgroup_size.x";
+                }
+                else count = $"({GroupThreads})";
             }
-            catch
-            {
-                return null;
-            }
-        }
+            AppendLine("workgroupBarrier();");
+            AppendLine($"var _ra_{sfx} : {type} = {ExchangeLoad(first, type)};");
+            AppendLine($"for (var _ri_{sfx} = 1u; _ri_{sfx} < {count}; _ri_{sfx}++) {{");
+            PushIndent();
+            AppendLine($"_ra_{sfx} = {Combine($"_ra_{sfx}", ExchangeLoad($"{first} + _ri_{sfx}", type))};");
+            PopIndent();
+            AppendLine("}");
+            AppendLine("workgroupBarrier();");
+            AppendLine($"{target} = {ToIR($"_ra_{sfx}")};");
+            return true;
 
-
-        /// <summary>
-        /// Converts a long value to its WGSL emu_i64 (vec2&lt;u32&gt;) literal representation.
-        /// The low 32 bits go in .x, the high 32 bits in .y.
-        /// </summary>
-        private static string LongToEmuI64(long value)
-        {
-            ulong bits = unchecked((ulong)value);
-            uint lo = (uint)(bits & 0xFFFFFFFF);
-            uint hi = (uint)(bits >> 32);
-            return $"emu_i64({lo}u, {hi}u)";
-        }
-
-        /// <summary>
-        /// Converts a ulong value to its WGSL emu_u64 (vec2&lt;u32&gt;) literal representation.
-        /// The low 32 bits go in .x, the high 32 bits in .y.
-        /// </summary>
-        private static string ULongToEmuU64(ulong value)
-        {
-            uint lo = (uint)(value & 0xFFFFFFFF);
-            uint hi = (uint)(value >> 32);
-            return $"emu_u64({lo}u, {hi}u)";
-        }
-
-        /// <summary>
-        /// Converts a double value to a WGSL emu_f64 expression in the active f64 representation (Dekker, Ozaki or
-        /// Ieee): its IEEE-754 bit pattern through f64_from_ieee754_bits.
-        /// </summary>
-        private static string DoubleToEmuF64(double value)
-        {
-            ulong bits = BitConverter.DoubleToUInt64Bits(value);
-            uint lo = (uint)(bits & 0xFFFFFFFF);
-            uint hi = (uint)(bits >> 32);
-            // The IEEE bit pattern converted into the active representation. It was emu_f64(bitcast<f32>(lo),
-            // bitcast<f32>(hi)): the two raw halves taken as Dekker's (hi, lo) floats (a wrong value for anything but
-            // 0, e.g. a Max reduction's -double.MaxValue identity) and two arguments for Ozaki's vec4.
-            return $"f64_from_ieee754_bits({lo}u, {hi}u)";
+            string ToIR(string expression) => type == irType ? expression : $"bitcast<{irType}>({expression})";
         }
 
         /// <summary>
@@ -5754,19 +5245,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// Maps a WGSL subgroup operation name to its accumulation operator/function string
-        /// suitable for use in the shared-memory butterfly emulation.
-        /// Returns "+" for add/and/or/xor (infix), "max" or "min" for comparison ops.
-        /// Falls back to "+" when wgslOp is null or unrecognised.
-        /// </summary>
-        private static string GetWarpReduceAccumOp(string? wgslOp) => wgslOp switch
-        {
-            "subgroupMax" => "max",
-            "subgroupMin" => "min",
-            _ => "+",
-        };
-
-        /// <summary>
         /// Determines the effective WGSL element type for a reduction based on the TReduction
         /// generic type argument (e.g., MaxUInt32 → "u32", MaxFloat32 → "f32").
         /// ILGPU's IR doesn't distinguish i32/u32, so we must inspect TReduction to get
@@ -5800,40 +5278,19 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
         }
 
-        /// <summary>
-        /// Returns the correct accumulation expression for reduce operations.
-        /// For 64-bit emulated types, uses emulated math helpers (i64_max, f64_add, etc.)
-        /// instead of WGSL built-ins which would do incorrect component-wise operations on vec2.
-        /// </summary>
-        private static string GetEmulated64BitAccumExpr(bool is64Bit, string wgslType, string wgslAccumOp, string accumVar, string elemExpr)
+        /// <summary>One step of a reduction: the emulated types have functions of their own (WGSL's operators work component by component).</summary>
+        private static string ReductionExpr(string subgroupOp, string wgslType, string a, string b)
         {
-            if (!is64Bit)
+            string? function = subgroupOp switch { "subgroupAdd" => "add", "subgroupMax" => "max", "subgroupMin" => "min", _ => null };
+            if (function != null && wgslType.StartsWith("emu_", StringComparison.Ordinal)) return $"{wgslType[4..]}_{function}({a}, {b})";
+            return subgroupOp switch
             {
-                // Standard 32-bit path
-                if (wgslAccumOp == "+")
-                    return $"{accumVar} + {elemExpr}";
-                else
-                    return $"{wgslAccumOp}({accumVar}, {elemExpr})";
-            }
-
-            // 64-bit emulated path: use the emulated helper functions
-            // wgslType is one of: emu_i64, emu_u64, emu_f64
-            string prefix = wgslType switch
-            {
-                "emu_f64" => "f64",
-                "emu_u64" => "u64",
-                "emu_i64" => "i64",
-                _ => "i64"
+                "subgroupAdd" => $"{a} + {b}",
+                "subgroupAnd" => $"{a} & {b}",
+                "subgroupOr" => $"{a} | {b}",
+                "subgroupXor" => $"{a} ^ {b}",
+                _ => $"{function}({a}, {b})",
             };
-
-            if (wgslAccumOp == "+")
-                return $"{prefix}_add({accumVar}, {elemExpr})";
-            else if (wgslAccumOp == "max")
-                return $"{prefix}_max({accumVar}, {elemExpr})";
-            else if (wgslAccumOp == "min")
-                return $"{prefix}_min({accumVar}, {elemExpr})";
-            else
-                return $"{prefix}_add({accumVar}, {elemExpr})"; // fallback to add
         }
 
         #endregion

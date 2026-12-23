@@ -645,6 +645,9 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 backendContext.SharedMemorySpecification,
                 specialization);
 
+        /// <summary>The generators of a kernel and its functions share state (GeneratorArgs): one after the other, as in a browser.</summary>
+        protected override bool GenerateFunctionsInParallel => false;
+
         /// <summary>
         /// Creates the kernel text builder (a version header comment only; the module itself is binary)
         /// and the <see cref="WasmCodeGenerator.GeneratorArgs"/> shared by this kernel's generators.
@@ -1248,7 +1251,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             if (data.HasBarriers)
             {
                 bool enableYieldEscape = Options.EnableYieldEscape ?? false;
-                GeneratePhaseDispatcher(moduleBuilder, funcIdx, notifyFuncIdx, enableYieldEscape, paramTypes, definedFuncIndex);
+                GeneratePhaseDispatcher(moduleBuilder, funcIdx, notifyFuncIdx, enableYieldEscape, paramTypes, definedFuncIndex, data.DynamicSharedElementSize);
                 definedFuncIndex++;
             }
 
@@ -1372,7 +1375,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             int notifyFuncIdx,
             bool enableYieldEscape,
             byte[] kernelParamTypes,
-            int definedFuncIndex)
+            int definedFuncIndex,
+            int dynamicSharedElementSize)
         {
             // Dispatcher params: 11 system + N user (same user params as kernel)
             // Kernel params: 10 system (globalIdx..phase) + N user
@@ -1410,10 +1414,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             moduleBuilder.ExportFunction("dispatcher", dispFuncIdx);
 
             // Locals: g, phase, tid, anyYielded, r, zeroIdx, savedGen, arrived, spinCount, resumed,
-            //         groupResume, verifyAddr, verifyVal (13 i32)
+            //         groupResume, verifyAddr, verifyVal, trueGen (14 i32)
             var locals = new List<WasmLocal>
             {
-                new WasmLocal { Type = WasmOpCodes.I32, Count = 13 }
+                new WasmLocal { Type = WasmOpCodes.I32, Count = 14 }
             };
             uint pG = (uint)dispParamTypes.Count;         // local index for g
             uint pPhase = pG + 1;
@@ -1428,6 +1432,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             uint pGroupResume = pG + 10;  // 1 if re-entered after a GROUP-barrier spin-yield (yieldFlag=2)
             uint pVerifyAddr = pG + 11;   // verified-store scratch (FIFO drain of yield-buffer writes)
             uint pVerifyVal = pG + 12;
+            uint pTrueGen = pG + 13;      // the generation a waiting worker left a barrier with
+
 
             // Verified store of the LAST yield-buffer write before returning to JS: a
             // store can sit unlanded across the wasm->JS boundary (the delayed-store
@@ -1475,6 +1481,19 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             //                                (phase gen for yieldFlag=1, group gen for yieldFlag=2)
 
             var code = new List<byte>();
+
+            // A thread that fails never arrives at the next barrier. Its worker sets the sign bit of both generations and wakes the others
+            // (StopOthers in WasmAccelerator's worker script); they trap here, at the barrier they wait at or come to next.
+            void EmitStopCheck(uint generation)
+            {
+                WasmModuleBuilder.EmitLocalGet(code, generation);
+                WasmModuleBuilder.EmitI32Const(code, 0);
+                code.Add(WasmOpCodes.I32LtS);
+                code.Add(WasmOpCodes.If);
+                code.Add(WasmOpCodes.Void);
+                code.Add(WasmOpCodes.Unreachable);
+                code.Add(WasmOpCodes.End);
+            }
 
             if (enableYieldEscape)
             {
@@ -1724,6 +1743,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             WasmModuleBuilder.EmitU32Leb128(code, WasmOpCodes.I32AtomicRmwAdd);
             code.Add(0x02); code.Add(0x04); // align=2, offset=4 (generation)
             WasmModuleBuilder.EmitLocalSet(code, pSavedGen);
+            EmitStopCheck(pSavedGen);
 
             // Atomically increment arrival counter
             WasmModuleBuilder.EmitLocalGet(code, 13); // fenceBase
@@ -1931,6 +1951,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             code.Add(WasmOpCodes.AtomicPrefix);
             WasmModuleBuilder.EmitU32Leb128(code, WasmOpCodes.I32AtomicRmwAdd);
             code.Add(0x02); code.Add(0x04); // offset=4 (generation)
+            WasmModuleBuilder.EmitLocalTee(code, pTrueGen);
             WasmModuleBuilder.EmitLocalGet(code, pSavedGen);
             code.Add(WasmOpCodes.I32Ne);
             code.Add(WasmOpCodes.BrIf);
@@ -1979,6 +2000,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             WasmModuleBuilder.EmitU32Leb128(code, 0); // continue $spin_loop
             code.Add(WasmOpCodes.End); // end loop $spin_loop
             code.Add(WasmOpCodes.End); // end block $spin_exit
+            EmitStopCheck(pTrueGen);
 
             code.Add(WasmOpCodes.End); // end if (arrived == workerCount)
             } // end else (pure-spin phase waiter)
@@ -2027,7 +2049,16 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             code.Add(WasmOpCodes.I32Eq);
             code.Add(WasmOpCodes.If);
             code.Add(WasmOpCodes.Void);
+            // the dynamic array lies in front of the shared memory (WasmKernelFunctionGenerator.EmitSharedAllocaAddress)
             WasmModuleBuilder.EmitI32Const(code, 0);
+            WasmModuleBuilder.EmitLocalGet(code, 10); // dynamicSharedLen
+            WasmModuleBuilder.EmitI32Const(code, dynamicSharedElementSize);
+            code.Add(WasmOpCodes.I32Mul);
+            WasmModuleBuilder.EmitI32Const(code, 7);
+            code.Add(WasmOpCodes.I32Add);
+            WasmModuleBuilder.EmitI32Const(code, ~7);
+            code.Add(WasmOpCodes.I32And);
+            code.Add(WasmOpCodes.I32Sub);
             WasmModuleBuilder.EmitLocalSet(code, pZeroIdx);
             code.Add(WasmOpCodes.Block);
             code.Add(WasmOpCodes.Void);
@@ -2036,7 +2067,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             // br_if exit (zeroIdx >= zeroRegionSize)
             WasmModuleBuilder.EmitLocalGet(code, pZeroIdx);
             WasmModuleBuilder.EmitLocalGet(code, 11); // zeroRegionSize param
-            code.Add(WasmOpCodes.I32GeU);
+            code.Add(WasmOpCodes.I32GeS);
             code.Add(WasmOpCodes.BrIf);
             WasmModuleBuilder.EmitU32Leb128(code, 1); // break to exit block
             // i32.atomic.store(sharedMemBase + zeroIdx, 0) — atomic for multi-worker visibility
@@ -2086,6 +2117,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             WasmModuleBuilder.EmitU32Leb128(code, WasmOpCodes.I32AtomicRmwAdd);
             code.Add(0x02); code.Add(0x14); // align=2, offset=20 (group gen at fenceBase+20)
             WasmModuleBuilder.EmitLocalSet(code, pSavedGen);
+            EmitStopCheck(pSavedGen);
             // Arrive
             WasmModuleBuilder.EmitLocalGet(code, 13); // fenceBase
             WasmModuleBuilder.EmitI32Const(code, 1);
@@ -2227,6 +2259,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             code.Add(WasmOpCodes.AtomicPrefix);
             WasmModuleBuilder.EmitU32Leb128(code, WasmOpCodes.I32AtomicRmwAdd);
             code.Add(0x02); code.Add(0x14); // offset=20 (group gen)
+            WasmModuleBuilder.EmitLocalTee(code, pTrueGen);
             WasmModuleBuilder.EmitLocalGet(code, pSavedGen);
             code.Add(WasmOpCodes.I32Ne);
             code.Add(WasmOpCodes.BrIf);
@@ -2266,6 +2299,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             WasmModuleBuilder.EmitU32Leb128(code, 0); // continue spin
             code.Add(WasmOpCodes.End); // end loop
             code.Add(WasmOpCodes.End); // end block
+            EmitStopCheck(pTrueGen);
             code.Add(WasmOpCodes.End); // end if (group barrier)
             } // end else (pure-spin group waiter)
 

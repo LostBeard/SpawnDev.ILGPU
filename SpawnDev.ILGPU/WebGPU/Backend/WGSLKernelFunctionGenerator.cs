@@ -94,14 +94,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private HashSet<string> _declaredSyntheticCounters = new HashSet<string>();
         private List<DynamicSharedOverrideInfo> _dynamicSharedOverrides = new List<DynamicSharedOverrideInfo>();
         private bool _usesBroadcast = false;
-        private string _broadcastType = "i32"; // WGSL type for _broadcast_temp (set by ScanForSubgroupAndBroadcastUsage)
         private bool _usesPredicateBarrier; // _pred_barrier_count / _pred_barrier_result needed (set by ScanForSubgroupAndBroadcastUsage)
         private bool _usesSubgroups = false;
         private bool _usesBarriers = false;
-        // Set to true by GenerateGroupAllReduce so the module-scope atomic<i32> workgroup var is emitted.
-        // The static handler sets this via the public property to signal the need for _grp_reduce_i32.
         private bool _usesGroupReduce = false;
-        /// <summary>Set to true by GenerateGroupAllReduce to request emission of <c>var&lt;workgroup&gt; _grp_reduce_i32: atomic&lt;i32&gt;</c>.</summary>
+        /// <inheritdoc/>
         public override bool UsesGroupReduce { get => _usesGroupReduce; set => _usesGroupReduce = value; }
         // Tracks view params with sub-word element types (1=byte, 2=short/half).
         // WGSL declares these as array<atomic<u32>> but element access must extract sub-word values.
@@ -1857,9 +1854,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>The chosen views whose length is read (directly, or through a chosen view built from them).</summary>
         private readonly HashSet<Value> _chosenViewNeedsLength = new();
 
-        /// <summary>The WGSL type of a view length (<c>GetViewLength</c>'s type).</summary>
-        private string _chosenViewLengthType = "i32";
-
         private static bool IsChosenViewCandidate(Value value) =>
             value.Type is ViewType && (value is global::ILGPU.IR.Values.Predicate || value is PhiValue);
 
@@ -1919,11 +1913,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 foreach (var entry in block)
                 {
-                    if (entry.Value is global::ILGPU.IR.Values.GetViewLength gvl && _chosenViewRoots.ContainsKey(StripViewCasts(gvl.View)))
-                    {
-                        _chosenViewLengthType = TypeGenerator[gvl.Type];
+                    if (entry.Value is global::ILGPU.IR.Values.GetViewLength gvl)
                         MarkChosenViewNeedsLength(gvl.View);
-                    }
                 }
             }
         }
@@ -1956,42 +1947,44 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>The offset ("vo") or length ("vl") variable of the chosen view <paramref name="view"/>.</summary>
         private string ChosenViewVar(Value view, string suffix) => $"{Load(view).Name}_{suffix}";
 
-        /// <summary>The element offset of <paramref name="view"/> relative to its chosen-view root, as an i32 expression.</summary>
-        private string ChosenViewOffsetExpr(Value view)
-        {
-            view = StripViewCasts(view);
-            if (view is global::ILGPU.IR.Values.SubViewValue sv)
-                return $"(({SubViewOffsetExpr(sv)}) + ({ChosenViewOffsetExpr(sv.Source)}))";
-            if (_chosenViewRoots.ContainsKey(view))
-                return ChosenViewVar(view, "vo");
-            return "0";
-        }
-
-        /// <summary>The element count of <paramref name="view"/> (an arm of a chosen view) as a WGSL expression.</summary>
-        private string ChosenViewLengthExpr(Value view)
+        /// <summary>The element offset of <paramref name="view"/> relative to its root view, as an i32 expression.</summary>
+        private string ViewOffsetExpr(Value view)
         {
             view = StripViewCasts(view);
             if (view is global::ILGPU.IR.Values.SubViewValue sv)
             {
-                // SubView(int, int) and SubView(long, long) give an i32 or a 64-bit length operand
-                string length = Load(sv.Length).ToString();
-                bool lengthIs64 = sv.Length.Resolve().BasicValueType == BasicValueType.Int64;
-                bool wants64 = _chosenViewLengthType == "emu_i64" || _chosenViewLengthType == "emu_u64";
-                if (Backend.EnableI64Emulation && wants64 && !lengthIs64) return $"i64_from_i32({length})";
-                if (Backend.EnableI64Emulation && !wants64 && lengthIs64) return $"i64_to_i32({length})";
-                return length;
+                string offset = SubViewOffsetExpr(sv), source = ViewOffsetExpr(sv.Source);
+                return source == "0" ? $"({offset})" : $"(({offset}) + ({source}))";
             }
-            if (_chosenViewRoots.ContainsKey(view))
-                return ChosenViewVar(view, "vl");
-            if (view is global::ILGPU.IR.Values.Parameter param && param.Index >= KernelParamOffset)
-                return ParamViewLengthExpr(param, _chosenViewLengthType);
-            if (BodyStructViewOf(view) is { } structView)
-                return BodyStructViewLengthExpr(structView, _chosenViewLengthType);
-            throw new UnsupportedKernelFeatureException(
-                $"the length of a view chosen at run time from a {view.GetType().Name} in kernel '{Method.Name}'",
-                global::ILGPU.Runtime.AcceleratorType.WebGPU,
-                "Read the length before choosing the view, or choose between sub-views of a kernel parameter.");
+            return _chosenViewRoots.ContainsKey(view) || IsHelperViewParam(view) ? ChosenViewVar(view, "vo") : "0";
         }
+
+        /// <summary>The element count of <paramref name="view"/> as an i32 WGSL expression, or null when nothing here knows it.</summary>
+        private string? ViewLengthExpr(Value view)
+        {
+            view = StripViewCasts(view);
+            if (view is global::ILGPU.IR.Values.SubViewValue sv)
+                return LengthOperandExpr(sv.Length);
+            // a view chosen at run time, a view parameter of the helper being emitted: a variable of its own
+            if (_chosenViewRoots.ContainsKey(view) || IsHelperViewParam(view))
+                return ChosenViewVar(view, "vl");
+            // A view of a LOCAL array (LocalMemory.Allocate). It traces to no parameter, and `arrayLength(&v_arr)` exists only
+            // for runtime-sized storage arrays: an invalid shader ("Invalid BindGroupLayout ... due to a previous error";
+            // LvbTmp_IntOnly, 2026-11-09).
+            if (view is NewView localView && LocalArrayOf(localView) is not null)
+                return LengthOperandExpr(localView.Length);
+            // a view of a struct argument
+            if (BodyStructViewOf(view) is { } structView)
+                return BodyStructViewLengthExpr(structView);
+            return ResolveToParameter(view) is global::ILGPU.IR.Values.Parameter param && param.Index >= KernelParamOffset
+                ? ParamViewLengthExpr(param) : null;
+        }
+
+        /// <summary>The length of <paramref name="view"/>, an arm of a view chosen at run time.</summary>
+        private string ChosenViewLengthExpr(Value view) => ViewLengthExpr(view) ?? throw new UnsupportedKernelFeatureException(
+            $"the length of a view chosen at run time from a {StripViewCasts(view).GetType().Name} in kernel '{Method.Name}'",
+            global::ILGPU.Runtime.AcceleratorType.WebGPU,
+            "Read the length before choosing the view, or choose between sub-views of a kernel parameter.");
 
         /// <summary>Declares chosen-view variable <paramref name="name"/> at function scope (assigned where it is chosen).</summary>
         private void DeclareChosenViewVar(string name, string type)
@@ -2016,11 +2009,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var cond = Load(value.Condition);
             string vo = ChosenViewVar(value, "vo");
             DeclareChosenViewVar(vo, "i32");
-            AppendLine($"{vo} = select({ChosenViewOffsetExpr(value.FalseValue)}, {ChosenViewOffsetExpr(value.TrueValue)}, {cond});");
+            AppendLine($"{vo} = select({ViewOffsetExpr(value.FalseValue)}, {ViewOffsetExpr(value.TrueValue)}, {cond});");
             if (_chosenViewNeedsLength.Contains(value))
             {
                 string vl = ChosenViewVar(value, "vl");
-                DeclareChosenViewVar(vl, _chosenViewLengthType);
+                DeclareChosenViewVar(vl, "i32");
                 AppendLine($"{vl} = select({ChosenViewLengthExpr(value.FalseValue)}, {ChosenViewLengthExpr(value.TrueValue)}, {cond});");
             }
         }
@@ -2031,11 +2024,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (!_chosenViewRoots.ContainsKey(phi)) return false;
             string vo = ChosenViewVar(phi, "vo");
             DeclareChosenViewVar(vo, "i32");
-            viewCopies.Add((vo, ChosenViewOffsetExpr(source)));
+            viewCopies.Add((vo, ViewOffsetExpr(source)));
             if (_chosenViewNeedsLength.Contains(phi))
             {
                 string vl = ChosenViewVar(phi, "vl");
-                DeclareChosenViewVar(vl, _chosenViewLengthType);
+                DeclareChosenViewVar(vl, "i32");
                 viewCopies.Add((vl, ChosenViewLengthExpr(source)));
             }
             return true;
@@ -2176,12 +2169,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             && _bodyStructParams.TryGetValue(param.Index, out var fields)
             && field.FieldSpan.Index < fields.Count && fields[field.FieldSpan.Index] is { IsView: true } info ? info : null;
 
-        /// <summary>The element count of a body struct's view field, as a WGSL expression of type <paramref name="targetWgslType"/>.</summary>
-        private string BodyStructViewLengthExpr(BodyStructFieldInfo field, string targetWgslType)
+        /// <summary>The element count of a body struct's view field, as an i32 WGSL expression.</summary>
+        private string BodyStructViewLengthExpr(BodyStructFieldInfo field)
         {
             _bodyReferencesScalarParams = true;
-            string length = $"i32(_scalar_params[{field.ViewCountSlot}])";
-            return Backend.EnableI64Emulation && (targetWgslType == "emu_i64" || targetWgslType == "emu_u64") ? $"i64_from_i32({length})" : length;
+            return $"i32(_scalar_params[{field.ViewCountSlot}])";
         }
 
         /// <summary>
@@ -3305,12 +3297,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             SharedMemoryResolver.EmitSyntheticWorkgroupVariables(
                 new SyntheticWorkgroupConfig
                 {
-                    UsesBroadcast = _usesBroadcast,
-                    BroadcastType = _broadcastType,
                     UsesPredicateBarrier = _usesPredicateBarrier,
-                    UsesWarpShuffleEmulation = UsesWarpShuffleEmulation,
-                    UsesSubgroupsWithoutHardwareSupport = _usesSubgroups && !Backend.HasSubgroups,
-                    UsesGroupReduce = _usesGroupReduce
                 },
                 builder);
 
@@ -3369,10 +3356,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         {
                             case global::ILGPU.IR.Values.Broadcast broadcast:
                                 if (broadcast.Kind == global::ILGPU.IR.Values.BroadcastKind.GroupLevel)
-                                {
                                     _usesBroadcast = true;
-                                    _broadcastType = TypeGenerator[broadcast.Type];
-                                }
                                 else
                                     _usesSubgroups = true; // warp-level broadcast uses subgroupBroadcastFirst
                                 break;
@@ -4273,7 +4257,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             bool bodyUsesSubgroups = Backend.HasSubgroups &&
                 (bodyText.Contains("subgroup_size") || bodyText.Contains("subgroup_invocation_id") ||
                  bodyText.Contains("subgroupShuffle") || bodyText.Contains("subgroupAdd") ||
-                 bodyText.Contains("subgroupBroadcastFirst") || bodyText.Contains("subgroup_id"));
+                 bodyText.Contains("subgroupBroadcast") || bodyText.Contains("subgroup_id"));
 
             // Determine which subgroup builtins to include in the entry point signature.
             // @builtin(subgroup_id) requires 'chromium_experimental_subgroup_matrix' which
@@ -6324,27 +6308,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             else
             {
                 AppendLine($"let {target.Name} = {refPrefix}{source};");
-            }
-        }
-
-        public override void GenerateCode(DynamicMemoryLengthValue value)
-        {
-            var target = Load(value);
-            Declare(target);
-
-            // Use the override constant for dynamic shared memory length
-            // The override constant is declared as u32 but DynamicMemoryLengthValue is i32, so cast
-            if (_dynamicSharedOverrides.Count > 0)
-            {
-                // For now, all dynamic shared allocations share the same size from SharedMemoryConfig
-                // Use the first (and typically only) override constant
-                var overrideName = _dynamicSharedOverrides[0].ConstantName;
-                AppendLine($"{target} = i32({overrideName}); // dynamic memory length from override constant");
-            }
-            else
-            {
-                // Fallback: no dynamic shared memory overrides registered
-                AppendLine($"{target} = 0; // dynamic memory length (no override available)");
             }
         }
 
@@ -8401,9 +8364,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // parameter when the argument is the parameter itself (a sub-view argument passes its own length).
                         if (entry.Value is MethodCall call && WGSLFunctionGenerator.IsMonomorphizedViewHelper(call.Target))
                         {
-                            var lengthTypes = HelperViewLengthTypes(call.Target);
+                            var lengthParams = HelperLengthParams(call.Target);
                             for (int i = 0; i < call.Count && i < call.Target.Parameters.Count; i++)
-                                if (lengthTypes.ContainsKey(call.Target.Parameters[i]))
+                                if (lengthParams.Contains(call.Target.Parameters[i]))
                                 {
                                     if (ResolveToParameter(call[i].Resolve()) is global::ILGPU.IR.Values.Parameter ap)
                                         _lengthReadParams.Add(ap.Index);
@@ -8842,69 +8805,26 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// Kernel-specific GetViewLength: resolves the view back to a kernel parameter
-        /// and emits i32(arrayLength(&amp;paramN)) for storage buffer bindings.
+        /// The length of a view (<see cref="ViewLengthExpr"/>), or of a view of a vec4-packed shared array: a view cast's length is
+        /// its source's scaled by the element sizes.
         /// </summary>
         public override void GenerateCode(global::ILGPU.IR.Values.GetViewLength value)
         {
-            var target = Load(value);
-
-            // A view of a vec4-packed shared array (a view cast's length is its source's scaled by the element sizes).
-            if (TryResolveVec4SharedView(value.View, out _, out _, out _) && Vec4SharedViewLengthExpr(value.View) is string vec4SharedLength)
+            var length = (TryResolveVec4SharedView(value.View, out _, out _, out _) ? Vec4SharedViewLengthExpr(value.View) : null)
+                ?? ViewLengthExpr(value.View);
+            if (length == null)
             {
-                string vec4Prefix = _hoistedPrimitives.Contains(value) ? "" : "let ";
-                AppendLine($"{vec4Prefix}{target} = {ConvertLengthExpr(vec4SharedLength, "i32", TypeGenerator[value.Type])};");
+                base.GenerateCode(value);
                 return;
             }
-
-            // A view chosen at run time (or a view parameter of a helper emitted per binding tuple) carries its length
-            // in a variable of its own.
-            var lengthView = StripViewCasts(value.View);
-            if (_chosenViewRoots.ContainsKey(lengthView) || (lengthView is global::ILGPU.IR.Values.Parameter lengthParam && _localViewParams.ContainsKey(lengthParam)))
-            {
-                string chosenPrefix = _hoistedPrimitives.Contains(value) ? "" : "let ";
-                AppendLine($"{chosenPrefix}{target} = {ChosenViewVar(lengthView, "vl")};");
-                return;
-            }
-
-            // A view of a LOCAL array (LocalMemory.Allocate) carries its length. It traces to no parameter, and the base
-            // path below emitted `arrayLength(&v_arr)`, which WGSL defines only for runtime-sized storage arrays: an
-            // invalid shader ("Invalid BindGroupLayout ... due to a previous error"; LvbTmp_IntOnly, 2026-11-09).
-            if (LocalArrayOf(value.View) is not null && StripViewCasts(value.View) is NewView localView)
-            {
-                string prefix = _hoistedPrimitives.Contains(value) ? "" : "let ";
-                string length = Load(localView.Length).ToString();
-                bool lengthIs64 = Backend.EnableI64Emulation && localView.Length.Resolve().BasicValueType == BasicValueType.Int64;
-                AppendLine($"{prefix}{target} = {ConvertLengthExpr(length, lengthIs64 ? "emu_i64" : "i32", TypeGenerator[value.Type])};");
-                return;
-            }
-
-            // a view of a struct argument
-            if (BodyStructViewOf(value.View) is { } structView)
-            {
-                string structPrefix = _hoistedPrimitives.Contains(value) ? "" : "let ";
-                AppendLine($"{structPrefix}{target} = {BodyStructViewLengthExpr(structView, TypeGenerator[value.Type])};");
-                return;
-            }
-
-            // Try to resolve the view to a kernel parameter
-            if (ResolveToParameter(value.View) is global::ILGPU.IR.Values.Parameter param
-                && param.Index >= KernelParamOffset)
-            {
-                string prefix = _hoistedPrimitives.Contains(value) ? "" : "let ";
-                AppendLine($"{prefix}{target} = {ParamViewLengthExpr(param, TypeGenerator[value.Type])};");
-                return;
-            }
-
-            // Fallback to base implementation
-            base.GenerateCode(value);
+            string prefix = _hoistedPrimitives.Contains(value) ? "" : "let ";
+            AppendLine($"{prefix}{Load(value)} = {ConvertLengthExpr(length, "i32", TypeGenerator[value.Type])};");
         }
 
         /// <summary>
-        /// The element count of kernel view parameter <paramref name="param"/> as a WGSL expression of type
-        /// <paramref name="targetWgslType"/> (an <c>i32</c>, or <c>emu_i64</c> under 64-bit emulation).
+        /// The element count of kernel view parameter <paramref name="param"/> as an i32 WGSL expression.
         /// </summary>
-        private string ParamViewLengthExpr(global::ILGPU.IR.Values.Parameter param, string targetWgslType)
+        private string ParamViewLengthExpr(global::ILGPU.IR.Values.Parameter param)
         {
             {
                 string lengthExpr;
@@ -8954,13 +8874,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 {
                     int elemsPerWord = 4 / swElemSize; // 4 for Int8/FP8, 2 for Int16/Float16/bf16
                     lengthExpr = $"({lengthExpr} * {elemsPerWord})";
-                }
-
-                // Handle emulated i64 case
-                if (Backend.EnableI64Emulation &&
-                    (targetWgslType == "emu_i64" || targetWgslType == "emu_u64"))
-                {
-                    lengthExpr = $"i64_from_i32({lengthExpr})";
                 }
 
                 return lengthExpr;

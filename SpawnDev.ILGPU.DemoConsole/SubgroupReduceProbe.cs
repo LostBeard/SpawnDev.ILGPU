@@ -173,7 +173,7 @@ internal static class SubgroupReduceProbe
                     var lines = wgsl.Split('\n');
                     int firstHit = Array.FindIndex(lines, l =>
                         l.Contains("subgroupAdd", StringComparison.Ordinal) ||
-                        l.Contains("_grp_sg_results", StringComparison.Ordinal) ||
+                        l.Contains("_exchange", StringComparison.Ordinal) ||
                         l.Contains("Reduce", StringComparison.Ordinal));
                     if (firstHit >= 0)
                     {

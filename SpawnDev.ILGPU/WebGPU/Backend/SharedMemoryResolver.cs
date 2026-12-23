@@ -66,23 +66,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
     /// </summary>
     public struct SyntheticWorkgroupConfig
     {
-        /// <summary>Whether a broadcast temp variable is needed.</summary>
-        public bool UsesBroadcast;
-
         /// <summary>Whether the predicate-barrier counter and result (<c>Group.BarrierPopCount</c> / <c>And</c> / <c>Or</c>) are needed.</summary>
         public bool UsesPredicateBarrier;
 
-        /// <summary>WGSL type for broadcast temp (e.g., "i32", "f32").</summary>
-        public string BroadcastType;
-
-        /// <summary>Whether warp shuffle emulation via shared memory is needed.</summary>
-        public bool UsesWarpShuffleEmulation;
-
-        /// <summary>Whether subgroups are used but not available (requires emulation).</summary>
-        public bool UsesSubgroupsWithoutHardwareSupport;
-
-        /// <summary>Whether group-level reduction atomics are needed.</summary>
-        public bool UsesGroupReduce;
     }
 
     /// <summary>
@@ -184,6 +170,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
+        /// The length the WebGPU group and warp operations allocate for "one element per thread of the group": it is declared with the
+        /// group's real size. The operations took 2,048 elements before, 32 KB of emulated doubles (Ozaki, 16 bytes) per call and the
+        /// whole workgroup memory of most devices. No kernel's own array can have this length: it is far above what any device offers.
+        /// </summary>
+        internal const int OnePerThread = 1 << 20;
+
+        /// <summary>
         /// Creates a SharedMemoryResolver pre-populated with shared allocations from the backend context.
         /// </summary>
         /// <param name="sharedAllocations">Static shared memory allocations from the backend context.</param>
@@ -235,7 +228,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         wgslType = $"vec4<{lane}>";
                     }
                 }
-                var declaration = $"var<workgroup> {name} : array<{wgslType}, {entryCount}>;";
+                string entries = $"{entryCount}";
+                if (alloca.ArraySize == OnePerThread)
+                    entries = entryCount == OnePerThread ? WGSLCodeGenerator.GroupThreads
+                        : entryCount > OnePerThread ? $"4u * {WGSLCodeGenerator.GroupThreads}" : $"({WGSLCodeGenerator.GroupThreads} + 3u) / 4u";
+                var declaration = $"var<workgroup> {name} : array<{wgslType}, {entries}>;";
                 // the report a kernel author needs to restage a tile (Tuvok): which shared array lost its 16-byte accesses, and why
                 if (ScalarBackedVars.Contains(name))
                     declaration += $" // scalar-backed (WGSL 8.5.1.3: lanes of one vec4 written by different invocations race): {typeGenerator.LaneWriteReason(alloca.Alloca)}";
@@ -446,6 +443,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
         }
 
+        /// <summary>The override constant holding the number of elements of a dynamic shared array.</summary>
+        /// <param name="index">The array's index in the kernel's list of dynamic shared allocations.</param>
+        internal static string DynamicLengthName(int index) => $"DYNAMIC_SHARED_SIZE_{index}";
+
         /// <summary>
         /// Emits dynamic shared memory declarations with pipeline-overridable constants.
         /// </summary>
@@ -478,7 +479,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
                 var wgslType = typeGenerator[alloca.ElementType];
                 int elementSize = alloca.ElementSize;
-                string overrideConstName = $"DYNAMIC_SHARED_SIZE_{alloca.Index}";
+                string overrideConstName = DynamicLengthName(alloca.Index);
 
                 builder.AppendLine($"override {overrideConstName} : u32 = 1u;");
                 builder.AppendLine($"var<workgroup> {varName} : array<{wgslType}, {overrideConstName}>;");
@@ -493,7 +494,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// Emits synthetic workgroup variables (broadcast temp, shuffle buffer, group reduce atomics).
+        /// Emits the predicate barriers' workgroup variables. (WebGPUBackend declares the broadcast variables and exchange arrays, by use.)
         /// </summary>
         /// <param name="config">Configuration describing which synthetic variables are needed.</param>
         /// <param name="builder">StringBuilder for WGSL output.</param>
@@ -501,35 +502,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             in SyntheticWorkgroupConfig config,
             StringBuilder builder)
         {
-            if (config.UsesBroadcast)
-            {
-                builder.AppendLine();
-                builder.AppendLine("// Workgroup broadcast shared memory");
-                builder.AppendLine($"var<workgroup> _broadcast_temp : {config.BroadcastType};");
-            }
-
             if (config.UsesPredicateBarrier)
             {
                 builder.AppendLine();
                 builder.AppendLine("// Predicate barrier (Group.BarrierPopCount / BarrierAnd / BarrierOr): counter + uniform result");
                 builder.AppendLine("var<workgroup> _pred_barrier_count : atomic<u32>;");
                 builder.AppendLine("var<workgroup> _pred_barrier_result : u32;");
-            }
-
-            if (config.UsesSubgroupsWithoutHardwareSupport || config.UsesWarpShuffleEmulation)
-            {
-                builder.AppendLine();
-                builder.AppendLine("// Warp shuffle emulation shared memory (256 u32 slots = 4 per thread for Ozaki vec4<f32> emulated types)");
-                builder.AppendLine("var<workgroup> _warp_shuffle_buf : array<u32, 256>;");
-            }
-
-            if (config.UsesGroupReduce)
-            {
-                builder.AppendLine();
-                builder.AppendLine("// Group-level reduction shared memory (for GenerateGroupAllReduce)");
-                builder.AppendLine("var<workgroup> _grp_reduce_i32 : atomic<i32>;");
-                builder.AppendLine("var<workgroup> _grp_reduce_u32 : atomic<u32>;");
-                builder.AppendLine("var<workgroup> _grp_sg_results : array<u32, 64>; // per-subgroup partial results (2 slots per sg for 64-bit types)");
             }
         }
 

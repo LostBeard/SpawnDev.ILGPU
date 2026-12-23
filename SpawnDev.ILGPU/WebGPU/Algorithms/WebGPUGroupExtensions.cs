@@ -13,6 +13,7 @@ using ILGPU.Algorithms;
 using ILGPU.Algorithms.ScanReduceOperations;
 using System;
 using System.Runtime.CompilerServices;
+using SpawnDev.ILGPU.WebGPU.Backend;
 
 namespace SpawnDev.ILGPU.WebGPU.Algorithms
 {
@@ -32,21 +33,13 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             AllReduce<T, TReduction>(value);
 
         /// <summary cref="GroupExtensions.AllReduce{T, TReduction}(T)"/>
-        /// <remarks>
-        /// Allocation size (2048) must be at least as large as the maximum workgroup
-        /// size (1024 on WebGPU) so every thread can write its value. Using 2048 also
-        /// keeps it distinct from common histogram buffers (1024) to prevent shared
-        /// memory aliasing in the WGSL code generator's type+size matcher.
-        /// </remarks>
         public static T AllReduce<T, TReduction>(T value)
             where T : unmanaged
             where TReduction : struct, IScanReduceOperation<T>
         {
             // Use shared memory approach — no warp shuffle needed.
             // Every thread writes its value, then first thread reduces.
-            // Size 2048 — must cover max workgroup size (1024) and stay distinct
-            // from histogram buffers (1024) to avoid WGSL shared memory aliasing.
-            var sharedMemory = SharedMemory.Allocate<T>(2048);
+            var sharedMemory = SharedMemory.Allocate<T>(SharedMemoryResolver.OnePerThread);
             sharedMemory[Group.LinearIndex] = value;
             Group.Barrier();
 
@@ -135,15 +128,6 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
         /// <summary>
         /// Performs a group-wide inclusive scan using shared memory.
         /// </summary>
-        /// <remarks>
-        /// IMPORTANT: The allocation size (2048) must differ from other shared memory
-        /// allocations used in the same kernel (e.g. RadixSortKernel1's histogram buffer
-        /// of groupSize*unrollFactor = 1024 ints). The WGSL code generator resolves
-        /// shared memory allocations by (elementType, arraySize). If two allocations
-        /// share the same type+size, they can be aliased to the same var&lt;workgroup&gt;
-        /// variable, corrupting data. Using 2048 here ensures the scan workspace is
-        /// distinguishable from any 1024-element histogram buffer.
-        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static ArrayView<T> InclusiveScanImplementation<T, TScanOperation>(
             T value)
@@ -151,9 +135,7 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             where TScanOperation : struct, IScanReduceOperation<T>
         {
             // Load values into shared memory
-            // Size 2048 (not 1024) to avoid aliasing with same-typed, same-sized
-            // shared allocations in the calling kernel (see remarks above).
-            var sharedMemory = SharedMemory.Allocate<T>(2048);
+            var sharedMemory = SharedMemory.Allocate<T>(SharedMemoryResolver.OnePerThread);
             sharedMemory[Group.LinearIndex] = value;
             Group.Barrier();
 
@@ -188,7 +170,7 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             var nextBoundary = scanOperation.Apply(leftBoundary, rightBoundary);
             return scanOperation.Apply(
                 nextBoundary,
-                Group.Broadcast(currentValue, Group.DimX - 1));
+                Group.Broadcast(currentValue, Group.Dimension.Size - 1));
         }
 
         /// <summary>

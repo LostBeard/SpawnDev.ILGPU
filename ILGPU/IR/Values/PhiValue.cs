@@ -13,6 +13,7 @@ using ILGPU.IR.Construction;
 using ILGPU.IR.Types;
 using ILGPU.Util;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -111,6 +112,45 @@ namespace ILGPU.IR.Values
             /// <summary>
             /// Returns the value of <paramref name="value"/>.
             /// </summary>
+            public readonly Value RemapValue(
+                PhiValue phiValue,
+                BasicBlock updatedBlock,
+                Value value) =>
+                value;
+        }
+
+        /// <summary>
+        /// Remaps the arguments of all edges from one block to a single edge from another
+        /// block. (A block has several edges to the same target if several cases of its
+        /// switch go there; they carry the same values.)
+        /// </summary>
+        /// <param name="oldBlock">The block the edges come from.</param>
+        /// <param name="newBlock">The block the single edge comes from.</param>
+        internal readonly struct EdgeRemapper(BasicBlock oldBlock, BasicBlock newBlock) :
+            IArgumentRemapper
+        {
+            private readonly HashSet<PhiValue> merged = new();
+
+            /// <summary cref="IArgumentRemapper.CanRemap(PhiValue)"/>
+            public readonly bool CanRemap(PhiValue phiValue)
+            {
+                int numEdges = 0;
+                foreach (var source in phiValue.Sources)
+                    numEdges += source == oldBlock ? 1 : 0;
+                return numEdges > (oldBlock == newBlock ? 1 : 0);
+            }
+
+            /// <summary cref="IArgumentRemapper.TryRemap"/>
+            public readonly bool TryRemap(
+                PhiValue phiValue,
+                BasicBlock block,
+                out BasicBlock updatedBlock)
+            {
+                updatedBlock = block == oldBlock ? newBlock : block;
+                return block != oldBlock || merged.Add(phiValue);
+            }
+
+            /// <summary cref="IArgumentRemapper.RemapValue"/>
             public readonly Value RemapValue(
                 PhiValue phiValue,
                 BasicBlock updatedBlock,

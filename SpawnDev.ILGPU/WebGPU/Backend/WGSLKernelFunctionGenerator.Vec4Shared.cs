@@ -166,6 +166,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
         }
 
+        /// <summary>A length operand (i32, or 64-bit from <c>SubView(long, long)</c>) as an i32 WGSL expression.</summary>
         private string LengthOperandExpr(Value length)
         {
             bool is64 = Backend.EnableI64Emulation && length.Resolve().BasicValueType == BasicValueType.Int64;

@@ -339,11 +339,6 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// </summary>
         private readonly Dictionary<string, (string ElemType, int ArraySize)> _sharedAllocaMetadata = new();
 
-        /// <summary>
-        /// Element size in bytes for dynamic shared memory allocations.
-        /// </summary>
-        private int _dynamicSharedElementSize = 0;
-
         // === Helper function mode ===
 
         /// <summary>
@@ -446,6 +441,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
 
             // Set up helper-specific parameters
             SetupHelperParameters();
+
+            AllocatePhiViewLengths();
 
             // Generate code (state machine for multi-block)
             var blocks = Method.Blocks;
@@ -915,11 +912,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             SetupSharedAllocations(Allocas.DynamicSharedAllocations, isDynamic: true);
 
             // Propagate metadata to GeneratorArgs for WasmCompiledKernel
-            // NOTE: Only set SharedMemorySize and DynamicSharedElementSize here.
+            // NOTE: Only set SharedMemorySize here.
             // BarrierCount and HasBarriers are set AFTER code generation in GenerateCode()
             // because _barrierCounter is incremented during IR visiting (GenerateCode(Barrier)).
             _generatorArgs.SharedMemorySize = _sharedMemorySize;
-            _generatorArgs.DynamicSharedElementSize = _dynamicSharedElementSize;
 
             // (i64 fixup removed — Int64 params are now handled as user params)
 
@@ -973,6 +969,14 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             {
                 if (valueEntry.Value is PhiValue phi)
                 {
+                    if (_phiViewLengths.TryGetValue(phi, out uint phiLength))
+                        for (int j = 0; j < phi.Count; j++)
+                        {
+                            if (phi.Sources[j] != source) continue;
+                            if (!EmitViewLengthArm(phi[j], 0)) throw new InvalidOperationException($"no length for operand {j} of the view phi {phi}");
+                            Code.Add(WasmOpCodes.I32WrapI64);
+                            setOrder.Add(phiLength);
+                        }
                     if (TryPushSlpPhi(phi, source, setOrder)) continue;
                     for (int j = 0; j < phi.Count; j++)
                     {
@@ -998,6 +1002,35 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             }
             for (int i = setOrder.Count - 1; i >= 0; i--)
                 WasmModuleBuilder.EmitLocalSet(Code, setOrder[i]);
+        }
+
+        /// <summary>
+        /// The element counts (i32 locals) of the views assigned in more than one branch or changed by a loop: a view's own local holds
+        /// its pointer only. Set with the phi, on every edge (<see cref="PushPhiValues"/>).
+        /// </summary>
+        private readonly Dictionary<PhiValue, uint> _phiViewLengths = new();
+
+        /// <summary>
+        /// Gives a length local to each phi of views whose operands all have a length that can be read, other such phis included.
+        /// Called once per function, after its parameters are set up and before its code.
+        /// </summary>
+        private void AllocatePhiViewLengths()
+        {
+            foreach (var block in Method.Blocks)
+                foreach (var entry in block)
+                    if (entry.Value is PhiValue phi && phi.Type is ViewType) _phiViewLengths.Add(phi, 0);
+            bool changed = _phiViewLengths.Count > 0;
+            while (changed)
+            {
+                changed = false;
+                foreach (var phi in new List<PhiValue>(_phiViewLengths.Keys))
+                {
+                    bool readable = true;
+                    foreach (Value operand in phi.Nodes) readable &= CanEmitViewLength(operand, 0);
+                    if (!readable) changed |= _phiViewLengths.Remove(phi);
+                }
+            }
+            foreach (var phi in new List<PhiValue>(_phiViewLengths.Keys)) _phiViewLengths[phi] = AllocateNewLocal(WasmOpCodes.I32);
         }
 
         /// <summary>
@@ -1109,7 +1142,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 foreach (var entry in block)
                 {
                     var value = entry.Value;
-                    bytes += 8;
+                    bytes += value is PhiValue { Type: ViewType } ? 16 : 8;   // a view phi has a length local too (_phiViewLengths)
                     if (value is Alloca alloca)
                     {
                         long elements = alloca.IsArrayAllocation(out var length) ? Math.Max(1, length.Int32Value) : 1;
@@ -1184,6 +1217,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             // By the time GenerateCode() runs, all helpers have been registered.
             AssignHelperFunctionIndices();
 
+            AllocatePhiViewLengths();
             var blocks = Method.Blocks;
             _blockCount = blocks.Count;
 
@@ -1439,7 +1473,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 // Margin raised 20 -> 100 (2026-06-10): EmitVerifiedAtomicStore allocates
                 // 2 locals per atomic-store site during IR visiting; the spill region
                 // must cover them or saves overflow into the alloca region.
-                int estimatedStateBytes = (irValueCount + 100) * 8;
+                int estimatedStateBytes = (irValueCount + _phiViewLengths.Count + 100) * 8;
                 _scratchNextOffset = (_phaseStateOffset + estimatedStateBytes + 7) & ~7;
             }
 
@@ -4639,8 +4673,8 @@ EmitSaveAllLocals();
         /// <summary>
         /// Pushes the i64 element count of <paramref name="view"/> when it is a sub-view or a select of views (each arm
         /// a sub-view, a select of views, or a kernel view parameter). Returns false for anything else (the caller
-        /// traces it to a kernel parameter). A PHI of views has no length to read here - the view is a bare pointer
-        /// local - and is refused rather than read as 0.
+        /// traces it to a kernel parameter). A phi of views has a length local of its own (<see cref="_phiViewLengths"/>);
+        /// one with an operand of unknown length is refused rather than read as 0.
         /// </summary>
         private bool TryEmitViewLength(Value view, int depth)
         {
@@ -4702,9 +4736,15 @@ EmitSaveAllLocals();
                 Code.Add(WasmOpCodes.Select);
                 return true;
             }
-            if (current is PhiValue phi && phi.Type is ViewType)
+            if (current is PhiValue phi && _phiViewLengths.TryGetValue(phi, out uint phiLength))
+            {
+                WasmModuleBuilder.EmitLocalGet(Code, phiLength);
+                Code.Add(WasmOpCodes.I64ExtendI32S);
+                return true;
+            }
+            if (current is PhiValue { Type: ViewType })
                 throw new SpawnDev.ILGPU.UnsupportedKernelFeatureException(
-                    feature: "the length of a view assigned in more than one branch (a phi of views)",
+                    feature: "the length of a view assigned in more than one branch, one of them a view whose length is unknown",
                     backend: global::ILGPU.Runtime.AcceleratorType.Wasm,
                     remediation: "Read the length in each branch, or choose the view with a conditional expression.");
             return false;
@@ -4795,7 +4835,7 @@ EmitSaveAllLocals();
 
         /// <summary>
         /// True when <see cref="TryEmitViewLength"/> or <see cref="TryEmitParameterViewLength"/> can push this view's
-        /// length without throwing (no phi of views, every select arm resolvable). Emits nothing.
+        /// length without throwing (every select arm and phi operand resolvable). Emits nothing.
         /// </summary>
         private bool CanEmitViewLength(Value view, int depth)
         {
@@ -4817,7 +4857,7 @@ EmitSaveAllLocals();
             if (current is NewView localView && IsAllocaView(localView)) return true;
             if (current is Predicate pred && pred.Type is ViewType)
                 return depth < 16 && CanEmitViewLength(pred.TrueValue, depth + 1) && CanEmitViewLength(pred.FalseValue, depth + 1);
-            if (current is PhiValue) return false;
+            if (current is PhiValue viewPhi) return _phiViewLengths.ContainsKey(viewPhi);
             if (TryGetStructViewLength(current, out _)) return true;
             int paramIdx = TraceToParameter(current);
             if (paramIdx < 0) return false;
@@ -4829,7 +4869,7 @@ EmitSaveAllLocals();
         /// <summary>
         /// Pushes a helper call's IR arguments. A view argument is its pointer and then its element count (i32), which
         /// the helper reads for ArrayView.Length (see SetupHelperParameters). A view whose length cannot be traced here
-        /// (a phi of views) passes 0, as every helper view did before the count was passed.
+        /// passes 0, as every helper view did before the count was passed.
         /// </summary>
         private void EmitHelperArguments(Method targetMethod, MethodCall methodCall)
         {
@@ -5098,6 +5138,54 @@ EmitSaveAllLocals();
 
         #region Shared Memory
 
+        /// <summary>The offset of a dynamic shared array: it lies in front of the shared memory (see <see cref="EmitSharedAllocaAddress"/>).</summary>
+        private const int DynamicSharedOffset = -1;
+
+        /// <summary>
+        /// Reserves shared memory at a multiple of 8 and returns its offset. An atomic 64-bit access traps at any other address,
+        /// and the kernel's other threads then wait at their next barrier for the one that trapped.
+        /// </summary>
+        private int ReserveSharedMemory(int bytes)
+        {
+            int offset = (_sharedMemorySize + 7) & ~7;
+            _sharedMemorySize = offset + ((bytes + 3) & ~3);
+            _hasBarriers = true;
+            return offset;
+        }
+
+        /// <summary>The element size in bytes of a shared array.</summary>
+        private static int SharedElementSize(Alloca alloca) => (alloca.Type as AddressSpaceType)?.ElementType switch
+        {
+            PrimitiveType primitive => GetElementSize(primitive.BasicValueType),
+            StructureType structure => structure.Size,
+            _ => 4,
+        };
+
+        /// <summary>
+        /// Emits the address of a shared array: the start of the shared memory plus <paramref name="offset"/>. The dynamic array, whose
+        /// length comes with the launch, ends where the shared memory starts: behind it lie slots that later code adds (broadcasts, shuffles).
+        /// </summary>
+        private void EmitSharedAllocaAddress(Alloca alloca, int offset)
+        {
+            WasmModuleBuilder.EmitLocalGet(Code, _sharedMemBaseLocal);
+            if (offset == DynamicSharedOffset)
+            {
+                WasmModuleBuilder.EmitLocalGet(Code, _dynamicSharedLengthLocal);
+                WasmModuleBuilder.EmitI32Const(Code, SharedElementSize(alloca));
+                Code.Add(WasmOpCodes.I32Mul);
+                WasmModuleBuilder.EmitI32Const(Code, 7);
+                Code.Add(WasmOpCodes.I32Add);
+                WasmModuleBuilder.EmitI32Const(Code, ~7);
+                Code.Add(WasmOpCodes.I32And);
+                Code.Add(WasmOpCodes.I32Sub);
+            }
+            else if (offset > 0)
+            {
+                WasmModuleBuilder.EmitI32Const(Code, offset);
+                Code.Add(WasmOpCodes.I32Add);
+            }
+        }
+
         /// <summary>
         /// Sets up shared memory allocations by computing byte offsets within the shared memory region.
         /// Each allocation gets a fixed offset from sharedMemBase that the Alloca handler will use.
@@ -5113,53 +5201,18 @@ EmitSaveAllLocals();
                 if (_sharedAllocaOffsets.ContainsKey(key))
                     continue;
 
-                int elemSize = 4; // default i32
-                string elemTypeStr = "i32";
-
-                // Determine element size from the alloca type
-                if (allocaInfo.Alloca.Type is AddressSpaceType addrType)
-                {
-                    elemTypeStr = addrType.ElementType.ToString();
-                    if (addrType.ElementType is PrimitiveType pt)
-                        elemSize = GetElementSize(pt.BasicValueType);
-                    else if (addrType.ElementType is StructureType st)
-                        elemSize = st.Size;
-                }
-
+                int elemSize = SharedElementSize(allocaInfo.Alloca);
+                string elemTypeStr = (allocaInfo.Alloca.Type as AddressSpaceType)?.ElementType.ToString() ?? "i32";
                 int arraySize = allocaInfo.IsArray ? allocaInfo.ArraySize : 1;
-
+                int offset = isDynamic ? DynamicSharedOffset : ReserveSharedMemory(arraySize * elemSize);
+                _sharedAllocaOffsets[key] = offset;
+                _sharedAllocaMetadata[key] = (elemTypeStr, arraySize);
                 if (isDynamic)
                 {
-                    // Dynamic shared memory: size determined at runtime
-                    // Placed at the end of static shared allocations
-                    _sharedAllocaOffsets[key] = _sharedMemorySize;
-                    _sharedAllocaMetadata[key] = (elemTypeStr, arraySize);
-                    _dynamicSharedElementSize = elemSize;
+                    _generatorArgs.DynamicSharedElementSize = Math.Max(_generatorArgs.DynamicSharedElementSize, elemSize);
                     _hasBarriers = true;
-                    if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-SharedMem] Dynamic alloca {key}: offset={_sharedMemorySize}, elemSize={elemSize}");
-                    // Don't advance _sharedMemorySize — dynamic size is not known at compile time
                 }
-                else if (allocaInfo.IsArray)
-                {
-                    int arrayBytes = allocaInfo.ArraySize * elemSize;
-                    // Align to 4 bytes
-                    arrayBytes = (arrayBytes + 3) & ~3;
-                    _sharedAllocaOffsets[key] = _sharedMemorySize;
-                    _sharedAllocaMetadata[key] = (elemTypeStr, arraySize);
-                    _sharedMemorySize += arrayBytes;
-                    _hasBarriers = true;
-                    if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-SharedMem] Static array alloca {key}: offset={_sharedMemorySize - arrayBytes}, size={arrayBytes}, arrayLen={allocaInfo.ArraySize}, elemSize={elemSize}");
-                }
-                else
-                {
-                    // Single scalar shared
-                    int scalarBytes = (elemSize + 3) & ~3; // align to 4
-                    _sharedAllocaOffsets[key] = _sharedMemorySize;
-                    _sharedAllocaMetadata[key] = (elemTypeStr, arraySize);
-                    _sharedMemorySize += scalarBytes;
-                    _hasBarriers = true;
-                    if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-SharedMem] Scalar alloca {key}: offset={_sharedMemorySize - scalarBytes}, size={scalarBytes}");
-                }
+                if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-SharedMem] Alloca {key}: offset={offset}, length={arraySize}, elemSize={elemSize}, dynamic={isDynamic}");
             }
         }
 
@@ -5262,12 +5315,7 @@ EmitSaveAllLocals();
 
             // Shared memory allocation: compute address in linear memory
             var target = AllocateLocal(value);
-            WasmModuleBuilder.EmitLocalGet(Code, _sharedMemBaseLocal);
-            if (offset > 0)
-            {
-                WasmModuleBuilder.EmitI32Const(Code, offset);
-                Code.Add(WasmOpCodes.I32Add);
-            }
+            EmitSharedAllocaAddress(value, offset);
             WasmModuleBuilder.EmitLocalSet(Code, target);
             if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-SharedMem] Alloca {key}: sharedMemBase + {offset}");
         }
@@ -5373,221 +5421,99 @@ EmitSaveAllLocals();
         }
 
         /// <summary>
-        /// Counter for broadcast shared memory slots.
+        /// <c>Group.Broadcast</c> and <c>Warp.Broadcast</c> through shared memory: the origin (a thread of the group, or a lane of each
+        /// warp) stores its value and then a tag in the slot of its group or warp, barrier, all threads load the value, barrier (so the
+        /// next execution cannot overwrite it before all have read it).
         /// </summary>
-        private int _broadcastCounter = 0;
-
-        /// <summary>
-        /// Override for Broadcast: emulates Group.Broadcast using shared memory + atomic barriers.
-        /// Pattern:
-        ///   1. Origin thread stores its value to a dedicated shared memory slot
-        ///   2. Barrier (all threads sync)
-        ///   3. All threads load from the shared slot
-        ///   4. Barrier (prevent origin from overwriting before others finish reading)
-        /// </summary>
+        /// <remarks>
+        /// The tag is a count of this site's executions (uniform control flow keeps the count the same in all threads). A reader waits
+        /// until the tag is its own count, so it never takes the value of the execution before, which it could see for a moment after the
+        /// barrier. The wait is short: the origin has stored both before any thread passes the barrier. The dispatcher zeroes the slots
+        /// between groups, and the count starts at 0 again with fresh locals.
+        /// </remarks>
         public override void GenerateCode(Broadcast broadcast)
         {
             var wasmType = GetWasmType(broadcast);
             var target = AllocateLocal(broadcast, wasmType);
             var source = broadcast.Variable.Resolve();
             var origin = broadcast.Origin.Resolve();
+            bool ofWarp = broadcast.Kind == BroadcastKind.WarpLevel;
+            const int warpSize = WasmBackend.WasmWarpSize;
 
-            // Allocate a value slot and a tag slot in shared memory for this broadcast.
-            // The tag is a MONOTONIC PER-EXECUTION SEQUENCE (2026-06-10, Seven): each fiber
-            // keeps a per-site iteration counter in a local (uniform control flow keeps all
-            // fibers in lockstep), the origin publishes value THEN tag=seq, and readers spin
-            // until tag == their own seq. This makes freshness LOCALLY VERIFIABLE for every
-            // execution: a stale slot (one publication behind) can never pass the guard, it
-            // just makes the reader wait out the propagation. The previous tag (= group index)
-            // was VACUOUS within a group - constant across a kernel's repeated broadcasts to
-            // the same slot (e.g. the scan tile-carry loop) and equal to the zero-initialized
-            // slot for group 0 - which silently exposed the one-publication-behind residual
-            // at the JS->wasm re-entry boundary. The spin needs no yield escape: the origin's
-            // store always completes a full dispatcher phase BEFORE any reader spins (barrier1
-            // separates them), so the wait is bounded by memory propagation, not scheduling.
-            // Cross-group: the dispatcher zeroes the tag slot between groups and the seq local
-            // restarts at 1 with fresh locals, so group N+1's first spin still verifies.
-            int broadcastSlotOffset = _sharedMemorySize;
-            int slotSize = wasmType switch
-            {
-                WasmOpCodes.I64 => 8,
-                WasmOpCodes.F64 => 8,
-                _ => 4
-            };
-            int valueSlotSize = (slotSize + 3) & ~3; // align to 4
-            int tagSlotOffset = broadcastSlotOffset + valueSlotSize; // i32 tag
-            _sharedMemorySize += valueSlotSize + 4;
-            _hasBarriers = true;
+            int tagOffset = wasmType is WasmOpCodes.I64 or WasmOpCodes.F64 ? 8 : 4;
+            int slotSize = tagOffset * 2;
+            int slots = ReserveSharedMemory(ofWarp ? MaxThreadsPerGroup / warpSize * slotSize : slotSize);
 
-            // Determine store/load ops and alignment for this type
-            byte storeOp, loadOp;
-            uint align;
-            switch (wasmType)
+            // the slot of this group or warp
+            var slotLocal = AllocateNewLocal(WasmOpCodes.I32);
+            WasmModuleBuilder.EmitLocalGet(Code, _sharedMemBaseLocal);
+            WasmModuleBuilder.EmitI32Const(Code, slots);
+            Code.Add(WasmOpCodes.I32Add);
+            if (ofWarp)
             {
-                case WasmOpCodes.I64:
-                    storeOp = WasmOpCodes.I64Store;
-                    loadOp = WasmOpCodes.I64Load;
-                    align = 3;
-                    break;
-                case WasmOpCodes.F32:
-                    storeOp = WasmOpCodes.F32Store;
-                    loadOp = WasmOpCodes.F32Load;
-                    align = 2;
-                    break;
-                case WasmOpCodes.F64:
-                    storeOp = WasmOpCodes.F64Store;
-                    loadOp = WasmOpCodes.F64Load;
-                    align = 3;
-                    break;
-                default: // I32
-                    storeOp = WasmOpCodes.I32Store;
-                    loadOp = WasmOpCodes.I32Load;
-                    align = 2;
-                    break;
+                WasmModuleBuilder.EmitLocalGet(Code, _threadIdXLocal);
+                WasmModuleBuilder.EmitI32Const(Code, warpSize);
+                Code.Add(WasmOpCodes.I32DivU);
+                WasmModuleBuilder.EmitI32Const(Code, slotSize);
+                Code.Add(WasmOpCodes.I32Mul);
+                Code.Add(WasmOpCodes.I32Add);
+            }
+            WasmModuleBuilder.EmitLocalSet(Code, slotLocal);
+
+            void EmitTagAddress()
+            {
+                WasmModuleBuilder.EmitLocalGet(Code, slotLocal);
+                WasmModuleBuilder.EmitI32Const(Code, tagOffset);
+                Code.Add(WasmOpCodes.I32Add);
             }
 
-            // Per-site monotonic sequence: seq += 1 on EVERY execution, ALL fibers.
-            // Uniform control flow (required by the barriers below) keeps every fiber's
-            // counter identical; the local is saved/restored across yields with all locals,
-            // and resets to 0 with fresh locals at each new group (phase 0, no restore).
-            var seqLocal = AllocateNewLocal(WasmOpCodes.I32);
-            WasmModuleBuilder.EmitLocalGet(Code, seqLocal);
+            // the count of this site's executions
+            var countLocal = AllocateNewLocal(WasmOpCodes.I32);
+            WasmModuleBuilder.EmitLocalGet(Code, countLocal);
             WasmModuleBuilder.EmitI32Const(Code, 1);
             Code.Add(WasmOpCodes.I32Add);
-            WasmModuleBuilder.EmitLocalSet(Code, seqLocal);
+            WasmModuleBuilder.EmitLocalSet(Code, countLocal);
 
-            // Step 1: if (threadIdX == origin) { mem[sharedMemBase + offset] = source }
+            // the origin stores the value, then the tag
             WasmModuleBuilder.EmitLocalGet(Code, _threadIdXLocal);
+            if (ofWarp)
+            {
+                WasmModuleBuilder.EmitI32Const(Code, warpSize);
+                Code.Add(WasmOpCodes.I32RemU);
+            }
             EmitGetLocal(origin);
             Code.Add(WasmOpCodes.I32Eq);
             Code.Add(WasmOpCodes.If);
             Code.Add(WasmOpCodes.Void);
-
-            // Store: address = sharedMemBase + broadcastSlotOffset
-            WasmModuleBuilder.EmitLocalGet(Code, _sharedMemBaseLocal);
-            if (broadcastSlotOffset > 0)
-            {
-                WasmModuleBuilder.EmitI32Const(Code, broadcastSlotOffset);
-                Code.Add(WasmOpCodes.I32Add);
-            }
-            // Atomic store for multi-worker visibility
+            WasmModuleBuilder.EmitLocalGet(Code, slotLocal);
             EmitGetLocal(source);
-            if (_hasBarriers)
-            {
-                // Convert to atomic store (reinterpret floats to ints)
-                switch (wasmType)
-                {
-                    case WasmOpCodes.F32:
-                        Code.Add(WasmOpCodes.I32ReinterpretF32);
-                        EmitVerifiedAtomicStore(32); // residual race fix
-                        break;
-                    case WasmOpCodes.F64:
-                        Code.Add(WasmOpCodes.I64ReinterpretF64);
-                        EmitVerifiedAtomicStore(64); // residual race fix
-                        break;
-                    case WasmOpCodes.I64:
-                        EmitVerifiedAtomicStore(64); // residual race fix
-                        break;
-                    default: // I32
-                        EmitVerifiedAtomicStore(32); // residual race fix
-                        break;
-                }
-            }
-            else
-                WasmModuleBuilder.EmitStore(Code, storeOp, align, 0);
+            EmitTypedStore(wasmType);
+            EmitTagAddress();
+            WasmModuleBuilder.EmitLocalGet(Code, countLocal);
+            EmitTypedStore(WasmOpCodes.I32);
+            Code.Add(WasmOpCodes.End);
 
-            // Publish tag = seq AFTER the value store (program order is load-bearing:
-            // a reader that observes tag == seq via seq_cst load is guaranteed to see
-            // the value store that seq_cst-precedes it). Readers verify before loading.
-            WasmModuleBuilder.EmitLocalGet(Code, _sharedMemBaseLocal);
-            if (tagSlotOffset > 0)
-            {
-                WasmModuleBuilder.EmitI32Const(Code, tagSlotOffset);
-                Code.Add(WasmOpCodes.I32Add);
-            }
-            WasmModuleBuilder.EmitLocalGet(Code, seqLocal);
-            EmitVerifiedAtomicStore(32); // residual race fix
+            EmitBarrier(_barrierCounter++);
 
-            Code.Add(WasmOpCodes.End); // end if
-
-            // Step 2: Barrier — ensure the origin's store is visible to all threads
-            int barrier1 = _barrierCounter++;
-            EmitBarrier(barrier1);
-
-            // Step 3: All threads spin until tag == THIS execution's seq, then load value.
-            // A slot still holding the previous publication (tag = seq-1) can no longer
-            // pass; the reader waits out the propagation instead of silently consuming
-            // stale data. Bounded wait: the origin's store completed a full dispatcher
-            // phase ago (barrier1), so this only ever waits on memory visibility.
-            Code.Add(WasmOpCodes.Block);
-            Code.Add(WasmOpCodes.Void);
+            // wait for the tag, then load the value
             Code.Add(WasmOpCodes.Loop);
             Code.Add(WasmOpCodes.Void);
-            WasmModuleBuilder.EmitLocalGet(Code, _sharedMemBaseLocal);
-            if (tagSlotOffset > 0)
-            {
-                WasmModuleBuilder.EmitI32Const(Code, tagSlotOffset);
-                Code.Add(WasmOpCodes.I32Add);
-            }
-            Code.Add(WasmOpCodes.AtomicPrefix);
-            WasmModuleBuilder.EmitU32Leb128(Code, WasmOpCodes.I32AtomicLoad);
-            Code.Add(0x02); Code.Add(0x00);
-            WasmModuleBuilder.EmitLocalGet(Code, seqLocal);
-            Code.Add(WasmOpCodes.I32Eq);
+            EmitTagAddress();
+            EmitTypedLoad(WasmOpCodes.I32);
+            WasmModuleBuilder.EmitLocalGet(Code, countLocal);
+            Code.Add(WasmOpCodes.I32Ne);
             Code.Add(WasmOpCodes.BrIf);
-            WasmModuleBuilder.EmitU32Leb128(Code, 1); // break out of spin loop
-            Code.Add(WasmOpCodes.Br);
-            WasmModuleBuilder.EmitU32Leb128(Code, 0); // continue spin
-            Code.Add(WasmOpCodes.End); // end loop
-            Code.Add(WasmOpCodes.End); // end block
-
-            // Load from the shared slot (atomic for multi-worker)
-            WasmModuleBuilder.EmitLocalGet(Code, _sharedMemBaseLocal);
-            if (broadcastSlotOffset > 0)
-            {
-                WasmModuleBuilder.EmitI32Const(Code, broadcastSlotOffset);
-                Code.Add(WasmOpCodes.I32Add);
-            }
-            if (_hasBarriers)
-            {
-                // Atomic load (reinterpret for floats)
-                switch (wasmType)
-                {
-                    case WasmOpCodes.F32:
-                        Code.Add(WasmOpCodes.AtomicPrefix);
-                        WasmModuleBuilder.EmitU32Leb128(Code, WasmOpCodes.I32AtomicLoad);
-                        Code.Add(0x02); Code.Add(0x00);
-                        Code.Add(WasmOpCodes.F32ReinterpretI32);
-                        break;
-                    case WasmOpCodes.F64:
-                        Code.Add(WasmOpCodes.AtomicPrefix);
-                        WasmModuleBuilder.EmitU32Leb128(Code, WasmOpCodes.I64AtomicLoad);
-                        Code.Add(0x03); Code.Add(0x00);
-                        Code.Add(WasmOpCodes.F64ReinterpretI64);
-                        break;
-                    case WasmOpCodes.I64:
-                        Code.Add(WasmOpCodes.AtomicPrefix);
-                        WasmModuleBuilder.EmitU32Leb128(Code, WasmOpCodes.I64AtomicLoad);
-                        Code.Add(0x03); Code.Add(0x00);
-                        break;
-                    default: // I32
-                        Code.Add(WasmOpCodes.AtomicPrefix);
-                        WasmModuleBuilder.EmitU32Leb128(Code, WasmOpCodes.I32AtomicLoad);
-                        Code.Add(0x02); Code.Add(0x00);
-                        break;
-                }
-            }
-            else
-                WasmModuleBuilder.EmitLoad(Code, loadOp, align, 0);
+            WasmModuleBuilder.EmitU32Leb128(Code, 0);
+            Code.Add(WasmOpCodes.End);
+            WasmModuleBuilder.EmitLocalGet(Code, slotLocal);
+            EmitTypedLoad(wasmType);
             WasmModuleBuilder.EmitLocalSet(Code, target);
 
-            // Step 4: Barrier — prevent broadcast slot reuse before all threads have read
-            int barrier2 = _barrierCounter++;
-            EmitBarrier(barrier2);
-
-            _broadcastCounter++;
-            if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm-Broadcast] Broadcast #{_broadcastCounter - 1}: slot offset={broadcastSlotOffset}, barriers={barrier1},{barrier2}");
+            EmitBarrier(_barrierCounter++);
         }
+
+        /// <summary>The device's limit (WasmILGPUDevice.MaxNumThreadsPerGroup): warp operations have a slot for each thread or warp of a group.</summary>
+        private const int MaxThreadsPerGroup = 256;
 
         /// <summary>
         /// <c>Group.BarrierPopCount</c> / <c>BarrierAnd</c> / <c>BarrierOr</c>: a barrier that also combines a predicate
@@ -5602,8 +5528,7 @@ EmitSaveAllLocals();
         {
             var target = AllocateLocal(predicateBarrier, GetWasmType(predicateBarrier));
             var predicate = predicateBarrier.Predicate.Resolve();
-            int slotOffset = _sharedMemorySize;
-            _sharedMemorySize += 4;
+            int slotOffset = ReserveSharedMemory(4);
             _hasBarriers = true;
 
             void EmitSlotAddress()
@@ -5686,17 +5611,9 @@ EmitSaveAllLocals();
             var source = shuffle.Variable.Resolve();
             var origin = shuffle.Origin.Resolve();
 
-            const int maxLanes = 256; // Wasm MaxNumThreadsPerGroup; slot per lane of the linear thread id
-            int slotSize = wasmType switch
-            {
-                WasmOpCodes.I64 => 8,
-                WasmOpCodes.F64 => 8,
-                _ => 4
-            };
-            int valueSlotSize = (slotSize + 3) & ~3;
-            int slotBase = _sharedMemorySize;
-            _sharedMemorySize += maxLanes * valueSlotSize;
-            _hasBarriers = true;
+            // one slot per thread, by its linear index
+            int valueSlotSize = wasmType is WasmOpCodes.I64 or WasmOpCodes.F64 ? 8 : 4;
+            int slotBase = ReserveSharedMemory(MaxThreadsPerGroup * valueSlotSize);
 
             int warpSize = WasmBackend.WasmWarpSize;
 
@@ -5712,23 +5629,7 @@ EmitSaveAllLocals();
             Code.Add(WasmOpCodes.I32Mul);
             Code.Add(WasmOpCodes.I32Add); // addr = sharedMemBase + slotBase + threadIdX*valueSlotSize
             EmitGetLocal(source);
-            switch (wasmType)
-            {
-                case WasmOpCodes.F32:
-                    Code.Add(WasmOpCodes.I32ReinterpretF32);
-                    EmitVerifiedAtomicStore(32); // residual race fix
-                    break;
-                case WasmOpCodes.F64:
-                    Code.Add(WasmOpCodes.I64ReinterpretF64);
-                    EmitVerifiedAtomicStore(64); // residual race fix
-                    break;
-                case WasmOpCodes.I64:
-                    EmitVerifiedAtomicStore(64); // residual race fix
-                    break;
-                default: // I32
-                    EmitVerifiedAtomicStore(32); // residual race fix
-                    break;
-            }
+            EmitTypedStore(wasmType);
 
             // ── Step 2: publish barrier ──
             int barrier1 = _barrierCounter++;
@@ -5791,31 +5692,7 @@ EmitSaveAllLocals();
             WasmModuleBuilder.EmitI32Const(Code, valueSlotSize);
             Code.Add(WasmOpCodes.I32Mul);
             Code.Add(WasmOpCodes.I32Add); // addr = sharedMemBase + slotBase + srcLane*valueSlotSize
-            switch (wasmType)
-            {
-                case WasmOpCodes.F32:
-                    Code.Add(WasmOpCodes.AtomicPrefix);
-                    WasmModuleBuilder.EmitU32Leb128(Code, WasmOpCodes.I32AtomicLoad);
-                    Code.Add(0x02); Code.Add(0x00);
-                    Code.Add(WasmOpCodes.F32ReinterpretI32);
-                    break;
-                case WasmOpCodes.F64:
-                    Code.Add(WasmOpCodes.AtomicPrefix);
-                    WasmModuleBuilder.EmitU32Leb128(Code, WasmOpCodes.I64AtomicLoad);
-                    Code.Add(0x03); Code.Add(0x00);
-                    Code.Add(WasmOpCodes.F64ReinterpretI64);
-                    break;
-                case WasmOpCodes.I64:
-                    Code.Add(WasmOpCodes.AtomicPrefix);
-                    WasmModuleBuilder.EmitU32Leb128(Code, WasmOpCodes.I64AtomicLoad);
-                    Code.Add(0x03); Code.Add(0x00);
-                    break;
-                default: // I32
-                    Code.Add(WasmOpCodes.AtomicPrefix);
-                    WasmModuleBuilder.EmitU32Leb128(Code, WasmOpCodes.I32AtomicLoad);
-                    Code.Add(0x02); Code.Add(0x00);
-                    break;
-            }
+            EmitTypedLoad(wasmType);
             WasmModuleBuilder.EmitLocalSet(Code, target);
 
             // ── Step 4: reuse-guard barrier (prevent a later shuffle overwriting before all reads) ──

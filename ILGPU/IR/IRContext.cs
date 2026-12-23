@@ -575,7 +575,7 @@ namespace ILGPU.IR
             foreach (var transform in transformer.Transformations)
             {
                 transform.Transform(toTransform);
-                Verifier.Verify(toTransform);
+                Verifier.Verify(toTransform, transform);
             }
 
             // Apply final flags

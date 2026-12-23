@@ -509,6 +509,31 @@ namespace ILGPU.IR
         }
 
         /// <summary>
+        /// Replaces a single operand. (<see cref="Replace(Value)"/> replaces a value in all
+        /// its uses.)
+        /// </summary>
+        /// <param name="index">The index of the operand.</param>
+        /// <param name="operand">The new operand, a value of the same type.</param>
+        internal void ReplaceOperand(int index, Value operand)
+        {
+            Value previous = values[index];
+            this.Assert(IsSealed && !IsReplaced && previous.Type == operand.Type);
+
+            var remaining = UseList.Create(previous.uses.Count);
+            foreach (var use in previous.uses)
+            {
+                if (use.Resolve() != this || use.Index != index)
+                    remaining.Add(use);
+            }
+            remaining.MoveTo(ref previous.uses);
+
+            values[index] = operand;
+            if (operand.CanHaveUses)
+                operand.AddUse(this, index);
+            InvalidateType();
+        }
+
+        /// <summary>
         /// Invalidates the current type and enforces a re-computation of the current
         /// type.
         /// </summary>

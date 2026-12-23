@@ -473,6 +473,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 backendContext.SharedMemorySpecification,
                 specialization);
 
+        /// <summary>The generators of a kernel and its functions share state (GeneratorArgs): one after the other, as in a browser.</summary>
+        protected override bool GenerateFunctionsInParallel => false;
+
         /// <summary>
         /// Creates the main kernel builder and initializes generator args.
         /// </summary>

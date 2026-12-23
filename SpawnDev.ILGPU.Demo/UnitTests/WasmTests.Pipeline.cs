@@ -185,6 +185,97 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
             finally { WasmAccelerator.EnablePipelinedDispatch = was; }
         });
 
+        static void PipeBarrierDivKernel(ArrayView<int> x, ArrayView<int> divisors)
+        {
+            int g = Grid.IdxX * Group.DimX + Group.IdxX;
+            var shared = SharedMemory.Allocate<int>(64);
+            shared[Group.IdxX] = x[g];
+            Group.Barrier();
+            int v = shared[Group.DimX - 1 - Group.IdxX] / divisors[g]; // traps for a divisor of 0
+            Group.Barrier();
+            x[g] = v;
+        }
+
+        static void PipeEndlessKernel(ArrayView<int> x)
+        {
+            int g = Grid.IdxX * Group.DimX + Group.IdxX, n = 1;
+            Group.Barrier();
+            if (g == 70) while (x[g] != -1) n++;
+            Group.Barrier();
+            x[g] = n;
+        }
+
+        // A thread that never ends: the watchdog gives the dispatch up and its workers are ended. The next dispatch uses the same memory.
+        [TestMethod(Timeout = 60000)]
+        public async Task Wasm_EndlessKernel_EndsItsWorkers() => await RunTest(async accelerator =>
+        {
+            const int groups = 4, size = 64, n = groups * size;
+            var wasm = (WasmAccelerator)accelerator;
+            var data = new int[n];
+            for (int i = 0; i < n; i++) data[i] = i;
+            using var x = accelerator.Allocate1D(data);
+            int limit = WasmAccelerator.WasmDispatchWatchdogSeconds;
+            Exception? caught = null;
+            try
+            {
+                WasmAccelerator.WasmDispatchWatchdogSeconds = 1;
+                accelerator.LoadStreamKernel<ArrayView<int>>(PipeEndlessKernel)(new KernelConfig(groups, size), x.View);
+                await accelerator.SynchronizeAsync();
+            }
+            catch (Exception ex) { caught = ex; }
+            finally { WasmAccelerator.WasmDispatchWatchdogSeconds = limit; }
+            if (caught is not TimeoutException && caught?.InnerException is not TimeoutException) throw new Exception($"no timeout: {caught}");
+            if (wasm.BusyWorkers != 0) throw new Exception($"{wasm.BusyWorkers} workers still run the endless dispatch");
+            using var f = accelerator.Allocate1D<float>(n);
+            for (int round = 0; round < 3; round++)
+            {
+                var values = new float[n];
+                for (int i = 0; i < n; i++) values[i] = i * 0.5f + round;
+                f.CopyFromCPU(values);
+                accelerator.LoadStreamKernel<ArrayView<float>>(PipeBlockReverseKernel)(new KernelConfig(groups, size), f.View);
+                await accelerator.SynchronizeAsync();
+                var got = await f.CopyToHostAsync<float>();
+                for (int i = 0; i < n; i++)
+                    if (got[i] != values[i / size * size + size - 1 - i % size]) throw new Exception($"round {round}: f[{i}] = {got[i]}");
+            }
+        });
+
+        // One thread of a kernel with barriers traps. The other workers wait at the next barrier for it: until 5.4.96 they did so, each
+        // on a core of its own, until the accelerator was disposed, and could write into the memory of the launches after.
+        [TestMethod(Timeout = 30000)]
+        public async Task Wasm_FailedBarrierDispatch_StopsItsWorkers() => await RunTest(async accelerator =>
+        {
+            const int groups = 4, size = 64, n = groups * size;
+            var wasm = (WasmAccelerator)accelerator;
+            var kernel = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(PipeBarrierDivKernel);
+            var data = new int[n];
+            var divisors = new int[n];
+            for (int i = 0; i < n; i++) { data[i] = i * 6; divisors[i] = 1 + i % 3; }
+            using var good = accelerator.Allocate1D(divisors);
+            divisors[70] = 0;
+            using var bad = accelerator.Allocate1D(divisors);
+            for (int round = 0; round < 3; round++)
+            {
+                using var x = accelerator.Allocate1D(data);
+                kernel(new KernelConfig(groups, size), x.View, bad.View);
+                Exception? caught = null;
+                try { await accelerator.SynchronizeAsync(); }
+                catch (Exception ex) { caught = ex; }
+                if (caught == null) throw new Exception("SynchronizeAsync did not report the trapped dispatch");
+                if (wasm.BusyWorkers != 0) throw new Exception($"round {round}: {wasm.BusyWorkers} workers still run the failed dispatch");
+
+                using var y = accelerator.Allocate1D(data);
+                kernel(new KernelConfig(groups, size), y.View, good.View);
+                await accelerator.SynchronizeAsync();
+                var got = await y.CopyToHostAsync<int>();
+                for (int i = 0; i < n; i++)
+                {
+                    int want = data[i / size * size + size - 1 - i % size] / (1 + i % 3);
+                    if (got[i] != want) throw new Exception($"round {round}, after the failure: y[{i}] = {got[i]}, expected {want}");
+                }
+            }
+        });
+
         // Nobody waits here: no SynchronizeAsync, so no ping. The worker must still answer (its short timer),
         // otherwise a waiter that forgot to ping would hang instead of just being a few ms late.
         [TestMethod(Timeout = 60000)]

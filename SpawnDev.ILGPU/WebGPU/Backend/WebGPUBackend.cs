@@ -90,6 +90,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private static readonly System.Text.RegularExpressions.Regex s_uniformIfFlagPattern =
             new(@"\b_uf_if_\d+\b", System.Text.RegularExpressions.RegexOptions.Compiled);
 
+        // a subgroup function or builtin value
+        private static readonly System.Text.RegularExpressions.Regex s_subgroupUsePattern =
+            new(@"\bsubgroup(?:_size|_invocation_id|_id|[A-Z]\w*\()", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        // Group.Broadcast's variables (WGSLCodeGenerator.GenerateCode(Broadcast))
+        private static readonly System.Text.RegularExpressions.Regex s_broadcastTempPattern =
+            new(@"\b_broadcast_temp_\w+", System.Text.RegularExpressions.RegexOptions.Compiled);
+
         // @workgroup_size(x[,y[,z]]) extraction
         private static readonly System.Text.RegularExpressions.Regex s_workgroupSizePattern =
             new(@"@workgroup_size\((\d+)(?:\s*,\s*(\d+))?(?:\s*,\s*(\d+))?\)",
@@ -1311,12 +1319,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     var ilGroupAllReduce = ilGroupExtType.GetMethod("AllReduce", internalFlags);
                     if (ilGroupReduce != null)
                     {
-                        RegisterIntrinsic(ilGroupReduce, WGSLCodeGenerator.GenerateGroupAllReduce);
+                        RegisterIntrinsic(ilGroupReduce, WGSLCodeGenerator.GenerateGroupReduce);
                         if (VerboseLogging) Log("WebGPU: Registered ILGroupExtensions.Reduce intrinsic");
                     }
                     if (ilGroupAllReduce != null)
                     {
-                        RegisterIntrinsic(ilGroupAllReduce, WGSLCodeGenerator.GenerateGroupAllReduce);
+                        RegisterIntrinsic(ilGroupAllReduce, WGSLCodeGenerator.GenerateGroupReduce);
                         if (VerboseLogging) Log("WebGPU: Registered ILGroupExtensions.AllReduce intrinsic");
                     }
                 }
@@ -1390,6 +1398,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 entry,
                 backendContext.SharedMemorySpecification,
                 specialization);
+
+        /// <summary>The generators of a kernel and its functions share state (GeneratorArgs): one after the other, as in a browser.</summary>
+        protected override bool GenerateFunctionsInParallel => false;
 
         /// <summary>
         /// Creates the main kernel builder and initializes generator args.
@@ -1927,14 +1938,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // check if there are actual subgroup builtins in the shader body.
             if (wgslSource.Contains("/*__WGSL_ENABLE_SUBGROUPS_PLACEHOLDER__*/"))
             {
-                bool needsSubgroups = wgslSource.Contains("subgroup_size") ||
-                                      wgslSource.Contains("subgroup_invocation_id") ||
-                                      wgslSource.Contains("subgroupShuffle") ||
-                                      wgslSource.Contains("subgroupAdd") ||
-                                      wgslSource.Contains("subgroupMax") ||
-                                      wgslSource.Contains("subgroupMin") ||
-                                      wgslSource.Contains("subgroupBroadcastFirst") ||
-                                      wgslSource.Contains("subgroup_id");
+                bool needsSubgroups = s_subgroupUsePattern.IsMatch(wgslSource);
                 if (needsSubgroups)
                 {
                     // Assert subgroup uniformity. WGSL's uniformity analysis is SYNTACTIC and
@@ -1986,6 +1990,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // the per-`if` flags of WGSLKernelFunctionGenerator.BeginUniformIf (5.4.47), one per site
                 foreach (var name in s_uniformIfFlagPattern.Matches(wgslSource).Select(m => m.Value).Distinct().OrderBy(n => n, StringComparer.Ordinal))
                     flagDecls.Append(flagDecls.Length > 0 ? "\n" : "").Append("var<workgroup> ").Append(name).Append(" : u32;");
+                // Group.Broadcast's variable per type, and the exchange arrays of the emulated warp operations and the reductions:
+                // one value of 1, 2 or 4 words for every thread of the group (WGSLCodeGenerator.EmitExchange)
+                foreach (var name in s_broadcastTempPattern.Matches(wgslSource).Select(m => m.Value).Distinct().OrderBy(n => n, StringComparer.Ordinal))
+                    flagDecls.Append(flagDecls.Length > 0 ? "\n" : "").Append("var<workgroup> ").Append(name).Append(" : ").Append(name["_broadcast_temp_".Length..]).Append(';');
+                foreach (var words in new[] { 1, 2, 4 })
+                    if (wgslSource.Contains($"_exchange{words}["))
+                        flagDecls.Append(flagDecls.Length > 0 ? "\n" : "").Append($"var<workgroup> _exchange{words} : array<u32, {WGSLCodeGenerator.GroupThreads} * {words}u>;");
                 wgslSource = wgslSource.Replace(UniformBreakFlagPlaceholder, flagDecls.ToString());
             }
 

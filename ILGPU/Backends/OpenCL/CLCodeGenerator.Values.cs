@@ -1415,7 +1415,27 @@ namespace ILGPU.Backends.OpenCL
                 broadcast.Kind));
             statement.BeginArguments();
             statement.AppendArgument(source);
-            statement.AppendArgument(origin);
+            if (broadcast.Kind == BroadcastKind.GroupLevel)
+            {
+                // Kernels are launched with three work dimensions, so the source work-item is named by its three
+                // local ids. A single argument is the overload for one dimension: right for groups with X only.
+                foreach (var localId in new[]
+                {
+                    "% get_local_size(0)",
+                    "/ get_local_size(0) % get_local_size(1)",
+                    "/ (get_local_size(0) * get_local_size(1))"
+                })
+                {
+                    statement.AppendArgument();
+                    statement.AppendCommand("(size_t)");
+                    statement.Append(origin);
+                    statement.AppendCommand(localId);
+                }
+            }
+            else
+            {
+                statement.AppendArgument(origin);
+            }
             statement.EndArguments();
         }
 

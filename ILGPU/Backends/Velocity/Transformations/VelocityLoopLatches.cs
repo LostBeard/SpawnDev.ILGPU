@@ -64,23 +64,21 @@ namespace ILGPU.Backends.Velocity.Transformations
         {
             public HeaderPhiRemapper(
                 HashSet<BasicBlock> backEdges,
-                BasicBlock representative,
                 BasicBlock latch,
                 Dictionary<PhiValue, Value> latchPhis)
             {
                 BackEdges = backEdges;
-                Representative = representative;
                 Latch = latch;
                 LatchPhis = latchPhis;
             }
 
             public HashSet<BasicBlock> BackEdges { get; }
 
-            public BasicBlock Representative { get; }
-
             public BasicBlock Latch { get; }
 
             public Dictionary<PhiValue, Value> LatchPhis { get; }
+
+            private HashSet<PhiValue> Merged { get; } = new();
 
             public readonly bool CanRemap(PhiValue phiValue) => true;
 
@@ -89,9 +87,10 @@ namespace ILGPU.Backends.Velocity.Transformations
                 BasicBlock block,
                 out BasicBlock newBlock)
             {
-                newBlock = block == Representative ? Latch : block;
-                // The other back edges are folded into the latch argument
-                return block == Representative || !BackEdges.Contains(block);
+                bool isBackEdge = BackEdges.Contains(block);
+                newBlock = isBackEdge ? Latch : block;
+                // All back edges are folded into one argument
+                return !isBackEdge || Merged.Add(phiValue);
             }
 
             public readonly Value RemapValue(
@@ -155,7 +154,6 @@ namespace ILGPU.Backends.Velocity.Transformations
                 // The header now has one back edge argument: the latch phi
                 var remapper = new HeaderPhiRemapper(
                     new HashSet<BasicBlock>(backEdges, new BasicBlock.Comparer()),
-                    backEdges[0],
                     latch.BasicBlock,
                     latchPhis);
                 var headerBuilder = builder[header];

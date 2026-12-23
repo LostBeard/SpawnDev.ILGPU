@@ -9,8 +9,10 @@
 // Source License. See LICENSE.txt for details.
 // ---------------------------------------------------------------------------------------
 
+using ILGPU.IR.Analyses;
 using ILGPU.IR.Analyses.ControlFlowDirection;
 using ILGPU.IR.Analyses.TraversalOrders;
+using ILGPU.IR.Transformations;
 using ILGPU.IR.Values;
 using ILGPU.Util;
 using System;
@@ -74,7 +76,7 @@ namespace ILGPU.IR
         /// <param name="stage">The verification stage.</param>
         public void ReportError(Node node, Type verifier, string stage)
         {
-            errors[node] = $"{verifier.Name} in {stage}";
+            errors[node] = $"{verifier.Name} in {stage}: {node}";
 
             // Break in the case of an attached debugger
             Debugger.Break();
@@ -408,29 +410,50 @@ namespace ILGPU.IR
             }
 
             /// <summary>
-            /// Tries to find a value recursively in all predecessors.
+            /// Verifies that every value is defined on all paths to its uses: before the use
+            /// in the same block, or in a block that dominates it. A phi uses its arguments
+            /// at the end of the blocks they come from.
             /// </summary>
-            /// <param name="visited">The set of visited nodes.</param>
-            /// <param name="currentBlock">The current block.</param>
-            /// <param name="toFind">The value to find.</param>
-            /// <returns>True, if the value could be found.</returns>
-            private bool FindValueRecursive(
-                HashSet<BasicBlock> visited,
-                BasicBlock currentBlock,
-                Value toFind)
+            private void VerifyDominance()
             {
-                if (!visited.Add(currentBlock))
-                    return false;
-
-                if (mapping[currentBlock].Contains(toFind))
-                    return true;
-
-                foreach (var predecessor in currentBlock.Predecessors)
+                var dominators = Method.Blocks.CreateDominators();
+                var positions = new Dictionary<Value, int>();
+                foreach (var block in Method.Blocks)
                 {
-                    if (FindValueRecursive(visited, predecessor, toFind))
-                        return true;
+                    foreach (Value value in block)
+                        positions.Add(value, positions.Count);
                 }
-                return false;
+
+                void VerifyUse(Value user, Value value, BasicBlock block, int position)
+                {
+                    // Parameters are defined everywhere, all others without a position are
+                    // reported by the other steps
+                    if (!positions.TryGetValue(value, out int definition))
+                        return;
+                    Assert(
+                        user,
+                        value.BasicBlock == block
+                        ? definition < position
+                        : dominators.Dominates(value.BasicBlock, block),
+                        nameof(VerifyDominance));
+                }
+
+                foreach (var block in Method.Blocks)
+                {
+                    foreach (Value value in block)
+                    {
+                        for (int i = 0, e = value.Nodes.Length; i < e; ++i)
+                        {
+                            if (value is PhiValue phi)
+                                VerifyUse(phi, phi.Nodes[i], phi.Sources[i], int.MaxValue);
+                            else
+                                VerifyUse(value, value.Nodes[i], block, positions[value]);
+                        }
+                    }
+                    var terminator = block.Terminator.AsNotNull();
+                    foreach (Value value in terminator.Nodes)
+                        VerifyUse(terminator, value, block, int.MaxValue);
+                }
             }
 
             /// <summary>
@@ -446,26 +469,11 @@ namespace ILGPU.IR
                         phiValue.BasicBlock.Predecessors.Length);
 
                     // Verify nodes and sources
-                    var visited = new HashSet<BasicBlock>(new BasicBlock.Comparer());
                     for (int i = 0, e = phiValue.Nodes.Length; i < e; ++i)
                     {
                         Value value = phiValue.Nodes[i];
-                        var source = phiValue.Sources[i];
-
-                        // Ensure that the source is there
-                        Assert(phiValue, mapping.ContainsKey(source));
-
-                        // Try to resolve a value on this path
-                        if (value is UndefinedValue)
-                            continue;
-
-                        visited.Clear();
-                        Assert(
-                            phiValue,
-                            FindValueRecursive(
-                                visited,
-                                source,
-                                value));
+                        Assert(phiValue, mapping.ContainsKey(phiValue.Sources[i]));
+                        Assert(phiValue, value is UndefinedValue || values.Contains(value));
                     }
                 });
 
@@ -477,6 +485,7 @@ namespace ILGPU.IR
                 VerifyValues();
                 VerifyValueBlockAssociations();
                 VerifyPhis();
+                VerifyDominance();
             }
 
             #endregion
@@ -505,7 +514,10 @@ namespace ILGPU.IR
             /// Performs a verification step for all methods that should be verified.
             /// </summary>
             /// <param name="methods">The methods to verify.</param>
-            public override void Verify(in MethodCollection methods)
+            /// <param name="transformation">The pass that changed them last.</param>
+            public override void Verify(
+                in MethodCollection methods,
+                Transformation transformation)
             { }
         }
 
@@ -588,10 +600,20 @@ namespace ILGPU.IR
         /// Performs a verification step for all methods that should be verified.
         /// </summary>
         /// <param name="methods">The methods to verify.</param>
-        public virtual void Verify(in MethodCollection methods)
+        /// <param name="transformation">The pass that changed them last.</param>
+        public virtual void Verify(
+            in MethodCollection methods,
+            Transformation transformation)
         {
             foreach (var method in methods)
-                Verify(method);
+            {
+                var result = VerifyToResult(method);
+                if (!result.HasErrors)
+                    continue;
+                result.DumpToError();
+                throw method.GetInvalidOperationException(
+                    $"After {transformation.GetType().Name}: {result}");
+            }
         }
 
         #endregion

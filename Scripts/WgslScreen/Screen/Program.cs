@@ -1,5 +1,5 @@
 // Offline WGSL screen tool. No GPU, no browser, no network: only SpawnDev.ILGPU.ShaderCompiler.Generate.
-//   screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--grouped]
+//   screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--grouped] [--verify]
 //          [--switch-off <Type.FullName>.<StaticBoolMember>]... [--only <exactName>] [--skip-file <path>]
 //          [--batch N] [--timeout SECONDS]
 //   screen naga <folder> --naga <naga.exe> [--timeout SECONDS]
@@ -38,7 +38,7 @@ internal static class P
         public bool Generic;
     }
 
-    static bool Subgroups, Grouped;
+    static bool Subgroups, Grouped, Verify;
 
     // Direct calls only: every call instruction's token, wherever its byte value occurs in the method's IL.
     static bool UsesGroups(MethodInfo m)
@@ -83,6 +83,7 @@ internal static class P
                 case "--switch-off": switchesOff.Add(args[++i]); break;
                 case "--subgroups": Subgroups = true; break;   // for a device that has them; without, shuffles and warp broadcasts are written with barriers
                 case "--grouped": Grouped = true; break;       // the explicitly grouped kernels instead: no index parameter, and they use Group, Grid or Warp
+                case "--verify": Verify = true; break;         // check the IR after every pass (EXCEPTION: the pass and the value)
                 case "--refs": refs = args[++i]; break;
                 case "--child": child = true; break;
                 case "--only": only = args[++i]; break;
@@ -286,7 +287,9 @@ internal static class P
     [MethodImpl(MethodImplOptions.NoInlining)]
     static string? Gen(MethodInfo m)
     {
-        var g = SpawnDev.ILGPU.ShaderCompiler.Generate(m, Subgroups ? SpawnDev.ILGPU.CapabilityProfiles.WebGPUSubgroups : SpawnDev.ILGPU.CapabilityProfiles.WebGPUBaseline, new ILGPU.Runtime.KernelSpecialization(64, null));
+        var profile = Subgroups ? SpawnDev.ILGPU.CapabilityProfiles.WebGPUSubgroups : SpawnDev.ILGPU.CapabilityProfiles.WebGPUBaseline;
+        if (Verify) profile = profile with { EnabledFeatures = new HashSet<string>(profile.EnabledFeatures) { "ctx:verify" } };
+        var g = SpawnDev.ILGPU.ShaderCompiler.Generate(m, profile, new ILGPU.Runtime.KernelSpecialization(64, null));
         return g.Source;
     }
 
@@ -426,6 +429,7 @@ internal static class P
         foreach (var a in new[] { asmPath, typeRx, methRx, outDir, "--child", "--only-list", batchFile, "--refs", RefsDir }) psi.ArgumentList.Add(a);
         if (Subgroups) psi.ArgumentList.Add("--subgroups");
         if (Grouped) psi.ArgumentList.Add("--grouped");
+        if (Verify) psi.ArgumentList.Add("--verify");
         foreach (var s in switchesOff) { psi.ArgumentList.Add("--switch-off"); psi.ArgumentList.Add(s); }
 
         var errTail = new Queue<string>();

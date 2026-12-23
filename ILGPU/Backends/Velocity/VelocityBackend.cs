@@ -97,6 +97,11 @@ namespace ILGPU.Backends.Velocity
                     // warp-wide vector operations out of loops again
                     keepValuesOutOfLoops: true);
 
+                // The lanes of a warp meet at the header of a loop: a loop with several entries
+                // (a goto into a loop) gets a single one
+                transformerBuilder.Add(new SingleEntryLoops());
+                transformerBuilder.Add(new SSAConstruction());
+
                 // A switch that leaves a loop becomes a chain of if branches, which the
                 // passes below order like any other branch (see VelocityLowerLoopSwitches)
                 transformerBuilder.Add(new VelocityLowerLoopSwitches());

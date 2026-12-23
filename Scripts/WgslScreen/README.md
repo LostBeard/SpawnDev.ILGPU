@@ -58,6 +58,7 @@ Screen.exe <assembly.dll> <typeRegex> <methodRegex> <outDir> --refs <snapshotDir
            [--batch N] [--timeout SECONDS]
 ```
 
+`--verify` checks the IR after every pass: every value is defined on all paths to its uses, every phi has one argument for each edge.
 `--no-narrow` is shorthand for `--switch-off SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.NarrowInt64LowWordArithmetic`.
 `--switch-off` sets any public or non-public static bool property or field of the ILGPU, ILGPU.Algorithms or
 SpawnDev.ILGPU assemblies (from the snapshot) to false before the first kernel is generated. A name that does not

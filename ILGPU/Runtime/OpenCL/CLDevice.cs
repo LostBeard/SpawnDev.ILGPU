@@ -14,6 +14,7 @@ using ILGPU.Util;
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -131,6 +132,10 @@ namespace ILGPU.Runtime.OpenCL
         /// The predicate to include a given device.
         /// </param>
         /// <param name="registry">The registry to add all devices to.</param>
+        [SuppressMessage(
+            "Design",
+            "CA1031:Do not catch general exception types",
+            Justification = "One failing device must not hide the others")]
         private static void GetDevicesInternal(
             Predicate<CLDevice> predicate,
             DeviceRegistry registry)
@@ -174,15 +179,25 @@ namespace ILGPU.Runtime.OpenCL
                     if (device == IntPtr.Zero)
                         continue;
 
-                    // Check for available device
-                    if (CurrentAPI.GetDeviceInfo<int>(
-                        device,
-                        CLDeviceInfoType.CL_DEVICE_AVAILABLE) == 0)
+                    // A device whose driver fails is left out alone. The exception used
+                    // to end the detection, and the devices of healthy drivers with it.
+                    CLDevice desc;
+                    try
                     {
+                        // Check for available device
+                        if (CurrentAPI.GetDeviceInfo<int>(
+                            device,
+                            CLDeviceInfoType.CL_DEVICE_AVAILABLE) == 0)
+                        {
+                            continue;
+                        }
+                        desc = new CLDevice(platform, device);
+                    }
+                    catch (Exception e)
+                    {
+                        Trace.WriteLine($"ILGPU: OpenCL device left out: {e.Message}");
                         continue;
                     }
-
-                    var desc = new CLDevice(platform, device);
                     registry.Register(desc, predicate);
                 }
             }

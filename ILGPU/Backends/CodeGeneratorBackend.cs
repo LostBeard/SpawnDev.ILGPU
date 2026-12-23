@@ -63,6 +63,13 @@ namespace ILGPU.Backends
         #region Methods
 
         /// <summary>
+        /// Whether the functions of a kernel are generated in parallel. Not for a backend
+        /// whose generators share state: names given in the order of the requests (and with
+        /// them the generated code) would differ from run to run.
+        /// </summary>
+        protected virtual bool GenerateFunctionsInParallel => true;
+
+        /// <summary>
         /// Compiles a new kernel using parallel processing.
         /// </summary>
         /// <param name="entryPoint"></param>
@@ -106,7 +113,15 @@ namespace ILGPU.Backends
             }
 
             // Generate code
-            Parallel.For(0, generators.Count, i => generators[i].GenerateCode());
+            if (GenerateFunctionsInParallel)
+            {
+                Parallel.For(0, generators.Count, i => generators[i].GenerateCode());
+            }
+            else
+            {
+                foreach (var generator in generators)
+                    generator.GenerateCode();
+            }
 
             // Generate all constants
             for (int i = 0, e = generators.Count; i < e; ++i)

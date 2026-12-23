@@ -49,7 +49,7 @@ internal static class CodegenSettingsKey
     /// </summary>
     public static void ApplyContextSettings(Context.Builder b, IEnumerable<string> features)
     {
-        bool assertions = false, io = false, forceDebug = false;
+        bool assertions = false, io = false, forceDebug = false, verify = false;
         DebugSymbolsMode? debugSymbols = null;
         foreach (var f in features)
         {
@@ -69,10 +69,12 @@ internal static class CodegenSettingsKey
                 case "assert": assertions = true; break;
                 case "io": io = true; break;
                 case "forcedebug": forceDebug = true; break;
-                default: throw new System.NotSupportedException($"Unknown context setting '{f}' in a capability profile (known: opt=, inline=, math=, fpcontract, static=, array=, debugsym=, assert, io, forcedebug).");
+                // no setting of the key: it checks the IR after every pass and changes no code
+                case "verify": verify = true; break;
+                default: throw new System.NotSupportedException($"Unknown context setting '{f}' in a capability profile (known: opt=, inline=, math=, fpcontract, static=, array=, debugsym=, assert, io, forcedebug, verify).");
             }
         }
-        if (assertions || io || forceDebug || debugSymbols is not null)
-            b.DebugConfig(assertions, io, debugSymbols ?? DebugSymbolsMode.Disabled, forceDebug);
+        if (assertions || io || forceDebug || verify || debugSymbols is not null)
+            b.DebugConfig(assertions, io, debugSymbols ?? DebugSymbolsMode.Disabled, forceDebug, verify);
     }
 }

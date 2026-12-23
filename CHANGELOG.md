@@ -21,6 +21,42 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   into every path, and nested ones multiplied: a shader could be many times larger than its kernel, and slow to build. Such a block stands behind a flag
   now. Kernels written without `continue`, `break` or early `return` for this reason no longer need that (found by Geordi in SpawnDev.Codecs).
 - **FIX (WebGPU, WebGL): a `goto` into a loop from outside** did not compile in a function that reads a view.
+- **FIX (Velocity): a loop with more than one entry (a `goto` into it)** gave wrong results or never ended. Velocity runs the lanes of a warp through all
+  blocks together, which needs one entry per loop. A new pass (`SingleEntryLoops`) gives every loop one; kernels without such loops are not changed.
+- **FIX (all backends): a view that a loop changes on only one of its paths (`if (..) v = v.SubView(1);`) could be the view of the round before**, or no
+  view at all in the first round. The pass that works out where a view's memory lies (`InferAddressSpaces`) converted the view one block too late. Velocity
+  stopped with a `NullReferenceException`. Test `GroupModel_LoopCarriedView_IsTheViewOfThisIteration`.
+- **FIX (WebGPU): a part of a view that is chosen at run time (`(a ? x : y).SubView(..)`)** did not compile when its length was read.
+- **FIX (WebGPU): operations between the threads of a warp or a group.** `Warp.Broadcast` took lane 0's value, whatever lane was asked for. Broadcasts of
+  different types in one kernel, and of a struct, did not compile; nor did, without subgroups, `Warp.Shuffle*` and `Warp.Broadcast` of a 64-bit value.
+  Without `EnableWebGPUAlgorithms`, 64-bit reductions in groups of more than 128 threads (64 with Ozaki emulation) wrote past the end of their array.
+  Tests `WarpGroupOperations_*`: every operation, 8 element types, up to 256 threads.
+- **FIX (WebGPU): `GroupExtensions` and `WarpExtensions` take as much shared memory as the group needs.** Every reduction and scan had an array of 2,048
+  elements (1,024 for a warp), whatever the group size. With `double` in Ozaki emulation that is 32 KB, all that most devices have, so a kernel with two of
+  them, or with one and an array of its own, failed.
+- **FIX (WebGPU): the length of a dynamic shared array (`SharedMemory.GetDynamic<T>()`) was 0 in the kernel.** Loops over it did nothing.
+- **FIX (CPU, CUDA, OpenCL, WebGPU, Wasm): `GroupExtensions` in a group with two or three dimensions.** `Reduce` and `AllReduce` took only the threads of the
+  first row, or mixed the rows, and on CUDA scans were wrong too: the helpers counted the threads by `Group.DimX`. Groups with one dimension were right,
+  except reductions on Velocity's `Scalar2` device in groups of more than 128 threads: they wrote past the end of their array.
+- **FIX (OpenCL, Velocity): `Group.Broadcast` in a group with two or three dimensions** took the value of another thread, or of none.
+- **FIX (Wasm): `Warp.Broadcast` took the value of a thread of the group's first warp**, in every warp.
+- **FIX (Wasm): the length of a view that is assigned in more than one branch or changed by a loop.** Reading it was refused, and a function that is not
+  inlined got 0 for it.
+- **FIX (OpenCL, CUDA): one device whose driver fails no longer hides the others.** Its error ended the search for devices, so a new `Context` listed none
+  of that kind. Such a device is left out alone, with a line in the trace output (found by Worf in BrainSpawn).
+- **FIX (Wasm): shared memory.** An array of 64-bit elements behind one with an odd number of 32-bit elements lay at an address that traps ("operation does
+  not support unaligned accesses"), and the values of broadcasts and shuffles lay in the kernel's dynamic shared memory, on top of its elements. Test
+  `WarpGroupOperations_BroadcastsBesideSharedArrays`.
+- **FIX (Wasm): a kernel with barriers that failed left its other threads waiting for the one that failed**, each with a processor core at 100 %, until the
+  accelerator was disposed, and every failure added more. The next dispatch uses the same memory, so they could also change its results or keep it from
+  ending. They stop at their next barrier now, and a dispatch that fails is over when all its workers have answered. The workers of an endless kernel that
+  the watchdog gives up are ended, and the memory is used again when they are gone (Chromium takes up to two seconds). Tests
+  `Wasm_FailedBarrierDispatch_StopsItsWorkers`, `Wasm_EndlessKernel_EndsItsWorkers`.
+- **FIX (WebGPU, WebGL, Wasm): shaders generated on the desktop (the build-time precompiler) could differ from run to run**, or fail with "Operations that
+  change non-concurrent collections must have exclusive access", for a kernel with a helper that stays a function: the two were generated in parallel and
+  share tables. A browser has one thread and was not affected. Test `GeneratedShader_KernelWithHelper_IsTheSameEveryTime`.
+- **The IR verifier (`Context.Builder.DebugConfig(enableIRVerifier: true)`) checks that a value is computed on every path to its use**, and names the pass and
+  the value that broke a rule.
 - **FIX (all backends): an array of more than 32 elements used in the block it is created in did not compile** (`var t = new float[64];` and `t[0] = 1f;`
   right after it, or a short loop that unrolls there): `InternalCompilerException` / `NullReferenceException` in `LoadArrayElementAddress` (Tuvok,
   SpawnDev.ILGPU.ML's attention heads of 64). The loop that zeroes a large array was inserted while the values behind the array were still to be lowered.

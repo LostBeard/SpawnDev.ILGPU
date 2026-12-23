@@ -87,6 +87,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
 
             if (_indexParam == null)
                 return false;
+            if (_phiViewLengths.Count > 0)
+                return false;   // the emitters below write a view phi's pointer, not its length local
             if (_blockCount != 1)
                 // multi-block: counted loop (single-block body), DIVERGENT loop (multi-block diamond body),
                 // single if-diamond, conditional (masked) store, else a general ACYCLIC pure select region.

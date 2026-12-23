@@ -275,7 +275,7 @@ namespace ILGPU.Algorithms
             where T : unmanaged
             where TRadixSortOperation : struct, IRadixSortOperation<T>
         {
-            var arrayLength = Interop.SizeOf<T>() * Group.DimX;
+            var arrayLength = Interop.SizeOf<T>() * Group.Dimension.Size;
             var keyOffset = arrayLength + arrayLength % sizeof(int);
             var keyLength = Warp.WarpSize * sizeof(int);
 
@@ -288,7 +288,7 @@ namespace ILGPU.Algorithms
                 keyOffset + 2 * keyLength,
                 sizeof(int)).Cast<int>()[0];
 
-            int i = Group.IdxX;
+            int i = Group.LinearIndex;
             sharedArray[i] = value;
             Group.Barrier();
             TRadixSortOperation operation = default;
@@ -388,14 +388,14 @@ namespace ILGPU.Algorithms
             where T : unmanaged
             where TRandomProvider : unmanaged, IRandomProvider<TRandomProvider>
         {
-            var arrayLength = Interop.SizeOf<T>() * Group.DimX;
+            var arrayLength = Interop.SizeOf<T>() * Group.Dimension.Size;
             var radixMemory = arrayLength + arrayLength % sizeof(int);
             var sharedArray = sharedMemoryArray.SubView(0, arrayLength).Cast<T>();
 
-            sharedArray[Group.IdxX] = value;
+            sharedArray[Group.LinearIndex] = value;
             Group.Barrier();
 
-            int lane = (rngView.Next() & 0x7ffffc00) + Group.IdxX;
+            int lane = (rngView.Next() & 0x7ffffc00) + Group.LinearIndex;
             lane = GroupExtensions.RadixSort<int, AscendingInt32>(
                 lane,
                 sharedMemoryArray.SubView(radixMemory));

@@ -40,15 +40,15 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
             // Use shared memory approach — no warp shuffle needed.
             // Every thread writes its value, then first thread reduces.
             var sharedMemory = SharedMemory.Allocate<T>(1024);
-            sharedMemory[Group.IdxX] = value;
+            sharedMemory[Group.LinearIndex] = value;
             Group.Barrier();
 
             // First thread performs sequential reduction
-            if (Group.IdxX == 0)
+            if (Group.IsFirstThread)
             {
                 TReduction reduction = default;
                 T result = sharedMemory[0];
-                for (int i = 1; i < Group.DimX; ++i)
+                for (int i = 1; i < Group.Dimension.Size; ++i)
                     result = reduction.Apply(result, sharedMemory[i]);
                 sharedMemory[0] = result;
             }
@@ -91,7 +91,7 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
             // DISTINCT alloca from the scan workspace (which is 1024). Same-size allocas
             // may get deduped by SetupSharedAllocations, causing overlap in shared memory.
             var scanResults = SharedMemory.Allocate<T>(256);
-            scanResults[Group.IdxX] = sharedMemory[Group.IdxX];
+            scanResults[Group.LinearIndex] = sharedMemory[Group.LinearIndex];
             Group.Barrier();
 
             // Right boundary = the group's INCLUSIVE total, paired with an ExclusiveScanNextIteration that adds nothing
@@ -100,10 +100,10 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
             // 0"), with a ternary and with Math.Max alike - a Wasm codegen bug, recorded separately.
             boundaries = new ScanBoundaries<T>(
                 scanResults[0],
-                scanResults[Group.DimX - 1]);
-            return Group.IdxX == 0
+                scanResults[Group.Dimension.Size - 1]);
+            return Group.IsFirstThread
                 ? default(TScanOperation).Identity
-                : scanResults[Group.IdxX - 1];
+                : scanResults[Group.LinearIndex - 1];
         }
 
         /// <summary cref="GroupExtensions.InclusiveScanWithBoundaries{T, TScanOperation}(
@@ -118,13 +118,13 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
             var sharedMemory = InclusiveScanImplementation<T, TScanOperation>(value);
 
             var scanResults = SharedMemory.Allocate<T>(256);
-            scanResults[Group.IdxX] = sharedMemory[Group.IdxX];
+            scanResults[Group.LinearIndex] = sharedMemory[Group.LinearIndex];
             Group.Barrier();
 
             boundaries = new ScanBoundaries<T>(
                 scanResults[0],
-                scanResults[Group.DimX - 1]);
-            return scanResults[Group.IdxX];
+                scanResults[Group.Dimension.Size - 1]);
+            return scanResults[Group.LinearIndex];
         }
 
         /// <summary>
@@ -138,14 +138,14 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
         {
             // Load values into shared memory
             var sharedMemory = SharedMemory.Allocate<T>(1024);
-            sharedMemory[Group.IdxX] = value;
+            sharedMemory[Group.LinearIndex] = value;
             Group.Barrier();
 
             // First thread performs sequential inclusive scan
-            if (Group.IdxX == 0)
+            if (Group.IsFirstThread)
             {
                 TScanOperation scanOperation = default;
-                for (int i = 1; i < Group.DimX; ++i)
+                for (int i = 1; i < Group.Dimension.Size; ++i)
                 {
                     sharedMemory[i] = scanOperation.Apply(
                         sharedMemory[i - 1],

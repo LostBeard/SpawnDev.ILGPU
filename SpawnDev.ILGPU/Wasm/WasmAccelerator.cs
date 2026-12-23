@@ -464,6 +464,66 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         private readonly HashSet<Worker> _acquiredWorkers = new();
 
+        /// <summary>The workers that run a dispatch of this accelerator right now.</summary>
+        internal int BusyWorkers => _acquiredWorkers.Count;
+
+        /// <summary>What a worker answers that stopped at a barrier because another worker of the dispatch failed.</summary>
+        private const string StoppedByAnother = "stopped: another thread of the dispatch failed";
+
+        /// <summary>See <see cref="StoppedByAnother"/>. The dispatch reports the failure itself, never this one.</summary>
+        private sealed class StoppedByAnotherException() : Exception(StoppedByAnother);
+
+        /// <summary>
+        /// How long an ended worker's kernel can go on: <c>terminate()</c> only asks, and Chromium stops running code by force after two seconds
+        /// (<c>kForcibleTerminationDelay</c> in Blink's worker_thread.cc).
+        /// </summary>
+        private const int EndedWorkerRunsMs = 3000;
+
+        /// <summary>
+        /// Complete, or completes when the workers ended last cannot run any more. Until then they can write into the linear memory, so no
+        /// dispatch may use it: the memory's gate stays closed (<see cref="ReleaseGate"/>), and this accelerator's own dispatches wait.
+        /// </summary>
+        private Task _endedWorkersGone = Task.CompletedTask;
+
+        /// <summary>Lets the next dispatch use the shared linear memory, once no ended worker can write into it.</summary>
+        private void ReleaseGate(SemaphoreSlim? gate)
+        {
+            if (gate == null) return;
+            if (_endedWorkersGone.IsCompleted) gate.Release();
+            else _ = _endedWorkersGone.ContinueWith(_ => gate.Release());
+        }
+
+        /// <summary>
+        /// Ends a worker whose kernel does not come to an end (an endless loop), and takes it out of its pool, which makes a new one when it
+        /// needs one. Such a worker kept a core busy until the accelerator was disposed, and could write into the memory of later dispatches.
+        /// </summary>
+        private void EndWorker(Worker worker, WorkerPool? pool)
+        {
+            if (_workerHandlers.Remove(worker, out var state))
+            {
+                if (state.CurrentTcs is { } tcs) UnregisterTcs(tcs);
+                state.CurrentTcs = null;
+                state.Pipeline.Clear();
+                if (state.MsgHandler != null) worker.OnMessage -= state.MsgHandler;
+                if (state.ErrHandler != null) worker.OnError -= state.ErrHandler;
+            }
+            _acquiredWorkers.Remove(worker);
+            foreach (var kernel in _initializedWorkersByKernel.Values)
+                kernel.Workers.Remove(worker);
+            pool?.Remove(worker);
+            worker.Terminate();
+            worker.Dispose();
+            _endedWorkersGone = Task.Delay(EndedWorkerRunsMs);
+        }
+
+        /// <summary>Ends the workers of a failed dispatch that have not answered (see <see cref="EndWorker"/>).</summary>
+        private void EndUnanswered(List<Worker> workers, WorkerPool pool)
+        {
+            foreach (var worker in workers)
+                if (_workerHandlers.TryGetValue(worker, out var state) && state.CurrentTcs != null)
+                    EndWorker(worker, pool);
+        }
+
         /// <summary>
         /// True iff this accelerator uses the process-shared persistent pool (the common case:
         /// a DEFAULT-WorkerCount accelerator, e.g. every PMT test). An accelerator created with an
@@ -1564,13 +1624,12 @@ namespace SpawnDev.ILGPU.Wasm
                 int afterScratch = structRegionBase + totalStructBytes;
 
                 // Shared memory region (for barrier kernels)
-                int sharedMemBase = (afterScratch + 7) & ~7; // 8-byte align
+                // The dynamic shared array ends where the shared memory starts (WasmKernelFunctionGenerator.EmitSharedAllocaAddress)
+                int dynamicSharedBytes = (dynamicSharedElements * compiledKernel.DynamicSharedElementSize + 7) & ~7;
+                int sharedMemBase = ((afterScratch + 7) & ~7) + dynamicSharedBytes; // 8-byte align
                 int sharedMemSize = compiledKernel.SharedMemorySize;
-                // Add dynamic shared memory bytes (element count * element size)
-                int dynamicSharedBytes = dynamicSharedElements * Math.Max(compiledKernel.DynamicSharedElementSize, 1);
                 if (dynamicSharedElements > 0)
                 {
-                    sharedMemSize += dynamicSharedBytes;
                     if (WasmBackend.VerboseLogging) WasmBackend.Log($"[Wasm] Dynamic shared memory: {dynamicSharedElements} elements x {compiledKernel.DynamicSharedElementSize} bytes = {dynamicSharedBytes} bytes, total shared={sharedMemSize}");
                 }
                 int afterShared = sharedMemBase + sharedMemSize;
@@ -1638,6 +1697,7 @@ namespace SpawnDev.ILGPU.Wasm
                         heldSharedGate = SharedEntry.Gate;
                         await heldSharedGate.WaitAsync();
                     }
+                    else if (!_endedWorkersGone.IsCompleted) await _endedWorkersGone;
                 }
 
                 // DIAGNOSTIC (Tuvok 2026-05-26): force a real 1-page memory.grow on every
@@ -2332,7 +2392,7 @@ namespace SpawnDev.ILGPU.Wasm
                 }
                 // Release this max-group's shared-linear-memory gate (if this dispatch took it) so the
                 // next same-max dispatch — this accelerator's or another's — can proceed.
-                heldSharedGate?.Release();
+                ReleaseGate(heldSharedGate);
             }
         }
 
@@ -2409,6 +2469,11 @@ namespace SpawnDev.ILGPU.Wasm
                 if (!response.done)
                 {
                     var errorMsg = response.error ?? "Unknown worker error";
+                    if (errorMsg == StoppedByAnother)
+                    {
+                        tcs.TrySetException(new StoppedByAnotherException());
+                        return;
+                    }
                     tcs.TrySetException(new Exception(
                         $"[Wasm] Worker {state.WorkerIdx} error: {errorMsg} | kernel={state.KernelName} disp={state.DispNum} pages={CachedWasmPages} mem={CachedWasmPages * 65536} barriers={state.HasBarriers} scratch={state.ScratchBase} shared={state.SharedMemBase} fence={state.FenceSlot} gs={state.GroupSize} spt={state.ScratchPerThread} items={state.TotalItems} wc={state.WorkerCount} views={state.ViewLayoutDiag}"));
                     return;
@@ -3183,9 +3248,7 @@ namespace SpawnDev.ILGPU.Wasm
         }
 
         /// <summary>
-        /// Fails every queued pipelined dispatch (worker-level error or watchdog). The worker is NOT returned
-        /// to the pool - it may still be running - it stays checked out and Dispose terminates it, as for a
-        /// serialized dispatch that hangs.
+        /// Fails every queued pipelined dispatch (worker-level error or watchdog) and ends the worker, which may still be running.
         /// </summary>
         private void AbortPipeline(Exception ex)
         {
@@ -3196,6 +3259,7 @@ namespace SpawnDev.ILGPU.Wasm
                 while (state.Pipeline.Count > 0) entries.Add(state.Pipeline.Dequeue());
             }
             _pipelineInFlight = 0;
+            if (worker != null) EndWorker(worker, _pipelinePool);
             EndPipeline(returnWorker: false);
             foreach (var e in entries)
             {
@@ -3223,7 +3287,7 @@ namespace SpawnDev.ILGPU.Wasm
             }
             var gate = _pipelineGate;
             _pipelineGate = null;
-            gate?.Release();
+            ReleaseGate(gate);
         }
 
         /// <summary>
@@ -3711,16 +3775,12 @@ namespace SpawnDev.ILGPU.Wasm
                 }
             }
 
-            // Wait for all workers to complete — but fast-fault on the FIRST worker
-            // exception, AND watchdog timeout to catch infinite-loop kernels.
+            // Wait for all workers to complete, with a watchdog timeout to catch infinite-loop kernels.
             //
-            // (1) Fast-fault: `Task.WhenAll(tasks)` waits for ALL tasks before throwing
-            // the first exception, so a single worker trap (kernel OOB, divide-by-zero)
-            // hangs the dispatch waiting for OTHER workers that may also be blocked or
-            // never post back. Drain via WhenAny and surface the first fault immediately.
-            // Surfaced 2026-05-04 by Data's StyleMosaic Wasm 10+ minute hang at rc.16:
-            // worker 2 hit a kernel OOB at dispatch 176; dispatcher waited 10 min
-            // (PMT timeout) instead of 20s actionable.
+            // (1) A worker that fails: the first failure is the dispatch's. The others answer too, at once in a kernel with barriers (they
+            // stop at the next one, see StopOthers) and after their share in one without; the memory is free for the next dispatch then.
+            // Waiting for all of them without that stop hung StyleMosaic for 10 minutes (2026-05-04); not waiting at all, as until
+            // 5.4.95, left them running in the memory of the dispatches after.
             //
             // (2) Watchdog: if a kernel infinite-loops (no error, no post-back), the
             // worker TCS never resolves and Task.WhenAny blocks forever. Add a per-
@@ -3732,10 +3792,13 @@ namespace SpawnDev.ILGPU.Wasm
             if (WasmDispatchProfile.Enabled) profT = WasmDispatchProfile.Add(ref WasmDispatchProfile.PostTicks, profT);
             {
                 var remaining = new List<Task>(tasks);
+                Exception? fault = null;
                 int watchdogMs = WasmDispatchWatchdogSeconds * 1000;
                 while (remaining.Count > 0)
                 {
                     Task done;
+                    // the others stop at their next barrier (StopOthers); one that failed before it ran the dispatcher could not stop them
+                    if (fault != null && hasBarriers) watchdogMs = watchdogMs > 0 ? Math.Min(watchdogMs, 5000) : 5000;
                     if (watchdogMs > 0)
                     {
                         // One no-progress window per wait, CANCELLED as soon as the wait ends. An uncancelled
@@ -3754,7 +3817,8 @@ namespace SpawnDev.ILGPU.Wasm
                                 $"items={totalItems} workerCount={workerCount} hasBarriers={hasBarriers}. " +
                                 $"Likely infinite-loop kernel or worker that never posted back. Set " +
                                 $"WasmAccelerator.WasmDispatchWatchdogSeconds higher if this is a legitimately-slow kernel.";
-                            throw new TimeoutException(hangDiag);
+                            EndUnanswered(workers, pool);
+                            throw fault ?? new TimeoutException(hangDiag);
                         }
                         done = await ((Task<Task>)first); // unwrap WhenAny's inner task
                     }
@@ -3765,10 +3829,11 @@ namespace SpawnDev.ILGPU.Wasm
                     remaining.Remove(done);
                     if (done.IsFaulted)
                     {
-                        var ex = done.Exception?.InnerException ?? done.Exception;
-                        if (ex != null) throw ex;
+                        // Wait for the others too: the next dispatch uses the same memory. With barriers they stop at the next one.
+                        if (fault is null or StoppedByAnotherException) fault = done.Exception?.InnerException ?? done.Exception;
                     }
                 }
+                if (fault != null) throw fault;
             }
 
             if (barrierKey != null && !coldWorker)
@@ -3991,16 +4056,25 @@ namespace SpawnDev.ILGPU.Wasm
                 // slot matching the barrier we yielded at (yieldFlag).
                 sb.AppendLine("    const genIdx = (fenceSlot + 4) >>> 2;");
                 sb.AppendLine("    const groupGenIdx = (fenceSlot + 20) >>> 2;");
+                // StopOthers: the other workers wait at a barrier for this one. The sign bit in both generations ends them there
+                // (WasmBackend's EmitStopCheck); only the first failure is reported, the workers it stops answer with StoppedByAnother.
+                sb.AppendLine("    const fail = (error) => {");
+                sb.AppendLine("      const first = Atomics.or(yMem32, genIdx, -2147483648) >= 0;");
+                sb.AppendLine("      Atomics.or(yMem32, groupGenIdx, -2147483648);");
+                sb.AppendLine("      Atomics.notify(yMem32, genIdx);");
+                sb.AppendLine("      Atomics.notify(yMem32, groupGenIdx);");
+                sb.AppendLine($"      self.postMessage({{ done: false, error: first ? error : '{StoppedByAnother}' }});");
+                sb.AppendLine("    };");
                 sb.AppendLine("    let resumeMode = 0;");
                 sb.AppendLine("    let yieldIters = 0;");
                 sb.AppendLine("    while (true) {");
                 sb.AppendLine("      try {");
                 sb.AppendLine("        dispatcher(threadStart, threadEnd, numGroups, groupSize, gridDimX, gridDimY, scratchBase, scratchPerThread, sharedMemBase, barrierBase, dynamicSharedLength, zeroRegionSize, workerCount, fenceSlot, yieldStateAddr, resumeMode, realGroupDimX, realGroupDimY" + argList + ");");
-                sb.AppendLine("      } catch(e) { self.postMessage({ done: false, error: 'Dispatcher trap: ' + e.message + ' memSize=' + d.memory.buffer.byteLength + ' yieldIters=' + yieldIters }); return; }");
+                sb.AppendLine("      } catch(e) { fail('Dispatcher trap: ' + e.message + ' memSize=' + d.memory.buffer.byteLength + ' yieldIters=' + yieldIters); return; }");
                 sb.AppendLine("      const yieldFlag = Atomics.load(yMem32, yieldFlagIdx);");
                 sb.AppendLine("      if (yieldFlag === 0) break;");
                 sb.AppendLine("      yieldIters++;");
-                sb.AppendLine("      if (yieldIters >= MAX_YIELD_ITERS) { self.postMessage({ done: false, error: 'Dispatcher exceeded MAX_YIELD_ITERS=' + MAX_YIELD_ITERS }); return; }");
+                sb.AppendLine("      if (yieldIters >= MAX_YIELD_ITERS) { fail('Dispatcher exceeded MAX_YIELD_ITERS=' + MAX_YIELD_ITERS); return; }");
                 // Variant C Step 3: Atomics.wait WITHOUT timeout; the return value is intentionally discarded -
                 // the dispatcher's spin-on-re-entry re-checks the gen either way.
                 sb.AppendLine("      const savedGen = yMem32[yieldFlagIdx + 3];");
@@ -4567,6 +4641,7 @@ namespace SpawnDev.ILGPU.Wasm
                 // waiting on it). Its worker stays in _acquiredWorkers, so it is terminated below like any
                 // worker disposed mid-dispatch; its queued tasks were faulted with the other stranded TCSs.
                 _pipelineInFlight = 0;
+                if (_acquiredWorkers.Count > 0) _endedWorkersGone = Task.Delay(EndedWorkerRunsMs); // they are ended below
                 EndPipeline(returnWorker: false);
                 // Dispose only this accelerator's PRIVATE memory. A shared-memory accelerator
                 // (UsesSharedMemory) keeps these instance fields null — its memory lives in the

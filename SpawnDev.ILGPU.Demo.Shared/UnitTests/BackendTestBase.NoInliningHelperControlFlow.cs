@@ -249,6 +249,40 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
+        // The kernel and its helper both use 64-bit constants, which a shader declares once and names in order. Generated in
+        // parallel (on the desktop: the build-time precompiler) they raced for the shared table: another shader from run to
+        // run, or "Operations that change non-concurrent collections must have exclusive access" (2026-12-23).
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static ulong NoInlCF_ManyConstants(ulong x)
+        {
+            x = (x ^ 0x1_0000_0001UL) + 0x2_0000_0003UL; x = (x ^ 0x3_0000_0005UL) + 0x4_0000_0007UL; x = (x ^ 0x5_0000_0009UL) + 0x6_0000_000BUL;
+            x = (x ^ 0x7_0000_000DUL) + 0x8_0000_000FUL; x = (x ^ 0x9_0000_0011UL) + 0xA_0000_0013UL; x = (x ^ 0xB_0000_0015UL) + 0xC_0000_0017UL;
+            return x;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static ulong NoInlCF_ManyConstantsHelper(ulong x) => NoInlCF_ManyConstants(x * 0xD_0000_0019UL) ^ NoInlCF_ManyConstants(x + 0xE_0000_001BUL);
+
+        static void NoInlCF_ManyConstantsKernel(Index1D i, ArrayView<ulong> data) =>
+            data[i] = NoInlCF_ManyConstants(data[i] + 0xF_0000_001DUL) + NoInlCF_ManyConstantsHelper(data[i]);
+
+        [TestMethod]
+        public async Task GeneratedShader_KernelWithHelper_IsTheSameEveryTime() => await RunTest(accelerator =>
+        {
+            if (accelerator.AcceleratorType != AcceleratorType.CPU)
+                throw new UnsupportedTestException("CPU lane only: generates shaders on the desktop, the device does not matter");
+            foreach (var profile in new[] { CapabilityProfiles.WebGPUBaseline, CapabilityProfiles.WebGL2Baseline })
+            {
+                string Generate() => ShaderCompiler.Generate(
+                    (Action<Index1D, ArrayView<ulong>>)NoInlCF_ManyConstantsKernel, profile).Source!;
+                var first = Generate();
+                for (int run = 1; run < 100; run++)
+                    if (Generate() != first)
+                        throw new Exception($"{profile.Backend}: run {run} generated another shader than the first");
+            }
+            return Task.CompletedTask;
+        });
+
         // A [NoInlining] helper WITHOUT barriers keeping locals it passes `ref` to another
         // [NoInlining] helper. On Wasm those locals live in the helper's scratch region, whose
         // base the caller passes in - and a caller without barriers never initialized that base,

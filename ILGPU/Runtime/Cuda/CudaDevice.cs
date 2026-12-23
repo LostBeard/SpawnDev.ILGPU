@@ -12,6 +12,7 @@
 using ILGPU.Resources;
 using System;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using static ILGPU.Runtime.Cuda.CudaAPI;
@@ -88,6 +89,10 @@ namespace ILGPU.Runtime.Cuda
         /// The predicate to include a given device.
         /// </param>
         /// <param name="registry">The registry to add all devices to.</param>
+        [SuppressMessage(
+            "Design",
+            "CA1031:Do not catch general exception types",
+            Justification = "One failing device must not hide the others")]
         private static void GetDevicesInternal(
             Action<CudaDeviceOverride> configure,
             Predicate<CudaDevice> predicate,
@@ -106,7 +111,17 @@ namespace ILGPU.Runtime.Cuda
                 if (CurrentAPI.GetDevice(out int device, i) != CudaError.CUDA_SUCCESS)
                     continue;
 
-                var desc = new CudaDevice(device);
+                // A device that fails is left out alone (see CLDevice)
+                CudaDevice desc;
+                try
+                {
+                    desc = new CudaDevice(device);
+                }
+                catch (Exception e)
+                {
+                    Trace.WriteLine($"ILGPU: Cuda device left out: {e.Message}");
+                    continue;
+                }
                 var deviceOverride = new CudaDeviceOverride(desc);
                 configure(deviceOverride);
                 deviceOverride.ApplyOverrides();

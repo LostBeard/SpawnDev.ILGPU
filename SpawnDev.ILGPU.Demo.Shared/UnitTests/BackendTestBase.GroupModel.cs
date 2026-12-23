@@ -352,6 +352,66 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
+        // --- A view a loop carries, changed on one path only. Its address-space cast stood at the top of the loop, before
+        //     the changed view exists: null in the first iteration, later the view of the iteration before (2026-12-23) ---
+        static void GmLoopCarriedViewKernel(Index1D i, ArrayView<int> data, ArrayView<int> output, ArrayView<int> steps)
+        {
+            var v = data;
+            int sum = 0;
+            for (int k = 0; k < 6; k++)
+            {
+                sum = sum * 3 + v[0] + v.SubView(1, 2)[1];
+                if (((i >> (k % 3)) & 1) == 0)
+                {
+                    v = v.SubView(1 + (k & 1));
+                    steps[i] = k;   // a store keeps the branch: a select of two views has no phi
+                }
+            }
+            output[i] = sum + v.IntLength * 100000 + GmLengthInHelper(v, i) * 10000000;
+        }
+
+        // the length of such a view, passed to a function: 0 on Wasm before 5.4.96
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int GmLengthInHelper(ArrayView<int> view, int i)
+        {
+            int n = 0;
+            for (int k = i & 1; k < view.IntLength; k += 2) n++;
+            return n;
+        }
+
+        [TestMethod]
+        public async Task GroupModel_LoopCarriedView_IsTheViewOfThisIteration() => await RunTest(async accelerator =>
+        {
+            const int n = 32;
+            var data = new int[16];
+            for (int j = 0; j < data.Length; j++) data[j] = 5 + j * j;
+            using var d = accelerator.Allocate1D(data);
+            using var output = accelerator.Allocate1D<int>(n);
+            using var steps = accelerator.Allocate1D<int>(n);
+            Exception? error = null;
+            try
+            {
+                var k = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>>(GmLoopCarriedViewKernel);
+                k(n, d.View, output.View, steps.View);
+                await accelerator.SynchronizeAsync();
+            }
+            catch (Exception e) { error = e; }
+            if (error is UnsupportedKernelFeatureException && accelerator.AcceleratorType is AcceleratorType.WebGL) return;   // no runtime-chosen view
+            if (error != null) throw new Exception($"{accelerator.AcceleratorType}: {error}");
+            var got = await output.CopyToHostAsync<int>();
+            for (int i = 0; i < n; i++)
+            {
+                int first = 0, sum = 0;
+                for (int k = 0; k < 6; k++)
+                {
+                    sum = sum * 3 + data[first] + data[first + 2];
+                    if (((i >> (k % 3)) & 1) == 0) first += 1 + (k & 1);
+                }
+                int length = data.Length - first, want = sum + length * 100000 + (length + 1 - (i & 1)) / 2 * 10000000;
+                if (got[i] != want) throw new Exception($"thread {i}: {got[i]}, expected {want}");
+            }
+        });
+
         // --- An explicitly grouped kernel's Index1D / Index2D parameter is an ordinary argument: the value the launch
         //     passes (here an extent smaller than the grid), not the thread's index. WebGPU and WebGL bound it to the
         //     thread index (2026-12-01) ---

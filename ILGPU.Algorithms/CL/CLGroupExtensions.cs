@@ -118,7 +118,7 @@ namespace ILGPU.Algorithms.CL
             var scanned = GroupExtensions.ExclusiveScan<T, TScanOperation>(value);
             boundaries = new ScanBoundaries<T>(
                 Group.Broadcast(scanned, 0),
-                Group.Broadcast(scanned, Group.DimX - 1));
+                Group.Broadcast(scanned, Group.Dimension.Size - 1));
             return scanned;
         }
 
@@ -134,7 +134,7 @@ namespace ILGPU.Algorithms.CL
             var scanned = GroupExtensions.InclusiveScan<T, TScanOperation>(value);
             boundaries = new ScanBoundaries<T>(
                 Group.Broadcast(scanned, 0),
-                Group.Broadcast(scanned, Group.DimX - 1));
+                Group.Broadcast(scanned, Group.Dimension.Size - 1));
             return scanned;
         }
 
@@ -160,7 +160,7 @@ namespace ILGPU.Algorithms.CL
             var nextBoundary = scanOperation.Apply(leftBoundary, rightBoundary);
             return scanOperation.Apply(
                 nextBoundary,
-                Group.Broadcast(currentValue, Group.DimX - 1));
+                Group.Broadcast(currentValue, Group.Dimension.Size - 1));
         }
 
         /// <summary>

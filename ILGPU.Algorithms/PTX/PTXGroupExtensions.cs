@@ -39,7 +39,7 @@ namespace ILGPU.Algorithms.PTX
             const int MaxWarps = 32;
             var sharedMemory = SharedMemory.Allocate<T>(MaxWarps);
 
-            var warpIdx = Warp.ComputeWarpIdx(Group.IdxX);
+            var warpIdx = Warp.WarpIdx;
             var laneIdx = Warp.LaneIdx;
 
             TReduction reduction = default;
@@ -60,7 +60,9 @@ namespace ILGPU.Algorithms.PTX
 
             // First warp aggregates all warp results via XOR butterfly.
             // This works because MaxWarps (32) == Warp.WarpSize for CUDA.
-            int numWarps = IntrinsicMath.DivRoundUp(Group.DimX, Warp.WarpSize);
+            int numWarps = IntrinsicMath.DivRoundUp(
+                Group.Dimension.Size,
+                Warp.WarpSize);
             if (warpIdx == 0)
             {
                 var myVal = laneIdx < numWarps ? sharedMemory[laneIdx] : reduction.Identity;
@@ -197,10 +199,10 @@ namespace ILGPU.Algorithms.PTX
             TScanOperation scanOperation = default;
 
             // Initialize
-            if (Group.DimX / Warp.WarpSize < SharedMemoryLength)
+            if (Group.Dimension.Size / Warp.WarpSize < SharedMemoryLength)
             {
                 if (warpIdx < 1)
-                    sharedMemory[Group.IdxX] = scanOperation.Identity;
+                    sharedMemory[Warp.LaneIdx] = scanOperation.Identity;
                 Group.Barrier();
             }
 
@@ -215,7 +217,7 @@ namespace ILGPU.Algorithms.PTX
             // Reduce results again in the first warp
             if (warpIdx < 1)
             {
-                ref T sharedBoundary = ref sharedMemory[Group.IdxX];
+                ref T sharedBoundary = ref sharedMemory[Warp.LaneIdx];
                 sharedBoundary = PTXWarpExtensions.InclusiveScan<T, TScanOperation>(
                     sharedBoundary);
             }

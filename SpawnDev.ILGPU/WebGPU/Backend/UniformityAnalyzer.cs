@@ -407,7 +407,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         case MemoryBarrier or BarrierOperation:
                         case Broadcast { Kind: BroadcastKind.GroupLevel }:
                         case Broadcast or WarpShuffle or SubWarpShuffle when !hasSubgroups:
-                        // GenerateGroupReduce, GenerateGroupAllReduce, GenerateWarpReduce and what stands in for them, by the name they are registered under
+                        // WGSLCodeGenerator.TryEmitReduction writes barriers unless it is one subgroup operation; by name, as it is found there
                         case MethodCall { Target.Source.Name: "Reduce" or "AllReduce" }:
                         case MethodCall call when WritesBarrier(call.Target, hasSubgroups, seen):
                             return true;

@@ -92,7 +92,7 @@ namespace ILGPU.Backends.Velocity
             where T : unmanaged
         {
             var slot = SharedMemory.Allocate<T>(1);
-            if (Group.IdxX == groupIndex)
+            if (Group.LinearIndex == groupIndex)
                 slot[0] = value;
             Group.Barrier();
             var result = slot[0];
