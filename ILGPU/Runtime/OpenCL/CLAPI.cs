@@ -749,10 +749,11 @@ namespace ILGPU.Runtime.OpenCL
             var gridDim = config.GridDim;
             var blockDim = config.GroupDim;
 
+            // The number of threads in a dimension can exceed 32 bits
             IntPtr* globalWorkSizes = stackalloc IntPtr[3];
-            globalWorkSizes[0] = new IntPtr(gridDim.X * blockDim.X);
-            globalWorkSizes[1] = new IntPtr(gridDim.Y * blockDim.Y);
-            globalWorkSizes[2] = new IntPtr(gridDim.Z * blockDim.Z);
+            globalWorkSizes[0] = new IntPtr((long)gridDim.X * blockDim.X);
+            globalWorkSizes[1] = new IntPtr((long)gridDim.Y * blockDim.Y);
+            globalWorkSizes[2] = new IntPtr((long)gridDim.Z * blockDim.Z);
 
             IntPtr* localWorkSizes = stackalloc IntPtr[3];
             localWorkSizes[0] = new IntPtr(blockDim.X);

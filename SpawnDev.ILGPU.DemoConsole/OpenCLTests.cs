@@ -25,6 +25,61 @@ public class OpenCLTests : BackendTestBase
     }
 
     /// <summary>
+    /// The warp size and the subgroup support of a device are found out once per process. A later accelerator, in another context, has to
+    /// get the same answers. (NVIDIA and AMD devices need no test program for the warp size, and NVIDIA's have no subgroups.)
+    /// </summary>
+    [TestMethod]
+    public void OpenCL_LaterAcceleratorsHaveTheSameWarps()
+    {
+        var first = new Dictionary<string, string>();
+        for (int round = 0; round < 3; round++)
+        {
+            using var context = Context.Create(builder => builder.OpenCL());
+            var devices = context.GetCLDevices();
+            if (devices.Count == 0)
+                throw new UnsupportedTestException("No OpenCL devices found");
+            for (int d = 0; d < devices.Count; d++)
+            {
+                using var accelerator = devices[d].CreateCLAccelerator(context);
+                var capabilities = accelerator.Capabilities;
+                string answers = $"warp {accelerator.WarpSize}, subgroups {capabilities.SubGroups}, shuffles {capabilities.SubGroupShuffle}";
+                if (first.TryAdd($"{d} {accelerator.Name}", answers))
+                    Console.WriteLine($"[report] OpenCL {accelerator.Name}: {answers}");
+                else if (first[$"{d} {accelerator.Name}"] != answers)
+                    throw new Exception($"{accelerator.Name}: {answers}; the first accelerator had {first[$"{d} {accelerator.Name}"]}");
+            }
+        }
+    }
+
+    static void MarkFirstAndLastGroupKernel(ArrayView<int> marks)
+    {
+        if (Group.IdxX != Group.DimX - 1) return;
+        if (Grid.IdxX == 0) marks[0] = 1;
+        if (Grid.IdxX == Grid.DimX - 1) marks[1] = Grid.IdxX;
+    }
+
+    /// <summary>
+    /// A launch with more than 2^31 and one with more than 2^32 threads in one dimension. OpenCL takes the number of threads, not of
+    /// groups, and it was computed with 32 bits. The first came out negative, which kept an RTX 4070 busy without end (seen with the old code; do not
+    /// run it as a red check), and the second as 256.
+    /// </summary>
+    [TestMethod]
+    public async Task OpenCL_MoreThreadsThan32Bits() => await RunTest(async accelerator =>
+    {
+        int groupSize = Math.Min(256, accelerator.MaxNumThreadsPerGroup);
+        var kernel = accelerator.LoadStreamKernel<ArrayView<int>>(MarkFirstAndLastGroupKernel);
+        foreach (long threads in new[] { (1L << 31) + 256, (1L << 32) + 256 })
+        {
+            int groups = (int)(threads / groupSize);
+            using var marks = accelerator.Allocate1D(new int[2]);
+            kernel(new KernelConfig(groups, groupSize), marks.View);
+            var got = await marks.CopyToHostAsync<int>();
+            if (got[0] != 1 || got[1] != groups - 1)
+                throw new Exception($"{groups:N0} groups of {groupSize}: first group ran: {got[0] == 1}, last group {got[1]:N0}");
+        }
+    });
+
+    /// <summary>
     /// fp32 division and sqrt with and without -cl-fp32-correctly-rounded-divide-sqrt on every OpenCL device: with it
     /// (the default) the results must be bit-exact with .NET; without it the mismatch count is reported (0 on NVIDIA,
     /// which rounds correctly anyway; AMD RX 590 gave 24f / 48 = 0.49999997). The red-check of the option on a device

@@ -15,6 +15,7 @@ using ILGPU.Backends.OpenCL;
 using ILGPU.Resources;
 using ILGPU.Util;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Reflection;
@@ -103,6 +104,26 @@ namespace ILGPU.Runtime.OpenCL
                 "cl_khr_subgroup_shuffle",
                 "cl_khr_subgroup_shuffle_relative");
 
+        /// <summary>
+        /// The warp size the first dummy kernel gave for a device. The answers of the
+        /// two dummy kernels are kept for the life of the process: they are the same
+        /// for every accelerator of a device, and each build takes time. On a machine
+        /// with an Intel and an NVIDIA GPU (drivers 31.0.101.2145 and 430.63) the
+        /// fourth program built for the Intel device also broke CUDA in that process,
+        /// without ILGPU too, so two accelerators were enough.
+        /// </summary>
+        private static readonly ConcurrentDictionary<IntPtr, int> KnownWarpSizes =
+            new ConcurrentDictionary<IntPtr, int>();
+
+        /// <summary>
+        /// What the second dummy kernel gave for a device and a group size: whether sub
+        /// groups work, and their size.
+        /// </summary>
+        private static readonly ConcurrentDictionary<
+            (IntPtr Device, int GroupSize),
+            (bool Builds, bool Supported, int WarpSize)> KnownSubGroups =
+            new ConcurrentDictionary<(IntPtr, int), (bool, bool, int)>();
+
         #endregion
 
         #region Instance
@@ -145,6 +166,11 @@ namespace ILGPU.Runtime.OpenCL
             {
                 return;
             }
+            if (KnownWarpSizes.TryGetValue(DeviceId, out int knownWarpSize))
+            {
+                WarpSize = knownWarpSize;
+                return;
+            }
             // Compile dummy kernel to resolve additional information
             CLException.ThrowIfFailed(CLKernel.LoadKernel(
                 this,
@@ -162,6 +188,7 @@ namespace ILGPU.Runtime.OpenCL
                     DeviceId,
                     CLKernelWorkGroupInfoType
                         .CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE).ToInt32();
+                KnownWarpSizes[DeviceId] = WarpSize;
             }
             finally
             {
@@ -183,7 +210,42 @@ namespace ILGPU.Runtime.OpenCL
             if (!Capabilities.SubGroups)
                 return;
 
-            // Verify support using a simple kernel; prefix with extension pragma for compilation
+            var key = (DeviceId, MaxNumThreadsPerGroup);
+            if (!KnownSubGroups.TryGetValue(key, out var subGroups))
+            {
+                subGroups = TestSubGroups(acceleratorId);
+                // A build can fail for a passing reason, so only an answer is kept
+                if (!subGroups.Builds)
+                    return;
+                KnownSubGroups[key] = subGroups;
+            }
+            Capabilities.SubGroups = subGroups.Supported;
+            if (subGroups.Supported)
+                WarpSize = subGroups.WarpSize;
+
+            // Shuffle: Intel has it in cl_intel_subgroups; others need Khronos extensions
+            bool hasKhronosShuffle = acceleratorId.HasAnyExtension(SubGroupShuffleExtensions);
+            bool hasIntelShuffle = Device.Vendor == CLDeviceVendor.Intel;
+            Capabilities.SubGroupShuffle = hasIntelShuffle || hasKhronosShuffle;
+
+            // Add extension pragmas for codegen
+            var subgroupExts = Device.Vendor == CLDeviceVendor.Intel &&
+                acceleratorId.HasExtension("cl_intel_subgroups")
+                ? ImmutableArray.Create("cl_intel_subgroups")
+                : ImmutableArray.Create("cl_khr_subgroups");
+            var shuffleExts = Capabilities.SubGroupShuffle && !hasIntelShuffle
+                ? CLCapabilityContext.SubGroupShuffleExtensions
+                : ImmutableArray<string>.Empty;
+            Capabilities.AddSubGroupExtensions(subgroupExts, shuffleExts);
+        }
+
+        /// <summary>
+        /// Builds the second dummy kernel and asks for its sub group size.
+        /// </summary>
+        private (bool Builds, bool Supported, int WarpSize) TestSubGroups(
+            CLDevice acceleratorId)
+        {
+            // Prefix with extension pragma for compilation
             string subgroupPragma = acceleratorId.HasExtension("cl_intel_subgroups")
                 ? "#pragma OPENCL EXTENSION cl_intel_subgroups : enable\n"
                 : "#pragma OPENCL EXTENSION cl_khr_subgroups : enable\n";
@@ -196,56 +258,32 @@ namespace ILGPU.Runtime.OpenCL
                 CVersion,
                 out IntPtr programPtr,
                 out IntPtr kernelPtr,
-                out var _) == CLError.CL_SUCCESS)
+                out var _) != CLError.CL_SUCCESS)
             {
-                // Some drivers return an internal handler delegate
-                // that crashes during invocation instead of telling that the
-                // sub-group feature is not supported
-                try
-                {
-                    var localGroupSizes = new IntPtr[]
-                    {
-                        new IntPtr(MaxNumThreadsPerGroup)
-                    };
-                    Capabilities.SubGroups = acceleratorId.TryGetKernelSubGroupInfo(
-                        kernelPtr,
-                        DeviceId,
-                        CLKernelSubGroupInfoType
-                            .CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE_KHR,
-                        localGroupSizes,
-                        out IntPtr subGroupSize);
-                    WarpSize = subGroupSize.ToInt32();
-                }
-                catch (AccessViolationException)
-                {
-                    // This exception can be raised due to driver issues
-                    // on several platforms -> we will just disable sub-group
-                    // support for these platforms
-                    Capabilities.SubGroups = false;
-                    return;
-                }
-                finally
-                {
-                    CLException.ThrowIfFailed(
-                        CurrentAPI.ReleaseKernel(kernelPtr));
-                    CLException.ThrowIfFailed(
-                        CurrentAPI.ReleaseProgram(programPtr));
-                }
+                return (false, false, 0);
+            }
 
-                // Shuffle: Intel has it in cl_intel_subgroups; others need Khronos extensions
-                bool hasKhronosShuffle = acceleratorId.HasAnyExtension(SubGroupShuffleExtensions);
-                bool hasIntelShuffle = Device.Vendor == CLDeviceVendor.Intel;
-                Capabilities.SubGroupShuffle = hasIntelShuffle || hasKhronosShuffle;
-
-                // Add extension pragmas for codegen
-                var subgroupExts = Device.Vendor == CLDeviceVendor.Intel &&
-                    acceleratorId.HasExtension("cl_intel_subgroups")
-                    ? ImmutableArray.Create("cl_intel_subgroups")
-                    : ImmutableArray.Create("cl_khr_subgroups");
-                var shuffleExts = Capabilities.SubGroupShuffle && !hasIntelShuffle
-                    ? CLCapabilityContext.SubGroupShuffleExtensions
-                    : ImmutableArray<string>.Empty;
-                Capabilities.AddSubGroupExtensions(subgroupExts, shuffleExts);
+            try
+            {
+                var localGroupSizes = new IntPtr[]
+                {
+                    new IntPtr(MaxNumThreadsPerGroup)
+                };
+                bool supported = acceleratorId.TryGetKernelSubGroupInfo(
+                    kernelPtr,
+                    DeviceId,
+                    CLKernelSubGroupInfoType
+                        .CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE_KHR,
+                    localGroupSizes,
+                    out IntPtr subGroupSize);
+                return (true, supported, subGroupSize.ToInt32());
+            }
+            finally
+            {
+                CLException.ThrowIfFailed(
+                    CurrentAPI.ReleaseKernel(kernelPtr));
+                CLException.ThrowIfFailed(
+                    CurrentAPI.ReleaseProgram(programPtr));
             }
         }
 

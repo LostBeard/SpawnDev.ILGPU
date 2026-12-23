@@ -44,6 +44,12 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   inlined got 0 for it.
 - **FIX (OpenCL, CUDA): one device whose driver fails no longer hides the others.** Its error ended the search for devices, so a new `Context` listed none
   of that kind. Such a device is left out alone, with a line in the trace output (found by Worf in BrainSpawn).
+- **FIX (OpenCL): a launch with more than 2^31 threads in one dimension** (10 million groups of 256, for example) kept the GPU busy without end: the number
+  of threads was computed with 32 bits, came out negative, and the driver (NVIDIA) took it for an enormous one. Test `OpenCL_MoreThreadsThan32Bits`.
+- **OpenCL: a second accelerator of an Intel device builds no test programs.** ILGPU builds two small programs to learn a device's warp size and whether
+  subgroups work; the answers are kept for the life of the process now. With the drivers of one laptop (Intel 31.0.101.2145, NVIDIA 430.63) the fourth
+  program built for the Intel device breaks CUDA in the process, without ILGPU too, so creating two accelerators was enough. A program that compiles many
+  kernels on such an Intel device can still lose CUDA; there it helps to use one of the two devices per process.
 - **FIX (Wasm): shared memory.** An array of 64-bit elements behind one with an odd number of 32-bit elements lay at an address that traps ("operation does
   not support unaligned accesses"), and the values of broadcasts and shuffles lay in the kernel's dynamic shared memory, on top of its elements. Test
   `WarpGroupOperations_BroadcastsBesideSharedArrays`.
