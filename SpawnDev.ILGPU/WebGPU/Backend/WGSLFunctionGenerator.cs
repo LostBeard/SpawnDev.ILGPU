@@ -98,6 +98,16 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         // Tuvok's local.9 walker WGSL `unresolved value 'v_359'` (Bug D phase 7 follow-up,
         // 2026-05-05).
         private readonly List<string> _helperDeferredVarDeclarations = new();
+        private int _helperBodyStartPosition;
+
+        /// <inheritdoc/>
+        protected override List<string>? FunctionScopeDeclarations => _helperDeferredVarDeclarations;
+
+        /// <summary>
+        /// Declarations for the whole function are inserted behind the parameters and the local variables, so they are
+        /// visible in every block and can refer to both.
+        /// </summary>
+        protected override void OnLocalVariablesDeclared() => _helperBodyStartPosition = Builder.Length;
 
         /// <summary>
         /// Creates a new WGSL function generator.
@@ -490,10 +500,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     AppendLine($"var {variable.Name} : {variable.Type} = p_{param.Id};");
             }
 
-            // Save the position right after parameter binding — sub-word LEA hoisted
-            // declarations (Bug D phase 7 follow-up, 2026-05-05) get inserted here so
-            // they're visible to every nested block of the helper body.
-            int helperBodyStartPosition = Builder.Length;
+            foreach (var param in Method.Parameters)
+            {
+                if (param.Type is PointerType)
+                    _functionScopeStructs.Add(Load(param).Name);
+            }
 
             // Generate body
             GenerateCodeInternal();
@@ -503,7 +514,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (_helperDeferredVarDeclarations.Count > 0)
             {
                 var deferred = string.Join(Environment.NewLine, _helperDeferredVarDeclarations) + Environment.NewLine;
-                Builder.Insert(helperBodyStartPosition, deferred);
+                Builder.Insert(_helperBodyStartPosition, deferred);
             }
 
             PopIndent();
@@ -779,13 +790,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // this dictionary FIRST so cross-block uses bypass the case-scoped let.
             _fieldAddressDerefExpr[target.Name] = derefExpr;
 
-            AppendIndent();
-            Builder.Append("let ");
-            Builder.Append(target.Name);
-            Builder.Append(" = &");
-            Builder.Append(derefExpr);
-            Builder.Append(";");
-            Builder.AppendLine();
+            LetAddress(value, target.Name, $"&{derefExpr}");
         }
 
         /// <summary>

@@ -15,8 +15,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   on WebGL, a `[NoInlining]` function with an early `return` before a loop (it returned 0).
   A helper that is inlined counts too: its `return` in nested loops leaves them all at once.
   One algorithm (`StructuredFlowWriter`) writes every function now, except WebGPU kernels with barriers, which keep the older writer, corrected: it knows
-  WGSL's rules for conditions around a barrier. Tests `StructuredJoins_*` (21) and `RandomControlFlow_*`: 44 generated kernels and functions with random jumps,
-  loops, switches and returns, 32 of them also behind a barrier. `Scripts/ControlFlowTests` compares thousands more with .NET, without a GPU.
+  WGSL's rules for conditions around a barrier. Tests `StructuredJoins_*` (21) and `RandomControlFlow_*`: 48 generated kernels and functions with random jumps,
+  loops, switches and returns, 4 of them with a struct that is changed on the way, 32 of them also behind a barrier. `Scripts/ControlFlowTests` compares thousands more with .NET, without a GPU.
 - **FIX (every backend but the CPU): a conditional value could become 1 when another conditional follows it in the same expression.**
   `f(kind == 3 ? type : type != 0 ? 1 : 0, kind == 3 ? 3 : 2)` passed 1 for a `type` of 2: the C# compiler makes `type != 0 ? 1 : 0` a plain comparison, and
   ILGPU took the whole value for a `bool`. It needs an integer in one arm and a comparison in the other, and a second conditional before the value is used.
@@ -26,6 +26,26 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   into every path, and nested ones multiplied: a shader could be many times larger than its kernel, and slow to build. Such a block stands behind a flag
   now. Kernels written without `continue`, `break` or early `return` for this reason no longer need that (found by Geordi in SpawnDev.Codecs).
 - **FIX (WebGPU, WebGL): a `goto` into a loop from outside** did not compile in a function that reads a view.
+- **FIX (WebGPU): a local struct in a kernel with a `goto` into a loop** did not compile ("no definition in scope") when a field's address is taken in one
+  block and used in another, as in `s.Total += Work(x)` with a loop in `Work`. Test `LocalStructFields_InALoopWithTwoEntries_MatchesDotNet`.
+- **FIX (WebGL): 8 and 16-bit elements (`byte`, `sbyte`, `short`, `ushort`, `Half`, `BFloat16`, FP8, 4-bit types) read through an address from an earlier
+  block gave wrong values, without an error.** `ref var e = ref items[i]; for (..) if (..) sum += e;` and `items[i] += Work(x)` with a loop in `Work`
+  read a whole 32-bit word at the element's index. Loads and stores in the block that computes the address were right.
+- **FIX (WebGL, WebGPU): an address chosen at run time**, as in `ref var e = ref (c ? ref items[i] : ref items[j]);` or an `e = ref items[k];` in a loop.
+  WebGL took the element's index for its value, without an error; WebGPU's shader did not compile. Both choose the index now (a new pass,
+  `ChooseElementIndices`), within one view, its sub-views, the same field of its elements, or one array of the kernel. An address that can lie in
+  different buffers, or be that of a local variable, is refused with an `UnsupportedKernelFeatureException`. Tests `ChosenAddress_*`.
+- **FIX (WebGL): a kernel that counts the bits of one value twice** (`LeadingZeroCount`, `TrailingZeroCount`, `PopCount`) did not compile
+  ("redefinition"), nine kernels of SpawnDev.Codecs among them.
+- **FIX (WebGPU, WebGL, Wasm): `LeadingZeroCount`, `TrailingZeroCount` and `PopCount` of a `long` or `ulong`.** The kernel did not compile on WebGPU and
+  Wasm; WebGL looked at the low 32 bits only, without an error. Tests `BitCounts_*`.
+- **FIX (WebGL): an element of a view of 64-bit values in a kernel with a `goto` into a loop** did not compile ("undeclared identifier") when it is loaded
+  in one block and stored in another. Tests `ElementAddress_*`: 7 element types, on every backend.
+- **FIX (WebGPU): a `[NoInlining]` function whose first parameter is a struct** did not compile when it reads the fields of a copy: they were taken for
+  those of the kernel's index. Test `FieldAddress_InAFunction_UsedInALaterBlock`.
+- **FIX (Velocity): structs at `OptimizationLevel.O0`.** A 64-bit field behind a 32-bit one was written as a 32-bit value, and a struct in a struct got
+  wrong fields; `Scalar2` stopped with an `InvalidProgramException`. O1 and O2 (the default) take structs apart first and were right. Tests
+  `StructValues_AtEveryLevel_*`. The test lanes `VelocityScalar2` and `VelocityVector256` always run the vectorized code now.
 - **FIX (Velocity): a loop with more than one entry (a `goto` into it)** gave wrong results or never ended. Velocity runs the lanes of a warp through all
   blocks together, which needs one entry per loop. A new pass (`SingleEntryLoops`) gives every loop one; kernels without such loops are not changed.
 - **FIX (all backends): a view that a loop changes on only one of its paths (`if (..) v = v.SubView(1);`) could be the view of the round before**, or no

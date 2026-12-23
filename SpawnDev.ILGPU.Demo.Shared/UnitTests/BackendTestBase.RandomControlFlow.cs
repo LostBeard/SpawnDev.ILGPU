@@ -14,6 +14,23 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     // of loops, returns, switches; the last ones as functions that return a value. The checks are FlowCheck and FlowCheckBehindABarrier in BackendTestBase.StructuredJoins.cs.
     public abstract partial class BackendTestBase
     {
+        public struct FlowPair { public int P; public long Q; }
+        public struct FlowState { public int X; public long Y; public byte Z; public FlowPair In; public int W; }
+
+        static void FlowStep(ref FlowState s, ref int x, int v)
+        {
+            for (int k = 0; k < (v & 3) + 1; k++)
+            {
+                if ((v & 8) != 0) { s.Y += v * (long)x; s.X ^= k + v; }
+                else if ((s.Y & 4) == 0) { s.Z = (byte)(s.Z + v); s.In.Q -= x; }
+                else x += s.W;
+                if ((s.X & 16) != 0) { s.In = new FlowPair { P = s.In.P + k, Q = s.Y ^ v }; continue; }
+                s.W = s.W * 3 + k;
+            }
+        }
+
+        static int FlowSum(FlowState s) => s.X ^ (int)s.Y ^ (int)(s.Y >> 32) * 5 ^ s.Z << 9 ^ s.In.P * 3 ^ (int)s.In.Q ^ (int)(s.In.Q >> 32) * 7 ^ s.W;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void FlowKernel1(Index1D i, ArrayView<int> d, ArrayView<int> o)
         {
@@ -3242,6 +3259,274 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 o[i] = a ^ (b * 31) ^ (c * 17);
         }
 
+        static void FlowKernel45(Index1D i, ArrayView<int> d, ArrayView<int> o)
+        {
+                int a = d[i & 255], b = d[(i * 7 + 45) & 255], c = i;
+                int fuel = 12;
+                var s = new FlowState { X = b, Y = i * 0x123456789L, Z = 7, W = i };
+                FlowStep(ref s, ref c, b);
+                b = (b ^ 1045408) + c;
+                c = c * 5 - b;
+                int n0 = (a & 3) + 1;
+                do
+                {
+                L5:
+                    FlowStep(ref s, ref a, b);
+                    b = (b ^ 1045415) + a;
+                    a += d[(b + 190) & 255] >> 3;
+                    if ((d[(c + 18) & 255] < 0 && (a & 3) == 2)) goto L3;
+                    if (--fuel > 0 && ((b > c || a > b) || ((b & 16) != 0 && (c & 16) != 0))) goto L5;
+                    s.Z = (byte)(s.Z ^ b);
+                    b = (b ^ 1045422) + c;
+                    c ^= b << 1;
+                    if (((c ^ b) & 5) != 0) continue;
+                    if (--fuel > 0 && ((c & 2) != 0 || d[(a + 8) & 255] < 0)) goto L5;
+                } while (--n0 > 0 && ((b & 7) < 4 && (c > c && (b & 3) == 0)));
+                if ((a & 3) == 1) goto L2;
+                goto L4;
+            L1:
+                s.In = new FlowPair { P = c, Q = s.Y + b };
+                b = (b ^ 1045429) + c;
+                c = c * 7 - b;
+                if ((b & 3) == 0) goto L3;
+                if (--fuel > 0 && (b & 3) == 1) goto L1;
+                goto L3;
+            L2:
+                c += FlowSum(s);
+                c = (c ^ 1045436) + a;
+                a = a * 7 - c;
+                if (((a ^ a) & 5) != 0) goto L4;
+                if (a > c) goto L4;
+                if (--fuel > 0 && ((((a ^ b) & 5) != 0 || b > c) || (d[(c + 21) & 255] < 0 || c > b))) goto L1;
+                goto L4;
+            L3:
+                s.X += b;
+                s.Y -= a;
+                a = (a ^ 1045443) + b;
+                b = b * 7 - a;
+                if ((c & 7) < 3) goto L4;
+            L4:
+                { var t = s; t.W ^= b; t.Y++; s = t; }
+                c = (c ^ 1045450) + b;
+                b = b * 5 - c;
+                for (int n1 = (b & 3) + 1; n1 > 0; n1--)
+                {
+                    s.Z = (byte)(s.Z ^ b);
+                    b = (b ^ 1045457) + a;
+                    a += d[(b + 139) & 255] >> 3;
+                    if (c > a) goto L10;
+                    if (((a ^ c) & 5) != 0) continue;
+                    goto L10;
+                L8:
+                    b += FlowSum(s);
+                    b = (b ^ 1045464) + a;
+                    a = a * 7 - b;
+                    if ((((a & 7) < 3 && d[(c + 10) & 255] < 0) && ((b & 16) != 0 || b > b))) goto L10;
+                    if (d[(c + 44) & 255] < 0) goto L9;
+                    goto L10;
+                L9:
+                    FlowStep(ref s, ref a, c);
+                    c = (c ^ 1045471) + a;
+                    a ^= c << 1;
+                    if ((c & 32) != 0) continue;
+                L10:
+                    s.X += a;
+                    s.Y -= b;
+                    b = (b ^ 1045478) + a;
+                    a = a * 3 - b;
+                    if (((((b ^ c) & 5) != 0 || (b & 7) < 6) || (b & 7) < 5)) break;
+                    if (--fuel > 0 && d[(c + 69) & 255] < 0) goto L8;
+                }
+                o[i] = a ^ (b * 31) ^ (c * 17) ^ FlowSum(s);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int FlowFunction46(int i, ArrayView<int> d)
+        {
+                int a = d[i & 255], b = d[(i * 7 + 46) & 255], c = i;
+                int fuel = 12;
+                var s = new FlowState { X = b, Y = i * 0x123456789L, Z = 7, W = i };
+            L0:
+                b += FlowSum(s);
+                b = (b ^ 1046417) + a;
+                a ^= b << 1;
+                if (((a ^ a) & 5) != 0) goto L3;
+                s.In = new FlowPair { P = b, Q = s.Y + a };
+                a = (a ^ 1046424) + b;
+                b = b * 3 - a;
+                if (((((c ^ b) & 5) != 0 && ((c ^ b) & 5) != 0) || d[(a + 91) & 255] < 0)) goto L2;
+                if (d[(a + 96) & 255] < 0) goto L2;
+            L2:
+                s.X += c;
+                s.Y -= a;
+                a = (a ^ 1046431) + c;
+                c ^= a << 1;
+                if ((b & 3) == 0) goto L3;
+                if (--fuel > 0 && (a > b || b > b)) goto L0;
+            L3:
+                s.X += a;
+                s.Y -= b;
+                b = (b ^ 1046438) + a;
+                a += d[(b + 13) & 255] >> 3;
+                int n0 = (b & 3) + 1;
+                while (true)
+                {
+                    if (--n0 < 0) break;
+                L4:
+                    s.Y = s.Y * 3 + c;
+                    c = (c ^ 1046445) + b;
+                    b = b * 3 - c;
+                    if ((d[(c + 77) & 255] < 0 || (c & 3) == 2)) continue;
+                    if (((c & 7) < 1 && ((c & 16) != 0 && (c & 7) < 4))) goto L6;
+                    if (--fuel > 0 && ((c ^ b) & 5) != 0) goto L4;
+                    goto L6;
+                L5:
+                    c ^= (int)(s.Y >> 5) + s.Z;
+                    b = (b ^ 1046452) + c;
+                    c ^= b << 1;
+                    if ((c & 32) != 0) goto L7;
+                    if (--fuel > 0 && d[(c + 16) & 255] < 0) goto L4;
+                L6:
+                    a += FlowSum(s);
+                    a = (a ^ 1046459) + b;
+                    b += d[(a + 170) & 255] >> 3;
+                    if (a > b) continue;
+                    if (((a ^ b) & 5) != 0) goto L7;
+                    if (--fuel > 0 && d[(b + 98) & 255] < 0) goto L5;
+                L7:
+                    s.Z = (byte)(s.Z ^ c);
+                    c = (c ^ 1046466) + a;
+                    a += d[(c + 86) & 255] >> 3;
+                    if ((a & 3) == 1) continue;
+                    if (--fuel > 0 && a > c) goto L6;
+                }
+                if ((((b & 7) < 1 && d[(c + 93) & 255] < 0) || ((c & 3) == 2 || c > a))) { return a ^ 649 ^ FlowSum(s); }
+                return a ^ (b * 31) ^ (c * 17) ^ FlowSum(s);
+        }
+
+        static void FlowKernel46(Index1D i, ArrayView<int> d, ArrayView<int> o) =>
+            o[i] = FlowFunction46(i, d);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int FlowFunction47(int i)
+        {
+                int a = (((i) & 255) * 73856093 ^ 19349663), b = ((((i * 7 + 47)) & 255) * 73856093 ^ 19349663), c = i;
+                int fuel = 12;
+                var s = new FlowState { X = b, Y = i * 0x123456789L, Z = 7, W = i };
+            L0:
+                { var t = s; t.W ^= b; t.Y++; s = t; }
+                a = (a ^ 1047426) + b;
+                b = b * 7 - a;
+                if (((((c + 61)) & 255) * 73856093 ^ 19349663) < 0) goto L2;
+            L1:
+                FlowStep(ref s, ref c, b);
+                b = (b ^ 1047433) + c;
+                c ^= b << 1;
+                if ((b & 7) < 5) goto L7;
+                if (--fuel > 0 && a > a) goto L1;
+                goto L4;
+            L2:
+                FlowStep(ref s, ref b, c);
+                c = (c ^ 1047440) + b;
+                b += ((((c + 120)) & 255) * 73856093 ^ 19349663) >> 3;
+                if (((a & 3) == 2 || ((b & 7) < 5 || (b & 1) != 0))) goto L6;
+                if ((((c & 3) == 3 || (c & 3) == 3) && ((b & 7) < 2 && ((a ^ c) & 5) != 0))) goto L5;
+                if (--fuel > 0 && (b & 7) < 1) goto L0;
+                s.In = new FlowPair { P = a, Q = s.Y + b };
+                b = (b ^ 1047447) + a;
+                a ^= b << 1;
+                if ((b & 3) == 0) goto L6;
+                if ((((c & 7) < 5 || (c & 8) != 0) && b > b)) goto L4;
+                goto L7;
+            L4:
+                a = (a ^ 1047454) + b;
+                b = b * 3 - a;
+                if ((b & 7) < 5) goto L6;
+                if ((((a & 4) != 0 && c > a) || ((a & 32) != 0 || (b & 3) == 1))) goto L7;
+                goto L7;
+            L5:
+                s.X += b;
+                s.Y -= c;
+                c = (c ^ 1047461) + b;
+                b ^= c << 1;
+                if (c > b) goto L6;
+            L6:
+                s.In = new FlowPair { P = c, Q = s.Y + b };
+                b = (b ^ 1047468) + c;
+                c += ((((b + 81)) & 255) * 73856093 ^ 19349663) >> 3;
+                if ((c & 3) == 2) goto L7;
+            L7:
+                s.In = new FlowPair { P = c, Q = s.Y + b };
+                b = (b ^ 1047475) + c;
+                c ^= b << 1;
+                if (--fuel > 0 && ((((b + 22)) & 255) * 73856093 ^ 19349663) < 0) goto L6;
+                return a ^ (b * 31) ^ (c * 17) ^ FlowSum(s);
+        }
+
+        static void FlowKernel47(Index1D i, ArrayView<int> d, ArrayView<int> o) =>
+            o[i] = FlowFunction47(i);
+
+        static void FlowKernel48(Index1D i, ArrayView<int> d, ArrayView<int> o)
+        {
+                int a = d[i & 255], b = d[(i * 7 + 48) & 255], c = i;
+                int fuel = 12;
+                var s = new FlowState { X = b, Y = i * 0x123456789L, Z = 7, W = i };
+            L0:
+                { var t = s; t.W ^= b; t.Y++; s = t; }
+                a = (a ^ 1048435) + b;
+                b = b * 7 - a;
+                if (((c & 3) == 1 || ((b & 1) != 0 || ((b ^ c) & 5) != 0))) goto L7;
+                if ((c & 7) < 6) goto L5;
+                if (--fuel > 0 && (c & 1) != 0) goto L0;
+                s.X += a;
+                s.Y -= c;
+                c = (c ^ 1048442) + a;
+                a = a * 3 - c;
+                if (((d[(b + 74) & 255] < 0 || b > b) && d[(c + 35) & 255] < 0)) goto L3;
+                if (c > b) goto L3;
+                goto L3;
+            L2:
+                s.Y = s.Y * 3 + a;
+                a = (a ^ 1048449) + c;
+                c = c * 7 - a;
+                if (c > b) goto L6;
+                if (--fuel > 0 && a > c) goto L2;
+            L3:
+                a ^= (int)(s.Y >> 5) + s.Z;
+                b = (b ^ 1048456) + a;
+                a = a * 7 - b;
+                switch (b & 7)
+                {
+                    case 0: a += 41; break;
+                    case 1: goto L6;
+                    case 2: c += 6; break;
+                }
+                FlowStep(ref s, ref c, a);
+                a = (a ^ 1048463) + c;
+                c += d[(a + 82) & 255] >> 3;
+                if ((a & 4) != 0) goto L6;
+                if (--fuel > 0 && (a & 16) != 0) goto L3;
+            L5:
+                s.In.Q += b;
+                c -= s.In.P;
+                b = (b ^ 1048470) + c;
+                c = c * 5 - b;
+                if ((a & 7) < 1) goto L7;
+                if (--fuel > 0 && ((b & 7) < 5 && d[(b + 24) & 255] < 0)) goto L0;
+                goto L7;
+            L6:
+                b ^= (int)(s.Y >> 5) + s.Z;
+                c = (c ^ 1048477) + b;
+                b += d[(c + 26) & 255] >> 3;
+                if (((((b ^ c) & 5) != 0 && d[(c + 44) & 255] < 0) && c > b)) goto L7;
+                if (--fuel > 0 && (c & 7) < 3) goto L6;
+            L7:
+                FlowStep(ref s, ref a, b);
+                b = (b ^ 1048484) + a;
+                a += d[(b + 191) & 255] >> 3;
+                o[i] = a ^ (b * 31) ^ (c * 17) ^ FlowSum(s);
+        }
+
         static void FlowBarrierKernel1(ArrayView<int> d, ArrayView<int> o) => FlowKernel1(BehindABarrier(), d, o);
 
         static void FlowBarrierKernel2(ArrayView<int> d, ArrayView<int> o) => FlowKernel2(BehindABarrier(), d, o);
@@ -3372,12 +3657,16 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         [TestMethod]
-        public async Task RandomControlFlow_41_44() => await RunTest(async accelerator =>
+        public async Task RandomControlFlow_41_48() => await RunTest(async accelerator =>
         {
             await FlowCheck(accelerator, FlowKernel41, nameof(FlowKernel41), new[] { 1041372, 1041379, 1041386, 1041393, 1041400, 1041407, 1041414, 1041421, 1041428, 1041435, 1041442, 1041449, 1041456, 1041463, 1041470, 1041477, 1041484, 1041491, 1041498 });
             await FlowCheck(accelerator, FlowKernel42, nameof(FlowKernel42), new[] { 1042381, 1042388, 1042395, 1042402, 1042409, 1042416, 1042423, 1042430, 1042437, 1042444, 1042451, 1042458, 1042465, 1042472, 1042479, 1042486, 1042493, 1042500, 1042507, 1042514, 1042521, 1042528, 1042535 });
             await FlowCheck(accelerator, FlowKernel43, nameof(FlowKernel43), new[] { 1043390, 1043397, 1043404, 1043411, 1043418, 1043425 });
             await FlowCheck(accelerator, FlowKernel44, nameof(FlowKernel44), new[] { 1044399, 1044406, 1044413, 1044420, 1044427, 1044434, 1044441, 1044448, 1044455 });
+            await FlowCheck(accelerator, FlowKernel45, nameof(FlowKernel45), new[] { 1045408, 1045415, 1045422, 1045429, 1045436, 1045443, 1045450, 1045457, 1045464, 1045471, 1045478 });
+            await FlowCheck(accelerator, FlowKernel46, nameof(FlowKernel46), new[] { 1046417, 1046424, 1046431, 1046438, 1046445, 1046452, 1046459, 1046466 });
+            await FlowCheck(accelerator, FlowKernel47, nameof(FlowKernel47), new[] { 1047426, 1047433, 1047440, 1047447, 1047454, 1047461, 1047468, 1047475 });
+            await FlowCheck(accelerator, FlowKernel48, nameof(FlowKernel48), new[] { 1048435, 1048442, 1048449, 1048456, 1048463, 1048470, 1048477, 1048484 });
         });
 
         [TestMethod]

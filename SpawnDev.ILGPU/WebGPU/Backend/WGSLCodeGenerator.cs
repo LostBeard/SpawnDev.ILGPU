@@ -800,6 +800,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
         }
 
+        /// <summary>Called when the local variables of the method are declared and before its first block is written.</summary>
+        protected virtual void OnLocalVariablesDeclared() { }
+
         /// <summary>
         /// Generates code for all blocks in the method.
         /// </summary>
@@ -809,6 +812,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
             // Setup local allocations
             SetupAllocations(Allocas.LocalAllocations, MemoryAddressSpace.Local);
+            foreach (var allocaInfo in Allocas.LocalAllocations)
+                _functionScopeStructs.Add(Load(allocaInfo.Alloca).Name);
+            OnLocalVariablesDeclared();
 
             bool hasReturnValue = !Method.ReturnType.IsVoidType;
             string returnType = hasReturnValue ? TypeGenerator[Method.ReturnType] : "void";
@@ -1891,7 +1897,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             ? $"(!f64_is_nan({operand}) && !f64_is_inf({operand}))"
                             : $"(({operand} == {operand}) && (abs({operand}) != (1.0 / 0.0)))",
 
-                // Bit Operations
+                // Bit Operations. An emulated 64-bit integer is its low and its high word (x, y).
+                UnaryArithmeticKind.PopC when operandType is "emu_i64" or "emu_u64" =>
+                    $"i32(countOneBits({operand}.x) + countOneBits({operand}.y))",
+                UnaryArithmeticKind.CLZ when operandType is "emu_i64" or "emu_u64" =>
+                    $"i32(select(countLeadingZeros({operand}.y), 32u + countLeadingZeros({operand}.x), {operand}.y == 0u))",
+                UnaryArithmeticKind.CTZ when operandType is "emu_i64" or "emu_u64" =>
+                    $"i32(select(countTrailingZeros({operand}.x), 32u + countTrailingZeros({operand}.y), {operand}.x == 0u))",
                 UnaryArithmeticKind.PopC => $"i32(countOneBits({operand}))",
                 UnaryArithmeticKind.CLZ => $"i32(countLeadingZeros({operand}))",
                 UnaryArithmeticKind.CTZ => $"i32(countTrailingZeros({operand}))",
@@ -2922,8 +2934,56 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 _vecLaneAddrs[target.Name] = $"{baseExpr}.{FieldAccessor(true, start)}";
                 return true;
             }
-            AppendLine($"let {target.Name} = &{baseExpr}.field_{start};");
+            LetAddress(value, target.Name, $"&{baseExpr}.field_{start}");
             return true;
+        }
+
+        /// <summary>
+        /// Writes <c>let name = address;</c> for the address of a field, or that address in another address space. A
+        /// <c>let</c> ends with the block it is in: if another block uses the address (<c>s.Total += Work(x)</c> with a loop in
+        /// Work) and the struct is a variable of the whole function, the address is declared where that variable is.
+        /// </summary>
+        /// <param name="value">The IR value.</param>
+        /// <param name="name">The name of the address.</param>
+        /// <param name="address">The address as an expression.</param>
+        protected void LetAddress(Value value, string name, string address)
+        {
+            Value? root = value;
+            while (AddressSource(root) is { } source)
+                root = source;
+            if (FunctionScopeDeclarations is not { } declarations || !_functionScopeStructs.Contains(Load(root).Name)
+                || !IsUsedInAnotherBlock(value, value.BasicBlock))
+                AppendLine($"let {name} = {address};");
+            else if (declaredVariables.Add(name))
+                declarations.Add($"    let {name} = {address};");
+        }
+
+        private static Value? AddressSource(Value value) => value switch
+        {
+            LoadFieldAddress field => field.Source.Resolve(),
+            AddressSpaceCast cast => cast.Value.Resolve(),
+            _ => null,
+        };
+
+        /// <summary>The local variables and pointer parameters that are visible in the whole function being written.</summary>
+        protected readonly HashSet<string> _functionScopeStructs = new();
+
+        /// <summary>
+        /// Lines that are inserted at the start of the function being written, behind its local variables. Null while
+        /// declarations are written in place.
+        /// </summary>
+        protected virtual List<string>? FunctionScopeDeclarations => null;
+
+        /// <summary>True if an address is used in another block, itself or as part of another address.</summary>
+        private static bool IsUsedInAnotherBlock(Value address, BasicBlock block)
+        {
+            foreach (var use in address.Uses)
+            {
+                if (use.Target.BasicBlock != block
+                    || AddressSource(use.Target) != null && IsUsedInAnotherBlock(use.Target, block))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>True if <paramref name="pointer"/> points to a struct that is emitted as a WGSL vec4.</summary>
@@ -3000,10 +3060,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 return;
             var target = Load(value);
             var source = Load(value.Source);
-            AppendIndent();
-            Builder.Append("let ");
-            Builder.Append(target.Name);
-            Builder.Append(" = ");
 
             string fieldName = $"field_{value.FieldSpan.Index}";
             if (IsIndexType(value.Source.Type))
@@ -3018,11 +3074,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
 
             // Local alloca variables are WGSL 'var' value types — use &source.field, not &(*source).field
-            if (_localAllocaVarNames.Contains(source.Name))
-                Builder.Append($"&{source}.{fieldName};");
-            else
-                Builder.Append($"&(*{source}).{fieldName};");
-            Builder.AppendLine();
+            LetAddress(value, target.Name, _localAllocaVarNames.Contains(source.Name)
+                ? $"&{source}.{fieldName}"
+                : $"&(*{source}).{fieldName}");
         }
 
         /// <summary>Emits nothing; allocations are declared up front by <c>SetupAllocations</c>.</summary>
@@ -3605,6 +3659,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     var srcValue = phi.GetValue(sourceBlock);
                     if (srcValue == null) continue;
                     if (TryAddChosenViewPhiCopies(phi, srcValue, viewCopies)) continue;
+                    SpawnDev.ILGPU.CodeGen.ChosenAddresses.Refuse(phi, global::ILGPU.Runtime.AcceleratorType.WebGPU);
                     copies.Add((Load(phi), Load(srcValue)));
                 }
             }
@@ -3998,8 +4053,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // for that reason). Emit a combined declare + initialize via `let` so
                 // the variable is defined and bound in one statement. Track the name
                 // in declaredVariables so subsequent Load() / Declare() don't re-emit.
-                if (declaredVariables.Add(target.Name))
-                    AppendLine($"let {target} = {source}; // addrSpaceCast");
+                if (!declaredVariables.Contains(target.Name))
+                {
+                    LetAddress(value, target.Name, source.ToString());
+                    declaredVariables.Add(target.Name);
+                }
                 return;
             }
             Declare(target);
@@ -4666,6 +4724,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(Predicate value)
         {
+            SpawnDev.ILGPU.CodeGen.ChosenAddresses.Refuse(value, global::ILGPU.Runtime.AcceleratorType.WebGPU);
             var target = Load(value);
             var cond = Load(value.Condition);
             Declare(target);

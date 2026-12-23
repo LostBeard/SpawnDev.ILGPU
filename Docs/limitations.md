@@ -89,6 +89,18 @@ static void Good(Index1D i, ArrayView<int> result) { result[0] = 42; }
 
 **Helper methods called from a kernel CAN use `ref` / `out` parameters** (4.9.2-rc.18+). See [`kernels.md` — Helper Methods and Inlining](kernels.md#helper-methods-and-inlining) for when to mark helpers `[MethodImpl(MethodImplOptions.NoInlining)]` to avoid the WGSL/GLSL shader compile cliff at large kernels.
 
+## Addresses Chosen at Run Time (WebGPU, WebGL)
+
+WGSL and GLSL have no pointer variables. An address that is chosen at run time works within ONE view or array; the index is chosen instead:
+
+```csharp
+ref var e = ref (left ? ref items[i] : ref items[j]);   // fine on every backend
+```
+
+If the address can lie in different buffers, or be that of a local variable, WebGPU and WebGL refuse the kernel with an
+`UnsupportedKernelFeatureException`. Load or store in each branch instead. The same goes for views (`left ? a : b`): WebGPU chooses between
+parts of one view, WebGL needs the index chosen by the kernel. CUDA, OpenCL, Wasm and the CPU backends run all of these.
+
 ## No Recursion
 
 GPU hardware doesn't support call stacks. Recursive functions must be rewritten as iterative loops.

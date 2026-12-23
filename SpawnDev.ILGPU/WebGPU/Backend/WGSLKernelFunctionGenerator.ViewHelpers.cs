@@ -289,6 +289,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var parameters = callee.Parameters;
             var helperViewParams = new List<Parameter>();
             var localViewParams = new List<(Parameter Param, string ArrayType)>();
+            var functionScopeStructs = new HashSet<string>();
             for (int i = 0; i < parameters.Count; i++)
             {
                 var param = parameters[i];
@@ -321,6 +322,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // a reference to a local variable of the caller: WGSL ptr<function, T>, used through `*hp{i}`
                     var variable = new Variable($"hp{i}", $"ptr<function, {TypeGenerator[pointerParam.ElementType]}>");
                     valueVariables[param] = variable;
+                    functionScopeStructs.Add(variable.Name);
                     signature.Add($"{variable.Name} : {variable.Type}");
                 }
                 else
@@ -342,7 +344,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             _loops = callee.Blocks.CreateCFG().CreateLoops();
             HoistCrossBlockVariables(callee.Blocks);
             if (_generatorArgs.FunctionAllocas.TryGetValue(callee, out var allocas) && allocas.LocalAllocations.Length > 0)
+            {
                 SetupAllocations(allocas.LocalAllocations, MemoryAddressSpace.Local);
+                foreach (var allocaInfo in allocas.LocalAllocations)
+                    functionScopeStructs.Add(Load(allocaInfo.Alloca).Name);
+            }
+            var savedFunctionScopeStructs = _functionScopeStructs.ToList();
+            _functionScopeStructs.Clear();
+            _functionScopeStructs.UnionWith(functionScopeStructs);
             int codeGenStartPosition = fn.Length;
             if (blockList.Count == 1)
             {
@@ -403,6 +412,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             _useDeferredDeclarations = savedDeferred;
             _deferredVarDeclarations.Clear();
             _deferredVarDeclarations.AddRange(savedDeferredDeclarations);
+            _functionScopeStructs.Clear();
+            _functionScopeStructs.UnionWith(savedFunctionScopeStructs);
             declaredVariables.Clear();
             declaredVariables.UnionWith(savedDeclared);
             _emittedLetBindings.Clear();

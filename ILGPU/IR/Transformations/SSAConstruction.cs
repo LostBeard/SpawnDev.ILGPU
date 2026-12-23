@@ -89,14 +89,19 @@ namespace ILGPU.IR.Transformations
         /// Returns true if the given use requires an explicit address in memory.
         /// See <see cref="RequiresAddress(Value)"/> for more information.
         /// </summary>
+        /// <param name="node">The current node.</param>
         /// <param name="use">The use value.</param>
         /// <returns>True, if this use requires an explicit address.</returns>
-        protected static bool RequiresAddressForUse(Value use)
+        protected static bool RequiresAddressForUse(Value node, Value use)
         {
             switch (use)
             {
                 case Load _:
-                case Store _:
+                    break;
+                case Store store:
+                    // The address itself is stored: it is needed wherever it is loaded
+                    if (store.Value == node)
+                        return true;
                     break;
                 case LoadFieldAddress lfa:
                     if (RequiresAddress(lfa))
@@ -123,7 +128,7 @@ namespace ILGPU.IR.Transformations
         {
             foreach (Value use in node.Uses)
             {
-                if (RequiresAddressForUse(use))
+                if (RequiresAddressForUse(node, use))
                     return true;
             }
             return false;
@@ -603,7 +608,7 @@ namespace ILGPU.IR.Transformations
                             return true;
                         break;
                     default:
-                        if (RequiresAddressForUse(use))
+                        if (RequiresAddressForUse(node, use))
                             return true;
                         break;
                 }

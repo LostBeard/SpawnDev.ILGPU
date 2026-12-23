@@ -226,6 +226,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         // declarations here and insert them at function scope after code gen.
         private readonly List<string> _deferredVarDeclarations = new List<string>();
         private bool _useDeferredDeclarations = false;
+
+        /// <inheritdoc/>
+        protected override List<string>? FunctionScopeDeclarations => _useDeferredDeclarations ? _deferredVarDeclarations : null;
         // Set to true during GenerateCode() for scan/sort kernels to enable
         // block-level WGSL comments and structured code gen tracing.
         private bool _isScanKernel = false;
@@ -4112,6 +4115,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Without this, alloca-backed variables (like `v_22` for `out ScanBoundaries<T>`)
             // are used but never declared, causing WGSL compilation errors.
             SetupAllocations(Allocas.LocalAllocations, MemoryAddressSpace.Local);
+            foreach (var allocaInfo in Allocas.LocalAllocations)
+                _functionScopeStructs.Add(Load(allocaInfo.Alloca).Name);
 
             // 3. START CONTROL FLOW
             // Save position before code generation for post-processing
@@ -6385,6 +6390,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // This handles: GetField(bodyStruct, viewFieldIdx) → LoadElementAddress(viewField, offset)
             if (effectiveSourceValue is global::ILGPU.IR.Values.GetField gf
                 && gf.ObjectValue.Resolve() is global::ILGPU.IR.Values.Parameter bsParam
+                && !IsHelperParameter(bsParam)
                 && _bodyStructParams.TryGetValue(bsParam.Index, out var bsFields))
             {
                 int fieldIdx = gf.FieldSpan.Index;
@@ -6911,7 +6917,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // as that would prevent loading actual data values.
             // Note: loadVal.Source is a ValueReference struct. To pattern match against Value types (classes),
             // we must use .Resolve() to get the underlying Value object.
-            if (loadVal.Source.Resolve() is global::ILGPU.IR.Values.Parameter param &&
+            if (loadVal.Source.Resolve() is global::ILGPU.IR.Values.Parameter param && !IsHelperParameter(param) &&
                 param.Type is global::ILGPU.IR.Types.ViewType)
             {
                 // Verify index (skip implicit kernel index if any)
@@ -8461,6 +8467,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // When a body struct parameter (e.g. ReductionImplementation) is accessed,
             // we redirect GetField to the individual field variable created in SetupParameterBindings.
             if (value.ObjectValue.Resolve() is global::ILGPU.IR.Values.Parameter bodyParam
+                && !IsHelperParameter(bodyParam)
                 && _bodyStructParams.ContainsKey(bodyParam.Index))
             {
                 int fieldIdx = value.FieldSpan.Index;
@@ -8504,7 +8511,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // through Load→LEA→GetField chains and would resolve a struct loaded from a
             // decomposed view buffer back to the original parameter. That causes
             // GetField(loadedStruct, 0) to emit &param0[0] instead of v_173.field_0.
-            if (value.ObjectValue.Resolve() is global::ILGPU.IR.Values.Parameter param)
+            if (value.ObjectValue.Resolve() is global::ILGPU.IR.Values.Parameter param && !IsHelperParameter(param))
             {
                 int paramOffset = KernelParamOffset;
                 if (param.Index >= paramOffset)
@@ -8770,6 +8777,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // We don't emit code here, but the values will be pulled by the branching logic.
         }
 
+        /// <summary>A parameter of the helper function being written, not of the kernel.</summary>
+        private bool IsHelperParameter(global::ILGPU.IR.Values.Parameter param) =>
+            _emittingHelperFunction && param.Method != Method;
+
         /// <param name="value">The value to resolve.</param>
         /// <param name="throughSubViews">Also resolve through <c>SubViewValue</c> nodes (which parameter a pointer belongs
         /// to). Off by default: callers such as GetViewLength must not treat a sub-view as the whole parameter.</param>
@@ -8781,10 +8792,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // for its root view of the kernel, as an arm of a chosen view does: its accesses are the root's accesses.
                 if (p.Method != Method && _chosenViewRoots.TryGetValue(p, out var helperRoot))
                     return ResolveToParameter(helperRoot.Resolve(), throughSubViews);
-                // a local-array view parameter of a helper being emitted is no buffer of the kernel
-                if (p.Method != Method && _localViewParams.ContainsKey(p))
-                    return null;
-                return p;
+                // Any other parameter of a helper being emitted (a local array, a reference, a value) is no parameter of
+                // the kernel: what is known about the kernel's parameter with the same number does not apply to it.
+                return IsHelperParameter(p) ? null : p;
             }
             if (value is GetField gf) return ResolveToParameter(gf.ObjectValue, throughSubViews);
 

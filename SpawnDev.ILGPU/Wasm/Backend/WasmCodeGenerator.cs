@@ -715,9 +715,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     break;
                 }
                 // PopCount: native i32.popcnt / i64.popcnt
+                // Bit counts are i32 whatever they count: the operand's type decides
                 case UnaryArithmeticKind.PopC:
                     EmitGetLocal(src);
-                    if (wasmType == WasmOpCodes.I64)
+                    if (GetWasmType(src) == WasmOpCodes.I64)
                     {
                         Code.Add(WasmOpCodes.I64Popcnt);
                         // PopC always returns i32, wrap i64 result
@@ -731,7 +732,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 // Count Leading Zeros: native i32.clz / i64.clz
                 case UnaryArithmeticKind.CLZ:
                     EmitGetLocal(src);
-                    if (wasmType == WasmOpCodes.I64)
+                    if (GetWasmType(src) == WasmOpCodes.I64)
                     {
                         Code.Add(WasmOpCodes.I64Clz);
                         Code.Add(WasmOpCodes.I32WrapI64);
@@ -744,7 +745,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 // Count Trailing Zeros: native i32.ctz / i64.ctz
                 case UnaryArithmeticKind.CTZ:
                     EmitGetLocal(src);
-                    if (wasmType == WasmOpCodes.I64)
+                    if (GetWasmType(src) == WasmOpCodes.I64)
                     {
                         Code.Add(WasmOpCodes.I64Ctz);
                         Code.Add(WasmOpCodes.I32WrapI64);

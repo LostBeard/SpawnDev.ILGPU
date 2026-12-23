@@ -18,7 +18,11 @@ public class VelocityVector256Tests : BackendTestBase
         var context = Context.Create(builder => builder
             .Velocity(VelocityDeviceType.Vector256)
             .EnableAlgorithms());
-        var accelerator = context.GetVelocityDevice(0).CreateAccelerator(context);
+        var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+        // Every launch runs the vectorized code: by default a launch of up to 64 threads, and some wider ones, run the kernel's own IL, and a fault in
+        // the vectorized code stays hidden there. VelocityTests keeps the default.
+        accelerator.HostLaunchMaxThreads = 0;
+        accelerator.AdaptiveHostLaunches = false;
         return Task.FromResult<(Context, Accelerator)>((context, accelerator));
     }
 }

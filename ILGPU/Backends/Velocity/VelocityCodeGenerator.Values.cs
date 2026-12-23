@@ -630,8 +630,8 @@ namespace ILGPU.Backends.Velocity
                 // Load the target value to store
                 if (e > 1)
                 {
-                    LoadRef(value.Value);
-                    Emitter.LoadField(type, i);
+                    LoadRefAndType(value.Value, out var valueType);
+                    Emitter.LoadField(valueType, i);
                 }
                 else
                 {
@@ -639,9 +639,8 @@ namespace ILGPU.Backends.Velocity
                     Load(value.Value);
                 }
 
-
                 // Merge data
-                if (structureType[i].BasicValueType.IsTreatedAs32Bit())
+                if (structureType[fieldOffset].BasicValueType.IsTreatedAs32Bit())
                     Specializer.ConditionalSelect32(Emitter);
                 else
                     Specializer.ConditionalSelect64(Emitter);

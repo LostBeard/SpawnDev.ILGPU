@@ -4,6 +4,7 @@ using ILGPU;
 using ILGPU.Runtime;
 using ILGPU.Runtime.CPU;
 using ILGPU.Runtime.Velocity;
+using ILGPU.IR.Transformations;
 using SpawnDev.ILGPU;
 
 // Offline.exe <output folder>: for each kernel of the class K its WGSL and GLSL, and what .NET itself gives for it (expected.json).
@@ -24,7 +25,7 @@ var verify = new HashSet<string> { "ctx:verify" };
 var webgpuProfile = CapabilityProfiles.WebGPUBaseline with { EnabledFeatures = verify };
 var webglProfile = CapabilityProfiles.WebGL2Baseline with { EnabledFeatures = verify };
 int failed = 0, refused = 0;
-foreach (var kernel in typeof(K).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Where(m => m.ReturnType == typeof(void)))
+foreach (var kernel in typeof(K).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Where(IsKernel))
 {
     // Barrier<seed> is FlowKernel<seed> with a barrier in front: no barrier outside a kernel, and none in GLSL
     bool barrier = kernel.Name.StartsWith("Barrier");
@@ -49,15 +50,19 @@ File.WriteAllText(Path.Combine(dir, "expected.json"), JsonSerializer.Serialize(n
 Console.WriteLine($"{results.Count} kernels, {failed} shaders not generated, {refused} refused (a barrier in a kernel with a goto into a loop)");
 return failed == 0 ? 0 : 1;
 
+static bool IsKernel(MethodInfo method) => method.ReturnType == typeof(void) && method.GetParameters()[0].ParameterType == typeof(Index1D);
+
 int Velocity(int first, int step)
 {
-    using var context = Context.Create(b => b.CPU().AllVelocity().DebugConfig(enableIRVerifier: true));
+    using var context = Context.Create(b => b.CPU());
     using var host = context.CreateCPUAccelerator(0);
     using var hostData = host.Allocate1D(data);
     using var want = host.Allocate1D<int>(n);
-    var devices = Enumerable.Range(0, context.GetDevices<VelocityDevice>().Count).Select(i => (Accelerator)context.CreateVelocityAccelerator(i)).ToArray();
+    var levels = new[] { OptimizationLevel.O2, OptimizationLevel.O1, OptimizationLevel.O0 };
+    var contexts = levels.Select(level => Context.Create(b => b.AllVelocity().Optimize(level).DebugConfig(enableIRVerifier: true))).ToArray();
+    var devices = contexts.SelectMany(c => Enumerable.Range(0, c.GetDevices<VelocityDevice>().Count).Select(i => (Accelerator)c.CreateVelocityAccelerator(i))).ToArray();
     var buffers = devices.Select(device => (Data: device.Allocate1D(data), Got: device.Allocate1D<int>(n))).ToArray();
-    var kernels = typeof(K).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Where(m => m.ReturnType == typeof(void)).ToArray();
+    var kernels = typeof(K).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Where(IsKernel).ToArray();
     int wrong = 0;
     for (int k = first; k < kernels.Length; k += step)
     {
@@ -68,7 +73,7 @@ int Velocity(int first, int step)
         var expected = want.GetAsArray1D();
         for (int v = 0; v < devices.Length; v++)
         {
-            string where = $"{name} on {devices[v].WarpSize} lanes";
+            string where = $"{name} on {devices[v].WarpSize} lanes at O{(int)devices[v].Context.Properties.OptimizationLevel}";
             var (input, got) = buffers[v];
             var task = Task.Run(() =>
             {
@@ -93,6 +98,6 @@ int Velocity(int first, int step)
             wrong++;
         }
     }
-    Console.WriteLine($"Velocity: {Math.Max(0, (kernels.Length - first + step - 1) / step)} kernels on {string.Join(", ", devices.Select(device => device.WarpSize))} lanes, {wrong} wrong");
+    Console.WriteLine($"Velocity: {Math.Max(0, (kernels.Length - first + step - 1) / step)} kernels on {string.Join(", ", devices.Select(device => device.WarpSize).Distinct())} lanes at O2, O1 and O0, {wrong} wrong");
     return wrong == 0 ? 0 : 1;
 }

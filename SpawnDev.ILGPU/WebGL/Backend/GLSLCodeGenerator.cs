@@ -833,6 +833,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             {
                 if (value.Value is PhiValue phi)
                 {
+                    SpawnDev.ILGPU.CodeGen.ChosenAddresses.Refuse(phi, global::ILGPU.Runtime.AcceleratorType.WebGL);
                     var targetVar = Load(phi);
                     for (int i = 0; i < phi.Count; i++)
                     {
@@ -1551,6 +1552,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             AppendLine($"{target} = {castResult};");
         }
 
+        /// <summary>True for an emulated 64-bit integer: a <c>uvec2</c> of its low and its high word.</summary>
+        private static bool Is64BitPair(Variable operand) => operand.Type == "uvec2";
+
         /// <summary>
         /// Emits PopCount (Hamming weight) using the parallel bit-count algorithm.
         /// bitCount/popcount is not reliably available in WebGL2 ANGLE vertex shaders.
@@ -1559,13 +1563,24 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         {
             // Parallel bit-count (Hamming weight) — works entirely with int math
             var tmp = $"_popc_{operand}";
-            AppendLine($"int {tmp} = int({operand});");
-            AppendLine($"{tmp} = {tmp} - (({tmp} >> 1) & 0x55555555);");
-            AppendLine($"{tmp} = ({tmp} & 0x33333333) + (({tmp} >> 2) & 0x33333333);");
-            AppendLine($"{tmp} = ({tmp} + ({tmp} >> 4)) & 0x0F0F0F0F;");
-            AppendLine($"{tmp} = {tmp} + ({tmp} >> 8);");
-            AppendLine($"{tmp} = {tmp} + ({tmp} >> 16);");
-            AppendLine($"{target} = {tmp} & 0x3F;");
+            // a scope of its own: the kernel can count the bits of the same value again
+            AppendLine("{");
+            PushIndent();
+            // a 64-bit value: the counts of its two words
+            string[] words = Is64BitPair(operand) ? new[] { $"{operand}.x", $"{operand}.y" } : new[] { operand.ToString() };
+            AppendLine($"int {tmp} = 0;");
+            for (int i = 0; i < words.Length; i++)
+            {
+                AppendLine($"{tmp} = int({words[i]});");
+                AppendLine($"{tmp} = {tmp} - (({tmp} >> 1) & 0x55555555);");
+                AppendLine($"{tmp} = ({tmp} & 0x33333333) + (({tmp} >> 2) & 0x33333333);");
+                AppendLine($"{tmp} = ({tmp} + ({tmp} >> 4)) & 0x0F0F0F0F;");
+                AppendLine($"{tmp} = {tmp} + ({tmp} >> 8);");
+                AppendLine($"{tmp} = {tmp} + ({tmp} >> 16);");
+                AppendLine($"{target} = {(i == 0 ? "" : $"{target} + ")}({tmp} & 0x3F);");
+            }
+            PopIndent();
+            AppendLine("}");
             return null; // Signal that we already assigned target
         }
 
@@ -1577,7 +1592,13 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         {
             var tmp = $"_clz_{operand}";
             var n = $"_clzn_{operand}";
-            AppendLine($"int {tmp} = int({operand});");
+            // a scope of its own: the kernel can count the bits of the same value again
+            AppendLine("{");
+            PushIndent();
+            // a 64-bit value: the high word, or 32 and the low word if that is 0
+            AppendLine(Is64BitPair(operand)
+                ? $"int {tmp} = int({operand}.y != 0u ? {operand}.y : {operand}.x);"
+                : $"int {tmp} = int({operand});");
             AppendLine($"int {n} = 32;");
             AppendLine($"if ({tmp} != 0) {{");
             AppendLine($"  {n} = 0;");
@@ -1587,7 +1608,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             AppendLine($"  if (({tmp} & 0xC0000000) == 0) {{ {n} += 2; {tmp} <<= 2; }}");
             AppendLine($"  if (({tmp} & 0x80000000) == 0) {{ {n} += 1; }}");
             AppendLine($"}}");
-            AppendLine($"{target} = {n};");
+            AppendLine(Is64BitPair(operand) ? $"{target} = {n} + ({operand}.y != 0u ? 0 : 32);" : $"{target} = {n};");
+            PopIndent();
+            AppendLine("}");
             return null; // Signal that we already assigned target
         }
 
@@ -1599,7 +1622,13 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         {
             var tmp = $"_ctz_{operand}";
             var n = $"_ctzn_{operand}";
-            AppendLine($"int {tmp} = int({operand});");
+            // a scope of its own: the kernel can count the bits of the same value again
+            AppendLine("{");
+            PushIndent();
+            // a 64-bit value: the low word, or 32 and the high word if that is 0
+            AppendLine(Is64BitPair(operand)
+                ? $"int {tmp} = int({operand}.x != 0u ? {operand}.x : {operand}.y);"
+                : $"int {tmp} = int({operand});");
             AppendLine($"int {n} = 32;");
             AppendLine($"if ({tmp} != 0) {{");
             AppendLine($"  {n} = 0;");
@@ -1609,7 +1638,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             AppendLine($"  if (({tmp} & 0x00000003) == 0) {{ {n} += 2; {tmp} >>= 2; }}");
             AppendLine($"  if (({tmp} & 0x00000001) == 0) {{ {n} += 1; }}");
             AppendLine($"}}");
-            AppendLine($"{target} = {n};");
+            AppendLine(Is64BitPair(operand) ? $"{target} = {n} + ({operand}.x != 0u ? 0 : 32);" : $"{target} = {n};");
+            PopIndent();
+            AppendLine("}");
             return null; // Signal that we already assigned target
         }
 
@@ -3242,6 +3273,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(Predicate value)
         {
+            SpawnDev.ILGPU.CodeGen.ChosenAddresses.Refuse(value, global::ILGPU.Runtime.AcceleratorType.WebGL);
             var target = Load(value);
             var cond = Load(value.Condition);
             var trueVal = Load(value.TrueValue);

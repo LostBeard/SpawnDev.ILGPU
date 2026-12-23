@@ -213,6 +213,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     // (Tuvok's `if (default(TStruct).Flag)`, 2026-11-09).
                     new UnreachableCodeElimination(),
                     new SimplifyControlFlow(),
+                    // `ref (c ? ref a[i] : ref a[j])`: GLSL has no pointers; the index is chosen instead.
+                    new ChooseElementIndices(),
                     // As on WebGPU: 64-bit integers are emulated, and a view is indexed with an int. Index arithmetic done
                     // in `long` whose low word is all that is read is computed in int instead.
                     new NarrowLowWordArithmetic(narrowViewIndices: true, () => NarrowInt64LowWordArithmetic),

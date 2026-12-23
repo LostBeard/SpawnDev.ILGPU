@@ -7,13 +7,33 @@ The committed file is `1 32`. For other seeds use offline.py, which needs no GPU
 Kind of a kernel by its number: 0 = no loops, no return, 1 = loops, 2 = loops and returns, 3 = returns, no loops. Each block has
 its own constant, which may be in the shader once at most. After every 8 kernels' worth of seeds come two more as functions that
 return the value (NoInlining): one that takes the view, one that computes its data (the emitters write those differently).
-The last four (two kernels, one function of each form) also jump backwards, which gives loops with two entries, and have do-while
-loops. The first group of kernels also runs behind a barrier: WebGPU has another writer for
+Four more (two kernels, one function of each form) also jump backwards, which gives loops with two entries, and have do-while
+loops. The last four do that too and change a local struct on the way, by its fields, as a whole and through helpers. The first group of kernels also runs behind a barrier: WebGPU has another writer for
 kernels with barriers."""
 import random, re, sys
 
+# What the kernels with a struct share: fields of 1, 4 and 8 bytes, a struct in it, and a helper too big to be inlined at once
+STRUCTS = """        public struct FlowPair { public int P; public long Q; }
+        public struct FlowState { public int X; public long Y; public byte Z; public FlowPair In; public int W; }
+
+        static void FlowStep(ref FlowState s, ref int x, int v)
+        {
+            for (int k = 0; k < (v & 3) + 1; k++)
+            {
+                if ((v & 8) != 0) { s.Y += v * (long)x; s.X ^= k + v; }
+                else if ((s.Y & 4) == 0) { s.Z = (byte)(s.Z + v); s.In.Q -= x; }
+                else x += s.W;
+                if ((s.X & 16) != 0) { s.In = new FlowPair { P = s.In.P + k, Q = s.Y ^ v }; continue; }
+                s.W = s.W * 3 + k;
+            }
+        }
+
+        static int FlowSum(FlowState s) => s.X ^ (int)s.Y ^ (int)(s.Y >> 32) * 5 ^ s.Z << 9 ^ s.In.P * 3 ^ (int)s.In.Q ^ (int)(s.In.Q >> 32) * 7 ^ s.W;
+"""
+
 class Gen:
-    def __init__(self, seed, back=False, do=False):
+    def __init__(self, seed, back=False, do=False, structs=False):
+        self.structs = structs
         self.r = random.Random(seed); self.seed = seed; self.kind = seed % 4; self.back = back; self.do = do or back
         self.loops = self.kind in (1, 2); self.returns = 2 if self.kind in (2, 3) else 0
         self.label = 0; self.var = 0; self.marks = []; self.out = []
@@ -29,7 +49,11 @@ class Gen:
     def work(self):
         r = self.r; mark = 1000003 + self.seed * 1009 + len(self.marks) * 7; self.marks.append(mark)
         x, y = r.sample("abc", 2)
-        return [f"{x} = ({x} ^ {mark}) + {y};",
+        more = [] if not self.structs else r.choice([
+            [f"s.Y = s.Y * 3 + {x};"], [f"s.X += {y};", f"s.Y -= {x};"], [f"s.Z = (byte)(s.Z ^ {x});"], [f"FlowStep(ref s, ref {y}, {x});"], [f"FlowStep(ref s, ref {y}, {x});"],
+            [f"{y} ^= (int)(s.Y >> 5) + s.Z;"], [f"s.In.Q += {x};", f"{y} -= s.In.P;"], [f"s.In = new FlowPair {{ P = {y}, Q = s.Y + {x} }};"],
+            [f"{{ var t = s; t.W ^= {y}; t.Y++; s = t; }}"], [f"{x} += FlowSum(s);"], []])
+        return more + [f"{x} = ({x} ^ {mark}) + {y};",
                 r.choice([f"{y} += d[({x} + {r.randrange(200)}) & 255] >> 3;", f"{y} = {y} * {r.choice([3, 5, 7])} - {x};", f"{y} ^= {x} << 1;"])]
 
     def emit(self, ind, s): self.out.append("            " + "    " * ind + s)
@@ -54,7 +78,7 @@ class Gen:
                 if loop_depth > 0 and q < 0.34: return "break;"
                 if self.returns and q > 0.86:
                     self.returns -= 1
-                    return f"{{ o[i] = a ^ {r.randrange(1000)}; return; }}"
+                    return f"{{ o[i] = a ^ {r.randrange(1000)}{' ^ FlowSum(s)' if self.structs else ''}; return; }}"
                 return f"goto {r.choice(targets)};" if targets else None
             if choice < 0.12 and len(later) >= 3:
                 cases = r.randrange(3, 5)
@@ -107,7 +131,8 @@ class Gen:
         head = [f"        static void FlowKernel{self.seed}(Index1D i, ArrayView<int> d, ArrayView<int> o)", "        {",
                 f"                int a = d[i & 255], b = d[(i * 7 + {self.seed}) & 255], c = i;"]
         if self.back: head.append("                int fuel = 12;")
-        return "\n".join(head + self.out + ["                o[i] = a ^ (b * 31) ^ (c * 17);", "        }"])
+        if self.structs: head.append("                var s = new FlowState { X = b, Y = i * 0x123456789L, Z = 7, W = i };")
+        return "\n".join(head + self.out + [f"                o[i] = a ^ (b * 31) ^ (c * 17){' ^ FlowSum(s)' if self.structs else ''};", "        }"])
 
 def main():
     first, count, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]; suffix = sys.argv[4] if len(sys.argv) > 4 else ""
@@ -118,6 +143,8 @@ def main():
         g = Gen(s); kernels.append(g.function(s % 2 == 0)); gens.append(g)
     for s in range(first + len(gens), first + len(gens) + 4):
         g = Gen(s, back=True); kernels.append(g.kernel() if s % 4 < 2 else g.function(s % 2 == 0)); gens.append(g)
+    for s in range(first + len(gens), first + len(gens) + 4):
+        g = Gen(s, back=True, structs=True); kernels.append(g.kernel() if s % 4 < 2 else g.function(s % 2 == 0)); gens.append(g)
     tests = []
     for k in range(0, len(gens), 8):
         part = gens[k:k + 8]
@@ -148,6 +175,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     // of loops, returns, switches; the last ones as functions that return a value. The checks are FlowCheck and FlowCheckBehindABarrier in BackendTestBase.StructuredJoins.cs.
     public abstract partial class BackendTestBase
     {{
+{STRUCTS}
 {chr(10).join(k + chr(10) for k in kernels)}
 {(chr(10) + chr(10)).join(tests)}
     }}

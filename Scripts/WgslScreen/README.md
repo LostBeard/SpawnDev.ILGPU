@@ -21,6 +21,8 @@ a build with a WebGPU IR pass switched on against the same build with the pass s
   suite and every consumer, with and without `--subgroups` and `--grouped`, after a change to how control flow is written: without
   subgroups, shuffles and warp broadcasts are written with barriers. The Playwright package is in
   `PlaywrightMultiTest/bin/Release/net10.0/.playwright/package` after a build.
+- **GLSL.** `--webgl` writes the WebGL shaders (`.glsl`) instead, and `node glsl_chrome.js <playwright package> <folder>...` compiles them in
+  the installed Chrome (up to 1 MB each: larger ones take minutes and all of its memory). A kernel that needs what WebGL does not have (atomics, shared memory) is an EXCEPTION with the reason.
 - **ON versus OFF.** Every group is run twice, once with the default (ON) and once with the switch set to false (OFF),
   and `report.py` compares the two: status changes, naga changes, byte-identical shaders, size totals.
 

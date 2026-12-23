@@ -22,8 +22,8 @@ namespace ILGPU.IR.Transformations
     /// </summary>
     /// <remarks>
     /// The values that cross blocks become local variables first, as the new header is not
-    /// dominated by what dominated the entries. <see cref="SSAConstruction"/> has to run
-    /// after this pass. Methods without such a loop stay as they are.
+    /// dominated by what dominated the entries; <see cref="SSAConstruction"/> makes values of
+    /// them again. Kernels without such a loop stay as they are.
     /// </remarks>
     public sealed class SingleEntryLoops : UnorderedTransformation
     {
@@ -366,6 +366,24 @@ namespace ILGPU.IR.Transformations
                     : loop.FindAll(block => block != entries[0]);
                 CreateSingleEntries(builder, body);
             }
+        }
+
+        /// <summary>
+        /// Applies the pass, and the SSA construction if there was such a loop.
+        /// </summary>
+        public override void Transform(in MethodCollection methods)
+        {
+            bool needed = false;
+            foreach (var method in methods)
+            {
+                var blocks = FindBlocks(method.EntryBlock);
+                needed |= HasSeveralEntries(blocks, blocks);
+            }
+            if (!needed)
+                return;
+
+            base.Transform(methods);
+            new SSAConstruction().Transform(methods);
         }
 
         /// <summary>

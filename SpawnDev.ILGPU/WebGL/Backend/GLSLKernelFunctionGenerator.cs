@@ -49,10 +49,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         private readonly HashSet<int> _emulatedI64Params = new();
         private readonly Dictionary<string, (int ParamIndex, bool IsF64)> _emulatedVarMappings = new();
 
-        // Cross-block pointer fix
-        private readonly HashSet<Value> _crossBlockPointers = new();
-        private readonly Dictionary<string, string> _crossBlockPointerExprs = new();
-
         // Output buffer detection: only params with Store targets get TF varyings
         private readonly HashSet<int> _outputParamIndices = new();
         // Multi-store TF: count of Store operations per output buffer (detected in pre-analysis)
@@ -488,7 +484,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             SharedAllocations = args.SharedAllocations;
             DynamicSharedAllocations = args.DynamicSharedAllocations;
 
-            AnalyzeCrossBlockPointers();
             AnalyzeHelperPackedViewParams();
         }
 
@@ -570,39 +565,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         #endregion
 
         #region Analysis
-
-        private void AnalyzeCrossBlockPointers()
-        {
-            // Find LEA values used in different blocks
-            var leaBlocks = new Dictionary<Value, BasicBlock>();
-            foreach (var block in Method.Blocks)
-            {
-                foreach (var value in block)
-                {
-                    if (value.Value is LoadElementAddress lea)
-                        leaBlocks[lea] = block;
-                }
-            }
-
-            foreach (var block in Method.Blocks)
-            {
-                foreach (var value in block)
-                {
-                    if (value.Value is global::ILGPU.IR.Values.Load load)
-                    {
-                        var src = load.Source.Resolve();
-                        if (src is LoadElementAddress lea && leaBlocks.TryGetValue(lea, out var defBlock) && defBlock != block)
-                            _crossBlockPointers.Add(lea);
-                    }
-                    else if (value.Value is Store store)
-                    {
-                        var tgt = store.Target.Resolve();
-                        if (tgt is LoadElementAddress lea && leaBlocks.TryGetValue(lea, out var defBlock) && defBlock != block)
-                            _crossBlockPointers.Add(lea);
-                    }
-                }
-            }
-        }
 
         /// <summary>
         /// Pre-scan all IR blocks to detect which buffer parameters are targets of
@@ -2734,7 +2696,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         }
 
         /// <summary>
-        /// Propagates the kernel's buffer-pointer mappings (_leaParamMap, _crossBlockPointerExprs)
+        /// Propagates the kernel's buffer-pointer mappings (_leaParamMap)
         /// through each phi copy - without this, multi-block kernels lose their buffer pointer
         /// mappings after phi resolution and Stores miss their TF outputs.
         /// </summary>
@@ -2742,8 +2704,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         {
             if (_leaParamMap.TryGetValue(source.Name, out var phiParamIdx))
                 _leaParamMap[target.Name] = phiParamIdx;
-            if (_crossBlockPointerExprs.TryGetValue(source.Name, out var phiExpr))
-                _crossBlockPointerExprs[target.Name] = phiExpr;
         }
 
         #endregion
@@ -3039,12 +2999,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 int synth = bsViewInfo.SyntheticParamIndex;
                 string bindingName = bsViewInfo.BindingName;
 
-                if (_crossBlockPointers.Contains(value) && !_structFieldCounts.ContainsKey(synth))
-                {
-                    _crossBlockPointerExprs[target.Name] = $"texelFetch({bindingName}, ivec2((int({offsetExpr}) + {bindingName}_offset) % {bindingName}_tileW, (int({offsetExpr}) + {bindingName}_offset) / {bindingName}_tileW), 0)";
-                    _crossBlockIndexExprs[target.Name] = offsetExpr;
-                }
-
                 EmitLeaIntPointer(target, offsetExpr, $"body-struct LEA into {bindingName}");
                 Bind(value, new Variable(target.Name, "int"));
                 _leaParamMap[target.Name] = synth;
@@ -3064,16 +3018,11 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         bool isF64 = _emulatedF64Params.Contains(param.Index);
                         _emulatedVarMappings[target.Name] = (param.Index, isF64);
 
-                        AppendLine($"int {target.Name}_base_idx = int({offsetExpr}) * 2;");
+                        // visible in the whole function: the loads and stores can be in other blocks
+                        string baseIdx = $"int({offsetExpr}) * 2";
+                        if (!TryEmitDeclaration($"{target.Name}_base_idx", "int", baseIdx))
+                            AppendLine($"{target.Name}_base_idx = {baseIdx};");
                         return;
-                    }
-
-                    // A struct element is read texel by texel through its index variable (hoisted), here and in another block.
-                    if (_crossBlockPointers.Contains(value) && !_structFieldCounts.ContainsKey(param.Index))
-                    {
-                        string cbBn = GetParamBindingName(param.Index);
-                        _crossBlockPointerExprs[target.Name] = $"texelFetch({cbBn}, ivec2((int({offsetExpr}) + {cbBn}_offset) % {cbBn}_tileW, (int({offsetExpr}) + {cbBn}_offset) / {cbBn}_tileW), 0)";
-                        _crossBlockIndexExprs[target.Name] = offsetExpr;
                     }
 
                     EmitLeaIntPointer(target, offsetExpr, $"LEA into param{param.Index}");
@@ -3096,13 +3045,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             var sourceVal = Load(effectiveSource);
             if (_leaParamMap.TryGetValue(sourceVal.ToString(), out var sourceParamIdx))
             {
-                if (_crossBlockPointers.Contains(value) && !_structFieldCounts.ContainsKey(sourceParamIdx))
-                {
-                    string srcBn = GetParamBindingName(sourceParamIdx);
-                    _crossBlockPointerExprs[target.Name] = $"texelFetch({srcBn}, ivec2((int({offsetExpr}) + {srcBn}_offset) % {srcBn}_tileW, (int({offsetExpr}) + {srcBn}_offset) / {srcBn}_tileW), 0)";
-                    _crossBlockIndexExprs[target.Name] = offsetExpr;
-                }
-
                 EmitLeaIntPointer(target, offsetExpr, $"LEA into param{sourceParamIdx} (via alias)");
                 Bind(value, new Variable(target.Name, "int"));
                 _leaParamMap[target.Name] = sourceParamIdx;
@@ -3151,8 +3093,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         }
 
         private readonly Dictionary<string, int> _leaParamMap = new();
-        /// <summary>Cross-block pointer name -> its element index expression (for <see cref="EmitStoreForward"/>).</summary>
-        private readonly Dictionary<string, string> _crossBlockIndexExprs = new();
         /// <summary>Maps parameter index → GLSL element type ("int", "uint", "float") for buffer params.</summary>
         private readonly Dictionary<int, string> _bufferGlslTypes = new();
 
@@ -3346,25 +3286,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     PopIndent();
                 }
                 EmitStoreForward(loadVal, emulInfo.ParamIndex, $"({baseIdxVar} >> 1)", loadVal.Source, target.Type, sh => $"{target} = {sh};");
-                return;
-            }
-
-            // Cross-block pointer fix
-            if (_crossBlockPointerExprs.TryGetValue(source.ToString(), out var inlineExpr))
-            {
-                string crossExpr = $"{inlineExpr}.r";
-                // For integer samplers, texelFetch already returns int/uint; just cast to target type
-                string castExpr = CastIfNeeded(crossExpr, target.Type);
-                if (_hoistedPrimitives.Contains(loadVal))
-                    AppendLine($"{target} = {castExpr};");
-                else
-                {
-                    Declare(target);
-                    AppendLine($"{target} = {castExpr};");
-                }
-                if (_leaParamMap.TryGetValue(source.ToString(), out var cbKey)
-                    && _crossBlockIndexExprs.TryGetValue(source.ToString(), out var cbIndex))
-                    EmitStoreForward(loadVal, cbKey, cbIndex, loadVal.Source, target.Type, sh => $"{target} = {sh};");
                 return;
             }
 
@@ -3773,28 +3694,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     EmitStoreAddress(leaParamIdx, GetStoreSlot(leaParamIdx, storeVal), address.Name, val);
                     return;
                 }
-            }
-
-            // Cross-block pointer → resolve to TF output if available
-            if (_crossBlockPointerExprs.TryGetValue(address.ToString(), out _))
-            {
-                // Cross-block pointers should also map to TF outputs via _leaParamMap
-                // (propagated through PushPhiValues). Try one more time.
-                if (_leaParamMap.TryGetValue(address.ToString(), out var cbParamIdx))
-                {
-                    _paramFallbackIndex!.TryGetValue(cbParamIdx, out var cbOutput);
-                    if (cbOutput != null)
-                    {
-                        string cbValExpr = SubWordStoreValue(cbParamIdx, val) ?? CastIfNeeded(val, cbOutput.GlslType ?? "float");
-                        AppendLine($"{cbOutput.VaryingName} = {cbValExpr};");
-                        EmitStoreAddress(cbParamIdx, GetStoreSlot(cbParamIdx, storeVal), address.Name, val);
-                        return;
-                    }
-                }
-                // A store no output captures would be dropped (the kernel ran without it): refuse it
-                throw new NotSupportedException(
-                    $"WebGL backend: a store through '{address}' in kernel '{Method?.Name ?? "unknown"}' has no transform feedback " +
-                    "output to capture it (a pointer that crosses blocks and resolves to no output buffer).");
             }
 
             // What is left is a local variable. An address that leads back to a kernel parameter is a buffer no output captures (a view

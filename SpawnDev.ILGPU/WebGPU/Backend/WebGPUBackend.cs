@@ -949,6 +949,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // `default(T)`); fold it before codegen (Tuvok's `if (default(TStruct).Flag)`, 2026-11-09).
                     new UnreachableCodeElimination(),
                     new SimplifyControlFlow(),
+                    // `ref (c ? ref a[i] : ref a[j])`: WGSL has no pointer variables; the index is chosen instead.
+                    new ChooseElementIndices(),
                     // 64-bit integers are emulated here (a library function per operation, inlined by the D3D shader
                     // compiler): index arithmetic done in `long` whose low word is all that is read - a view index, a
                     // sub-view offset, an (int) cast - is computed in i32 instead (NarrowLowWordArithmetic). The dead

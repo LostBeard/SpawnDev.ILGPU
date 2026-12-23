@@ -153,5 +153,50 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     throw new Exception($"LocalStructFields: value {values[k]} at {k}: expected {want}, got {got[k]}.");
             }
         });
+
+        // The same writer in a loop with two entries. Such a loop gets a single one on Velocity, and the struct becomes a
+        // value there after structs have been taken apart: its 64-bit field was written as a 32-bit one.
+        private static long LsfTwoEntries(long value, int i)
+        {
+            var w = new LsfWriterState();
+            w.OutLen = i * 3;
+            long ck = 0;
+            int n = 0;
+            if ((i & 1) != 0)
+                goto Second;
+        First:
+            LsfWriteUtf8(ref w, ref ck, (ulong)(value + n));
+        Second:
+            LsfWrite(ref w, ref ck, (uint)n, 3);
+            ck += w.BitPos;
+            n++;
+            if (n < 3 + (i & 3))
+                goto First;
+            return ck ^ ((long)w.CurrentByte << 40) ^ ((long)w.BitPos << 48) ^ w.OutLen;
+        }
+
+        private static void LocalStructFieldsTwoEntriesKernel(Index1D i, ArrayView<long> values, ArrayView<long> output) =>
+            output[i] = LsfTwoEntries(values[i], i);
+
+        [TestMethod]
+        public async Task LocalStructFields_InALoopWithTwoEntries_MatchesDotNet() => await RunTest(async accelerator =>
+        {
+            const int N = 512;
+            var values = new long[N];
+            for (int k = 0; k < N; k++)
+                values[k] = (k * 2654435761L) & ((1L << (5 + k % 31)) - 1);
+            using var valueBuf = accelerator.Allocate1D(values);
+            using var outBuf = accelerator.Allocate1D(new long[N]);
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<long>, ArrayView<long>>(LocalStructFieldsTwoEntriesKernel);
+            kernel(N, valueBuf.View, outBuf.View);
+            await accelerator.SynchronizeAsync();
+            var got = await outBuf.CopyToHostAsync<long>();
+            for (int k = 0; k < N; k++)
+            {
+                long want = LsfTwoEntries(values[k], k);
+                if (got[k] != want)
+                    throw new Exception($"LocalStructFields, two entries: value {values[k]} at {k}: expected {want}, got {got[k]}.");
+            }
+        });
     }
 }
