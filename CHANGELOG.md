@@ -116,7 +116,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   word.** FXC, Direct3D's old shader compiler, computes `((i * 6 + 3) & 3) * 8` as the constant 8. Browsers use it for WebGL, and for WebGPU where the newer
   DXC cannot run (graphics hardware below shader model 6). Chrome with DXC switched off: 5 of 12 byte tests were wrong, none are now. The generated WGSL and GLSL
   write `<< 3`, which FXC compiles right. C# code in a kernel was never affected: ILGPU turns such a multiplication into a shift. Shaders written by hand
-  should use the shift too. `PMT_DAWN_DISABLE=use_dxc` runs the WebGPU tests with FXC.
+  should use the shift too. `PMT_DAWN_DISABLE=use_dxc` runs the WebGPU tests with FXC. Tracked in
+  [#13](https://github.com/LostBeard/SpawnDev.ILGPU/issues/13), with a [test page](https://lostbeard.github.io/webgl-fxc-byte-shift-test/) for other devices.
 - **FIX (Wasm): struct arguments.** Small floats captured by a lambda were 0. A struct argument behind a `Half`, `BFloat16`, FP8 or FP4 argument could be
   written with the layout of the wrong parameter. In a kernel with barriers a struct with 64-bit fields behind another struct could lie at an address
   that its atomic loads trap on.

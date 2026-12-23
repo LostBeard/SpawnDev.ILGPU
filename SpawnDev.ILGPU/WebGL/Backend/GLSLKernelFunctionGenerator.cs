@@ -3201,6 +3201,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     // WORKAROUND: `<< 3`, never `* 8`. FXC, the HLSL compiler behind WebGL on Windows, folds `((even * i + 3) & 3) * 8` to
                     // the constant 8, so byte 3 of a word was read from byte 1. The shift is compiled right. The same rule holds for every
                     // bit position from an address, here and in the WGSL generators. Tests: ByteOffsets_*, SmallFloatFields_EveryCode.
+                    // https://github.com/LostBeard/SpawnDev.ILGPU/issues/13 (test page: https://lostbeard.github.io/webgl-fxc-byte-shift-test/)
                     string byteAddr = $"((int({elemIdx}) + {bn}_offset) * {elemSize} + {leaf.ByteOffset})";
                     raw = $"uint((({Fetch($"({byteAddr} >> 2)")}) >> (({byteAddr} & 3) << 3)) & {mask})";
                 }
