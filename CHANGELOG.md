@@ -27,6 +27,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   empty this time. It does nothing now, on every backend. Tests `EmptyLaunch_*` (found by Geordi on Velocity).
 - **FIX (WebGPU): an index launch of a kernel loaded with its own group size** (`LoadImplicitlyGroupedStreamKernel`) reached only the first elements when the size
   was below 64 (8 x 8 in 2D, 4 x 4 x 4 in 3D), and launched groups for nothing when it was above. Test `OwnGroupSize_ReachesEveryElement`.
+- **FIX: a switch whose cases all go to the same place** left one argument for each case in the values behind it when the compiler made a plain jump of it. The IR
+  verifier (off by default) refused such a method. Tests `SwitchToOneBlock_*`; found by the random kernels of `Scripts/ControlFlowTests`.
 - **FIX (OpenCL): a `[NoInlining]` function with a parameter of type `Half`, `BFloat16` or FP8** did not compile ("use of undeclared identifier"). Test
   `NoInliningHelper_SmallFloatParameters`.
 - **WebGPU: the replay of a captured plan puts a run of dispatches into one compute pass**, as every other launch does since 5.3.1. It opened a pass for each.

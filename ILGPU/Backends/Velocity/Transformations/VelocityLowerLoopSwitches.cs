@@ -98,6 +98,8 @@ namespace ILGPU.Backends.Velocity.Transformations
             if (targets.Count < 1)
             {
                 current.CreateBranch(location, defaultBlock);
+                builder[defaultBlock].RemapPhiArguments(
+                    new PhiValue.EdgeRemapper(block, block));
                 return;
             }
 

@@ -143,8 +143,11 @@ namespace ILGPU.IR.Transformations
                     continue;
                 }
 
-                // Simplify to an unconditional branch
+                // Simplify to an unconditional branch. The cases of a switch were one edge
+                // each: only one of them is left for the phi values of the target.
                 builder[block].CreateBranch(conditionalBranch.Location, target);
+                builder[target].RemapPhiArguments(
+                    new PhiValue.EdgeRemapper(block, block));
             }
 
             return true;
