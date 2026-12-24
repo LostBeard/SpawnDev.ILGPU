@@ -50,7 +50,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   A replay of 1,024 small dispatches is encoded in 3.6 ms instead of 7.1 (Dawn on GitHub's software Vulkan, median of 11 each, in turn). `WebGPUBackend.BatchSinglePass = false` restores the
   old way, for the next replay already. Test `DispatchPlan_ReplayInOnePassOrInOnePassEach_*`.
 - **CUDA, OpenCL, Velocity: struct variables handed to a helper by reference are kept in registers** when the helper is inlined late, as on WebGPU and WebGL.
-  They stayed in local memory. MEASURE
+  They stayed in local memory. A kernel of six large helpers that share one struct of eight fields: 1,284 loads and stores of local memory in the PTX, none now; the PTX has 48 KB instead of 108, the OpenCL source 92
+  instead of 184. On an RTX 4070 it runs in 7.6 ms instead of 7.8 to 8.1 (CUDA) and 7.6 instead of 7.7 to 7.9 (OpenCL): NVIDIA's compiler had removed most of it by itself.
 - **FIX (OpenCL): two threads that launched the same kernel at the same time got each other's arguments**: wrong numbers, without an error, for example when two
   models work at once. An OpenCL kernel object keeps the arguments of its next launch; the launcher holds a lock from the first argument to the launch now.
   Measured on an Intel HD 620: 3 to 56 of 600 launches wrong before, none now, and no loss of speed. Test `ConcurrentLaunches_OfOneKernel_KeepTheirArguments`. (Found by Worf)
