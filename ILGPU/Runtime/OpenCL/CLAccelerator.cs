@@ -54,6 +54,24 @@ namespace ILGPU.Runtime.OpenCL
             .ThrowIfNull();
 
         /// <summary>
+        /// Represents the <see cref="CLKernel.BeginLaunch"/> method.
+        /// </summary>
+        private static readonly MethodInfo BeginLaunchMethod =
+            typeof(CLKernel).GetMethod(
+                nameof(CLKernel.BeginLaunch),
+                BindingFlags.NonPublic | BindingFlags.Instance)
+            .ThrowIfNull();
+
+        /// <summary>
+        /// Represents the <see cref="CLKernel.EndLaunch"/> method.
+        /// </summary>
+        private static readonly MethodInfo EndLaunchMethod =
+            typeof(CLKernel).GetMethod(
+                nameof(CLKernel.EndLaunch),
+                BindingFlags.NonPublic | BindingFlags.Instance)
+            .ThrowIfNull();
+
+        /// <summary>
         /// Represents the <see cref="CLException.ThrowIfFailed(CLError)" /> method.
         /// </summary>
         internal static readonly MethodInfo ThrowIfFailedMethod =
@@ -523,6 +541,12 @@ namespace ILGPU.Runtime.OpenCL
                 emitter);
             emitter.Emit(LocalOperation.Store, kernelLocal);
 
+            // The kernel object holds the arguments until they are launched: two threads
+            // that launch the same kernel must not mix theirs
+            emitter.Emit(LocalOperation.Load, kernelLocal);
+            emitter.EmitCall(BeginLaunchMethod);
+            launcher.ILGenerator.BeginExceptionBlock();
+
             // Map all kernel arguments
             var argumentMapper = Backend.ArgumentMapper;
             argumentMapper.Map(
@@ -560,6 +584,11 @@ namespace ILGPU.Runtime.OpenCL
 
             // Emit ThrowIfFailed
             emitter.EmitCall(ThrowIfFailedMethod);
+
+            launcher.ILGenerator.BeginFinallyBlock();
+            emitter.Emit(LocalOperation.Load, kernelLocal);
+            emitter.EmitCall(EndLaunchMethod);
+            launcher.ILGenerator.EndExceptionBlock();
 
             emitter.Emit(OpCodes.Ret);
             emitter.Finish();

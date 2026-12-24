@@ -13,6 +13,7 @@ using ILGPU.Backends.OpenCL;
 using System;
 using System.Diagnostics;
 using System.Reflection;
+using System.Threading;
 using static ILGPU.Runtime.OpenCL.CLAPI;
 
 namespace ILGPU.Runtime.OpenCL
@@ -141,6 +142,11 @@ namespace ILGPU.Runtime.OpenCL
         private IntPtr kernelPtr;
 
         /// <summary>
+        /// Held by the thread that launches this kernel.
+        /// </summary>
+        private readonly object launchLock = new object();
+
+        /// <summary>
         /// Loads a compiled kernel into the given OpenCL context as kernel program.
         /// </summary>
         /// <param name="accelerator">The associated accelerator.</param>
@@ -200,6 +206,17 @@ namespace ILGPU.Runtime.OpenCL
         /// </summary>
         /// <returns>The binary representation of the underlying kernel.</returns>
         public byte[] LoadBinaryRepresentation() => LoadBinaryRepresentation(ProgramPtr);
+
+        /// <summary>
+        /// Begins a launch. An OpenCL kernel object holds the arguments of its next launch,
+        /// so a second thread has to wait from the first argument to the launch itself.
+        /// </summary>
+        internal void BeginLaunch() => Monitor.Enter(launchLock);
+
+        /// <summary>
+        /// Ends a launch: its arguments have been taken over by the queue.
+        /// </summary>
+        internal void EndLaunch() => Monitor.Exit(launchLock);
 
         #endregion
 

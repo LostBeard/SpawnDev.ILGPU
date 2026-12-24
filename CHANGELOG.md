@@ -15,6 +15,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `WebGPUBackend.BatchSinglePass = false` restores that. MEASURE
 - **CUDA, OpenCL, Velocity: struct variables handed to a helper by reference are kept in registers** when the helper is inlined late, as on WebGPU and WebGL.
   They stayed in local memory. MEASURE
+- **FIX (OpenCL): two threads that launched the same kernel at the same time got each other's arguments**: wrong numbers, without an error, for example when two
+  models work at once. An OpenCL kernel object keeps the arguments of its next launch; the launcher holds a lock from the first argument to the launch now.
+  Measured on an Intel HD 620: 24 of 600 launches wrong before. Test `ConcurrentLaunches_OfOneKernel_KeepTheirArguments`. (Found by Worf)
 - **OpenCL: page-locked arrays are page-locked.** `AllocatePageLocked1D` and `CreatePageLockFromPinned` did nothing on OpenCL. On a GPU with its own memory
   the driver locks the array now (`CLPageLockScope`): copies from and to it go straight to the device and return at once. Measured with the driver alone, an
   RTX 4070 and 64 MB: 26 GB/s both ways instead of 10.7 up and 9.2 down, and the call returns after about 8 us instead of 6-7 ms. As on CUDA, a copy is not done
