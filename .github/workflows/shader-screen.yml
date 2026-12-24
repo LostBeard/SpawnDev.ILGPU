@@ -83,6 +83,7 @@ jobs:
       with: { name: screen, path: s }
     - name: Write the shaders with both versions
       run: |
+        set +e
         case ${{ matrix.kind }} in
           wgsl) o=;; wgsl-subgroups) o=--subgroups;; wgsl-grouped) o=--grouped;; wgsl-grouped-subgroups) o="--grouped --subgroups";; glsl) o=--webgl;;
         esac
@@ -101,19 +102,20 @@ jobs:
       if: ${{ !cancelled() && matrix.kind != 'glsl' }}
       run: |
         s/new/tool/Screen.exe naga out/new --naga s/tools/naga.exe | tail -1
-        ! grep -P '\tinvalid\t' out/new/naga.tsv | cut -c1-300
+        # naga does not know `enable subgroups;`, which says nothing about the shader (DXC gets it without that line)
+        ! grep -P '\tinvalid\t' out/new/naga.tsv | grep -v 'enable-extension is not yet supported' | cut -c1-300
     - name: Chrome (Tint or ANGLE)
       if: ${{ !cancelled() }}
       run: |
         npm install --no-audit --no-fund --silent --prefix pw playwright-core
         check=glsl_chrome.js
         if [ ${{ matrix.kind }} != glsl ]; then check=tint_chrome.js; export CHROME_ARGS='--enable-unsafe-swiftshader --use-webgpu-adapter=swiftshader'; fi
-        node Scripts/WgslScreen/$check "$(cygpath -m "$PWD/pw/node_modules/playwright-core")" out/new
+        node Scripts/WgslScreen/$check "$(cygpath -m "$PWD/pw/node_modules/playwright-core")" out/new --than out/old
     - name: Microsoft's compiler, the changed ones
       if: ${{ !cancelled() && matrix.kind != 'glsl' }}
       run: |
         export NAGA_EXE="$(cygpath -m "$PWD/s/tools/naga.exe")"
-        python Scripts/WgslScreen/dxc_chrome.py out/new --than out/old --timeout 900 --out out/dxc.tsv
+        python Scripts/WgslScreen/dxc_chrome.py out/new --than out/old --timeout 900 --out out/dxc.tsv | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
     - uses: actions/upload-artifact@v5
       if: ${{ !cancelled() }}
       with: { name: "${{ matrix.library }}-${{ matrix.kind }}", path: out }

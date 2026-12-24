@@ -1,6 +1,8 @@
-// node tint_chrome.js <playwright package> <folder of .wgsl files>...
+// node tint_chrome.js <playwright package> <folder of .wgsl files>... [--than <folder of the last release>]
 // Chrome's own check (Tint) of every shader: naga accepts what Tint refuses, above all a barrier outside uniform control flow.
 // Only makes the shader modules, no pipelines, so nothing runs on the GPU.
+// --than: a shader that is refused in that folder, too, is listed and does not count. CHROME_ARGS: more arguments for Chrome.
+const at = process.argv.indexOf('--than'), than = at > 0 ? process.argv.splice(at, 2)[1] : null, before = new Set();
 const fs = require('fs'), path = require('path'), http = require('http'), { chromium } = require(process.argv[2]);
 (async () => {
   const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end('<title>tint</title>'); }).listen(0, '127.0.0.1');
@@ -16,7 +18,7 @@ const fs = require('fs'), path = require('path'), http = require('http'), { chro
       return has;
     });
     console.log('Chrome', browser.version(), 'features', features.join(' ') || 'none');
-    for (const dir of process.argv.slice(3)) {
+    for (const dir of [...(than ? [than] : []), ...process.argv.slice(3)]) {
       const files = fs.readdirSync(dir).filter(f => f.endsWith('.wgsl')); let ok = 0; const failed = [];
       for (let i = 0; i < files.length; i += 25) {
         const part = files.slice(i, i + 25).map(f => [f, fs.readFileSync(path.join(dir, f), 'utf8')]);
@@ -25,9 +27,8 @@ const fs = require('fs'), path = require('path'), http = require('http'), { chro
           const info = await device.createShaderModule({ code }).getCompilationInfo(), e = info.messages.find(m => m.type == 'error');
           await device.popErrorScope();
           return [name, e ? `line ${e.lineNum}: ${e.message}` : ''];
-        })), part)) if (error) failed.push(`  ${name}: ${error.replace(/\s+/g, ' ').slice(0, 260)}`); else ok++;
+        })), part)) if (error) { failed.push(`  ${name}: ${before.has(name) ? '(as before) ' : ''}${error.replace(/\s+/g, ' ').slice(0, 260)}`); if (dir === than) before.add(name); else if (!before.has(name)) bad++; } else ok++;
       }
-      bad += failed.length;
       console.log(`${dir}: ${ok} of ${files.length} accepted`); if (failed.length) console.log(failed.slice(0, 40).join('\n'));
     }
   } finally { await browser.close(); server.close(); }
