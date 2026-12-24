@@ -350,7 +350,11 @@ namespace ILGPU.Runtime.Velocity
                             Math.Max(1, VelocityDevice.MaxGroupThreads / WarpSize),
                             Math.Max(1, Environment.ProcessorCount)),
                         CPUAcceleratorMode.Sequential,
-                        ThreadPriority.Normal);
+                        ThreadPriority.Normal)
+                    {
+                        // Accelerator.CurrentType is Velocity in a Velocity kernel, wherever it runs
+                        KernelsCurrentType = AcceleratorType.Velocity,
+                    };
                     // Run each kernel's optimized copy: its own method starts at tier 0 (OptimizedHostKernels)
                     if (hostAccelerator.Backend is ILBackend ilBackend)
                         ilBackend.CallOptimizedKernelCopy = OptimizedHostKernels;
