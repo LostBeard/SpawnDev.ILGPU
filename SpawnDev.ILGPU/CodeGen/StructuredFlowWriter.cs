@@ -46,6 +46,9 @@ public abstract class StructuredFlowTarget
 /// <para>A jump to a block that is written further on just ends its path. Where such a path passes the place of another block,
 /// that one gets a flag, which every jump to it sets: <c>if (flag) { .. }</c>. A jump out of several loops breaks out of the
 /// innermost one; a flag then takes it out of the next. The same for a jump to the start of an outer loop.</para>
+/// <para>The first exit of a loop sets no flag: its flag follows from the others, right after the loop. WORKAROUND: DXC, the
+/// compiler behind Chrome's WebGPU on Windows, turned a loop that sets a flag where its counter ends it, and code that reads the
+/// same buffer behind it, into a program its own validator refuses ("Resource handle should returned by createHandle").</para>
 /// <para>Values stay in scope: a value is only used in blocks its own block dominates, and those are written after it at the
 /// same level or deeper. After "Beyond Relooper" (Ramsey, 2022), with flags instead of labels.</para>
 /// </remarks>
@@ -73,6 +76,8 @@ public sealed class StructuredFlowWriter
         public BasicBlock Header = null!;
         public Loop? Parent;
         public bool Open;
+        public readonly List<(BasicBlock Target, bool Again)> Exits = new();    // all jumps out of it
+        public (BasicBlock Target, bool Again)? FirstExit;      // the one that sets no flag
         public bool AgainFromInside;                            // an inner loop jumps to its start
         public string Again = "";
     }
@@ -85,7 +90,8 @@ public sealed class StructuredFlowWriter
     readonly Dictionary<BasicBlock, Loop> _inner = new();       // the innermost loop a block is in
     readonly Dictionary<BasicBlock, List<BasicBlock>> _joins = new();
     readonly HashSet<BasicBlock> _inline = new();
-    readonly HashSet<BasicBlock> _flagged = new();
+    readonly HashSet<BasicBlock> _flagged = new();              // passed on the way to another one: written as `if (flag) { .. }`
+    readonly HashSet<BasicBlock> _hasFlag = new();              // these, and those whose flag tells which way a loop was left
     readonly Dictionary<BasicBlock, string> _flags = new();
     readonly HashSet<(BasicBlock, int)> _goesOn = new();        // arms whose end is reached: code after the if runs next
     readonly Dictionary<(BasicBlock, int), int> _size = new();
@@ -193,6 +199,8 @@ public sealed class StructuredFlowWriter
         {
             var (kind, at, left) = Find(from, target);
             if (kind == Kind.Inline) { work.Push((Step.Visit, target, 0)); return; }
+            foreach (var loop in left)
+                if (!loop.Exits.Contains((target, kind == Kind.Again))) loop.Exits.Add((target, kind == Kind.Again));
             if (kind == Kind.Again)
             {
                 if (left.Count == 0) return;
@@ -260,6 +268,46 @@ public sealed class StructuredFlowWriter
                     break;
             }
         }
+        FindFirstExits();
+    }
+
+    /// <summary>Finds the first exit of every loop. Where it needs a flag, all other exits of the loop need one too.</summary>
+    void FindFirstExits()
+    {
+        // Reverse post order: the loop's own condition comes first.
+        foreach (var block in _method.Blocks)
+        {
+            if (!_inner.TryGetValue(block, out var loop) || loop.FirstExit != null) continue;
+            foreach (var target in block.Successors)
+                if (!loop.Body.Contains(target))
+                {
+                    loop.FirstExit = (target, _loops.TryGetValue(target, out var outer) && outer.Body.Contains(block));
+                    break;
+                }
+        }
+        _hasFlag.UnionWith(_flagged);
+        for (bool more = true; more;)
+        {
+            more = false;
+            foreach (var loop in _loops.Values)
+                if (loop.FirstExit is { } first && HasFlag(first))
+                    foreach (var exit in loop.Exits)
+                        if (exit != first && !exit.Again) more |= _hasFlag.Add(exit.Target);
+        }
+    }
+
+    bool HasFlag((BasicBlock Target, bool Again) jump) => jump.Again || _hasFlag.Contains(jump.Target);
+
+    string Flag((BasicBlock Target, bool Again) jump) => jump.Again ? _loops[jump.Target].Again : _flags[jump.Target];
+
+    /// <summary>The flag of a loop's first exit, right after the loop: true when no other exit was taken.</summary>
+    void FlagOfFirstExit(Loop loop)
+    {
+        if (!_writing || loop.FirstExit is not { } first || !HasFlag(first)) return;
+        var others = new List<string>();
+        foreach (var exit in loop.Exits)
+            if (exit != first) others.Add(Flag(exit));
+        Line($"{Flag(first)} = {(others.Count == 0 ? "true" : others.Count == 1 ? $"!{others[0]}" : $"!({string.Join(" || ", others)})")};");
     }
 
     /// <summary>Arm k of an if (0 = true) or a switch (its cases, then the default).</summary>
@@ -323,7 +371,7 @@ public sealed class StructuredFlowWriter
     {
         if (!_writing) return;
         foreach (var block in blocks)
-            if (_flagged.Contains(block)) _flags[block] = _to.NewFlag();
+            if (_hasFlag.Contains(block)) _flags[block] = _to.NewFlag();
     }
 
     /// <summary>Writes a block and everything that has its place under it.</summary>
@@ -347,10 +395,11 @@ public sealed class StructuredFlowWriter
                 Write(block, last: true);
                 Close();
                 _pending.RemoveAt(_pending.Count - 1);
-                foreach (var (target, again) in loop.GoesOn)
+                FlagOfFirstExit(loop);
+                foreach (var jump in loop.GoesOn)
                 {
-                    Open(_writing ? $"if ({(again ? _loops[target].Again : _flags[target])}) {{" : "");
-                    Line(again && loop.Parent == _loops[target] ? "continue;" : "break;");
+                    Open(_writing ? $"if ({Flag(jump)}) {{" : "");
+                    Line(jump.Again && loop.Parent == _loops[jump.Target] ? "continue;" : "break;");
                     Close();
                 }
             }
@@ -489,8 +538,8 @@ public sealed class StructuredFlowWriter
             if (!last) Line("continue;");
             return null;
         }
-        if (_writing && (kind == Kind.Again || _flagged.Contains(target)))
-            Line($"{(kind == Kind.Again ? _loops[target].Again : _flags[target])} = true;");
+        var jump = (target, kind == Kind.Again);
+        if (_writing && HasFlag(jump) && (left.Count == 0 || left[0].FirstExit != jump)) Line($"{Flag(jump)} = true;");
         if (left.Count > 0) Line("break;");
         return null;
     }

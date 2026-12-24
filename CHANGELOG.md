@@ -7,6 +7,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `WebGPUDispatchPlan.MakeStoppableAsync`, `WebGPUStoppablePlan`). For work that rarely needs something only the host can bring, such as an expert of a
   mixture-of-experts model: nothing is read back in between, and nothing behind a stop changes anything. See `Docs/dispatch-plan-capture-replay.md`.
   Test `StoppablePlan_StopsAndGoesOn_MatchesAReplayWithoutStops`. (Designed and first built by Lore.)
+- **FIX (WebGPU in Chrome and Edge on Windows): some kernels with a loop that is left in several ways did not compile, or the device was lost** ("DXC compile
+  failed"), since 5.4.96. An example is a search that returns from inside a loop, in a kernel that reads the same buffer afterwards. Microsoft's shader compiler
+  makes an invalid program of such a loop when it sets a flag where its counter ends it; ILGPU writes no such flag any more. Shaders that a library has built in
+  advance have to be built again. Tests `LoopFirstExit_*`. (Found and taken apart by Geordi)
 - **WebGPU in Firefox: waiting for the device takes a millisecond, not a tenth of a second.** Firefox before 164 looks for finished GPU work every 100 ms only,
   and at every submit ([Mozilla bug 1870699](https://bugzilla.mozilla.org/show_bug.cgi?id=1870699)). While a program waits for a read-back or for
   `SynchronizeAsync`, ILGPU submits nothing again and again there; other browsers are left alone. Measured in Firefox 157 on an RTX 2060:
