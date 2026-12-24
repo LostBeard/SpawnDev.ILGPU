@@ -3,6 +3,9 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.96 (forks 2.4.52) - 2026-12-23
 
+Gates: development machine (RTX 4070), all lanes, 12378 / 0 / 1443; SpawnDev.ILGPU.ML's tests on 5.4.96-local.7 2651 / 0 / 318 (Tuvok); SpawnDev.Codecs' changed kernels on 5.4.96-local.7
+all right (Anakin). The WGSL of both libraries is the same in this version and in local.7.
+
 - **FIX (WebGPU, WebGL): branches and loops of some shapes gave wrong results or never ended.** WGSL and GLSL have no `goto`, so the kernel's control flow
   is written as nested ifs and loops, and these shapes went wrong, without an error (an endless loop on WebGPU ends in a lost device):
   a `return` in a case of a `switch` that stands in one arm of an `if` (the other arm skipped everything after the `if`);
