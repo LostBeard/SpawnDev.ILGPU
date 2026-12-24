@@ -20,6 +20,7 @@ using global::ILGPU.IR.Analyses.ControlFlowDirection;
 using global::ILGPU.IR.Analyses.TraversalOrders;
 using global::ILGPU.IR.Types;
 using global::ILGPU.IR.Values;
+using global::ILGPU.Util;
 using System.Text;
 
 namespace SpawnDev.ILGPU.WebGL.Backend

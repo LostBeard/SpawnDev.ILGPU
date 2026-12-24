@@ -1,6 +1,7 @@
 using ILGPU;
 using ILGPU.IR;
 using ILGPU.IR.Values;
+using ILGPU.Util;
 using System.Linq;
 
 namespace SpawnDev.ILGPU.CodeGen;
@@ -49,7 +50,7 @@ internal static class FloatCompares
     private static bool CanBeNaN(Value value) => value.Resolve() switch
     {
         PrimitiveValue { BasicValueType: BasicValueType.Float32 } constant => float.IsNaN(constant.Float32Value),
-        PrimitiveValue { BasicValueType: BasicValueType.Float16 } constant => Half.IsNaN(constant.Float16Value),
+        PrimitiveValue { BasicValueType: BasicValueType.Float16 } constant => global::ILGPU.Half.IsNaN(constant.Float16Value),
         ConvertValue convert => !convert.Value.BasicValueType.IsInt(),
         _ => true
     };

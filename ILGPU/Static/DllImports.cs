@@ -3592,6 +3592,15 @@ namespace ILGPU.Runtime.OpenCL
             [In] ref IntPtr lengths,
             [Out] out CLError errorCode);
 
+        internal abstract IntPtr clCreateProgramWithBinary(
+            [In] IntPtr context,
+            [In] int numDevices,
+            [In] IntPtr* devices,
+            [In] IntPtr* lengths,
+            [In] IntPtr* binaries,
+            [In] int* binaryStatus,
+            [Out] out CLError errorCode);
+
         internal abstract CLError clBuildProgram(
             [In] IntPtr program,
             [In] int numDevices,
@@ -3679,6 +3688,26 @@ namespace ILGPU.Runtime.OpenCL
             [In] IntPtr offset,
             [In] IntPtr size,
             [In] IntPtr ptr,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent);
+
+        internal abstract IntPtr clEnqueueMapBuffer(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] bool blockingMap,
+            [In] CLMapFlags flags,
+            [In] IntPtr offset,
+            [In] IntPtr size,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent,
+            [Out] out CLError errorCode);
+
+        internal abstract CLError clEnqueueUnmapMemObject(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] IntPtr mappedPointer,
             [In] int numEvents,
             [In] IntPtr* events,
             [In, Out] IntPtr* resultEvent);
@@ -4096,6 +4125,37 @@ namespace ILGPU.Runtime.OpenCL
         #endif
         #if NET7_0_OR_GREATER
         [LibraryImport(LibNameWindows,
+            EntryPoint = "clCreateProgramWithBinary"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static partial
+         IntPtr clCreateProgramWithBinary_Import(
+             IntPtr context,
+             int numDevices,
+             IntPtr* devices,
+             IntPtr* lengths,
+             IntPtr* binaries,
+             int* binaryStatus,
+             out CLError errorCode);
+
+        #else
+        [DllImport(LibNameWindows,
+            EntryPoint = "clCreateProgramWithBinary"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static extern
+         IntPtr clCreateProgramWithBinary_Import(
+            [In] IntPtr context,
+            [In] int numDevices,
+            [In] IntPtr* devices,
+            [In] IntPtr* lengths,
+            [In] IntPtr* binaries,
+            [In] int* binaryStatus,
+            [Out] out CLError errorCode);
+
+        #endif
+        #if NET7_0_OR_GREATER
+        [LibraryImport(LibNameWindows,
             EntryPoint = "clBuildProgram"
             , StringMarshalling = StringMarshalling.Utf8
             )]
@@ -4455,6 +4515,72 @@ namespace ILGPU.Runtime.OpenCL
         #endif
         #if NET7_0_OR_GREATER
         [LibraryImport(LibNameWindows,
+            EntryPoint = "clEnqueueMapBuffer"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static partial
+         IntPtr clEnqueueMapBuffer_Import(
+             IntPtr queue,
+             IntPtr buffer,
+            [MarshalAs(UnmanagedType.U4)] bool blockingMap,
+             CLMapFlags flags,
+             IntPtr offset,
+             IntPtr size,
+             int numEvents,
+             IntPtr* events,
+             IntPtr* resultEvent,
+             out CLError errorCode);
+
+        #else
+        [DllImport(LibNameWindows,
+            EntryPoint = "clEnqueueMapBuffer"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static extern
+         IntPtr clEnqueueMapBuffer_Import(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] bool blockingMap,
+            [In] CLMapFlags flags,
+            [In] IntPtr offset,
+            [In] IntPtr size,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent,
+            [Out] out CLError errorCode);
+
+        #endif
+        #if NET7_0_OR_GREATER
+        [LibraryImport(LibNameWindows,
+            EntryPoint = "clEnqueueUnmapMemObject"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static partial
+         CLError clEnqueueUnmapMemObject_Import(
+             IntPtr queue,
+             IntPtr buffer,
+             IntPtr mappedPointer,
+             int numEvents,
+             IntPtr* events,
+             IntPtr* resultEvent);
+
+        #else
+        [DllImport(LibNameWindows,
+            EntryPoint = "clEnqueueUnmapMemObject"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static extern
+         CLError clEnqueueUnmapMemObject_Import(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] IntPtr mappedPointer,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent);
+
+        #endif
+        #if NET7_0_OR_GREATER
+        [LibraryImport(LibNameWindows,
             EntryPoint = "clEnqueueFillBuffer"
             )]
         [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
@@ -4785,6 +4911,23 @@ namespace ILGPU.Runtime.OpenCL
                 ref lengths,
                 out errorCode);
 
+        internal sealed override IntPtr clCreateProgramWithBinary(
+            [In] IntPtr context,
+            [In] int numDevices,
+            [In] IntPtr* devices,
+            [In] IntPtr* lengths,
+            [In] IntPtr* binaries,
+            [In] int* binaryStatus,
+            [Out] out CLError errorCode) =>
+            clCreateProgramWithBinary_Import(
+                context,
+                numDevices,
+                devices,
+                lengths,
+                binaries,
+                binaryStatus,
+                out errorCode);
+
         internal sealed override CLError clBuildProgram(
             [In] IntPtr program,
             [In] int numDevices,
@@ -4950,6 +5093,44 @@ namespace ILGPU.Runtime.OpenCL
                 offset,
                 size,
                 ptr,
+                numEvents,
+                events,
+                resultEvent);
+
+        internal sealed override IntPtr clEnqueueMapBuffer(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] bool blockingMap,
+            [In] CLMapFlags flags,
+            [In] IntPtr offset,
+            [In] IntPtr size,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent,
+            [Out] out CLError errorCode) =>
+            clEnqueueMapBuffer_Import(
+                queue,
+                buffer,
+                blockingMap,
+                flags,
+                offset,
+                size,
+                numEvents,
+                events,
+                resultEvent,
+                out errorCode);
+
+        internal sealed override CLError clEnqueueUnmapMemObject(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] IntPtr mappedPointer,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent) =>
+            clEnqueueUnmapMemObject_Import(
+                queue,
+                buffer,
+                mappedPointer,
                 numEvents,
                 events,
                 resultEvent);
@@ -5392,6 +5573,37 @@ namespace ILGPU.Runtime.OpenCL
         #endif
         #if NET7_0_OR_GREATER
         [LibraryImport(LibNameLinux,
+            EntryPoint = "clCreateProgramWithBinary"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static partial
+         IntPtr clCreateProgramWithBinary_Import(
+             IntPtr context,
+             int numDevices,
+             IntPtr* devices,
+             IntPtr* lengths,
+             IntPtr* binaries,
+             int* binaryStatus,
+             out CLError errorCode);
+
+        #else
+        [DllImport(LibNameLinux,
+            EntryPoint = "clCreateProgramWithBinary"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static extern
+         IntPtr clCreateProgramWithBinary_Import(
+            [In] IntPtr context,
+            [In] int numDevices,
+            [In] IntPtr* devices,
+            [In] IntPtr* lengths,
+            [In] IntPtr* binaries,
+            [In] int* binaryStatus,
+            [Out] out CLError errorCode);
+
+        #endif
+        #if NET7_0_OR_GREATER
+        [LibraryImport(LibNameLinux,
             EntryPoint = "clBuildProgram"
             , StringMarshalling = StringMarshalling.Utf8
             )]
@@ -5751,6 +5963,72 @@ namespace ILGPU.Runtime.OpenCL
         #endif
         #if NET7_0_OR_GREATER
         [LibraryImport(LibNameLinux,
+            EntryPoint = "clEnqueueMapBuffer"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static partial
+         IntPtr clEnqueueMapBuffer_Import(
+             IntPtr queue,
+             IntPtr buffer,
+            [MarshalAs(UnmanagedType.U4)] bool blockingMap,
+             CLMapFlags flags,
+             IntPtr offset,
+             IntPtr size,
+             int numEvents,
+             IntPtr* events,
+             IntPtr* resultEvent,
+             out CLError errorCode);
+
+        #else
+        [DllImport(LibNameLinux,
+            EntryPoint = "clEnqueueMapBuffer"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static extern
+         IntPtr clEnqueueMapBuffer_Import(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] bool blockingMap,
+            [In] CLMapFlags flags,
+            [In] IntPtr offset,
+            [In] IntPtr size,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent,
+            [Out] out CLError errorCode);
+
+        #endif
+        #if NET7_0_OR_GREATER
+        [LibraryImport(LibNameLinux,
+            EntryPoint = "clEnqueueUnmapMemObject"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static partial
+         CLError clEnqueueUnmapMemObject_Import(
+             IntPtr queue,
+             IntPtr buffer,
+             IntPtr mappedPointer,
+             int numEvents,
+             IntPtr* events,
+             IntPtr* resultEvent);
+
+        #else
+        [DllImport(LibNameLinux,
+            EntryPoint = "clEnqueueUnmapMemObject"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static extern
+         CLError clEnqueueUnmapMemObject_Import(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] IntPtr mappedPointer,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent);
+
+        #endif
+        #if NET7_0_OR_GREATER
+        [LibraryImport(LibNameLinux,
             EntryPoint = "clEnqueueFillBuffer"
             )]
         [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
@@ -6081,6 +6359,23 @@ namespace ILGPU.Runtime.OpenCL
                 ref lengths,
                 out errorCode);
 
+        internal sealed override IntPtr clCreateProgramWithBinary(
+            [In] IntPtr context,
+            [In] int numDevices,
+            [In] IntPtr* devices,
+            [In] IntPtr* lengths,
+            [In] IntPtr* binaries,
+            [In] int* binaryStatus,
+            [Out] out CLError errorCode) =>
+            clCreateProgramWithBinary_Import(
+                context,
+                numDevices,
+                devices,
+                lengths,
+                binaries,
+                binaryStatus,
+                out errorCode);
+
         internal sealed override CLError clBuildProgram(
             [In] IntPtr program,
             [In] int numDevices,
@@ -6246,6 +6541,44 @@ namespace ILGPU.Runtime.OpenCL
                 offset,
                 size,
                 ptr,
+                numEvents,
+                events,
+                resultEvent);
+
+        internal sealed override IntPtr clEnqueueMapBuffer(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] bool blockingMap,
+            [In] CLMapFlags flags,
+            [In] IntPtr offset,
+            [In] IntPtr size,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent,
+            [Out] out CLError errorCode) =>
+            clEnqueueMapBuffer_Import(
+                queue,
+                buffer,
+                blockingMap,
+                flags,
+                offset,
+                size,
+                numEvents,
+                events,
+                resultEvent,
+                out errorCode);
+
+        internal sealed override CLError clEnqueueUnmapMemObject(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] IntPtr mappedPointer,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent) =>
+            clEnqueueUnmapMemObject_Import(
+                queue,
+                buffer,
+                mappedPointer,
                 numEvents,
                 events,
                 resultEvent);
@@ -6460,6 +6793,17 @@ namespace ILGPU.Runtime.OpenCL
             [Out] out CLError errorCode) =>
             throw new NotSupportedException(RuntimeErrorMessages.CLNotSupported);
         
+        internal sealed override IntPtr
+            clCreateProgramWithBinary(
+            [In] IntPtr context,
+            [In] int numDevices,
+            [In] IntPtr* devices,
+            [In] IntPtr* lengths,
+            [In] IntPtr* binaries,
+            [In] int* binaryStatus,
+            [Out] out CLError errorCode) =>
+            throw new NotSupportedException(RuntimeErrorMessages.CLNotSupported);
+        
         internal sealed override CLError
             clBuildProgram(
             [In] IntPtr program,
@@ -6572,6 +6916,30 @@ namespace ILGPU.Runtime.OpenCL
             [In] IntPtr offset,
             [In] IntPtr size,
             [In] IntPtr ptr,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent) =>
+            throw new NotSupportedException(RuntimeErrorMessages.CLNotSupported);
+        
+        internal sealed override IntPtr
+            clEnqueueMapBuffer(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] bool blockingMap,
+            [In] CLMapFlags flags,
+            [In] IntPtr offset,
+            [In] IntPtr size,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent,
+            [Out] out CLError errorCode) =>
+            throw new NotSupportedException(RuntimeErrorMessages.CLNotSupported);
+        
+        internal sealed override CLError
+            clEnqueueUnmapMemObject(
+            [In] IntPtr queue,
+            [In] IntPtr buffer,
+            [In] IntPtr mappedPointer,
             [In] int numEvents,
             [In] IntPtr* events,
             [In, Out] IntPtr* resultEvent) =>

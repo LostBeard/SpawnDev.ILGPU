@@ -3580,7 +3580,7 @@ namespace SpawnDev.ILGPU.WebGPU
             await WebGPUDispatchPlan.LoadHelperAsync();
             var device = NativeAccelerator.NativeDevice
                 ?? throw new InvalidOperationException("WebGPU device unavailable (lost or disposed).");
-            SpawnJSRuntime.Instance.CallVoid("ilgpuWebGPUPlan.keepSources", device);
+            SpawnDev.SpawnJS.SpawnJSRuntime.Instance.CallVoid("ilgpuWebGPUPlan.keepSources", device);
         }
 
         /// <summary>

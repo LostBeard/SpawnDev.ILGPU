@@ -1,4 +1,6 @@
-﻿using SpawnDev.SpawnJS;
+﻿using ILGPU;
+using ILGPU.Runtime;
+using SpawnDev.SpawnJS;
 using SpawnDev.SpawnJS.JSObjects;
 
 namespace SpawnDev.ILGPU.WebGPU;
@@ -16,8 +18,8 @@ namespace SpawnDev.ILGPU.WebGPU;
 /// otherwise be destroyed at flush).
 ///
 /// <see cref="ReplayAsync"/> re-encodes the whole plan with a SINGLE .NET-&gt;JS interop crossing:
-/// a JS loop (see wwwroot/webgpuDispatchPlan.js) writes one compute pass per dispatch, preserving
-/// WebGPU's inter-pass ordering guarantees, and submits them in batches of
+/// a JS loop (see wwwroot/webgpuDispatchPlan.js) puts each run of dispatches into one compute pass (every dispatch
+/// is a usage scope of its own, so their order holds), and submits them in batches of
 /// <c>WebGPUBackend.MaxReplayPassesPerSubmit</c> passes. It submitted ONE command buffer for the whole
 /// plan until 2026-09-15, when that was measured to LOSE THE DEVICE on a large graph - see that
 /// property's remarks.

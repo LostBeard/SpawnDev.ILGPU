@@ -17,6 +17,8 @@ using global::ILGPU.IR.Analyses.ControlFlowDirection;
 using global::ILGPU.IR.Analyses.TraversalOrders;
 using global::ILGPU.IR.Types;
 using global::ILGPU.IR.Values;
+using global::ILGPU.Util;
+using SpawnDev.ILGPU.CodeGen;
 using System.Reflection;
 using System.Text;
 
