@@ -20,6 +20,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             if (accelerator.AcceleratorType != AcceleratorType.WebGPU || !OperatingSystem.IsBrowser())
                 throw new UnsupportedTestException("browser WebGPU only (the store is OPFS; the export holds WebGPU shaders)");
+            RequireJsGlobal("navigator.storage", "the store (OPFS)");
             bool wasEnabled = PersistentShaderCache.Enabled;
             int wasMax = PersistentShaderCache.MaxBytes;
             try

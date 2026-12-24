@@ -970,6 +970,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             const int CHUNK_FLOATS = 262144; // 1 MB
             const int NUM_CHUNKS = 150;
             int total = CHUNK_FLOATS * NUM_CHUNKS;
+            if (total * sizeof(float) > accelerator.MaxBufferLengthInBytes)
+                throw new UnsupportedTestException($"this device has buffers of at most {accelerator.MaxBufferLengthInBytes} bytes");
 
             using var buf = accelerator.Allocate1D<float>(total);
 

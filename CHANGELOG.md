@@ -14,6 +14,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (WebGPU): a helper that gets the same `LocalMemory` array, or the same `ref` variable, for two of its parameters** and writes to it, such as a transform in place, did not
   compile in Chrome when it was not inlined ("invalid aliased pointer argument"). It gets the array once now, with an offset for each parameter. Shaders with such a call
   that a library has built in advance have to be built again. Test `LocalViewHelpers_OneArrayForTwoParameters_MatchHost`. (Found by Geordi)
+- **FIX (WebGPU in Chrome on Android and Linux): an array created in a loop of a kernel** (`var t = new float[8];`) **kept what the last pass had written.** WGSL says that it starts at zero in every
+  pass; Chrome did that once per call on Vulkan, until [its change of 2026-11-24](https://github.com/google/dawn/commit/a61a46bb8). ILGPU writes the zeros out now, which is right in every version.
+  Tests `LocalArray_*`, on Dawn with Vulkan (`node-webgpu-tests.yml`).
 - **WebGPU: a launch during `PrecompileAsync` waits for that build.** A launch that came before the pipeline was ready started the same build again, so starting the builds together
   with a download could cost time instead of saving it. `WebGPUAccelerator.BuildingPipelineCount` says how many pipelines the browser is building, for a progress line on a first visit.
   Tests `DeferredPipelines_ALaunchDuringPrecompileWaitsForThatBuild`, `DeferredPipelines_AFailedPrecompileLeavesTheCache`. (Found and asked for by Tuvok)

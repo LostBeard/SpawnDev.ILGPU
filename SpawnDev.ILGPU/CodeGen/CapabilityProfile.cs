@@ -51,8 +51,10 @@ public sealed record CapabilityProfile
     /// 7 (5.4.96): branches and loops of some shapes skipped code or never ended on WebGPU and WebGL (see the CHANGELOG), and code
     /// that several paths share is written once.
     /// 8 (5.4.97): float comparisons with NaN were wrong with a constant on the left side, and for <c>BFloat16</c>, FP8 and 4-bit values.
-    /// 9 (5.4.97): Chrome on Windows could not compile some WebGPU loops with several exits (see <see cref="StructuredFlowWriter"/>).</remarks>
-    public const int CurrentSchemaVersion = 9;
+    /// 9 (5.4.97): Chrome on Windows could not compile some WebGPU loops with several exits (see <see cref="StructuredFlowWriter"/>).
+    /// 10 (5.4.97): a comparison that becomes a float was 1.4e-45 instead of 1, and an array created in a loop kept its old values in Chrome
+    /// on Android and Linux.</remarks>
+    public const int CurrentSchemaVersion = 10;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's
