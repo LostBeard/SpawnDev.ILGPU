@@ -41,6 +41,7 @@ jobs:
           PMT_LANES: ${{ matrix.lane }}Tests
           PMT_FILTER: ${{ inputs.filter || matrix.lane == 'WebGL' && '!_Report' || '' }}   # the measurements say nothing without a GPU, and two take 10 minutes each
           PMT_SOFTWARE_GL: ${{ matrix.lane == 'WebGL' && '1' || '' }}
+          PYTHONUTF8: 1   # an error text may have any character
           PMT_LIVE_FILE: ${{ github.workspace }}/pmt-live.jsonl
           PMT_DURATIONS_FILE: ${{ github.workspace }}/pmt-durations.json
         run: |
