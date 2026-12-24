@@ -94,9 +94,10 @@ jobs:
         one old & p=$!
         one new; n=$?
         wait $p; m=$?
-        tail -3 old.log new.log
+        tail -n 3 old.log new.log
         [ $n = 0 ] && [ $m = 0 ]
     - name: What changed
+      if: ${{ !cancelled() }}
       run: python Scripts/WgslScreen/compare_screens.py out/old out/new | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
     - name: naga
       if: ${{ !cancelled() && matrix.kind != 'glsl' }}
