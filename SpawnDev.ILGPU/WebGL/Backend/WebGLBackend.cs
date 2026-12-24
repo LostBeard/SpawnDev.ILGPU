@@ -364,6 +364,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             var manager = GetIntrinsicManager(Context);
             manager.RegisterBinaryArithmetic(global::ILGPU.IR.Values.BinaryArithmeticKind.Rem, BasicValueType.Float32,
                 new WebGLIntrinsic(((System.Func<float, float, float>)global::ILGPU.FloatRemainder.Rem).Method, IntrinsicImplementationMode.Redirect));
+            manager.RegisterMethod(((System.Func<float, float, float>)global::ILGPU.Algorithms.XMath.IEEERemainder).Method,
+                new WebGLIntrinsic(((System.Func<float, float, float>)global::ILGPU.FloatRemainder.IEEERemainder).Method, IntrinsicImplementationMode.Redirect));
         }
 
         [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "Closes a public generic math method over typeof(float). A primitive needs nothing preserved, and the generic math methods matched here declare no DynamicallyAccessedMembers requirement.")]

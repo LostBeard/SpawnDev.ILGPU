@@ -542,6 +542,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 new global::ILGPU.Backends.Wasm.WasmIntrinsic(((System.Func<float, float, float>)global::ILGPU.FloatRemainder.Rem).Method, IntrinsicImplementationMode.Redirect));
             manager.RegisterBinaryArithmetic(BinaryArithmeticKind.Rem, BasicValueType.Float64,
                 new global::ILGPU.Backends.Wasm.WasmIntrinsic(((System.Func<double, double, double>)global::ILGPU.FloatRemainder.Rem).Method, IntrinsicImplementationMode.Redirect));
+            manager.RegisterMethod(((System.Func<float, float, float>)global::ILGPU.Algorithms.XMath.IEEERemainder).Method,
+                new global::ILGPU.Backends.Wasm.WasmIntrinsic(((System.Func<float, float, float>)global::ILGPU.FloatRemainder.IEEERemainder).Method, IntrinsicImplementationMode.Redirect));
+            manager.RegisterMethod(((System.Func<double, double, double>)global::ILGPU.Algorithms.XMath.IEEERemainder).Method,
+                new global::ILGPU.Backends.Wasm.WasmIntrinsic(((System.Func<double, double, double>)global::ILGPU.FloatRemainder.IEEERemainder).Method, IntrinsicImplementationMode.Redirect));
         }
 
         [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "Closes a public generic math method over typeof(float). A primitive needs nothing preserved, and the generic math methods matched here declare no DynamicallyAccessedMembers requirement.")]

@@ -693,9 +693,16 @@ fn f64_fma(a: emu_f64, b: emu_f64, c: emu_f64) -> emu_f64 {
     return f64_add(f64_mul(a, b), c);
 }
 
-// Math.IEEERemainder: x - y * RoundToEven(x / y), in the emulated precision.
+// Math.IEEERemainder, x - y * RoundToEven(x / y), from the remainder of 2y: no quotient decides a tie.
 fn f64_ieee_rem(a: emu_f64, b: emu_f64) -> emu_f64 {
-    return f64_sub(a, f64_mul(b, f64_round_even(f64_div(a, b))));
+    let y = f64_abs(b);
+    let x0 = f64_abs(f64_rem(a, f64_add(b, b)));
+    let d0 = f64_sub(x0, y);
+    let first = f64_add(x0, d0).x > 0.0;
+    let x1 = select(x0, d0, first);
+    let d1 = f64_sub(x1, y);
+    let x2 = select(x1, d1, first & (f64_add(x1, d1).x >= 0.0));
+    return select(x2, f64_neg(x2), (bitcast<u32>(a.x) >> 31u) != 0u);
 }
 
 // Math.CopySign: |a| with the SIGN BIT of b (the leading component carries it), so a
@@ -705,9 +712,16 @@ fn f64_copysign(a: emu_f64, b: emu_f64) -> emu_f64 {
     return select(m, f64_neg(m), (bitcast<u32>(b.x) >> 31u) != 0u);
 }
 
-// C# double % : x - y * trunc(x / y), in the emulated precision.
+// C# double % : x - y * trunc(x / y), in the emulated precision. The quotient of an exact multiple can come out just below
+// the whole number (5.999...), and one just below a whole number can come out as it: what is left is then a whole y, or has
+// the other sign. One y puts both right. A finite x % Infinity is x, and the result has the sign of x, a zero too.
 fn f64_rem(a: emu_f64, b: emu_f64) -> emu_f64 {
-    return f64_sub(a, f64_mul(b, f64_trunc(f64_div(a, b))));
+    let r = f64_sub(a, f64_mul(b, f64_trunc(f64_div(a, b))));
+    let m = f64_abs(r);
+    let d = f64_sub(m, f64_abs(b));
+    let other = (m.x > 0.0) & (((bitcast<u32>(r.x) ^ bitcast<u32>(a.x)) >> 31u) != 0u);
+    let v = select(select(m, d, d.x >= 0.0), f64_neg(d), other);
+    return f64_copysign(select(v, a, f64_is_inf(b) & !f64_is_inf(a)), a);
 }
 ";
 
@@ -1083,7 +1097,7 @@ fn f64_ne(a: emu_f64, b: emu_f64) -> bool {
 }
 
 fn f64_abs(a: emu_f64) -> emu_f64 {
-    return select(a, f64_neg(a), a.x < 0.0 || (a.x == 0.0 && a.y < 0.0));
+    return select(a, f64_neg(a), (bitcast<u32>(a.x) >> 31u) != 0u || (a.x == 0.0 && a.y < 0.0)); // by the sign bit: |-0.0| is 0.0
 }
 
 fn f64_min(a: emu_f64, b: emu_f64) -> emu_f64 {
@@ -2271,7 +2285,7 @@ fn f64_is_inf(v: emu_f64) -> bool {
 }
 
 fn f64_abs(a: emu_f64) -> emu_f64 {
-    return select(a, f64_neg(a), a.x < 0.0 || (a.x == 0.0 && a.y < 0.0));
+    return select(a, f64_neg(a), (bitcast<u32>(a.x) >> 31u) != 0u || (a.x == 0.0 && a.y < 0.0)); // by the sign bit: |-0.0| is 0.0
 }
 
 fn f64_min(a: emu_f64, b: emu_f64) -> emu_f64 {

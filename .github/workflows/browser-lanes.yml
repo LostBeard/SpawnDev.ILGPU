@@ -8,7 +8,7 @@ on:
         description: only tests whose name contains one of these (PMT_FILTER; empty for all)
         default: ''
   push:
-    branches: [data/browser-lanes]
+    branches: ['data/browser-lanes*']
 permissions:
   contents: read
 jobs:

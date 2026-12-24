@@ -35,6 +35,16 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (every backend but the CPU): a comparison that becomes a float was not 1 but 1.4e-45,** the smallest number above zero: `float x = a < b ? 1 : 0;`, which the C# compiler makes
   a comparison and a conversion in a Release build. `a < b ? 1f : 0f` was right. Test `ComparisonArithmetic_ComparisonsAsFloats_MatchHost`. (An old fault of ILGPU itself, found through the
   fix of [ILGPU's issue 1615](https://github.com/m4rs-mt/ILGPU/issues/1615) for its version 2.0)
+- **FIX (WebGL in Chrome on Android and Linux): `%` of negative whole numbers was wrong.** `-7 % 3` was 2 and `1 % -8` was -7: GLSL ES leaves `%` undefined when a number is negative,
+  and Chrome's Vulkan path gives the result the sign of the divisor. ILGPU writes `x - x / y * y` now, which is C#'s result everywhere. Direct3D was right before.
+  Test `SignedRemainder_NegativeOperands_MatchHost`.
+- **FIX (WebGPU, WebGL): `x % y` of doubles could be `y` for an exact multiple,** such as `-1234.5 % 1234.5`, on a GPU whose division is not exact: the quotient came out just below the
+  whole number. A finite `x % Infinity` was NaN and is `x` now, and the result has the sign of `x` for a zero too. `Math.Abs(-0.0)` is `0.0`. Test `DoubleRemainders_MultiplesAndTies_MatchHost`.
+- **FIX (every backend but OpenCL and the CPU): `XMath.IEEERemainder` is exact.** A rounded quotient decided which of two equally near multiples is taken, and large quotients lost the
+  result: `FloatRemainder.IEEERemainder` computes it without one. Tests `FloatIeeeRemainder_IsExact`, `DoubleRemainders_MultiplesAndTies_MatchHost`.
+- **FIX (WebGL): a sort or a scan asked for up to 268 MB of working memory, whatever its size.** `ComputeRadixSortTempStorageSize`, `ComputeRadixSortPairsTempStorageSize` and
+  `ComputeScanTempStorageSize` counted one element for each vertex a draw call may have; WebGL's own sort and scan never look at that memory. A few bytes now.
+  Test `SortAndScan_WorkingMemoryOfAFewElements_IsSmall`.
 - **FIX (Velocity): `Accelerator.CurrentType` was `CPU` in a kernel whenever Velocity ran the launch as the kernel's own code on the processor,** which it does with small launches
   and with wide ones that are faster that way, since 5.4.92. It is `Velocity` in every launch now. Test `AcceleratorCurrentType_InKernel_IsTheBackendsType`.
 - **FIX (CUDA, OpenCL, CPU, Velocity, Wasm with barriers): a launch over no threads threw a `DivideByZeroException`** or an error of the driver, for example a kernel over a list that is
