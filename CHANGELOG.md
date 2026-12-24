@@ -15,8 +15,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   and at every submit ([Mozilla bug 1870699](https://bugzilla.mozilla.org/show_bug.cgi?id=1870699)). While a program waits for a read-back or for
   `SynchronizeAsync`, ILGPU submits nothing again and again there; other browsers are left alone. Measured in Firefox 157 on an RTX 2060:
   a read-back of 80 bytes takes 1 ms instead of 100, and work of 20 to 27 ms is noticed after 21 to 26 ms instead of 101. In a program that reads back a lot this adds up:
-  Qwen4 in ILGPU.ML answers with 6 to 7 tokens a second instead of 1.3 to 1.6 (measured with a script of ML's own that does the same). Test `HurriedWaits_*`. (Found and measured by Lore)
-  Qwen4 in ILGPU.ML answered with 150 and 130 ms a word there (two answers; 752 and 610 before), with the same words (measured by Lore).
+  Qwen4 in ILGPU.ML answers with 6.7 to 7.7 tokens a second instead of 1.3 to 1.6, with the same words. Test `HurriedWaits_*`. (Found and measured by Lore)
 - **WebGPU: comparisons of floats without short circuits.** A comparison that must be right for NaN looks at the bits of both values first, and joined the
   checks with `||` and `&&`. Chrome's software adapter (SwiftShader) did not finish a kernel with 42 of them; with `|`, and one integer comparison per check,
   it takes half a second. The other side of a constant or of a converted integer needs one check only. WebGL has the shorter checks too. `BFloat16`, FP8 and
