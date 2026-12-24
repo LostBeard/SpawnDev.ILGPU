@@ -79,6 +79,16 @@ Static policy and census for host->device copies on the browser backends.
 | `OrderByPreference(this IEnumerable<Device>)` | Devices best first: CUDA, discrete OpenCL GPU, integrated OpenCL GPU (`CL_DEVICE_HOST_UNIFIED_MEMORY`), other OpenCL, WebGPU, WebGL, Wasm, Velocity, other, CPU. Memory size breaks ties |
 | `GetBestDevice(this Context)` | The first device of that ranking. Use instead of ILGPU's `GetPreferredDevice` (memory-only sort) |
 
+### Accelerator: what is kept, and what was forgotten
+
+On every accelerator (`ILGPU.Runtime.Accelerator`), since 5.4.97.
+
+| Member | Description |
+|--------|-------------|
+| `MaxNumberOfKeptKernels` | How many kernels the accelerator keeps itself: the ones that were loaded again last. `1024` (default) = between 512 and 1024; `0` = none. A kernel that is loaded once is freed when nobody holds it any more |
+| `ClearCache(mode)` | Lets the kept kernels go, too |
+| `NumberFinalizedObjects` | CUDA and OpenCL: buffers, page locks, kernels and streams that were collected without `Dispose` and are not released yet. Memory is released before the next allocation or page lock, everything else after a synchronization once no stream has work left. A number that keeps growing means that something is not disposed |
+
 ### AcceleratorRequirements / UnsupportedKernelFeatureException
 
 Declarative capability gating and the compile-time exception that backs it. Full guide: [Capabilities & Backend Selection](capabilities-and-backend-selection.md).
