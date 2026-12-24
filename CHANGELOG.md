@@ -1,6 +1,11 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.98 (forks 2.4.54) - unreleased
+
+- **`Accelerator.GetLiveChildObjects()`**: the buffers, streams and kernels that still exist, for finding out what a program keeps or keeps creating. `NumberChildObjects` counts
+  the ones that are gone, too, until its list is cleaned up. Test `LiveChildObjects_AreThoseThatExist`. (Asked for by Tuvok)
+
 ## 5.4.97 (forks 2.4.53) - unreleased
 
 - **WebGPU: captured plans that stop on the device and go on where they stopped** (`WebGPUAccelerator.EnableStoppablePlansAsync`,

@@ -200,6 +200,11 @@ namespace ILGPU.Runtime
         /// Returns the number of the registered child objects that depend on this
         /// accelerator object.
         /// </summary>
+        /// <remarks>
+        /// Objects that are gone already are counted, too, until the list is cleaned up,
+        /// which happens every few thousand registrations. See
+        /// <see cref="GetLiveChildObjects"/>.
+        /// </remarks>
         public int NumberChildObjects
         {
             get
@@ -220,6 +225,29 @@ namespace ILGPU.Runtime
         #endregion
 
         #region Methods
+
+        /// <summary>
+        /// Returns the child objects (buffers, streams, kernels) that still exist: those
+        /// in use, and those that the garbage collector has not removed yet, disposed or
+        /// not.
+        /// </summary>
+        /// <remarks>
+        /// For finding out what a program keeps, or keeps creating. The result holds the
+        /// objects: none of them is collected as long as somebody has it.
+        /// </remarks>
+        public AcceleratorObject[] GetLiveChildObjects()
+        {
+            lock (syncRoot)
+            {
+                var result = new List<AcceleratorObject>(childObjects.Count);
+                foreach (var child in childObjects)
+                {
+                    if (child.TryGetTarget(out var acceleratorObject))
+                        result.Add(acceleratorObject);
+                }
+                return result.ToArray();
+            }
+        }
 
         /// <summary>
         /// Registers a child object with the current accelerator object.
