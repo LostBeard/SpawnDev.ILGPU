@@ -438,8 +438,8 @@ public sealed class WebGPUDispatchPlan : IDisposable
         _accelerator.FlushPendingCommands();
         // Batched submits - see the replay() comment in webgpuDispatchPlan.js. One command buffer for
         // the whole plan loses the device on a large graph.
-        return SpawnJSRuntime.Instance.Call<GPUDevice, SpawnDev.SpawnJS.JSObjects.Array, int, int>(
-            "ilgpuWebGPUPlan.replay", device, _plan, SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.MaxReplayPassesPerSubmit);
+        return SpawnJSRuntime.Instance.Call<GPUDevice, SpawnDev.SpawnJS.JSObjects.Array, int, bool, int>(
+            "ilgpuWebGPUPlan.replay", device, _plan, SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.MaxReplayPassesPerSubmit, SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.BatchSinglePass);
     }
 
     /// <summary>

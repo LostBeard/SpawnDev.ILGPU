@@ -824,7 +824,7 @@
         // command buffers changes nothing about ordering: buffers submitted to the same queue execute
         // in submission order, and the implicit inter-pass synchronization is per-queue, not
         // per-buffer.
-        replay(device, plan, maxPassesPerSubmit) {
+        replay(device, plan, maxPassesPerSubmit, singlePass) {
             const t0 = performance.now();
             const cap = (maxPassesPerSubmit > 0) ? (maxPassesPerSubmit | 0) : 0x7fffffff;
             const n = plan.length;
@@ -833,7 +833,7 @@
             let submitMs = 0;
             // One compute pass for a run of dispatches, as submitBatch does (see there): each dispatch in a pass is its
             // own usage scope, so the order is the same as with a pass each.
-            const single = api.singlePass !== false;
+            const single = singlePass !== false;
             let pass = null, passPipeline = null;
             const endPass = () => { if (pass !== null) { pass.end(); pass = null; passPipeline = null; } };
             const flush = () => {
@@ -978,7 +978,7 @@
     // Register - but never downgrade. A second copy of this module (another URL, an old cached file) must not
     // replace a newer one already in use: the library looks up ilgpuWebGPUPlan.submitBatch on every flush.
     // Bump HELPER_VERSION whenever the api's surface changes.
-    const HELPER_VERSION = 10;  // 10: hurryWaits; 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds; 8: replay in single-pass runs; 9: stoppable plans
+    const HELPER_VERSION = 11;  // 11: whenBuilt, pipelinesBuilding, replay's singlePass; 10: hurryWaits; 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds; 8: replay in single-pass runs; 9: stoppable plans
     api.version = HELPER_VERSION;
     const existing = globalThis.ilgpuWebGPUPlan;
     if (!existing || !(existing.version >= HELPER_VERSION)) globalThis.ilgpuWebGPUPlan = api;

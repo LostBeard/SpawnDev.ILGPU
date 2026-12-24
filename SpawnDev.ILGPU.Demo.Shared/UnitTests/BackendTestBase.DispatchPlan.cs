@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using ILGPU;
 using ILGPU.Runtime;
 using SpawnDev.ILGPU.WebGPU;
+using SpawnDev.ILGPU.WebGPU.Backend;
 using SpawnDev.UnitTesting;
 
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
@@ -158,6 +159,58 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             RunChain();
             await accelerator.SynchronizeAsync();
             await VerifyOutput(input4, "post-dispose direct run");
+        });
+
+        static void PlanCountKernel(Index1D i, ArrayView<int> values, int add) => values[i] = values[i] * 3 + add;
+
+        /// <summary>
+        /// What a replay costs with one compute pass for a run of dispatches (the default) and with a pass for each, in turn, on one plan of 1,024 dispatches of which each needs the
+        /// result of the one before. Checks the results, reports the times and does not judge them.
+        /// </summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task DispatchPlan_ReplayInOnePassOrInOnePassEach_SameResult_Report() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webGpu)
+                throw new UnsupportedTestException($"{accelerator.AcceleratorType}: dispatch-plan capture is WebGPU's");
+            const int n = 64, Dispatches = 1024, Rounds = 12;
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, int>(PlanCountKernel);
+            using var values = accelerator.Allocate1D<int>(n);
+            var expected = new int[n];
+            void Host() { for (int d = 0; d < Dispatches; d++) for (int i = 0; i < n; i++) expected[i] = unchecked(expected[i] * 3 + d); }
+
+            values.View.CopyFromCPU(expected);
+            webGpu.BeginDispatchCapture();
+            for (int d = 0; d < Dispatches; d++) kernel((Index1D)n, values.View, d);
+            using var plan = webGpu.EndDispatchCapture();
+            Host();
+            await accelerator.SynchronizeAsync();
+
+            bool before = WebGPUBackend.BatchSinglePass;
+            var encode = new Dictionary<bool, List<double>> { [true] = new(), [false] = new() };
+            var whole = new Dictionary<bool, List<double>> { [true] = new(), [false] = new() };
+            try
+            {
+                for (int r = 0; r < 2 * Rounds; r++)
+                {
+                    bool single = r % 2 == 0;
+                    WebGPUBackend.BatchSinglePass = single;
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    int ran = await plan.ReplayAsync();
+                    encode[single].Add(sw.Elapsed.TotalMilliseconds);
+                    await accelerator.SynchronizeAsync();
+                    whole[single].Add(sw.Elapsed.TotalMilliseconds);
+                    if (ran != Dispatches) throw new Exception($"{ran} of {Dispatches} dispatches");
+                    Host();
+                    var got = await values.CopyToHostAsync<int>();
+                    for (int i = 0; i < n; i++)
+                        if (got[i] != expected[i]) throw new Exception($"round {r} ({(single ? "one pass" : "a pass each")}): [{i}] is {got[i]}, expected {expected[i]}");
+                }
+            }
+            finally { WebGPUBackend.BatchSinglePass = before; }
+            // the first round of each is the warm-up
+            static string Median(List<double> t) { var s = t.Skip(1).OrderBy(x => x).ToList(); return $"{s[s.Count / 2]:F2} ms ({s[0]:F2} to {s[^1]:F2})"; }
+            Console.WriteLine($"[DispatchPlan] replay of {Dispatches} dispatches, median of {Rounds - 1}: one pass: encoded in {Median(encode[true])}, done in {Median(whole[true])}; " +
+                $"a pass each: encoded in {Median(encode[false])}, done in {Median(whole[false])}");
         });
     }
 }
