@@ -377,8 +377,8 @@ public class VelocityTests : BackendTestBase
         {
             var trial = Activator.CreateInstance(type, true)!;
             type.GetField("Block", Any)!.SetValue(trial, 8);
-            type.GetField("HostSeconds", Any)!.SetValue(trial, 2 * host);      // of its two blocks
-            type.GetField("VelocitySeconds", Any)!.SetValue(trial, velocity);
+            type.GetField("HostSeconds", Any)!.SetValue(trial, 2 * host);      // each way has two blocks
+            type.GetField("VelocitySeconds", Any)!.SetValue(trial, 2 * velocity);
             bool got = (bool)decide.Invoke(velocityKernel, new object[] { trial, threads })!;
             if (got != restOnHost) throw new Exception($"{what}: the rest on the host {got}, expected {restOnHost}");
             if (velocityKernel.WideLaunchesOnHost != chosen) throw new Exception($"{what}: chosen {velocityKernel.WideLaunchesOnHost?.ToString() ?? "nothing"}, expected {chosen?.ToString() ?? "nothing"}");
