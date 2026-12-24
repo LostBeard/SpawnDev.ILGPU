@@ -229,7 +229,7 @@ Not all ILGPU features work on all backends:
 | Dynamic SharedMemory | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ |
 | Group.Broadcast | ✅ | ❌ | ✅ | ✅ | ✅¹ | ✅ |
 | Atomics | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ |
-| In-kernel scatter / multi-store per thread⁶ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ |
+| In-kernel scatter / multi-store per thread⁶ | ✅ | ✅⁶ | ✅ | ✅ | ✅ | ✅ |
 | Warp/Subgroup ops | ✅² | ❌ | ✅⁷ | ✅ | ✅¹ | ✅ |
 | f64 emulation | ✅ | ✅ | N/A (native) | N/A (native) | N/A (native) | N/A (native) |
 | i64 emulation | ✅ | ✅ | N/A (native) | N/A (native) | N/A (native) | N/A (native) |
@@ -241,7 +241,7 @@ Not all ILGPU features work on all backends:
 ⁴ WebGPU: RadixSort, Scan, Reduce, Histogram fully supported and tested  
 ⁵ Wasm: RadixSort, Scan, Reduce, Histogram fully supported with fiber-based phase dispatch and spin barriers across the worker pool  
 ⁷ Emulated: `WarpSize` 8, shuffles through a shared-memory exchange (no hardware warps); results match the CPU backend  
-⁶ WebGL Transform-Feedback captures one output record per vertex at the thread's own slot (gather-only). A kernel writing a computed/arbitrary output index, or >1 element of one buffer per thread that isn't the consecutive `v*K+slot` layout, can't run in-kernel on WebGL. Declare `AcceleratorRequirements.RequiresScatterStores = true` to filter WebGL at selection time. (WebGL still scatters at the host/algorithm layer — e.g. RadixSort via render-to-texture.) A compile-time fail-loud guard for this is a tracked open item (`Plans/webgl-multistore-fail-loud-guard-plan-2026-06-13.md`).
+⁶ WebGL: stores at computed indices, several stores per thread and conditional stores go to their address *(since 5.4.7)*. One shape does not work: ONE store that writes several elements in one thread (a store in a loop over elements). The dispatch fails then, with an error that names the output; a kernel with more stores than the device's transform feedback can take is refused when it is loaded. Declare `AcceleratorRequirements.RequiresScatterStores = true` to filter WebGL at selection time. (At the host level WebGL scatters freely, e.g. RadixSort via render-to-texture.)
 
 ## Browser Compatibility
 

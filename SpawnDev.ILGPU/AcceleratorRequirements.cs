@@ -11,7 +11,7 @@ namespace SpawnDev.ILGPU;
 /// Declarative set of backend capabilities a consumer requires from an accelerator.
 ///
 /// Wire up per-property flags based on what your kernels actually need (atomics for
-/// sub-word writes, shared memory for tiled reductions, native f64 for numerics where
+/// counters, shared memory for tiled reductions, native f64 for numerics where
 /// Dekker emulation is too slow, etc.). Pass an instance into
 /// <see cref="AcceleratorRequirementsExtensions.EnumerateCompatibleDevices"/> or
 /// <see cref="AcceleratorRequirementsExtensions.CreatePreferredAccelerator"/> and
@@ -19,10 +19,8 @@ namespace SpawnDev.ILGPU;
 ///
 /// Motivation: the 6-backend matrix (see <c>SpawnDev.ILGPU/CLAUDE.md</c>) is non-uniform.
 /// WebGL has no atomics / shared memory / barriers; WebGPU + WebGL have no native f64/i64.
-/// Consumers that silently land on an unsupported backend get subtly-wrong output (e.g.
-/// SpawnDev.Codecs VP9 iDCT 4x4 kernel on WebGL: compiles, runs, returns garbage bytes
-/// because sub-word writes go through atomic RMW). Making requirements explicit catches
-/// this at selection time instead of after a debugging session.
+/// Making requirements explicit catches a backend that cannot run the kernel at selection
+/// time instead of after a debugging session.
 ///
 /// This class is the SELECTION gate. The complementary kernel-compile guard - an
 /// <c>UnsupportedKernelFeatureException</c> thrown when a user pins directly to an incapable
@@ -37,9 +35,9 @@ namespace SpawnDev.ILGPU;
 public sealed class AcceleratorRequirements
 {
     /// <summary>
-    /// Kernel uses <c>Atomic.*</c> operations (Add, CompareExchange, Min, Max, etc.) OR
-    /// writes to sub-word views (<c>ArrayView&lt;byte&gt;</c>, <c>ArrayView&lt;short&gt;</c>,
-    /// etc.) where the codegen synthesises atomic RMW. True rules out WebGL.
+    /// Kernel uses <c>Atomic.*</c> operations (Add, CompareExchange, Min, Max, etc.).
+    /// True rules out WebGL. Writes to 8 and 16-bit views (<c>ArrayView&lt;byte&gt;</c>,
+    /// <c>ArrayView&lt;short&gt;</c>, etc.) do not need it: they work on every backend.
     /// </summary>
     public bool RequiresAtomics { get; init; }
 

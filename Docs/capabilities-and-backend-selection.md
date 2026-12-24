@@ -19,7 +19,7 @@ using ILGPU.Runtime;
 // Declare the capabilities your kernel actually needs:
 var requirements = new AcceleratorRequirements
 {
-    RequiresAtomics = true,        // sub-word writes / Atomic.* — rules out WebGL
+    RequiresAtomics = true,        // Atomic.* — rules out WebGL
     RequiresFloat64Native = true,  // double precision must be hardware — rules out WebGPU + WebGL
 };
 
@@ -39,12 +39,12 @@ If no backend on this host satisfies the requirements, `CreatePreferredAccelerat
 
 Use it when **your kernel relies on features that aren't universal**:
 
-- Sub-word writes (`ArrayView<byte>`, `ArrayView<short>`, `ArrayView<Half>`, `ArrayView<BFloat16>`) — the codegen synthesizes atomic RMW for thread-safe partial-word writes. Set `RequiresAtomics = true`.
+- Packed 4-bit writes (`ArrayView<Float4E2M1>`, `ArrayView<QInt4>`, `ArrayView<QUInt4>`) — a store changes a part of a word, which WebGL and the CPU backend cannot do. Set `RequiresPacked4Store = true`. (8 and 16-bit writes, `ArrayView<byte>`, `ArrayView<short>`, `ArrayView<Half>` and so on, work on every backend and need no flag.)
 - `Group.Barrier` / `SharedMemory.Allocate` / `SharedMemory.GetDynamic` — set `RequiresBarriers = true` / `RequiresSharedMemory = true`.
 - `Warp.Shuffle` / `Group.Broadcast` — set `RequiresSubGroups = true`.
 - Native `double` / `long` performance (vs. emulation) — set `RequiresFloat64Native = true` / `RequiresInt64Native = true`. The emulated paths are correct but slower.
 - 64-bit atomics (`Atomic.Add(ref long, long)` etc.) — set `RequiresInt64Atomics = true`.
-- In-kernel scatter / more than one output element per thread — a kernel that writes a computed/arbitrary output index (`out[someIndex] = ...`), or writes several elements of one buffer per thread at offsets that aren't the consecutive `v*K+slot` layout. Set `RequiresScatterStores = true`. WebGL Transform-Feedback captures one output record per vertex at the thread's own slot (gather-only), so these can't run in-kernel there. (WebGL still scatters at the host/algorithm layer — e.g. RadixSort via render-to-texture — so this is specifically about scatter in *your own* kernel body.)
+- One store that writes several elements in one thread — for example a store in a loop over elements (`for (int k = 0; k < n; k++) out[start + k] = ...`). Set `RequiresScatterStores = true`. WebGL captures one element for each store of a thread; such a launch fails there with an error that names the output. Stores at computed indices (`out[someIndex] = ...`), several stores per thread and conditional stores work on WebGL since 5.4.7 and need no flag.
 
 Don't use it when your kernel is portable across all backends. `AcceleratorRequirements.None` (the default) accepts every backend.
 
@@ -54,7 +54,7 @@ Every flag below is `bool`, defaults to `false` (no requirement), and can be set
 
 | Flag | Rules out | When to set true |
 |------|-----------|------------------|
-| `RequiresAtomics` | WebGL | `Atomic.*` operations OR sub-word view writes (`ArrayView<byte>` etc.) |
+| `RequiresAtomics` | WebGL | `Atomic.*` operations. (8 and 16-bit view writes, `ArrayView<byte>` etc., do not need it.) |
 | `RequiresSharedMemory` | WebGL | `SharedMemory.Allocate` / `SharedMemory.GetDynamic` |
 | `RequiresBarriers` | WebGL | `Group.Barrier` |
 | `RequiresFloat16` | (none — every backend supports it) | Documentation that you use `Half`. Filter is a no-op. |
@@ -70,7 +70,7 @@ Every flag below is `bool`, defaults to `false` (no requirement), and can be set
 | `RequiresInt64Native` | WebGPU, WebGL | Performance-critical i64/u64 kernels |
 | `RequiresInt64Atomics` | WebGL; OpenCL without `cl_khr_int64_base_atomics` | `Atomic.Add(ref long, ...)` and friends |
 | `RequiresSubGroups` | WebGL; WebGPU adapters without the `subgroups` feature; OpenCL without the subgroup extensions. Wasm (emulated warps) and CPU (simulated warps) pass | `Warp.Shuffle`, `Group.Broadcast`, etc. |
-| `RequiresScatterStores` | WebGL | In-kernel scatter (`out[computedIndex] = ...`) or >1 output element per thread that isn't the positional `v*K+slot` layout. WebGL TF is gather-only (one record per vertex at its own slot). |
+| `RequiresScatterStores` | WebGL | One store that writes several elements in one thread (a store in a loop over elements). Computed indices (`out[computedIndex] = ...`) and several stores per thread work on WebGL and do not need it. |
 
 > **Warps and subgroups are the same thing:** "warp" is CUDA's name and "subgroup" is WebGPU / Vulkan / OpenCL's (AMD says "wavefront") - a small set of threads that exchange values directly. ILGPU's `Warp.*` API maps to WebGPU subgroups. `RequiresSubGroups` is a correctness gate: Wasm has no hardware warps and emulates them (`WarpSize` 8, shared-memory exchange), and the CPU accelerator simulates them; both give the same results, without hardware speed.
 >
