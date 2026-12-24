@@ -332,7 +332,7 @@ public class VelocityTests : BackendTestBase
     [TestMethod]
     public async Task AdaptiveHostLaunch_TrialMovesASlowKernelToTheHostInItsFirstLaunch() => await RunTest(async accelerator =>
     {
-        const int threads = 2048, iterations = 50_000;
+        const int threads = 2048, iterations = 400_000;
         using var runs = accelerator.Allocate1D<int>(threads);
         using var output = accelerator.Allocate1D<int>(threads);
         var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel);
@@ -350,7 +350,7 @@ public class VelocityTests : BackendTestBase
                 if (got[i] != OneLaneInFourExpected(i, iterations)) throw new Exception($"launch {launch}: [{i}] = {got[i]}");
             }
             if (velocityKernel.WideLaunchesOnHost != true || !velocityKernel.ChosenByTrial)
-                throw new Exception($"launch {launch}: on the host {velocityKernel.WideLaunchesOnHost?.ToString() ?? "undecided"}, by a trial {velocityKernel.ChosenByTrial}");
+                throw new Exception($"launch {launch}: on the host {velocityKernel.WideLaunchesOnHost?.ToString() ?? "undecided"}, by a trial {velocityKernel.ChosenByTrial}; trials {velocityKernel.Trials}");
         }
     });
 
@@ -390,7 +390,7 @@ public class VelocityTests : BackendTestBase
     [TestMethod]
     public async Task AdaptiveHostLaunch_RoundsWithDifferentWorkDoNotMislead() => await RunTest(async accelerator =>
     {
-        const int threads = 2048, full = 50_000;
+        const int threads = 2048, full = 400_000;
         using var runs = accelerator.Allocate1D<int>(threads);
         using var output = accelerator.Allocate1D<int>(threads);
         var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel);
@@ -410,7 +410,7 @@ public class VelocityTests : BackendTestBase
             }
         }
         if (velocityKernel.WideLaunchesOnHost != true)
-            throw new Exception($"on the host: {velocityKernel.WideLaunchesOnHost?.ToString() ?? "undecided"}; the host is far faster for this kernel");
+            throw new Exception($"on the host: {velocityKernel.WideLaunchesOnHost?.ToString() ?? "undecided"}; the host is far faster for this kernel; trials {velocityKernel.Trials}");
     });
 
     // A launch divided between the paths runs every thread exactly once, whatever the number of threads and the group size, in every
@@ -441,6 +441,12 @@ public class VelocityTests : BackendTestBase
                 await Check($"automatic groups, launch {launch}");
                 custom(accelerator.DefaultStream, threads, runs.View, output.View, 20);
                 await Check($"groups of 5, launch {launch}");
+            }
+            // without a trial nothing was divided, and the above says nothing about it
+            foreach (var (kernel, group, name) in new[] { ((Delegate)automatic, 1, "automatic groups"), (custom, 5, "groups of 5") })
+            {
+                int block = (warp + group - 1) / group * group, trials = ((VelocityKernel)kernel.Target!).Trials.Count;
+                if (trials > 0 != threads >= 8 * block) throw new Exception($"{name}, {threads} threads, blocks of {block}: {trials} trials");
             }
         }
         using var plane = accelerator.Allocate1D<int>(37 * 41);

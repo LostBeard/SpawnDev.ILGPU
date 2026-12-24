@@ -269,6 +269,16 @@ namespace ILGPU.Runtime.Velocity
         public bool ChosenByTrial { get; private set; }
 
         /// <summary>
+        /// The number of launches that began with a trial of both paths, and what a block took in all of them since the
+        /// measuring began, in seconds (a diagnostic).
+        /// </summary>
+        public (int Count, double HostSeconds, double VelocitySeconds) Trials
+        {
+            get { lock (hostSamples) return (trialCount, pairedHost, pairedVelocity); }
+        }
+        private int trialCount;
+
+        /// <summary>
         /// True if a launch can be divided into blocks: one dimension (thread i is the same thread on both paths), and more than
         /// a few blocks.
         /// </summary>
@@ -318,6 +328,7 @@ namespace ILGPU.Runtime.Velocity
             bool hostWins = velocity >= TrialMinSeconds && restSeconds >= TrialMinRestSeconds && velocity > host * TrialRestMargin;
             lock (hostSamples)
             {
+                trialCount++;
                 pairedHost += host;
                 pairedVelocity += velocity;
                 if (trial.RestOnHost && !(hostWins && velocity > host * TrialMargin))
