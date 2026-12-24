@@ -348,6 +348,7 @@ namespace ILGPU.Runtime.CPU
                     threadIdx,
                     task.GroupDim);
                 Thread.MemoryBarrier();
+                Runtime.Accelerator.SetManagedCurrentType(Accelerator.KernelsCurrentType);
 
                 try
                 {
@@ -468,6 +469,8 @@ namespace ILGPU.Runtime.CPU
 
             groupContext.MakeCurrent();
             laneLoopActive = true;
+            // a thread of the caller or of the thread pool: it gets its own value back
+            var typeBefore = Runtime.Accelerator.SetManagedCurrentType(Accelerator.KernelsCurrentType);
             try
             {
                 for (int i = gridStart; i < gridEnd; ++i)
@@ -490,6 +493,7 @@ namespace ILGPU.Runtime.CPU
             }
             finally
             {
+                Runtime.Accelerator.SetManagedCurrentType(typeBefore);
                 laneLoopActive = false;
                 groupContext.TearDown();
             }

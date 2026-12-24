@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
@@ -145,17 +146,27 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             const int n = 1 << 16;
             using var ob = accelerator.Allocate1D<int>(n * 2);
             var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(CurrentTypeKernel);
-            kernel((Index1D)n, ob.View);
-            var got = await ob.CopyToHostAsync<int>();
             // the CPU accelerator runs the kernel's own IL, where the property returns CPU: its type too
             var type = accelerator.AcceleratorType;
             int tag = CurrentTypeTag(type);
             if (tag < 0)
                 throw new UnsupportedTestException($"{type}: no expected tag for this accelerator type");
-            for (int k = 0; k < n; k++)
-                if (got[k * 2] != (int)type || got[k * 2 + 1] != tag + k)
-                    throw new Exception($"{type} [{k}]: Accelerator.CurrentType = {got[k * 2]} (switch {got[k * 2 + 1]}), " +
-                        $"expected {(int)type} (switch {tag + k})");
+            // Velocity runs small launches, and the wide ones that are faster there, as the kernel's own IL on the processor: until
+            // 5.4.97 the type was CPU in those. Several wide launches, so that both ways are taken.
+            var launches = new List<int> { 1, 5, 200, n };
+            if (type == AcceleratorType.Velocity) for (int l = 0; l < 12; l++) launches.Add(n);
+            foreach (int size in launches)
+            {
+                ob.MemSetToZero();
+                kernel((Index1D)size, ob.View);
+                var got = await ob.CopyToHostAsync<int>();
+                for (int k = 0; k < size; k++)
+                    if (got[k * 2] != (int)type || got[k * 2 + 1] != tag + k)
+                        throw new Exception($"{type} [{k}] of {size}: Accelerator.CurrentType = {got[k * 2]} (switch {got[k * 2 + 1]}), " +
+                            $"expected {(int)type} (switch {tag + k})");
+            }
+            if (Accelerator.CurrentType != AcceleratorType.CPU)
+                throw new Exception($"{type}: after the launches the program itself sees {Accelerator.CurrentType}");
         });
 
         // The trimmer must not fold Accelerator.CurrentType into its callers. Its managed getter used to be

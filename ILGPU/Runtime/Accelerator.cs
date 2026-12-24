@@ -118,7 +118,10 @@ namespace ILGPU.Runtime
         /// The value of <see cref="CurrentType"/> in managed code (and in kernels on the
         /// CPU accelerator, which runs their IL). Kernels on every other backend never
         /// read it: the frontend turns the property into an IR value that each backend
-        /// folds to its own type.
+        /// folds to its own type. The exception is Velocity, which runs some launches
+        /// through its internal CPU accelerator (small ones, and wide ones that are
+        /// faster there): such a kernel has to see Velocity, so the thread that runs it
+        /// says so (<see cref="SetManagedCurrentType"/>).
         /// </summary>
         /// <remarks>
         /// 🔴 A FIELD, not a literal in the getter. With <c>get => AcceleratorType.CPU</c>
@@ -127,12 +130,23 @@ namespace ILGPU.Runtime
         /// browser app) <c>CudaAsm.IsSupported</c> became <c>0 == 2</c> in ILGPU.dll, so a
         /// kernel saw no Accelerator.CurrentType at all, CUDA never ran the guarded PTX and
         /// Wasm kept the dead PTX branch (2026-11-30, the linked ILGPU.dll of the Demo:
-        /// get_IsSupported = ldc.i4.0 ldc.i4.2 ceq ret). Not readonly, so no tool may assume
-        /// its value; nothing writes it.
+        /// get_IsSupported = ldc.i4.0 ldc.i4.2 ceq ret).
+        /// Of each thread, and without an initializer, which would run on one thread only:
+        /// the default is <see cref="AcceleratorType.CPU"/>.
         /// </remarks>
-#pragma warning disable IDE0044 // Add readonly modifier: readonly would let a tool fold it again
-        private static AcceleratorType managedCurrentType = AcceleratorType.CPU;
-#pragma warning restore IDE0044
+        [ThreadStatic]
+        private static AcceleratorType managedCurrentType;
+
+        /// <summary>
+        /// Sets what <see cref="CurrentType"/> says to managed code on this thread.
+        /// </summary>
+        /// <returns>What it said before.</returns>
+        internal static AcceleratorType SetManagedCurrentType(AcceleratorType type)
+        {
+            var before = managedCurrentType;
+            managedCurrentType = type;
+            return before;
+        }
 
         #endregion
 

@@ -35,6 +35,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (every backend but the CPU): a comparison that becomes a float was not 1 but 1.4e-45,** the smallest number above zero: `float x = a < b ? 1 : 0;`, which the C# compiler makes
   a comparison and a conversion in a Release build. `a < b ? 1f : 0f` was right. Test `ComparisonArithmetic_ComparisonsAsFloats_MatchHost`. (An old fault of ILGPU itself, found through the
   fix of [ILGPU's issue 1615](https://github.com/m4rs-mt/ILGPU/issues/1615) for its version 2.0)
+- **FIX (Velocity): `Accelerator.CurrentType` was `CPU` in a kernel whenever Velocity ran the launch as the kernel's own code on the processor,** which it does with small launches
+  and with wide ones that are faster that way, since 5.4.92. It is `Velocity` in every launch now. Test `AcceleratorCurrentType_InKernel_IsTheBackendsType`.
 - **FIX (CUDA, OpenCL, CPU, Velocity, Wasm with barriers): a launch over no threads threw a `DivideByZeroException`** or an error of the driver, for example a kernel over a list that is
   empty this time. It does nothing now, on every backend. Tests `EmptyLaunch_*` (found by Geordi on Velocity).
 - **FIX (WebGPU): an index launch of a kernel loaded with its own group size** (`LoadImplicitlyGroupedStreamKernel`) reached only the first elements when the size

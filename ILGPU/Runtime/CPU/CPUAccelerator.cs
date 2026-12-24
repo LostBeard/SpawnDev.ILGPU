@@ -165,6 +165,12 @@ namespace ILGPU.Runtime.CPU
         public ThreadPriority ThreadPriority { get; }
 
         /// <summary>
+        /// What <see cref="Accelerator.CurrentType"/> is in the kernels that run here: another
+        /// accelerator's type when it runs some of its launches on this one (Velocity).
+        /// </summary>
+        internal AcceleratorType KernelsCurrentType { get; set; } = AcceleratorType.CPU;
+
+        /// <summary>
         /// Returns true if the current accelerator uses a simulated sequential execution
         /// mechanism. This is particularly useful to simplify debugging. Note that
         /// different threads for distinct multiprocessors may still run in parallel.
