@@ -474,7 +474,7 @@ namespace ILGPU.Backends.OpenCL
 
             builder.Insert(0, typeBuilder.ToString());
 
-            var clSource = CLCodeGenerator.NumberNames(builder.ToString());
+            var clSource = NodeNames.Number(builder.ToString());
             return new CLCompiledKernel(
                 Context,
                 entryPoint.AsNotNullCast<SeparateViewEntryPoint>(),

@@ -381,7 +381,7 @@ namespace ILGPU.Backends.PTX
         {
             data.DebugInfoGenerator.GenerateDebugSections(builder);
 
-            var ptxAssembly = builder.ToString();
+            var ptxAssembly = NodeNames.Number(builder.ToString());
             if (!Capabilities.Float16Native)
                 ptxAssembly = PTXFloat16Emulation.Rewrite(ptxAssembly, Architecture);
             return new PTXCompiledKernel(

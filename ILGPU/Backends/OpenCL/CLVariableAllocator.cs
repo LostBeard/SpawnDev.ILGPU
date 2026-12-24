@@ -105,7 +105,7 @@ namespace ILGPU.Backends.OpenCL
         /// <returns>The allocation name.</returns>
         public static string GetSharedMemoryAllocationName(
             in AllocaInformation allocaInfo) =>
-            "shared_var_" + CLCodeGenerator.GetUniqueSuffix(allocaInfo.Alloca.Id);
+            "shared_var_" + NodeNames.GetSuffix(allocaInfo.Alloca.Id);
 
         /// <summary>
         /// Returns a shared memory allocation length variable reference.
@@ -134,7 +134,7 @@ namespace ILGPU.Backends.OpenCL
         /// <returns>The allocation name.</returns>
         internal static string GetSharedMemoryAllocationLengthName(
             Alloca alloca) =>
-            "shared_var_len_" + CLCodeGenerator.GetUniqueSuffix(alloca.Id);
+            "shared_var_len_" + NodeNames.GetSuffix(alloca.Id);
 
         #endregion
 

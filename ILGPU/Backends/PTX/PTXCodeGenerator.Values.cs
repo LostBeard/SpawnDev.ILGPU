@@ -2165,7 +2165,7 @@ namespace ILGPU.Backends.PTX
             var key = (value.Encoding, value.String);
             if (!stringConstants.TryGetValue(key, out string? stringBinding))
             {
-                stringBinding = "__strconst" + value.Id;
+                stringBinding = "__strconst" + NodeNames.GetSuffix(value.Id);
                 stringConstants.Add(key, stringBinding);
             }
 

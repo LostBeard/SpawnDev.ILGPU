@@ -273,7 +273,7 @@ namespace ILGPU.Backends.PTX
         /// <param name="nodeId">The source node id.</param>
         /// <returns>The resolved PTX name.</returns>
         private static string GetCompatibleName(string name, NodeId nodeId) =>
-            KernelNameAttribute.GetCompatibleName(name) + nodeId.ToString();
+            KernelNameAttribute.GetCompatibleName(name) + NodeNames.GetSuffix(nodeId);
 
         /// <summary>
         /// Returns the PTX function name for the given function.
@@ -329,8 +329,8 @@ namespace ILGPU.Backends.PTX
             FastMath = args.Properties.MathMode >= MathMode.Fast;
             FloatingPointContraction = args.Properties.FloatingPointContraction;
 
-            labelPrefix = "L_" + Method.Id.ToString();
-            ReturnParamName = "retval_" + Method.Id;
+            labelPrefix = "L_" + NodeNames.GetSuffix(Method.Id) + "_";
+            ReturnParamName = "retval_" + NodeNames.GetSuffix(Method.Id);
 
             Builder = new StringBuilder();
             PointerAlignments = args.PointerAlignments;

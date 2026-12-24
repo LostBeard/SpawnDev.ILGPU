@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using ILGPU;
 using ILGPU.Algorithms;
 using ILGPU.Algorithms.ScanReduceOperations;
@@ -48,6 +49,17 @@ public class CudaKernelStoreTests
         Group.Barrier();
         output[g] = fixedPart[(t + 1) % GroupSize] + dynamicPart[(t + 7) % GroupSize];
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static float InAFunction(float value, int turns)
+    {
+        for (int k = 0; k < turns; k++) value = value * 0.5f + k;
+        return value;
+    }
+
+    // a function of its own, with parameters, a result and labels: names that are numbered
+    static void FunctionKernel(Index1D i, ArrayView<float> data, ArrayView<float> output, float scale) =>
+        output[i] = InAFunction(data[i], i % 5) + InAFunction(scale, 3);
 
     static MethodInfo Kernel(string name) => typeof(CudaKernelStoreTests).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!;
 
@@ -135,17 +147,6 @@ public class CudaKernelStoreTests
             $"failures {CudaKernelStore.Failures}, files {Files().Length}, last: {CudaKernelStore.LastFailure ?? "-"}]");
     }
 
-    /// <summary>
-    /// PTX whose numbered names (parameter _data_307, label L_223820) are renumbered by first appearance: ILGPU numbers them through
-    /// a whole context, so two compiles of one kernel differ in these numbers and in nothing else.
-    /// </summary>
-    static string Renumbered(string ptx)
-    {
-        var names = new Dictionary<string, string>();
-        return System.Text.RegularExpressions.Regex.Replace(ptx, @"\b(\w*?_)(\d+)\b", m =>
-            names.TryGetValue(m.Value, out var known) ? known : names[m.Value] = $"{m.Groups[1].Value}#{names.Count}");
-    }
-
     static void CheckSameText(string want, string got, string what)
     {
         if (want == got) return;
@@ -163,6 +164,23 @@ public class CudaKernelStoreTests
     }
 
     static readonly string[] Storable = [nameof(ScaleKernel), nameof(MathKernel), nameof(TableKernel), nameof(SharedKernel)];
+
+    // The driver keeps what it has compiled by the text: a kernel has to have the same one in every run, whatever was compiled before it.
+    [TestMethod]
+    public void Cuda_Ptx_DoesNotDependOnWhatWasCompiledBefore()
+    {
+        string[] kernels = [.. Storable, nameof(FunctionKernel)];
+        var texts = new Dictionary<string, string>();
+        using (var start = new Start()) foreach (var name in kernels) texts[name] = start.Ptx(name);
+        using (var start = new Start())
+            foreach (var name in kernels.Reverse())
+            {
+                var again = start.Ptx(name);
+                if (again.Contains('\u0001')) throw new Exception($"{name}: a name was not numbered");
+                CheckSameText(texts[name], again, $"{name} in another order");
+            }
+        if (!texts[nameof(FunctionKernel)].Contains(nameof(InAFunction))) throw new Exception("the test kernel has no function of its own any more");
+    }
 
     [TestMethod]
     public async Task CudaKernelStore_SecondStart_LoadsEveryKernelWithoutCompiling()
@@ -333,13 +351,13 @@ public class CudaKernelStoreTests
                 File.WriteAllBytes(path, content);
                 using (var start = new Start())
                 {
-                    CheckSameText(Renumbered(ptx), Renumbered(start.Ptx(name)), $"{what}: wrong PTX");
+                    CheckSameText(ptx, start.Ptx(name), $"{what}: wrong PTX");
                     Check(start.Compiled == 1, $"{what}: the file was used");
                 }
                 await CudaKernelStore.FlushAsync();
                 var replaced = CudaKernelStore.Read(File.ReadAllBytes(path));
                 Check(replaced is not null && replaced.Key == entry.Key && replaced.StaticValues == entry.StaticValues
-                    && replaced.Sources.SequenceEqual(entry.Sources) && Renumbered(replaced.Ptx) == Renumbered(ptx), $"{what}: the file was not replaced");
+                    && replaced.Sources.SequenceEqual(entry.Sources) && replaced.Ptx == ptx, $"{what}: the file was not replaced");
             }
             Check(CudaKernelStore.Hits == 0 && CudaKernelStore.Failures == 0, "after the damaged files");
             using (var start = new Start()) { start.Ptx(name); Check(start.Compiled == 0, "the replaced file is not used"); }
@@ -418,7 +436,6 @@ public class CudaKernelStoreTests
                     for (int i = 0; i < texts.Length; i++)
                     {
                         var (want, got) = (texts[i / starts.Length % Storable.Length * starts.Length], texts[i]);
-                        if (round == 0) (want, got) = (Renumbered(want), Renumbered(got));   // compiled more than once; from the store: exact
                         CheckSameText(want, got, $"round {round}: text {i} differs");
                     }
                     if (round == 1) Check(starts.All(s => s.Compiled == 0), "the second round compiled");

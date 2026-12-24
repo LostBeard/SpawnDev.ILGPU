@@ -166,49 +166,6 @@ namespace ILGPU.Backends.OpenCL
         #region Static
 
         /// <summary>
-        /// Stands in front of the number of a node in a name until the source is complete.
-        /// </summary>
-        private const char NodeNumberMarker = '\u0001';
-
-        /// <summary>
-        /// Returns the part of a name that makes it unique. Nodes are numbered through the
-        /// whole process, so <see cref="NumberNames"/> has to replace the number at the end.
-        /// </summary>
-        /// <param name="id">The id of the named node.</param>
-        /// <returns>The unique part of the name.</returns>
-        internal static string GetUniqueSuffix(NodeId id) => NodeNumberMarker + id.ToString();
-
-        /// <summary>
-        /// Numbers the names of a complete source in the order they appear in. The same
-        /// kernel gives the same source then, whatever was compiled before it, and stores of
-        /// built programs (the driver's own as well) find it again.
-        /// </summary>
-        /// <param name="source">The complete source.</param>
-        /// <returns>The final source.</returns>
-        internal static string NumberNames(string source)
-        {
-            int marker = source.IndexOf(NodeNumberMarker);
-            if (marker < 0)
-                return source;
-
-            var numbers = new Dictionary<long, int>();
-            var result = new StringBuilder(source.Length);
-            int position = 0;
-            for (; marker >= 0; marker = source.IndexOf(NodeNumberMarker, position))
-            {
-                result.Append(source, position, marker - position);
-                position = marker + 1;
-                long id = 0;
-                for (; position < source.Length && char.IsAsciiDigit(source[position]); ++position)
-                    id = id * 10 + (source[position] - '0');
-                if (!numbers.TryGetValue(id, out int number))
-                    numbers.Add(id, number = numbers.Count);
-                result.Append(number);
-            }
-            return result.Append(source, position, source.Length - position).ToString();
-        }
-
-        /// <summary>
         /// Returns the OpenCL function name for the given function.
         /// </summary>
         /// <param name="method">The method.</param>
@@ -228,8 +185,8 @@ namespace ILGPU.Backends.OpenCL
                 // using valid characters. Appending the IR node identifier will ensure
                 // that there are no conflicts.
                 return handleName.StartsWith(".", System.StringComparison.Ordinal)
-                    ? handleName.Substring(1) + "_" + GetUniqueSuffix(method.Id)
-                    : handleName + "_" + GetUniqueSuffix(method.Id);
+                    ? handleName.Substring(1) + "_" + NodeNames.GetSuffix(method.Id)
+                    : handleName + "_" + NodeNames.GetSuffix(method.Id);
             }
         }
 
@@ -239,7 +196,7 @@ namespace ILGPU.Backends.OpenCL
         /// <param name="parameter">The parameter.</param>
         /// <returns>The resolved OpenCL parameter name.</returns>
         protected static string GetParameterName(Parameter parameter) =>
-            "_" + parameter.Name + "_" + GetUniqueSuffix(parameter.Id);
+            "_" + parameter.Name + "_" + NodeNames.GetSuffix(parameter.Id);
 
         #endregion
 
@@ -293,7 +250,7 @@ namespace ILGPU.Backends.OpenCL
             ImplementationProvider = Backend.IntrinsicProvider;
             Allocas = allocas;
 
-            labelPrefix = "L_" + GetUniqueSuffix(Method.Id) + "_";
+            labelPrefix = "L_" + NodeNames.GetSuffix(Method.Id) + "_";
 
             Builder = prefixBuilder;
         }
