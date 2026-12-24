@@ -33,7 +33,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     using var b = accelerator.Allocate1D<int>(Length);
                     using var c = accelerator.Allocate1D<int>(Length);
                     var got = new int[Length];
-                    start.SignalAndWait();
+                    if (!start.SignalAndWait(TimeSpan.FromSeconds(10))) throw new Exception("another thread failed before the start");
                     for (int n = 0; n < Launches; n++)
                     {
                         int x = id * 10_000 + n, y = id * 7 + n, factor = id + 2;
