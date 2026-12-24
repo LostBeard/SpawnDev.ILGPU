@@ -49,8 +49,9 @@ public sealed record CapabilityProfile
     /// 6 (5.4.96): WebGPU and WebGL kernels read the strides of 2D and 3D views from the view (they were taken to be dense), and the
     /// numbers of a struct argument are packed by their field.
     /// 7 (5.4.96): branches and loops of some shapes skipped code or never ended on WebGPU and WebGL (see the CHANGELOG), and code
-    /// that several paths share is written once.</remarks>
-    public const int CurrentSchemaVersion = 7;
+    /// that several paths share is written once.
+    /// 8 (5.4.97): float comparisons with NaN were wrong with a constant on the left side, and for <c>BFloat16</c>, FP8 and 4-bit values.</remarks>
+    public const int CurrentSchemaVersion = 8;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's
