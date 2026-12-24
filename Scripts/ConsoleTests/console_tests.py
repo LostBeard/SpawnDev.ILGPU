@@ -1,4 +1,4 @@
-"""console_tests.py <DemoConsole executable> <test, or start of the name of tests>[,...] [--alone <part of a name>,...] [--repeat N] [--one <part of a name>,...]
+"""console_tests.py <DemoConsole executable> <test, or start of the name of tests>[,...] [--alone <part of a name>,...] [--repeat N] [--one <part of a name>,...] [--skip <part of a name>,...]
 
 Runs tests of SpawnDev.ILGPU.DemoConsole, a process each, four at a time; those that measure times (--alone, default "Adaptive") one after
 another at the end, N times each; --one: one after another, too, but once (many threads that wait for each other). DemoConsole exits 0 also when a test fails, so its TEST line decides. Exit code 1: a test failed, gave no
@@ -6,12 +6,14 @@ result, or nothing ran.
 """
 import argparse, concurrent.futures, json, pathlib, subprocess, sys, time
 
-p = argparse.ArgumentParser(); p.add_argument("exe"); p.add_argument("tests"); p.add_argument("--alone", default="Adaptive"); p.add_argument("--repeat", type=int, default=1); p.add_argument("--one", default="")
+p = argparse.ArgumentParser(); p.add_argument("exe"); p.add_argument("tests"); p.add_argument("--alone", default="Adaptive"); p.add_argument("--repeat", type=int, default=1); p.add_argument("--one", default=""); p.add_argument("--skip", default="")
 a = p.parse_args()
 exe = pathlib.Path(a.exe).resolve(); a.exe = str(exe if exe.is_file() else exe.with_name(exe.name + ".exe"))     # Windows starts only the full name
 want, alone = a.tests.split(","), [x for x in a.alone.split(",") if x]
 names = [l.strip() for l in subprocess.run([a.exe], capture_output=True, text=True, timeout=120).stdout.splitlines() if "." in l and " " not in l.strip()]
-todo = [n for n in names if any(n.startswith(w) for w in want)]; print(len(names), "tests known,", len(todo), "to run", flush=True)
+todo = [n for n in names if any(n.startswith(w) for w in want)]; skip = [n for n in todo if any(x in n for x in a.skip.split(",") if x)]; todo = [n for n in todo if n not in skip]
+if skip: print("NOT RUN here:", ", ".join(skip), flush=True)
+print(len(names), "tests known,", len(todo), "to run", flush=True)
 
 
 LIMIT = 600     # seconds: what the slow tests allow themselves, [TestMethod(Timeout = 600000)]
