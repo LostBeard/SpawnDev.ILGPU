@@ -11,6 +11,11 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   checks with `||` and `&&`. Chrome's software adapter (SwiftShader) did not finish a kernel with 42 of them; with `|`, and one integer comparison per check,
   it takes half a second. The other side of a constant or of a converted integer needs one check only. WebGL has the shorter checks too. `BFloat16`, FP8 and
   4-bit values are compared this way as well: NaN was not looked at. Tests `FloatCompares_*` (found by Worf, measured by Tuvok). MEASURE
+- **FIX (every backend but the CPU): a comparison with a constant on its left side was wrong for NaN.** `1 < x` was true and `!(1 >= x)` false for an `x` that is
+  not a number: ILGPU puts the constant on the right side, and took "less" with swapped sides for "less" negated. `!(a < b)` of two constants with a NaN among
+  them, as in a helper that is called with constants, was wrong too. Tests `FloatCompares_*`. (An old fault of ILGPU itself)
+- **FIX (OpenCL): a `[NoInlining]` function with a parameter of type `Half`, `BFloat16` or FP8** did not compile ("use of undeclared identifier"). Test
+  `NoInliningHelper_SmallFloatParameters`.
 - **WebGPU: the replay of a captured plan puts a run of dispatches into one compute pass**, as every other launch does since 5.3.1. It opened a pass for each.
   `WebGPUBackend.BatchSinglePass = false` restores that. MEASURE
 - **CUDA, OpenCL, Velocity: struct variables handed to a helper by reference are kept in registers** when the helper is inlined late, as on WebGPU and WebGL.

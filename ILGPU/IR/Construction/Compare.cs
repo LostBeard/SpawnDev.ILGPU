@@ -56,6 +56,12 @@ namespace ILGPU.IR.Construction
             var rightValue = right as PrimitiveValue;
             if (leftValue != null && rightValue != null)
             {
+                // An unordered float comparison is true if one operand is NaN
+                if ((flags & CompareFlags.UnsignedOrUnordered) != 0
+                    && kind > CompareKind.NotEqual
+                    && (IsNaN(leftValue) || IsNaN(rightValue)))
+                    return CreatePrimitiveValue(location, true);
+
                 return CompareFoldConstants(
                     location,
                     leftValue,
@@ -67,19 +73,12 @@ namespace ILGPU.IR.Construction
             // Check whether we should move constants to the RHS
             if (leftValue != null)
             {
-                // Adjust the compare kind and flags for swapping both operands
-                kind = CompareValue.SwapOperands(
-                    kind,
-                    left.BasicValueType,
-                    right.BasicValueType,
-                    ref flags);
-
-                // Create a new compare value using the updated kind and flags
+                // Create a new compare value using the kind for swapped operands
                 return CreateCompare(
                     location,
                     right,
                     left,
-                    kind,
+                    CompareValue.SwapOperands(kind),
                     flags);
             }
 
@@ -126,5 +125,19 @@ namespace ILGPU.IR.Construction
                 flags));
         }
 
+        /// <summary>
+        /// Returns true if the given constant is a float that is not a number.
+        /// </summary>
+        private static bool IsNaN(PrimitiveValue value) =>
+            value.BasicValueType switch
+            {
+                BasicValueType.Float16 => Half.IsNaN(value.Float16Value),
+                BasicValueType.BFloat16 => BFloat16.IsNaN(value.BFloat16Value),
+                BasicValueType.Float8E4M3 => Float8E4M3.IsNaN(value.Float8E4M3Value),
+                BasicValueType.Float8E5M2 => Float8E5M2.IsNaN(value.Float8E5M2Value),
+                BasicValueType.Float32 => float.IsNaN(value.Float32Value),
+                BasicValueType.Float64 => double.IsNaN(value.Float64Value),
+                _ => false
+            };
     }
 }

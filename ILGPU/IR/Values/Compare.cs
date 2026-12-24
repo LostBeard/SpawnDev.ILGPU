@@ -116,30 +116,6 @@ namespace ILGPU.IR.Values
                 ">=");
 
         /// <summary>
-        /// Updates the compare flags according to the potentially updated operation
-        /// kind.
-        /// </summary>
-        /// <param name="kind">The current operation kind.</param>
-        /// <param name="newKind">The new (potentially updated) operation kind.</param>
-        /// <param name="leftType">The left basic value type.</param>
-        /// <param name="rightType">The right basic value type.</param>
-        /// <param name="flags">The current flags to be updated.</param>
-        /// <returns>The value of <paramref name="newKind"/>.</returns>
-        private static CompareKind UpdateFlags(
-            CompareKind kind,
-            CompareKind newKind,
-            BasicValueType leftType,
-            BasicValueType rightType,
-            ref CompareFlags flags)
-        {
-            // If the comparison was swapped or inverted, and we are comparing floats,
-            // toggle between ordered/unordered float comparisons
-            if (kind != newKind && leftType.IsFloat() && rightType.IsFloat())
-                flags ^= CompareFlags.UnsignedOrUnordered;
-            return newKind;
-        }
-
-        /// <summary>
         /// Inverts the given compare kind.
         /// </summary>
         /// <param name="kind">The compare kind to invert.</param>
@@ -151,34 +127,22 @@ namespace ILGPU.IR.Values
             CompareKind kind,
             BasicValueType leftType,
             BasicValueType rightType,
-            ref CompareFlags flags) =>
-            UpdateFlags(
-                kind,
-                Inverted[(int)kind],
-                leftType,
-                rightType,
-                ref flags);
+            ref CompareFlags flags)
+        {
+            // The opposite of "less" is "greater or equal, or one is NaN"
+            if (leftType.IsFloat() && rightType.IsFloat())
+                flags ^= CompareFlags.UnsignedOrUnordered;
+            return Inverted[(int)kind];
+        }
 
         /// <summary>
-        /// Adjusts the given compare kind and the associated flags for swapping the
-        /// operands of a compare operation.
+        /// Adjusts the given compare kind for swapping the operands of a compare
+        /// operation. The flags stay as they are: <c>a &lt; b</c> and <c>b &gt; a</c>
+        /// give the same result for NaN, too.
         /// </summary>
-        /// <param name="kind">The compare kind to invert.</param>
-        /// <param name="leftType">The basic value type of the left operand..</param>
-        /// <param name="rightType">The basic value type of the right operand.</param>
-        /// <param name="flags">The compare flags that might be adjusted.</param>
+        /// <param name="kind">The compare kind to adjust.</param>
         /// <returns>The adjusted compare kind.</returns>
-        public static CompareKind SwapOperands(
-            CompareKind kind,
-            BasicValueType leftType,
-            BasicValueType rightType,
-            ref CompareFlags flags) =>
-            UpdateFlags(
-                kind,
-                Swapped[(int)kind],
-                leftType,
-                rightType,
-                ref flags);
+        public static CompareKind SwapOperands(CompareKind kind) => Swapped[(int)kind];
 
         /// <summary>
         /// Returns true if the given kind is commutative.

@@ -483,8 +483,9 @@ namespace ILGPU.Backends.OpenCL
                     targetBuilder.Append(SubWordScalarRawSuffix);
                     _boolScalarParams.Add(variable.VariableName);
                 }
-                else if (IsEmulatedSubWordScalarParam(param))
+                else if (this is CLKernelFunctionGenerator && IsEmulatedSubWordScalarParam(param))
                 {
+                    // KERNEL ENTRY ONLY, as above: a helper is called with the float that the caller computes with.
                     // Declare at 2-byte STORAGE (ushort for bf16, half for emulated Half) under a raw
                     // name; the body converts it to the float value variable (EmitSubWordScalarParam-
                     // Conversions). Matches how bf16/Half buffer ELEMENTS are 2-byte storage + converted.
