@@ -70,7 +70,9 @@
         _hooked: new WeakSet(),    // queues whose methods are wrapped
         _inChain: 0,
         deferredBatches: 0,        // batches queued behind a pipeline build (diagnostic counter)
-        deferredPipelines: 0,      // pipelines created deferred (diagnostic counter)
+        deferredPipelines: 0,      // pipelines created deferred by a launch (diagnostic counter)
+        aheadPipelines: 0,         // ... and by PrecompileAsync, before any launch (diagnostic counter)
+        _building: new WeakMap(),  // device -> how many of both are not ready yet
         deferredLabels: [],        // their labels (the kernel entry points), up to 500
         destroysDeferred: 0,       // buffer destroy() calls that waited behind queued work (diagnostic counter)
         destroysDeferredDone: 0,   // ... and that have run since: equal when none is still waiting
@@ -78,7 +80,8 @@
         // Starts building a pipeline asynchronously and returns [pipelineStandIn, layoutStandIn]: plain objects C# holds and
         // names in batch records. The stand-in resolves to the real pipeline (and its getBindGroupLayout(0)) when the async
         // build completes, or on demand (resolveDeferred), which builds it synchronously exactly as the non-deferred path does.
-        createPipelineDeferred(device, code, entryPoint, label, constants) {
+        // ahead: PrecompileAsync asks for it, no launch yet.
+        createPipelineDeferred(device, code, entryPoint, label, ahead, constants) {
             api.hookQueue(device);
             const module = device.createShaderModule({ code });
             const compute = { module, entryPoint };
@@ -86,7 +89,10 @@
             const p = { __ilgpuDeferred: true, device, desc: { layout: 'auto', compute, label: label || entryPoint }, pipeline: null, layout: null, error: null, promise: null };
             p.promise = device.createComputePipelineAsync(p.desc).then(
                 pl => { if (p.pipeline === null) { p.pipeline = pl; p.layout = pl.getBindGroupLayout(0); } },
-                e => { p.error = e; });   // resolveDeferred then builds it synchronously, so the error surfaces where it does today
+                e => { p.error = e; })    // resolveDeferred then builds it synchronously, so the error surfaces where it does today
+                .finally(() => api._building.set(device, api._building.get(device) - 1));
+            api._building.set(device, (api._building.get(device) ?? 0) + 1);
+            if (ahead) { api.aheadPipelines++; return [p, { __ilgpuDeferredLayoutOf: p }]; }
             api.deferredPipelines++;
             // diagnostics: which kernels were built deferred (on a warm visit, the ones nothing prebuilt)
             if (api.deferredLabels.length < 500) api.deferredLabels.push(p.desc.label);
@@ -97,6 +103,9 @@
             return p.pipeline;
         },
         resolveDeferredLayout(p) { api.resolveDeferred(p); return p.layout; },
+        // Ends when the build does: '' or why it failed.
+        async whenBuilt(p) { await p.promise; return p.error === null ? '' : String(p.error.message || p.error); },
+        pipelinesBuilding(device) { return api._building.get(device) ?? 0; },
         _deferredError: null,
         takeDeferredError() { const e = api._deferredError; api._deferredError = null; return e ?? ''; },
         // Every object a batch's records name, by id (a plain object, indexed like spawnJSObjects).

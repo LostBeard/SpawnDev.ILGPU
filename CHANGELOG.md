@@ -11,6 +11,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   failed"), since 5.4.96. An example is a search that returns from inside a loop, in a kernel that reads the same buffer afterwards. Microsoft's shader compiler
   makes an invalid program of such a loop when it sets a flag where its counter ends it; ILGPU writes no such flag any more. Shaders that a library has built in
   advance have to be built again. Tests `LoopFirstExit_*`. (Found and taken apart by Geordi)
+- **WebGPU: a launch during `PrecompileAsync` waits for that build.** A launch that came before the pipeline was ready started the same build again, so starting the builds together
+  with a download could cost time instead of saving it. `WebGPUAccelerator.BuildingPipelineCount` says how many pipelines the browser is building, for a progress line on a first visit.
+  Tests `DeferredPipelines_ALaunchDuringPrecompileWaitsForThatBuild`, `DeferredPipelines_AFailedPrecompileLeavesTheCache`. (Found and asked for by Tuvok)
 - **WebGPU in Firefox: waiting for the device takes a millisecond, not a tenth of a second.** Firefox before 164 looks for finished GPU work every 100 ms only,
   and at every submit ([Mozilla bug 1870699](https://bugzilla.mozilla.org/show_bug.cgi?id=1870699)). While a program waits for a read-back or for
   `SynchronizeAsync`, ILGPU submits nothing again and again there; other browsers are left alone. Measured in Firefox 157 on an RTX 2060:

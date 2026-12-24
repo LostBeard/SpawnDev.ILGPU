@@ -87,6 +87,92 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
+        static void BuiltAheadKernel(Index1D i, ArrayView<float> a) => a[i] = a[i] * 3f + 5f;
+
+        /// <summary>
+        /// A launch that comes while PrecompileAsync still builds the kernel's pipeline waits for that build and starts no second one,
+        /// a second PrecompileAsync waits for it too, and <see cref="WebGPUAccelerator.BuildingPipelineCount"/> counts it. Nothing is
+        /// awaited between the start and the launch, so the build cannot be done by then. (Found by Tuvok)
+        /// </summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task DeferredPipelines_ALaunchDuringPrecompileWaitsForThatBuild() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU-only (pipeline builds).");
+            bool was = WebGPUBackend.DeferPipelineBuilds;
+            WebGPUBackend.DeferPipelineBuilds = true;
+            try
+            {
+                webgpu.ClearShaderCache();
+                accelerator.ClearCache(ClearCacheMode.Everything);
+                using var plan = SpawnJSRuntime.Instance.GlobalThis?.JSRef?.Get<SpawnJSObjectReference?>("ilgpuWebGPUPlan")
+                    ?? throw new UnsupportedTestException("no dispatch helper");
+                const int n = 5000;
+                var data = new float[n];
+                for (int i = 0; i < n; i++) data[i] = i % 89;
+                using var buf = accelerator.Allocate1D(data);
+                await accelerator.SynchronizeAsync();
+                int ahead0 = plan.Get<int>("aheadPipelines");
+                var (batches0, launched0) = DeferredCounters();
+                int building0 = webgpu.BuildingPipelineCount, cached0 = webgpu.NativeAccelerator.CachedShaderCount;
+
+                var first = webgpu.PrecompileAutoGroupedAsync((Action<Index1D, ArrayView<float>>)BuiltAheadKernel);
+                var second = webgpu.PrecompileAutoGroupedAsync((Action<Index1D, ArrayView<float>>)BuiltAheadKernel);
+                int building = webgpu.BuildingPipelineCount - building0;
+                bool doneEarly = first.IsCompleted || second.IsCompleted;
+                var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>>(BuiltAheadKernel);
+                kernel((Index1D)n, buf.View);
+                accelerator.Flush();
+                await Task.WhenAll(first, second);
+                int left = webgpu.BuildingPipelineCount - building0;
+                var got = await buf.CopyToHostAsync<float>();
+
+                int ahead = plan.Get<int>("aheadPipelines") - ahead0;
+                var (batches1, launched1) = DeferredCounters();
+                if (ahead != 1 || launched1 != launched0)
+                    throw new Exception($"{ahead} builds by PrecompileAsync and {launched1 - launched0} by the launch, want 1 and 0");
+                if (batches1 == batches0) throw new Exception("the launch did not wait for the build: the test shows nothing");
+                if (building != 1 || left != 0) throw new Exception($"BuildingPipelineCount: {building} during the build and {left} after it, want 1 and 0");
+                if (doneEarly) throw new Exception("PrecompileAsync was done before the pipeline was");
+                if (webgpu.NativeAccelerator.CachedShaderCount != cached0 + 1) throw new Exception($"{webgpu.NativeAccelerator.CachedShaderCount - cached0} shaders in the cache, want 1");
+                for (int i = 0; i < n; i++)
+                    if (got[i] != data[i] * 3f + 5f) throw new Exception($"[{i}] = {got[i]}, want {data[i] * 3f + 5f}");
+            }
+            finally
+            {
+                WebGPUBackend.DeferPipelineBuilds = was;
+            }
+        });
+
+        /// <summary>A build ahead that fails is not reported by it and leaves the cache, so that a launch builds the shader again.</summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task DeferredPipelines_AFailedPrecompileLeavesTheCache() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webgpu)
+                throw new UnsupportedTestException("WebGPU-only (pipeline builds).");
+            bool was = WebGPUBackend.DeferPipelineBuilds;
+            WebGPUBackend.DeferPipelineBuilds = true;
+            try
+            {
+                // valid WGSL, but no such entry function: only the pipeline fails
+                const string wgsl = "@group(0) @binding(0) var<storage, read_write> a : array<f32>;\n@compute @workgroup_size(1) fn main() { a[0] = 1.0; }\n// a failed build leaves the cache";
+                int cached = webgpu.NativeAccelerator.CachedShaderCount, building = webgpu.BuildingPipelineCount;
+                var build = webgpu.NativeAccelerator.PrecompileComputeShaderAsync(wgsl, "nothing");
+                int during = webgpu.NativeAccelerator.CachedShaderCount;
+                await build;
+                if (during != cached + 1) throw new Exception("the shader was not in the cache during its build: the test shows nothing");
+                if (webgpu.NativeAccelerator.CachedShaderCount != cached) throw new Exception("the failed shader is still in the cache");
+                if (webgpu.BuildingPipelineCount != building) throw new Exception($"BuildingPipelineCount is {webgpu.BuildingPipelineCount}, want {building}");
+                await webgpu.NativeAccelerator.PrecompileComputeShaderAsync(wgsl, "main");
+                if (webgpu.NativeAccelerator.CachedShaderCount != cached + 1) throw new Exception("the right entry function was not built afterwards");
+                await accelerator.SynchronizeAsync();
+            }
+            finally
+            {
+                WebGPUBackend.DeferPipelineBuilds = was;
+            }
+        });
+
         /// <summary>Dispatch timestamps under deferral: every timed dispatch is reported once, in order, with its kernel.</summary>
         [TestMethod(Timeout = 120000)]
         public async Task DeferredPipelines_TimestampsStillReportEveryDispatch() => await RunTest(async accelerator =>

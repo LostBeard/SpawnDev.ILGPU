@@ -79,6 +79,8 @@ namespace SpawnDev.ILGPU.WebGPU
         /// (<c>createComputePipelineAsync</c>). Start several and await them together: the browser compiles them in parallel, where
         /// first launches compile one at a time with the GPU queue waiting. MEASURED in Chrome (4 distinct 50 KB shaders): 1571 ms
         /// first-launch compiles vs 511 ms async in parallel. Kernels with dynamic shared memory or specialized parameters are skipped.
+        /// The kernel may be launched before the task has ended: the launch then waits for the rest of this build
+        /// (<see cref="Backend.WebGPUBackend.DeferPipelineBuilds"/>, on by default). <see cref="BuildingPipelineCount"/> says how many are not ready.
         /// </summary>
         public Task PrecompileAsync(Delegate kernel, Index3D groupDim)
         {
@@ -89,6 +91,13 @@ namespace SpawnDev.ILGPU.WebGPU
             var source = ResolveWorkgroupSource(compiled, groupDim.X, groupDim.Y, groupDim.Z);
             return NativeAccelerator.PrecompileComputeShaderAsync(source, "main", compiled.EntryPoint?.Name);
         }
+
+        /// <summary>
+        /// How many pipelines the browser is building in the background right now, for launches that wait for them and for
+        /// <c>PrecompileAsync</c>. A page can show with it that a first visit prepares the graphics card. Always 0 with
+        /// <see cref="Backend.WebGPUBackend.DeferPipelineBuilds"/> off.
+        /// </summary>
+        public int BuildingPipelineCount => NativeAccelerator.BuildingPipelineCount;
 
         /// <summary>
         /// <see cref="PrecompileAsync(Delegate, Index3D)"/> for an explicitly grouped kernel loaded with a specialization

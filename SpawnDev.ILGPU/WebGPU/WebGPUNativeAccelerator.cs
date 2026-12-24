@@ -650,6 +650,8 @@ namespace SpawnDev.ILGPU.WebGPU
         /// <summary>
         /// Compile a shader in the background (<c>createComputePipelineAsync</c>) and put it in the shader cache, where
         /// <see cref="GetOrCreateComputeShader"/> finds it at the first dispatch. Several precompiles run in parallel in the browser.
+        /// With <see cref="Backend.WebGPUBackend.DeferPipelineBuilds"/> it is in the cache from the start: a dispatch that comes
+        /// before the build is done waits for the rest of it, and does not start a second one.
         /// A failure is not reported here: the shader is simply not cached, so the first dispatch compiles it the usual way and
         /// reports the error through the usual path. No-op when shader caching is off or the shader is already cached.
         /// </summary>
@@ -657,7 +659,22 @@ namespace SpawnDev.ILGPU.WebGPU
         {
             if (!WebGPUBackend.EnableShaderCaching) return;
             var cacheKey = (wgslSource, "");
-            if (_shaderCache.ContainsKey(cacheKey)) return;
+            if (_shaderCache.TryGetValue(cacheKey, out var cached)) { await WhenBuiltAsync(cached.Value, label ?? entryPoint); return; }
+            if (WebGPUBackend.DeferPipelineBuilds && WebGPUDispatchPlan.DeferAvailable)
+            {
+                WebGPUComputeShader ahead;
+                try { ahead = WebGPUComputeShader.CreateDeferred(this, wgslSource, entryPoint, label, ahead: true); }
+                catch (Exception ex)
+                {
+                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU] Precompile of '{label ?? entryPoint}' failed (the first dispatch compiles it again): {ex.Message}");
+                    return;
+                }
+                var entry = new ShaderCacheEntry { Key = cacheKey, Shader = ahead };
+                _shaderCache[cacheKey] = _shaderLru.AddFirst(entry);
+                TrimShaderCache();
+                await WhenBuiltAsync(entry, label ?? entryPoint);
+                return;
+            }
             if (_pendingPrecompiles.TryGetValue(cacheKey, out var pending)) { await pending; return; }
             var create = WebGPUComputeShader.CreateAsync(this, wgslSource, entryPoint, null, label);
             _pendingPrecompiles[cacheKey] = create;
@@ -675,6 +692,27 @@ namespace SpawnDev.ILGPU.WebGPU
             }
             finally { _pendingPrecompiles.Remove(cacheKey); }
         }
+
+        // Waits until the shader's pipeline is built. One that failed leaves the cache: the next dispatch builds it again and reports
+        // the error. Dispatches that came in between have built it themselves by then (resolveDeferred) and reported theirs.
+        private async Task WhenBuiltAsync(ShaderCacheEntry entry, string label)
+        {
+            string error;
+            try { error = await entry.Shader.WhenBuiltAsync(); }
+            catch (Exception ex) { error = ex.Message; }
+            if (error.Length == 0) return;
+            if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU] Precompile of '{label}' failed (the first dispatch compiles it again): {error}");
+            if (!_shaderCache.TryGetValue(entry.Key, out var node) || !ReferenceEquals(node.Value, entry)) return;   // gone, or built anew
+            _shaderCache.Remove(entry.Key);
+            _shaderLru.Remove(node);
+            ShaderEvicting?.Invoke(entry.Shader);
+            entry.Shader.Dispose();
+        }
+
+        /// <summary>How many pipelines the browser is building in the background for this device (see <see cref="WebGPUAccelerator.BuildingPipelineCount"/>).</summary>
+        internal int BuildingPipelineCount => _gpuDevice is null || !WebGPUDispatchPlan.DeferAvailable
+            ? 0
+            : SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Call<GPUDevice, int>("ilgpuWebGPUPlan.pipelinesBuilding", _gpuDevice);
 
         /// <summary>
         /// Runs a compute shader with the specified dispatch size.
