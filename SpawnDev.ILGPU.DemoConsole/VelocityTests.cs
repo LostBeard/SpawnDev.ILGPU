@@ -303,27 +303,35 @@ public class VelocityTests : BackendTestBase
         finally { velocity.AdaptiveTeamCount = true; }
     });
 
-    static void OneLaneInFourKernel(Index1D i, ArrayView<int> runs, ArrayView<int> output, int iterations)
+    // One thread in eight is long (a trial's block has a warp's threads, eight or more here, so its blocks are alike), and every step of it is one of twelve cases, as in a parser: Velocity runs all twelve for the whole warp, the host one for one thread
+    static void OneLaneInEightKernel(Index1D i, ArrayView<int> runs, ArrayView<int> output, int iterations)
     {
         runs[i] += 1;
-        int x = i + 1;
-        for (int n = (i & 3) == 1 ? iterations : 1; n > 0; n--)
-        {
-            if ((x & 1) == 0) x = (x >> 1) ^ n; else x = x * 3 + 1;
-            if ((x & 6) == 2) x ^= 0x5A5A5A;
-        }
-        output[i] = x;
+        output[i] = OneLaneInEightExpected(i, iterations);
     }
 
-    static int OneLaneInFourExpected(int i, int iterations)
+    static int OneLaneInEightExpected(int i, int iterations)
     {
-        int x = i + 1;
-        for (int n = (i & 3) == 1 ? iterations : 1; n > 0; n--)
+        int x = i + 1, y = i;
+        for (int n = (i & 7) == 1 ? iterations : 1; n > 0; n--)
         {
-            if ((x & 1) == 0) x = (x >> 1) ^ n; else x = x * 3 + 1;
-            if ((x & 6) == 2) x ^= 0x5A5A5A;
+            switch ((x & 0x7FFFFFF) % 12)
+            {
+                case 0: x = (x >> 1) ^ n; y += x; break;
+                case 1: x = x * 3 + 1; break;
+                case 2: x ^= 0x5A5A5A; y -= n; break;
+                case 3: x += y * 7; break;
+                case 4: y ^= x << 3; x += 11; break;
+                case 5: x = x * 5 - y; break;
+                case 6: x = (x << 2) ^ n; y++; break;
+                case 7: x -= 0x1234567; break;
+                case 8: y = y * 3 + x; x ^= y; break;
+                case 9: x = ~x + n; break;
+                case 10: x = x * 9 ^ y; break;
+                default: x += 0x7654321; y ^= n; break;
+            }
         }
-        return x;
+        return x ^ y;
     }
 
     // Every launch on Velocity while the choice is open starts with a trial of both paths (VelocityKernel's Trial). A kernel whose
@@ -332,10 +340,11 @@ public class VelocityTests : BackendTestBase
     [TestMethod]
     public async Task AdaptiveHostLaunch_TrialMovesASlowKernelToTheHostInItsFirstLaunch() => await RunTest(async accelerator =>
     {
-        const int threads = 2048, iterations = 400_000;
+        const int threads = 2048, iterations = 600_000;
+        if (accelerator.WarpSize < 8) throw new UnsupportedTestException("With fewer than eight lanes Velocity is not clearly slower on this kernel");
         using var runs = accelerator.Allocate1D<int>(threads);
         using var output = accelerator.Allocate1D<int>(threads);
-        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel);
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
         var velocityKernel = (VelocityKernel)((Delegate)kernel).Target!;
         for (int launch = 1; launch <= 2; launch++)
         {
@@ -347,7 +356,7 @@ public class VelocityTests : BackendTestBase
             for (int i = 0; i < threads; i++)
             {
                 if (ran[i] != 1) throw new Exception($"launch {launch}: thread {i} ran {ran[i]} times");
-                if (got[i] != OneLaneInFourExpected(i, iterations)) throw new Exception($"launch {launch}: [{i}] = {got[i]}");
+                if (got[i] != OneLaneInEightExpected(i, iterations)) throw new Exception($"launch {launch}: [{i}] = {got[i]}");
             }
             if (velocityKernel.WideLaunchesOnHost != true || !velocityKernel.ChosenByTrial)
                 throw new Exception($"launch {launch}: on the host {velocityKernel.WideLaunchesOnHost?.ToString() ?? "undecided"}, by a trial {velocityKernel.ChosenByTrial}; trials {velocityKernel.Trials}");
@@ -359,7 +368,7 @@ public class VelocityTests : BackendTestBase
     public async Task AdaptiveHostLaunch_TrialDecidesByItsMargins() => await RunTest(async accelerator =>
     {
         await Task.CompletedTask;
-        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel);
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
         var velocityKernel = (VelocityKernel)((Delegate)kernel).Target!;
         const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
         var decide = typeof(VelocityKernel).GetMethod("HostWinsTrial", Any)!;
@@ -390,10 +399,10 @@ public class VelocityTests : BackendTestBase
     [TestMethod]
     public async Task AdaptiveHostLaunch_RoundsWithDifferentWorkDoNotMislead() => await RunTest(async accelerator =>
     {
-        const int threads = 2048, full = 400_000;
+        const int threads = 2048, full = 600_000;
         using var runs = accelerator.Allocate1D<int>(threads);
         using var output = accelerator.Allocate1D<int>(threads);
-        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel);
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
         var velocityKernel = (VelocityKernel)((Delegate)kernel).Target!;
         for (int launch = 0; launch < 8; launch++)
         {
@@ -406,7 +415,7 @@ public class VelocityTests : BackendTestBase
             for (int i = 0; i < threads; i++)
             {
                 if (ran[i] != 1) throw new Exception($"launch {launch}: thread {i} ran {ran[i]} times");
-                if (got[i] != OneLaneInFourExpected(i, iterations)) throw new Exception($"launch {launch}: [{i}] = {got[i]}");
+                if (got[i] != OneLaneInEightExpected(i, iterations)) throw new Exception($"launch {launch}: [{i}] = {got[i]}");
             }
         }
         if (velocityKernel.WideLaunchesOnHost != true)
@@ -433,8 +442,8 @@ public class VelocityTests : BackendTestBase
                 runs.MemSetToZero();
             }
             runs.MemSetToZero();
-            var automatic = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel);
-            var custom = accelerator.LoadImplicitlyGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel, 5);
+            var automatic = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
+            var custom = accelerator.LoadImplicitlyGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel, 5);
             for (int launch = 0; launch < 10; launch++)
             {
                 automatic(accelerator.DefaultStream, threads, runs.View, output.View, 20);
