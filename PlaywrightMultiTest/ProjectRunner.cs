@@ -234,6 +234,7 @@ namespace PlaywrightMultiTest
             // would run everything. PMT_FILTER (substring match, this testhost CAN read it) lets
             // dev runs scope the scheduled set: e.g. `PMT_FILTER=VectorAddTest dotnet test ...`.
             filter ??= Environment.GetEnvironmentVariable("PMT_FILTER");
+            if (string.IsNullOrWhiteSpace(filter)) filter = null;   // PMT_FILTER set to nothing (a CI job, a shell) means every test; "" matched none
             if (!string.IsNullOrEmpty(filter)) LogStatus($"Test filter active: '{filter}' (substring match)");
 
             // Backend scoping, independent of the name filter - see LaneFilter().
