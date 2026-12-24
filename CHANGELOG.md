@@ -29,6 +29,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (every backend but the CPU): a comparison with a constant on its left side was wrong for NaN.** `1 < x` was true and `!(1 >= x)` false for an `x` that is
   not a number: ILGPU puts the constant on the right side, and took "less" with swapped sides for "less" negated. `!(a < b)` of two constants with a NaN among
   them, as in a helper that is called with constants, was wrong too. Tests `FloatCompares_*`. (An old fault of ILGPU itself)
+- **FIX (every backend but the CPU): a comparison that becomes a float was not 1 but 1.4e-45,** the smallest number above zero: `float x = a < b ? 1 : 0;`, which the C# compiler makes
+  a comparison and a conversion in a Release build. `a < b ? 1f : 0f` was right. Test `ComparisonArithmetic_ComparisonsAsFloats_MatchHost`. (An old fault of ILGPU itself, found through the
+  fix of [ILGPU's issue 1615](https://github.com/m4rs-mt/ILGPU/issues/1615) for its version 2.0)
 - **FIX (CUDA, OpenCL, CPU, Velocity, Wasm with barriers): a launch over no threads threw a `DivideByZeroException`** or an error of the driver, for example a kernel over a list that is
   empty this time. It does nothing now, on every backend. Tests `EmptyLaunch_*` (found by Geordi on Velocity).
 - **FIX (WebGPU): an index launch of a kernel loaded with its own group size** (`LoadImplicitlyGroupedStreamKernel`) reached only the first elements when the size
