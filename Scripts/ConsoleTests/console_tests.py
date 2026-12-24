@@ -14,10 +14,13 @@ names = [l.strip() for l in subprocess.run([a.exe], capture_output=True, text=Tr
 todo = [n for n in names if any(n.startswith(w) for w in want)]; print(len(names), "tests known,", len(todo), "to run", flush=True)
 
 
+LIMIT = 600     # seconds: what the slow tests allow themselves, [TestMethod(Timeout = 600000)]
+
+
 def one(name):
     start = time.time()
-    try: r = subprocess.run([a.exe, name], capture_output=True, text=True, timeout=300)
-    except subprocess.TimeoutExpired: return name, "TIMEOUT", "", 300
+    try: r = subprocess.run([a.exe, name], capture_output=True, text=True, timeout=LIMIT)
+    except subprocess.TimeoutExpired: return name, "TIMEOUT", "", LIMIT
     line = [l for l in r.stdout.splitlines() if l.startswith("TEST: ")]
     if not line: return name, f"NO RESULT, exit code {r.returncode}", (r.stdout + r.stderr)[-600:], time.time() - start
     d = json.loads(line[-1][6:])
