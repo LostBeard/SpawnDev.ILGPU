@@ -19,6 +19,8 @@
 		<ProjectReference Include="..\SpawnDev.ILGPU\SpawnDev.ILGPU.csproj" />
 		<ProjectReference Include="..\ILGPU\ILGPU.csproj" />
 		<ProjectReference Include="..\ILGPU.Algorithms\ILGPU.Algorithms.csproj" />
+		<!-- a library with embedded shaders, for the PrecompiledShaders tests -->
+		<ProjectReference Include="..\SpawnDev.ILGPU.EmbeddedShadersTestLib\SpawnDev.ILGPU.EmbeddedShadersTestLib.csproj" />
 		<PackageReference Include="SpawnDev.UnitTesting" Version="2.5.8" />
 		<!-- direct, for the interop script main.mjs imports (a console app does not load JS initializers) -->
 		<PackageReference Include="SpawnDev.SpawnJS" Version="3.0.14" GeneratePathProperty="true" />
