@@ -384,6 +384,35 @@ public class VelocityTests : BackendTestBase
         if (!velocityKernel.ChosenByTrial) throw new Exception("not marked as chosen by a trial");
     });
 
+    // A kernel that works in rounds: every second launch has nearly nothing to do. Launches measured in turn then compare empty ones on
+    // Velocity with full ones on the host, and Velocity seems to win (SpawnDev.Codecs' LZ4 MiddleKernel had it the other way
+    // round, 2026-12-24). The trials have both paths in the same launch.
+    [TestMethod]
+    public async Task AdaptiveHostLaunch_RoundsWithDifferentWorkDoNotMislead() => await RunTest(async accelerator =>
+    {
+        const int threads = 2048, full = 50_000;
+        using var runs = accelerator.Allocate1D<int>(threads);
+        using var output = accelerator.Allocate1D<int>(threads);
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel);
+        var velocityKernel = (VelocityKernel)((Delegate)kernel).Target!;
+        for (int launch = 0; launch < 8; launch++)
+        {
+            int iterations = (launch & 1) == 0 ? 1 : full;      // Velocity measures the even ones
+            runs.MemSetToZero();
+            kernel(accelerator.DefaultStream, threads, runs.View, output.View, iterations);
+            await accelerator.SynchronizeAsync();
+            var ran = await runs.CopyToHostAsync<int>();
+            var got = await output.CopyToHostAsync<int>();
+            for (int i = 0; i < threads; i++)
+            {
+                if (ran[i] != 1) throw new Exception($"launch {launch}: thread {i} ran {ran[i]} times");
+                if (got[i] != OneLaneInFourExpected(i, iterations)) throw new Exception($"launch {launch}: [{i}] = {got[i]}");
+            }
+        }
+        if (velocityKernel.WideLaunchesOnHost != true)
+            throw new Exception($"on the host: {velocityKernel.WideLaunchesOnHost?.ToString() ?? "undecided"}; the host is far faster for this kernel");
+    });
+
     // A launch divided between the paths runs every thread exactly once, whatever the number of threads and the group size, in every
     // one of the measuring launches; launches of two dimensions are not divided.
     [TestMethod]

@@ -474,13 +474,13 @@ namespace ILGPU.Runtime.Velocity
                 executionEngine.FirstThread = 0;
 
                 // A trial: the host has run the block before this one and the block after it. Velocity runs its block,
-                // and when it is much slower the rest of the launch goes to the host, too
+                // and when it is much slower, or the launch measures the host, the rest of the launch goes to the host, too
                 if (trial != null)
                 {
                     RunTrialBlock(trial);
                     if (kernel.HostWinsTrial(trial, userSize))
                     {
-                        kernel.LaunchPartOnHost(trial, 3 * trial.Block, userSize);
+                        kernel.LaunchRestOnHost(trial, userSize);
                         return;
                     }
                     executionEngine.FirstThread = 3 * trial.Block;
