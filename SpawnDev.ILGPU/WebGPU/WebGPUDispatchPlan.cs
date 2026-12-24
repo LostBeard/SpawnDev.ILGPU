@@ -347,6 +347,21 @@ public sealed class WebGPUDispatchPlan : IDisposable
     }
 
     /// <summary>
+    /// WORKAROUND for https://bugzilla.mozilla.org/show_bug.cgi?id=1870699: Firefox before 164 looks for finished GPU work every
+    /// 100 ms only, and at every submit. The helper submits nothing again and again while somebody waits for the device.
+    /// </summary>
+    /// <param name="device">The device.</param>
+    /// <param name="mode">0: on if this browser needs it; 1: on; 2: off.</param>
+    /// <returns>True if it is on for the device.</returns>
+    internal static bool HurryWaits(GPUDevice device, int mode = 0)
+    {
+        if (!HelperLoaded) return false;
+        using var plan = SpawnJSRuntime.Instance.GlobalThis?.JSRef?.Get<SpawnJSObjectReference?>("ilgpuWebGPUPlan");
+        return plan?.Has("hurryWaits") == true
+            && SpawnJSRuntime.Instance.Call<GPUDevice, int, int>("ilgpuWebGPUPlan.hurryWaits", device, mode) == 1;
+    }
+
+    /// <summary>
     /// Loads the dispatch helper script (<c>globalThis.ilgpuWebGPUPlan</c>) - the ONE supported way to get it.
     /// </summary>
     /// <remarks>

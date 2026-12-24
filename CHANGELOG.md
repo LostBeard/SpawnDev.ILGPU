@@ -7,6 +7,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `WebGPUDispatchPlan.MakeStoppableAsync`, `WebGPUStoppablePlan`). For work that rarely needs something only the host can bring, such as an expert of a
   mixture-of-experts model: nothing is read back in between, and nothing behind a stop changes anything. See `Docs/dispatch-plan-capture-replay.md`.
   Test `StoppablePlan_StopsAndGoesOn_MatchesAReplayWithoutStops`. (Designed and first built by Lore.)
+- **WebGPU in Firefox: waiting for the device takes a millisecond, not a tenth of a second.** Firefox before 164 looks for finished GPU work every 100 ms only,
+  and at every submit ([Mozilla bug 1870699](https://bugzilla.mozilla.org/show_bug.cgi?id=1870699)). While a program waits for a read-back or for
+  `SynchronizeAsync`, ILGPU submits nothing again and again there; other browsers are left alone. MEASURE Test `HurriedWaits_*`. (Found and measured by Lore)
 - **WebGPU: comparisons of floats without short circuits.** A comparison that must be right for NaN looks at the bits of both values first, and joined the
   checks with `||` and `&&`. Chrome's software adapter (SwiftShader) did not finish a kernel with 42 of them; with `|`, and one integer comparison per check,
   it takes half a second. The other side of a constant or of a converted integer needs one check only. WebGL has the shorter checks too. `BFloat16`, FP8 and

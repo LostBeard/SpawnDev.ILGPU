@@ -212,6 +212,59 @@
                 };
             }
         },
+        // ── WAITS IN FIREFOX BEFORE 164 ──
+        // WORKAROUND: https://bugzilla.mozilla.org/show_bug.cgi?id=1870699 (fixed in Firefox 164). Older versions look for finished
+        // GPU work every 100 ms, and at every submit: a read-back of 80 bytes takes 100 ms, and 1 ms if something is submitted
+        // while it waits (measured by Lore on an RTX 2060, 2026-12-24). So while somebody waits, nothing is submitted again and
+        // again: every millisecond at first, and at most every 1/20 of the time waited so far, up to 10 ms.
+        _hurryQueues: new Set(),   // the queues that get the empty submits
+        _hurryInstalled: false,
+        _hurryWaits: 0,            // waits that have not ended yet
+        hurrySubmits: 0,           // empty submits so far (diagnostic counter)
+        // mode 0: on if this browser needs it; 1: on; 2: off. Returns 1 if it is on for the device.
+        hurryWaits(device, mode) {
+            const queue = device.queue, queues = api._hurryQueues;
+            const version = /\bFirefox\/(\d+)/.exec(globalThis.navigator?.userAgent ?? '');
+            if (mode === 2 || (mode !== 1 && !(version && +version[1] < 164))) { queues.delete(queue); return 0; }
+            if (!queues.has(queue)) { queues.add(queue); device.lost.then(() => queues.delete(queue)); }
+            if (api._hurryInstalled) return 1;
+            api._hurryInstalled = true;
+            // The queue's own submit, not one that hookQueue wrapped: an empty submit has no place in an order to keep.
+            const submit = GPUQueue.prototype.submit, nothing = [];
+            // A timer started by a timer waits 4 ms or more; one started by a message does not.
+            const channel = new MessageChannel();
+            let running = false, since = 0, last = 0;
+            const tick = () => {
+                if (api._hurryWaits === 0 || queues.size === 0) { running = false; return; }
+                last = performance.now();
+                for (const q of queues) {
+                    try { submit.call(q, nothing); api.hurrySubmits++; } catch { queues.delete(q); }
+                }
+                channel.port2.postMessage(0);
+            };
+            // No timer in the first 10 ms: on Windows it may come 16 ms later.
+            channel.port1.onmessage = () => {
+                const now = performance.now(), waited = now - since;
+                if (waited >= 10) setTimeout(tick, Math.min(10, Math.max(1, waited / 20)));
+                else if (now - last >= 1) tick();
+                else channel.port2.postMessage(0);
+            };
+            channel.port1.unref?.();   // Node: an open port must not keep the process alive
+            const end = () => { api._hurryWaits--; };
+            const hurried = wait => function (...a) {
+                const p = wait.apply(this, a);
+                if (queues.size > 0) {
+                    api._hurryWaits++;
+                    p.then(end, end);
+                    since = performance.now();
+                    if (!running) { running = true; channel.port2.postMessage(0); }
+                }
+                return p;
+            };
+            GPUBuffer.prototype.mapAsync = hurried(GPUBuffer.prototype.mapAsync);
+            GPUQueue.prototype.onSubmittedWorkDone = hurried(GPUQueue.prototype.onSubmittedWorkDone);
+            return 1;
+        },
         // ── Interop cost probes ─────────────────────────────────────────────────────────────────
         // These do NOTHING on purpose. device.createBindGroup measured 1.14 ms per call in a Kokoro
         // pass (2,117 ms of 2,128 ms of the whole bind-group phase), and "1.14 ms" has three possible
@@ -916,7 +969,7 @@
     // Register - but never downgrade. A second copy of this module (another URL, an old cached file) must not
     // replace a newer one already in use: the library looks up ilgpuWebGPUPlan.submitBatch on every flush.
     // Bump HELPER_VERSION whenever the api's surface changes.
-    const HELPER_VERSION = 9;   // 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds; 8: replay in single-pass runs; 9: stoppable plans
+    const HELPER_VERSION = 10;  // 10: hurryWaits; 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds; 8: replay in single-pass runs; 9: stoppable plans
     api.version = HELPER_VERSION;
     const existing = globalThis.ilgpuWebGPUPlan;
     if (!existing || !(existing.version >= HELPER_VERSION)) globalThis.ilgpuWebGPUPlan = api;

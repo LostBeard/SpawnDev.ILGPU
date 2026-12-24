@@ -1116,6 +1116,7 @@ namespace SpawnDev.ILGPU.WebGPU
             accelerator.NativeAccelerator.FlushPendingCommands = () => accelerator.FlushPendingCommands();
             // The plain-dispatch batch submits through the helper script; without it dispatches stay per-dispatch.
             await WebGPUDispatchPlan.TryLoadHelperAsync();
+            WebGPUDispatchPlan.HurryWaits(accelerator.NativeAccelerator.NativeDevice!);
 
             // Update device capabilities from actual enabled features (Float16, Float64, Int64)
             if (device.Capabilities is WebGPUCapabilityContext webCaps)
