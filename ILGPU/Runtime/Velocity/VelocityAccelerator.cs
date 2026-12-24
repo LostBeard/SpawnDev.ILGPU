@@ -388,6 +388,9 @@ namespace ILGPU.Runtime.Velocity
             VelocityParameters velocityParameters,
             bool usesGroupSynchronization)
         {
+            if (runtimeKernelConfig.IsEmpty)
+                return;
+
             // Avoid concurrent executions of kernels.. we have to wait for the current
             // kernel to finish first
             taskConcurrencyLimit.Wait();

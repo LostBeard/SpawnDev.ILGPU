@@ -38,7 +38,24 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
 
         [TestMethod]
-        public async Task StoppablePlan_StopsAndGoesOn_MatchesAReplayWithoutStops() => await RunTest(async accelerator =>
+        public async Task StoppablePlan_StopsAndGoesOn_MatchesAReplayWithoutStops() => await RunTest(CheckStoppablePlan);
+
+        // The second accelerator takes the kernels' shaders from the store, without compiling: the plan has to know their sources, too.
+        [TestMethod]
+        public async Task StoppablePlan_OfStoredShaders_StopsAndGoesOn() => await RunTest(async accelerator =>
+        {
+            await CheckStoppablePlan(accelerator);
+            if (!ShaderArtifactCache.Enabled)
+                throw new Exception("ShaderArtifactCache.Enabled is false; this test needs the default (true)");
+            long hits = ShaderArtifactCache.Hits;
+            using var second = await accelerator.Device.CreateAcceleratorAsync(accelerator.Context);
+            await CheckStoppablePlan(second);
+            hits = ShaderArtifactCache.Hits - hits;
+            if (hits < 4)
+                throw new Exception($"{hits} of the four kernels came from the store");
+        });
+
+        private static async Task CheckStoppablePlan(Accelerator accelerator)
         {
             if (accelerator is not WebGPUAccelerator webGpu)
                 throw new UnsupportedTestException($"{accelerator.AcceleratorType}: captured plans are WebGPU's");
@@ -152,6 +169,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 catch (TException) { return; }
                 throw new Exception($"{what} was accepted");
             }
-        });
+        }
     }
 }

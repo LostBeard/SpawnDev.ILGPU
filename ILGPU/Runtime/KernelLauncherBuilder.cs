@@ -144,7 +144,8 @@ namespace ILGPU.Runtime
                 // This is no limitation of the current PTX backend.
 
                 // Declare a local for the runtime-computed effective group size.
-                // For customGroupSize >= 1: effective = min(extent.X, customGroupSize).
+                // For customGroupSize >= 1: effective = max(1, min(extent.X, customGroupSize)).
+                // (1 for an extent of 0, which gives a grid of 0: a launch over no threads.)
                 // This clamps the group size when the launch extent is smaller than
                 // the auto-grouped block size — the extra threads are wasted hardware
                 // (only one thread does work per work item), and on register-heavy
@@ -160,6 +161,9 @@ namespace ILGPU.Runtime
                 var mathMinIntInt = typeof(Math).GetMethod(
                     nameof(Math.Min),
                     new[] { typeof(int), typeof(int) }).AsNotNull();
+                var mathMaxIntInt = typeof(Math).GetMethod(
+                    nameof(Math.Max),
+                    new[] { typeof(int), typeof(int) }).AsNotNull();
 
                 EmitLoadDimensions(
                     entryPoint.KernelIndexType,
@@ -170,11 +174,13 @@ namespace ILGPU.Runtime
                         if (dimIdx != 0 || customGroupSize < 1)
                             return;
                         // Stack: [extent.X]
-                        // Compute effective = min(extent.X, customGroupSize) and store
-                        // to local for re-use as groupDim.X below.
+                        // Compute effective = max(1, min(extent.X, customGroupSize)) and
+                        // store to local for re-use as groupDim.X below.
                         emitter.Emit(OpCodes.Dup);
                         emitter.EmitConstant(customGroupSize);
                         emitter.EmitCall(mathMinIntInt);
+                        emitter.EmitConstant(1);
+                        emitter.EmitCall(mathMaxIntInt);
                         emitter.Emit(LocalOperation.Store, effectiveGroupSizeLocal!.Value);
                         // gridDim.X = (extent.X + effective - 1) / effective.
                         emitter.Emit(LocalOperation.Load, effectiveGroupSizeLocal!.Value);

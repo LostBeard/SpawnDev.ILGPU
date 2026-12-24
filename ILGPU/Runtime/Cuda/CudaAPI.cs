@@ -686,6 +686,9 @@ namespace ILGPU.Runtime.Cuda
             IntPtr args,
             IntPtr kernelArgs)
         {
+            if (config.IsEmpty)
+                return CudaError.CUDA_SUCCESS;
+
             // dynamic shared memory above the kernel's current limit (48 KB a block in all) needs an opt-in first
             kernel.EnsureDynamicSharedMemory(config.SharedMemoryConfig.DynamicArraySize);
 

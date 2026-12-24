@@ -777,6 +777,9 @@ namespace ILGPU.Runtime.OpenCL
             RuntimeKernelConfig config)
             where THandler : struct, ILaunchHandler
         {
+            if (config.IsEmpty)
+                return CLError.CL_SUCCESS;
+
             var binding = stream.BindScoped();
 
             THandler handler = default;

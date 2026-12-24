@@ -556,6 +556,18 @@ namespace ILGPU
                 Bitwise.And(GroupDim.X > 0, GroupDim.Y > 0, GroupDim.Z > 0);
         }
 
+        /// <summary>
+        /// Returns true if there is no thread to run. Such a launch does nothing; the
+        /// drivers would refuse it.
+        /// </summary>
+        internal bool IsEmpty
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get =>
+                Bitwise.Or(GridDim.X == 0, GridDim.Y == 0, GridDim.Z == 0) ||
+                Bitwise.Or(GroupDim.X == 0, GroupDim.Y == 0, GroupDim.Z == 0);
+        }
+
         #endregion
     }
 }
