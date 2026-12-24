@@ -4246,6 +4246,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 return;
             }
 
+            if (value.Kind == BinaryArithmeticKind.Rem && resultGlslType == "int" && leftType == "int" && rightType == "int")
+            {
+                AppendLine($"{prefix}{target} = {SignedRemainder(left.ToString(), right.ToString())};");
+                return;
+            }
+
             if (value.Kind == BinaryArithmeticKind.Mul && resultGlslType == "float"
                 && !Backend.Context.Properties.FloatingPointContraction)
             {

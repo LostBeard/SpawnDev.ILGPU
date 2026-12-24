@@ -939,7 +939,7 @@ bool f64_is_inf(vec2 v) {
 
 vec2 f64_abs(vec2 a) {
     vec2 n = f64_neg(a);
-    return (a.x < 0.0 || (a.x == 0.0 && a.y < 0.0)) ? n : a;
+    return ((floatBitsToUint(a.x) >> 31u) != 0u || (a.x == 0.0 && a.y < 0.0)) ? n : a; // by the sign bit: |-0.0| is 0.0
 }
 
 vec2 f64_min(vec2 a, vec2 b) {
@@ -1066,10 +1066,6 @@ vec2 f64_round_away(vec2 v) {
     return _f64_round_nearest(v, true);
 }
 
-vec2 f64_ieee_rem(vec2 a, vec2 b) {
-    return f64_sub(a, f64_mul(b, f64_round_even(f64_div(a, b))));
-}
-
 vec2 f64_sqrt(vec2 a) {
     float hi = a.x;
     uint hb = floatBitsToUint(hi);
@@ -1098,8 +1094,33 @@ vec2 f64_copysign(vec2 a, vec2 b) {
     return ((floatBitsToUint(b.x) >> 31u) != 0u) ? n : m;
 }
 
+// C# double % : x - y * trunc(x / y), in the emulated precision. The quotient of an exact multiple can come out just below
+// the whole number (5.999...), and one just below a whole number can come out as it: what is left is then a whole y, or has
+// the other sign. One y puts both right. A finite x % Infinity is x, and the result has the sign of x, a zero too.
 vec2 f64_rem(vec2 a, vec2 b) {
-    return f64_sub(a, f64_mul(b, f64_trunc(f64_div(a, b))));
+    vec2 r = f64_sub(a, f64_mul(b, f64_trunc(f64_div(a, b))));
+    vec2 m = f64_abs(r);
+    vec2 d = f64_sub(m, f64_abs(b));
+    vec2 n = f64_neg(d);
+    bool other = m.x > 0.0 && ((floatBitsToUint(r.x) ^ floatBitsToUint(a.x)) >> 31u) != 0u;
+    vec2 c = d.x >= 0.0 ? d : m;
+    c = other ? n : c;
+    bool whole = f64_is_inf(b) && !f64_is_inf(a);
+    return f64_copysign(whole ? a : c, a);
+}
+
+// Math.IEEERemainder, x - y * RoundToEven(x / y), from the remainder of 2y: no quotient decides a tie.
+vec2 f64_ieee_rem(vec2 a, vec2 b) {
+    vec2 y = f64_abs(b);
+    vec2 x = f64_abs(f64_rem(a, f64_add(b, b)));
+    vec2 d = f64_sub(x, y);
+    bool first = f64_add(x, d).x > 0.0;
+    x = first ? d : x;
+    d = f64_sub(x, y);
+    bool second = first && f64_add(x, d).x >= 0.0;
+    x = second ? d : x;
+    vec2 n = f64_neg(x);
+    return (floatBitsToUint(a.x) >> 31u) != 0u ? n : x;
 }
 
 // pow / atan2 through f32 with .NET's special cases (F32PowAtan2Functions, defined after this library)
@@ -2217,7 +2238,7 @@ bool f64_ne(vec4 a, vec4 b) {
 
 vec4 f64_abs(vec4 a) {
     vec4 n = f64_neg(a);
-    return (a.x < 0.0 || (a.x == 0.0 && a.y < 0.0)) ? n : a;
+    return ((floatBitsToUint(a.x) >> 31u) != 0u || (a.x == 0.0 && a.y < 0.0)) ? n : a; // by the sign bit: |-0.0| is 0.0
 }
 
 vec4 f64_min(vec4 a, vec4 b) {
@@ -2301,10 +2322,6 @@ vec4 f64_round_away(vec4 v) {
     return f64_from_ieee754_bits(r.x, r.y);
 }
 
-vec4 f64_ieee_rem(vec4 a, vec4 b) {
-    return f64_sub(a, f64_mul(b, f64_round_even(f64_div(a, b))));
-}
-
 // Square root: the f32 estimate y0 corrected once by (a - y0^2) / (2 y0) with y0^2 exact
 // (two_prod) - about 48 bits, no divide - then one Newton step y = (y + a / y) / 2 in the full
 // representation. Correctly rounded like the two divide-based Newton steps it replaces, in
@@ -2348,8 +2365,33 @@ vec4 f64_copysign(vec4 a, vec4 b) {
     return ((floatBitsToUint(b.x) >> 31u) != 0u) ? n : m;
 }
 
+// C# double % : x - y * trunc(x / y), in the emulated precision. The quotient of an exact multiple can come out just below
+// the whole number (5.999...), and one just below a whole number can come out as it: what is left is then a whole y, or has
+// the other sign. One y puts both right. A finite x % Infinity is x, and the result has the sign of x, a zero too.
 vec4 f64_rem(vec4 a, vec4 b) {
-    return f64_sub(a, f64_mul(b, f64_trunc(f64_div(a, b))));
+    vec4 r = f64_sub(a, f64_mul(b, f64_trunc(f64_div(a, b))));
+    vec4 m = f64_abs(r);
+    vec4 d = f64_sub(m, f64_abs(b));
+    vec4 n = f64_neg(d);
+    bool other = m.x > 0.0 && ((floatBitsToUint(r.x) ^ floatBitsToUint(a.x)) >> 31u) != 0u;
+    vec4 c = d.x >= 0.0 ? d : m;
+    c = other ? n : c;
+    bool whole = f64_is_inf(b) && !f64_is_inf(a);
+    return f64_copysign(whole ? a : c, a);
+}
+
+// Math.IEEERemainder, x - y * RoundToEven(x / y), from the remainder of 2y: no quotient decides a tie.
+vec4 f64_ieee_rem(vec4 a, vec4 b) {
+    vec4 y = f64_abs(b);
+    vec4 x = f64_abs(f64_rem(a, f64_add(b, b)));
+    vec4 d = f64_sub(x, y);
+    bool first = f64_add(x, d).x > 0.0;
+    x = first ? d : x;
+    d = f64_sub(x, y);
+    bool second = first && f64_add(x, d).x >= 0.0;
+    x = second ? d : x;
+    vec4 n = f64_neg(x);
+    return (floatBitsToUint(a.x) >> 31u) != 0u ? n : x;
 }
 
 float _f32_pow(float x, float y);

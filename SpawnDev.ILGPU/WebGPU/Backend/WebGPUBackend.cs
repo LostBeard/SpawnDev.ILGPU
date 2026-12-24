@@ -1112,11 +1112,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// Float <c>%</c> through <see cref="global::ILGPU.FloatRemainder"/>: the exact truncated remainder C#
-        /// defines. The native lowering was <c>x - y * trunc(x / y)</c>, which is not exact - 0.3f % 0.1f gave 0 and
-        /// 1e30f % 3.3f gave 0 (2026-10-01). Float64 is the emulated double-float type here and keeps its own f64_rem.
-        /// </summary>
-        /// <summary>
         /// <see cref="IntrinsicMath.Dot4I8Packed(uint, uint, int)"/> / <see cref="IntrinsicMath.Dot4U8Packed(uint, uint, uint)"/>:
         /// <c>dot4I8Packed</c> / <c>dot4U8Packed</c> when the WGSL compiler has them, the expansion otherwise (one
         /// handler each; it reads <see cref="HasPackedInt8Dot"/> per kernel). Called before InitIntrinsicProvider.
@@ -1129,11 +1124,18 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             RegisterIntrinsic(typeof(IntrinsicMath).GetMethod(nameof(IntrinsicMath.Dot4U8Packed))!, WGSLCodeGenerator.GenerateDot4U8Packed);
         }
 
+        /// <summary>
+        /// Float <c>%</c> through <see cref="global::ILGPU.FloatRemainder"/>: the exact truncated remainder C#
+        /// defines. The native lowering was <c>x - y * trunc(x / y)</c>, which is not exact - 0.3f % 0.1f gave 0 and
+        /// 1e30f % 3.3f gave 0 (2026-10-01). Float64 is the emulated double-float type here and keeps its own f64_rem.
+        /// </summary>
         private void RegisterExactRemainder()
         {
             var manager = GetIntrinsicManager(Context);
             manager.RegisterBinaryArithmetic(global::ILGPU.IR.Values.BinaryArithmeticKind.Rem, BasicValueType.Float32,
                 new WebGPUIntrinsic(((System.Func<float, float, float>)global::ILGPU.FloatRemainder.Rem).Method, IntrinsicImplementationMode.Redirect));
+            manager.RegisterMethod(((System.Func<float, float, float>)global::ILGPU.Algorithms.XMath.IEEERemainder).Method,
+                new WebGPUIntrinsic(((System.Func<float, float, float>)global::ILGPU.FloatRemainder.IEEERemainder).Method, IntrinsicImplementationMode.Redirect));
         }
 
         [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "Closes a public generic math method over typeof(float). A primitive needs nothing preserved, and the generic math methods matched here declare no DynamicallyAccessedMembers requirement.")]

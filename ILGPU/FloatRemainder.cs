@@ -105,6 +105,34 @@ namespace ILGPU
             return Interop.IntAsFloat(resultBits);
         }
 
+        /// <summary>
+        /// The exact <c>MathF.IEEERemainder(x, y)</c> for <see cref="float"/>: x - y * n, where n is the whole number nearest to x / y and
+        /// the even one of two that are equally near. From the remainder of 2y, so no rounded quotient decides a tie.
+        /// </summary>
+        public static float IEEERemainder(float x, float y)
+        {
+            uint ux = Interop.FloatAsInt(x);
+            uint sx = ux & 0x80000000u;
+            uint ay = Interop.FloatAsInt(y) & 0x7FFFFFFFu;
+            uint r = Interop.FloatAsInt(Rem(Interop.IntAsFloat(ux ^ sx), Interop.IntAsFloat(Twice(ay)))); // 0 <= r < 2|y|, or NaN
+            if (r <= 0x7F800000u)
+            {
+                if (Twice(r) > ay)
+                {
+                    float d = Interop.IntAsFloat(r) - Interop.IntAsFloat(ay); // exact: r is between |y| / 2 and 2|y|
+                    r = Interop.FloatAsInt(d);
+                    if ((int)r >= 0 && Twice(r) >= ay)
+                        r = Interop.FloatAsInt(d - Interop.IntAsFloat(ay));
+                }
+                r ^= sx;
+            }
+            return Interop.IntAsFloat(r);
+        }
+
+        /// <summary>The bits of 2v for the bits of a v that is not negative: a subnormal shifts, the largest become infinite, NaN stays NaN.</summary>
+        private static uint Twice(uint bits) =>
+            bits < 0x00800000u ? bits << 1 : bits >= 0x7F800000u ? bits : bits >= 0x7F000000u ? 0x7F800000u : bits + 0x00800000u;
+
         /// <summary>The exact <c>x % y</c> for <see cref="double"/> (native-f64 backends).</summary>
         public static double Rem(double x, double y)
         {
@@ -178,5 +206,33 @@ namespace ILGPU
             }
             return Interop.IntAsFloat(resultBits);
         }
+
+        /// <summary>
+        /// The exact <c>Math.IEEERemainder(x, y)</c> for <see cref="double"/>: x - y * n, where n is the whole number nearest to x / y and
+        /// the even one of two that are equally near. From the remainder of 2y, so no rounded quotient decides a tie.
+        /// </summary>
+        public static double IEEERemainder(double x, double y)
+        {
+            ulong ux = Interop.FloatAsInt(x);
+            ulong sx = ux & 0x8000000000000000ul;
+            ulong ay = Interop.FloatAsInt(y) & 0x7FFFFFFFFFFFFFFFul;
+            ulong r = Interop.FloatAsInt(Rem(Interop.IntAsFloat(ux ^ sx), Interop.IntAsFloat(Twice(ay)))); // 0 <= r < 2|y|, or NaN
+            if (r <= 0x7FF0000000000000ul)
+            {
+                if (Twice(r) > ay)
+                {
+                    double d = Interop.IntAsFloat(r) - Interop.IntAsFloat(ay); // exact: r is between |y| / 2 and 2|y|
+                    r = Interop.FloatAsInt(d);
+                    if ((long)r >= 0 && Twice(r) >= ay)
+                        r = Interop.FloatAsInt(d - Interop.IntAsFloat(ay));
+                }
+                r ^= sx;
+            }
+            return Interop.IntAsFloat(r);
+        }
+
+        /// <summary>The bits of 2v for the bits of a v that is not negative: a subnormal shifts, the largest become infinite, NaN stays NaN.</summary>
+        private static ulong Twice(ulong bits) =>
+            bits < 0x0010000000000000ul ? bits << 1 : bits >= 0x7FF0000000000000ul ? bits : bits >= 0x7FE0000000000000ul ? 0x7FF0000000000000ul : bits + 0x0010000000000000ul;
     }
 }

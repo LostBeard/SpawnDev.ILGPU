@@ -435,6 +435,10 @@ namespace ILGPU.Algorithms
             where T : unmanaged
             where TRadixSortOperation : struct, IRadixSortOperation<T>
         {
+            // The WebGL sort scatters through buffers of its own (CreateWebGLScatterRadixSort) and never looks at this one.
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
+                return 1;
+
             LongIndex1D tempScanMemoryLong =
                 accelerator.ComputeScanTempStorageSize<T>(dataLength);
             IndexTypeExtensions.AssertIntIndexRange(tempScanMemoryLong);

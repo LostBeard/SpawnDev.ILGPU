@@ -11,30 +11,65 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   failed"), since 5.4.96. An example is a search that returns from inside a loop, in a kernel that reads the same buffer afterwards. Microsoft's shader compiler
   makes an invalid program of such a loop when it sets a flag where its counter ends it; ILGPU writes no such flag any more. Shaders that a library has built in
   advance have to be built again. Tests `LoopFirstExit_*`. (Found and taken apart by Geordi)
+- **FIX (WebGPU): a helper that gets the same `LocalMemory` array, or the same `ref` variable, for two of its parameters** and writes to it, such as a transform in place, did not
+  compile in Chrome when it was not inlined ("invalid aliased pointer argument"). It gets the array once now, with an offset for each parameter. Shaders with such a call
+  that a library has built in advance have to be built again. Test `LocalViewHelpers_OneArrayForTwoParameters_MatchHost`. (Found by Geordi)
+- **FIX (WebGPU in Chrome on Android and Linux): an array created in a loop of a kernel** (`var t = new float[8];`) **kept what the last pass had written.** WGSL says that it starts at zero in every
+  pass; Chrome did that once per call on Vulkan, until [its change of 2026-11-24](https://github.com/google/dawn/commit/a61a46bb8). ILGPU writes the zeros out now, which is right in every version.
+  Tests `LocalArray_*`, on Dawn with Vulkan (`node-webgpu-tests.yml`).
+- **WebGPU: a launch during `PrecompileAsync` waits for that build.** A launch that came before the pipeline was ready started the same build again, so starting the builds together
+  with a download could cost time instead of saving it. `WebGPUAccelerator.BuildingPipelineCount` says how many pipelines the browser is building, for a progress line on a first visit.
+  Tests `DeferredPipelines_ALaunchDuringPrecompileWaitsForThatBuild`, `DeferredPipelines_AFailedPrecompileLeavesTheCache`. (Found and asked for by Tuvok)
 - **WebGPU in Firefox: waiting for the device takes a millisecond, not a tenth of a second.** Firefox before 164 looks for finished GPU work every 100 ms only,
   and at every submit ([Mozilla bug 1870699](https://bugzilla.mozilla.org/show_bug.cgi?id=1870699)). While a program waits for a read-back or for
   `SynchronizeAsync`, ILGPU submits nothing again and again there; other browsers are left alone. Measured in Firefox 157 on an RTX 2060:
   a read-back of 80 bytes takes 1 ms instead of 100, and work of 20 to 27 ms is noticed after 21 to 26 ms instead of 101. In a program that reads back a lot this adds up:
   Qwen4 in ILGPU.ML answers with 6.7 to 7.7 tokens a second instead of 1.3 to 1.6, with the same words. Test `HurriedWaits_*`. (Found and measured by Lore)
 - **WebGPU: comparisons of floats without short circuits.** A comparison that must be right for NaN looks at the bits of both values first, and joined the
-  checks with `||` and `&&`. Chrome's software adapter (SwiftShader) did not finish a kernel with 42 of them; with `|`, and one integer comparison per check,
-  it takes half a second. The other side of a constant or of a converted integer needs one check only. WebGL has the shorter checks too. `BFloat16`, FP8 and
-  4-bit values are compared this way as well: NaN was not looked at. Shaders that a library has built in advance with an older version are not used any more: rebuild it. Tests `FloatCompares_*` (found by Worf, measured by Tuvok). MEASURE
+  checks with `||` and `&&`. Chrome's software adapter (SwiftShader) did not finish a kernel with 42 of them within a minute; with `|`, and one integer comparison per check,
+  it is compiled and has run after 0.35 s (ILGPU.ML's `FloorGroupImpl`, on GitHub's Windows machine). The other side of a constant or of a converted integer needs one check only. WebGL has the shorter checks too. `BFloat16`, FP8 and
+  4-bit values are compared this way as well: NaN was not looked at. Shaders that a library has built in advance with an older version are not used any more: rebuild it. Tests `FloatCompares_*` (found by Worf, measured by Tuvok).
 - **FIX (every backend but the CPU): a comparison with a constant on its left side was wrong for NaN.** `1 < x` was true and `!(1 >= x)` false for an `x` that is
   not a number: ILGPU puts the constant on the right side, and took "less" with swapped sides for "less" negated. `!(a < b)` of two constants with a NaN among
   them, as in a helper that is called with constants, was wrong too. Tests `FloatCompares_*`. (An old fault of ILGPU itself)
+- **FIX (every backend but the CPU): a comparison that becomes a float was not 1 but 1.4e-45,** the smallest number above zero: `float x = a < b ? 1 : 0;`, which the C# compiler makes
+  a comparison and a conversion in a Release build. `a < b ? 1f : 0f` was right. Test `ComparisonArithmetic_ComparisonsAsFloats_MatchHost`. (An old fault of ILGPU itself, found through the
+  fix of [ILGPU's issue 1615](https://github.com/m4rs-mt/ILGPU/issues/1615) for its version 2.0)
+- **FIX (WebGL in Chrome on Android and Linux): `%` of negative whole numbers was wrong.** `-7 % 3` was 2 and `1 % -8` was -7: GLSL ES leaves `%` undefined when a number is negative,
+  and Chrome's Vulkan path gives the result the sign of the divisor. ILGPU writes `x - x / y * y` now, which is C#'s result everywhere. Direct3D was right before.
+  Test `SignedRemainder_NegativeOperands_MatchHost`.
+- **FIX (WebGPU, WebGL): `x % y` of doubles could be `y` for an exact multiple,** such as `-1234.5 % 1234.5`, on a GPU whose division is not exact: the quotient came out just below the
+  whole number. A finite `x % Infinity` was NaN and is `x` now, and the result has the sign of `x` for a zero too. `Math.Abs(-0.0)` is `0.0`. Test `DoubleRemainders_MultiplesAndTies_MatchHost`.
+- **FIX (every backend but OpenCL and the CPU): `XMath.IEEERemainder` is exact.** A rounded quotient decided which of two equally near multiples is taken, and large quotients lost the
+  result: `FloatRemainder.IEEERemainder` computes it without one. Tests `FloatIeeeRemainder_IsExact`, `DoubleRemainders_MultiplesAndTies_MatchHost`.
+- **FIX (WebGL): a sort or a scan asked for up to 268 MB of working memory, whatever its size.** `ComputeRadixSortTempStorageSize`, `ComputeRadixSortPairsTempStorageSize` and
+  `ComputeScanTempStorageSize` counted one element for each vertex a draw call may have; WebGL's own sort and scan never look at that memory. A few bytes now.
+  Test `SortAndScan_WorkingMemoryOfAFewElements_IsSmall`.
+- **FIX (Velocity): `Accelerator.CurrentType` was `CPU` in a kernel whenever Velocity ran the launch as the kernel's own code on the processor,** which it does with small launches
+  and with wide ones that are faster that way, since 5.4.92. It is `Velocity` in every launch now. Test `AcceleratorCurrentType_InKernel_IsTheBackendsType`.
 - **FIX (CUDA, OpenCL, CPU, Velocity, Wasm with barriers): a launch over no threads threw a `DivideByZeroException`** or an error of the driver, for example a kernel over a list that is
   empty this time. It does nothing now, on every backend. Tests `EmptyLaunch_*` (found by Geordi on Velocity).
 - **FIX (WebGPU): an index launch of a kernel loaded with its own group size** (`LoadImplicitlyGroupedStreamKernel`) reached only the first elements when the size
   was below 64 (8 x 8 in 2D, 4 x 4 x 4 in 3D), and launched groups for nothing when it was above. Test `OwnGroupSize_ReachesEveryElement`.
+- **FIX (CUDA): a `switch` could give wrong numbers, without an error.** When a case or the default goes straight to a place where values from several ways meet (the head of a loop, the code behind the switch), these values
+  have to be set on the way. The default did not set them, and every case set those of all the others, too. Each way sets its own now, as on OpenCL. Tests `SwitchEdges_*`, `SwitchToOneBlock_*`. (An old fault of ILGPU itself)
 - **FIX: a switch whose cases all go to the same place** left one argument for each case in the values behind it when the compiler made a plain jump of it. The IR
   verifier (off by default) refused such a method. Tests `SwitchToOneBlock_*`; found by the random kernels of `Scripts/ControlFlowTests`.
+- **A kernel that is loaded for the second time is kept.** Code that loads a kernel on every call and holds it for that one launch (`accelerator.LoadAutoGroupedStreamKernel<...>(K)(n, view)`) had it compiled anew after every garbage
+  collection, without a sign of it. The accelerator now keeps the 512 to 1,024 kernels that were loaded again last, until `ClearCache`; a kernel that is loaded once lives as long as somebody holds it, as before.
+  The same speech program loads 91 kernels now, and loaded 215 without this rule. `Accelerator.MaxNumberOfKeptKernels`, 0 keeps none. A kernel that was disposed is not given out by the cache any more. Tests `KernelLifetime_*`. (Found by Worf and Tuvok in ILGPU.ML)
+- **FIX (CUDA, OpenCL): an object that was collected without `Dispose` could stop everything on the device.** Its finalizer released it, that is, called the driver while it held the accelerator's
+  lock. On a GeForce 940MX (driver 430.63) `cuModuleUnload` of an abandoned kernel never came back there, and every other thread waited for the lock: a program that speaks and listens hung in 5 of 5 runs, and in none of 6 now. A buffer that was collected while a stream recorded a graph in global
+  mode ended the process with an access violation in the driver (RTX 4070). Finalizers do not call the driver any more: the next allocation or page lock releases abandoned buffers and page locks, a synchronization
+  everything else once no stream has work left, on the thread that uses the accelerator, without the lock, and not during a capture. `Accelerator.NumberFinalizedObjects` says how many wait. Tests `FinalizedObjects_*`, `CudaGraph_FinalizersDuringACapture_*`. (Found by Worf)
 - **FIX (OpenCL): a `[NoInlining]` function with a parameter of type `Half`, `BFloat16` or FP8** did not compile ("use of undeclared identifier"). Test
   `NoInliningHelper_SmallFloatParameters`.
 - **WebGPU: the replay of a captured plan puts a run of dispatches into one compute pass**, as every other launch does since 5.3.1. It opened a pass for each.
-  `WebGPUBackend.BatchSinglePass = false` restores that. MEASURE
+  A replay of 1,024 small dispatches is encoded in 3.6 ms instead of 7.1 (Dawn on GitHub's software Vulkan, median of 11 each, in turn). `WebGPUBackend.BatchSinglePass = false` restores the
+  old way, for the next replay already. Test `DispatchPlan_ReplayInOnePassOrInOnePassEach_*`.
 - **CUDA, OpenCL, Velocity: struct variables handed to a helper by reference are kept in registers** when the helper is inlined late, as on WebGPU and WebGL.
-  They stayed in local memory. MEASURE
+  They stayed in local memory. A kernel of six large helpers that share one struct of eight fields: 1,284 loads and stores of local memory in the PTX, none now; the PTX has 48 KB instead of 108, the OpenCL source 92
+  instead of 184. On an RTX 4070 it runs in 7.6 ms instead of 7.8 to 8.1 (CUDA) and 7.6 instead of 7.7 to 7.9 (OpenCL): NVIDIA's compiler had removed most of it by itself.
 - **FIX (OpenCL): two threads that launched the same kernel at the same time got each other's arguments**: wrong numbers, without an error, for example when two
   models work at once. An OpenCL kernel object keeps the arguments of its next launch; the launcher holds a lock from the first argument to the launch now.
   Measured on an Intel HD 620: 3 to 56 of 600 launches wrong before, none now, and no loss of speed. Test `ConcurrentLaunches_OfOneKernel_KeepTheirArguments`. (Found by Worf)

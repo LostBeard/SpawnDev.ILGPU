@@ -337,7 +337,7 @@ Every backend is tested through one command. **PlaywrightMultiTest** drives the 
 dotnet test PlaywrightMultiTest/PlaywrightMultiTest.csproj -c Release
 ```
 
-Scope a run with environment variables. `PMT_FILTER` is a comma-separated list of substrings matched against the test name, class and method, and `PMT_LANES` selects backend lanes by test class name. Use these instead of `dotnet test --filter`, which only narrows what NUnit reports while the scheduler still runs everything.
+Scope a run with environment variables. `PMT_FILTER` is a comma-separated list of substrings matched against the test name, class and method (one with `!` in front leaves tests out: `Sort,!Pairs`), and `PMT_LANES` selects backend lanes by test class name. Use these instead of `dotnet test --filter`, which only narrows what NUnit reports while the scheduler still runs everything.
 
 ```bash
 PMT_FILTER=AlgorithmRadixSortPairsTest dotnet test PlaywrightMultiTest/PlaywrightMultiTest.csproj

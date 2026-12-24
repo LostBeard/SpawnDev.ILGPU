@@ -83,6 +83,7 @@ namespace ILGPU.Runtime.Cuda
                 CurrentAPI.SynchronizeStream(streamPtr));
 
             binding.Recover();
+            Accelerator.ReleaseFinalizedObjects();
         }
 
         /// <inheritdoc/>
@@ -303,6 +304,10 @@ namespace ILGPU.Runtime.Cuda
         #endregion
 
         #region IDisposable
+
+        /// <inheritdoc/>
+        internal override void OnFinalized() =>
+            CaptureEnded(); // abandoned mid-capture: as long as it counted, nothing would be released
 
         /// <summary>
         /// Disposes this Cuda stream.

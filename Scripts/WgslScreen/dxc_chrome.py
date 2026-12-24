@@ -26,7 +26,8 @@ if not dxc: sys.exit("dxc.exe not found: install the Windows SDK or set DXC_EXE"
 files = sorted((f for x in a.paths for f in (x.glob("*.wgsl") if x.is_dir() else [x])), key=lambda f: -f.stat().st_size)
 total = len(files)
 if a.than: files = [f for f in files if not ((a.than / f.name).exists() and (a.than / f.name).read_bytes() == f.read_bytes())]
-if not files: sys.exit(f"nothing to compile ({total} shaders found)" if a.than and total else 1)
+if not files:
+    print(f"nothing to compile ({total} shaders found)"); sys.exit(0 if a.than and total else 1)
 
 
 def run(*command):

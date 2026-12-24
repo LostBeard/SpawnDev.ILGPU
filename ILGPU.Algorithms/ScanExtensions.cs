@@ -164,6 +164,9 @@ namespace ILGPU.Algorithms
             return accelerator.AcceleratorType switch
             {
                 AcceleratorType.CPU => 1,
+                // The WebGL scan has its own buffers (CreateWebGLHillisSteeleScan) and never looks at this one. Its groups have one
+                // thread each, so the formula below asked for one element per vertex a draw call may have: 16.8 million.
+                AcceleratorType.WebGL => 1,
                 // Wasm hybrid scan: uses single-group for small data (RadixSort
                 // histograms), multi-pass for large data. The multi-pass scan's
                 // TempViewManager needs gridDim+1 elements, but RadixSort pre-

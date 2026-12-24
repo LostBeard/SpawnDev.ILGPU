@@ -187,16 +187,26 @@ namespace SpawnDev.ILGPU.WebGPU
         /// Starts building the pipeline in the background (<c>createComputePipelineAsync</c>) and returns at once; batches that
         /// dispatch it are queued until it is ready (<see cref="Backend.WebGPUBackend.DeferPipelineBuilds"/>).
         /// </summary>
-        internal static WebGPUComputeShader CreateDeferred(WebGPUNativeAccelerator accelerator, string wgslSource, string entryPoint, string? label)
+        /// <param name="accelerator">The accelerator.</param>
+        /// <param name="wgslSource">The WGSL.</param>
+        /// <param name="entryPoint">The entry function.</param>
+        /// <param name="label">The pipeline's label.</param>
+        /// <param name="ahead">No launch needs it yet (only the diagnostic counters look at this).</param>
+        internal static WebGPUComputeShader CreateDeferred(WebGPUNativeAccelerator accelerator, string wgslSource, string entryPoint, string? label, bool ahead = false)
         {
             var device = accelerator.RequireDevice($"Creating compute shader '{label ?? entryPoint}'");
-            using var pair = SpawnJSRuntime.Instance.Call<GPUDevice, string, string, string, SpawnJSObjectReference>(
-                "ilgpuWebGPUPlan.createPipelineDeferred", device, wgslSource, entryPoint, label ?? entryPoint);
+            using var pair = SpawnJSRuntime.Instance.Call<GPUDevice, string, string, string, bool, SpawnJSObjectReference>(
+                "ilgpuWebGPUPlan.createPipelineDeferred", device, wgslSource, entryPoint, label ?? entryPoint, ahead);
             var shader = new WebGPUComputeShader(accelerator, wgslSource, entryPoint);
             shader._deferredPipeline = pair.Get<SpawnJSObject>(0);
             shader._deferredLayout = pair.Get<SpawnJSObject>(1);
             return shader;
         }
+
+        /// <summary>Ends when the pipeline is built: an empty string, or why the build failed. At once for one that was not deferred.</summary>
+        internal Task<string> WhenBuiltAsync() => _deferredPipeline is null || _disposed
+            ? Task.FromResult("")
+            : SpawnJSRuntime.Instance.CallAsync<SpawnJSObject, string>("ilgpuWebGPUPlan.whenBuilt", _deferredPipeline);
 
         private WebGPUComputeShader(WebGPUNativeAccelerator accelerator, string wgslSource, string entryPoint)
         {

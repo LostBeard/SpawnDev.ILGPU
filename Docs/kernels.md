@@ -331,6 +331,10 @@ _renderKernel = accelerator.LoadAutoGroupedStreamKernel<
 _renderKernel(buffer.IntExtent, buffer.View, time, zoom);
 ```
 
+A kernel lives as long as you hold what was loaded; the next garbage collection after that frees it. Since 5.4.97 the accelerator itself keeps a kernel that is loaded for the second time, so
+code that loads it on every call does not compile it anew after each collection (`accelerator.MaxNumberOfKeptKernels`, `accelerator.ClearCache(...)` lets them go). A field is still the better
+place: a load looks the kernel up in the cache and makes a new delegate.
+
 > **Note:** The delegate type for `LoadAutoGroupedStreamKernel` does **not** include an `AcceleratorStream` parameter. The index type is the first argument when calling.
 
 ### Explicitly Grouped Kernels

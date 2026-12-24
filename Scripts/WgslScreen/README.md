@@ -26,6 +26,9 @@ a build with a WebGPU IR pass switched on against the same build with the pass s
   DXC refuses. Do this for the suite and every consumer after a change to how control flow is written. Needs the Windows SDK's `dxc.exe`.
 - **GLSL.** `--webgl` writes the WebGL shaders (`.glsl`) instead, and `node glsl_chrome.js <playwright package> <folder>...` compiles them in
   the installed Chrome (up to 1 MB each: larger ones take minutes and all of its memory). A kernel that needs what WebGL does not have (atomics, shared memory) is an EXCEPTION with the reason.
+- **This version against the last release, on GitHub.** The workflow `shader-screen.yml` does all of the above for the suite, SpawnDev.ILGPU.ML and
+  SpawnDev.Codecs, with and without `--subgroups`, `--grouped` and `--webgl`, each on its own machine and without a GPU; `compare_screens.py` lists
+  the kernels that lost their shader and the shaders whose text changed. Start it by hand, or push to the branch `data/shader-screen`.
 - **ON versus OFF.** Every group is run twice, once with the default (ON) and once with the switch set to false (OFF),
   and `report.py` compares the two: status changes, naga changes, byte-identical shaders, size totals.
 

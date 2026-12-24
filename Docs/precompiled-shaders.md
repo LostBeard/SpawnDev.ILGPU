@@ -403,7 +403,10 @@ the GPU queue at first use, one pipeline at a time. Three mechanisms keep it off
   call-site change. `includeEmbedded: true` also builds every loaded library's embedded shaders, used or not.
 - **Built ahead for the kernels about to run.** `await webgpu.PrecompileAsync(kernel, new KernelSpecialization(256, null))` (or
   `PrecompileAsync(kernel, groupDim)` / `PrecompileAutoGroupedAsync(kernel)`) builds exactly one kernel's pipeline; start several
-  and `Task.WhenAll` them on a first visit.
+  and `Task.WhenAll` them on a first visit. You need not wait for them: start them together with a download, and launch when the
+  data is there. A launch that comes before the build is done waits for the rest of it (5.4.97; it started the same build again
+  before). `webgpu.BuildingPipelineCount` says how many are not ready, for a progress line. A plan that is captured
+  (`BeginDispatchCapture`) needs the finished pipeline: await the task before you capture.
 - **Built in the background otherwise (5.4.74, on by default).** `WebGPUBackend.DeferPipelineBuilds`: a pipeline nothing built
   ahead is built with `createComputePipelineAsync`, and the dispatch batches that use it wait in a queue while the host keeps
   recording, so every new pipeline of a run builds in parallel. While work is queued, every queue operation on the device

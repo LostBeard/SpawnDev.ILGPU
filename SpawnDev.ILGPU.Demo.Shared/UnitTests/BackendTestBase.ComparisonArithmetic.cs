@@ -73,5 +73,75 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         throw new Exception($"{names[k]} with a = {a[i]}, b = {b[i]}: {got[i * ComparisonArithmeticCount + k]}, expected {want}");
                 }
         });
+
+        // A comparison that becomes a float: `clt; conv.r4`. The front end made it "1 or 0 of the type float" with the RAW value 1, that is
+        // 1.4e-45, on every backend that compiles the IR (2026-12-24, after ILGPU's issue 1615, whose fix mentions it).
+        const int ComparisonToFloatCount = 10;
+
+        static float ComparisonToFloat(int a, int b, int k)
+        {
+            if (k == 0) return a < b ? 1 : 0;
+            if (k == 1) return (a < b ? 1 : 0) * 2.5f;
+            if (k == 2) return a < 0 ? 2 : b != 0 ? 0 : 1;
+            if (k == 3) return a == b ? 1u : 0u;
+            if (k == 4) return a < b && b > 3 ? 1 : 0;
+            if (k == 5) { bool less = a < b; return less ? 1 : 0; }
+            if (k == 6) return (a > b ? 1L : 0L) + 0.5f;
+            if (k == 7) return (float)(double)(a != b ? 1 : 0) - (a >= b ? 1 : 0) * 4f;
+            if (k == 8) return (byte)(a < b ? 1 : 0);
+            return (a < b ? 1f : 0f) + (a <= b ? 0 : 1) + (a > 0 == b > 0 ? 1 : 0);
+        }
+
+        static double ComparisonToDouble(int a, int b, int k)
+        {
+            if (k == 0) return a < b ? 1 : 0;
+            if (k == 1) return (a < b ? 1 : 0) * 2.5;
+            if (k == 2) return a < 0 ? 2 : b != 0 ? 0 : 1;
+            if (k == 3) return a == b ? 1u : 0u;
+            if (k == 4) return a < b && b > 3 ? 1 : 0;
+            if (k == 5) { bool less = a < b; return less ? 1 : 0; }
+            if (k == 6) return (a > b ? 1L : 0L) + 0.5;
+            if (k == 7) return (a != b ? 1 : 0) - (a >= b ? 1 : 0) * 4.0;
+            if (k == 8) return (byte)(a < b ? 1 : 0);
+            return (a < b ? 1.0 : 0.0) + (a <= b ? 0 : 1) + (a > 0 == b > 0 ? 1 : 0);
+        }
+
+        static void ComparisonToFloatKernel(Index1D i, ArrayView<int> av, ArrayView<int> bv, ArrayView<float> o) =>
+            o[i] = ComparisonToFloat(av[i / ComparisonToFloatCount], bv[i / ComparisonToFloatCount], i % ComparisonToFloatCount);
+        static void ComparisonToDoubleKernel(Index1D i, ArrayView<int> av, ArrayView<int> bv, ArrayView<double> o) =>
+            o[i] = ComparisonToDouble(av[i / ComparisonToFloatCount], bv[i / ComparisonToFloatCount], i % ComparisonToFloatCount);
+
+        [TestMethod]
+        public async Task ComparisonArithmetic_ComparisonsAsFloats_MatchHost() => await RunTest(async accelerator =>
+        {
+            const int n = 48;
+            var a = new int[n];
+            var b = new int[n];
+            var rng = new Random(0xB002);
+            for (int k = 0; k < n; k++)
+            {
+                a[k] = rng.Next(-6, 7);
+                b[k] = k % 5 == 0 ? a[k] : rng.Next(-6, 7);
+            }
+            using var dA = accelerator.Allocate1D(a);
+            using var dB = accelerator.Allocate1D(b);
+            using var dF = accelerator.Allocate1D<float>(n * ComparisonToFloatCount);
+            using var dD = accelerator.Allocate1D<double>(n * ComparisonToFloatCount);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<float>>(ComparisonToFloatKernel)((int)dF.Length, dA.View, dB.View, dF.View);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<double>>(ComparisonToDoubleKernel)((int)dD.Length, dA.View, dB.View, dD.View);
+            await accelerator.SynchronizeAsync();
+            var f = await dF.CopyToHostAsync<float>();
+            var d = await dD.CopyToHostAsync<double>();
+            var wrong = new SortedDictionary<string, string>();
+            for (int i = 0; i < f.Length; i++)
+            {
+                int j = i / ComparisonToFloatCount, k = i % ComparisonToFloatCount;
+                float wantF = ComparisonToFloat(a[j], b[j], k);
+                double wantD = ComparisonToDouble(a[j], b[j], k);
+                if (f[i] != wantF) wrong.TryAdd($"float {k}", $"{f[i]:R}, not {wantF:R} (a = {a[j]}, b = {b[j]})");
+                if (d[i] != wantD) wrong.TryAdd($"double {k}", $"{d[i]:R}, not {wantD:R} (a = {a[j]}, b = {b[j]})");
+            }
+            if (wrong.Count > 0) throw new Exception($"{wrong.Count} of {2 * ComparisonToFloatCount} expressions wrong: {string.Join("; ", wrong.Select(w => $"{w.Key}: {w.Value}"))}");
+        });
     }
 }

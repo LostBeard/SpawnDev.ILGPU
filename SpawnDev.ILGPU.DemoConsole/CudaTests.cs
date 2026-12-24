@@ -358,6 +358,89 @@ public class CudaTests : BackendTestBase
         await Task.CompletedTask;
     });
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void AbandonBuffers(Accelerator accelerator) { for (int i = 0; i < 4; i++) accelerator.Allocate1D<byte>(1 << 20); }
+
+    static void SpinKernel(Index1D i, ArrayView<int> output, int iterations)
+    {
+        int x = output[i];
+        for (int n = 0; n < iterations; n++) x = (x ^ n) * 16777619 + 1;
+        output[i] = x;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void LaunchAndForget(Accelerator accelerator, AcceleratorStream stream, ArrayView<int> output, int iterations) =>
+        accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, int>(SpinKernel)(stream, 1, output, iterations);
+
+    // A kernel that is loaded for one launch and forgotten (ILGPU.ML's LeakyReLU did that) is collected while the launch still waits. It must
+    // not be unloaded when another stream is synchronized, only when its own is done.
+    [TestMethod]
+    public async Task FinalizedObjects_AKernelStaysUntilItsLaunchIsDone() => await RunTest(async accelerator =>
+    {
+        using var output = accelerator.Allocate1D<int>(1);
+        using var other = (CudaStream)accelerator.CreateStream();
+        var isBusy = typeof(Accelerator).GetMethod("IsBusy", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        accelerator.MaxNumberOfKeptKernels = 0; // it is loaded more than once here
+        output.MemSetToZero();
+        accelerator.Synchronize();
+        int expected = 0;
+        for (int iterations = 1 << 23; iterations <= 1 << 26; iterations *= 2)
+        {
+            LaunchAndForget(accelerator, other, output.View, iterations);
+            for (int n = 0; n < iterations; n++) expected = (expected ^ n) * 16777619 + 1;
+            LaunchAndForget(accelerator, other, output.View, iterations);
+            for (int n = 0; n < iterations; n++) expected = (expected ^ n) * 16777619 + 1;
+            CollectAndFinalize("a kernel");
+            int before = accelerator.NumberFinalizedObjects;
+            accelerator.DefaultStream.Synchronize();
+            int after = accelerator.NumberFinalizedObjects;
+            bool stillBusy = (bool)isBusy.Invoke(accelerator, new object[] { other })!; // it was at both counts, then
+            other.Synchronize();
+            int atTheEnd = accelerator.NumberFinalizedObjects;
+            var got = output.GetAsArray1D()[0];
+            if (got != expected) throw new Exception($"{iterations} iterations: {got}, expected {expected}");
+            if (!stillBusy) continue;
+            if (before < 1) throw new Exception("the kernel was not collected: this did not test what it names");
+            if (after != before) throw new Exception($"{before - after} of {before} objects were released while a stream was busy");
+            if (atTheEnd != 0) throw new Exception($"{atTheEnd} objects are left after the stream was done");
+            return;
+        }
+        await Task.CompletedTask;
+        // releasing the kernel too early shows here as well: the driver unloads it only after its launch, so the synchronization of the default stream waits for the other one
+        throw new Exception("the other stream was never busy any more after the default stream's synchronization: that waited for its launch (a kernel released too early does), or no launch took long enough");
+    });
+
+    // A buffer that is collected while a stream records a graph: a cuMemFree of its finalizer destroys a capture in global mode, whatever
+    // thread it comes from. It is released after the capture.
+    [TestMethod]
+    public async Task CudaGraph_FinalizersDuringACapture_DoNotDestroyIt() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture)
+            throw new UnsupportedTestException("The CUDA driver has no graph API");
+        const int length = 4096;
+        var host = new byte[length];
+        for (int i = 0; i < length; i++) host[i] = (byte)(i * 31 + 7);
+        using var source = accelerator.Allocate1D(host);
+        using var target = accelerator.Allocate1D<byte>(length);
+        using var stream = (CudaStream)accelerator.CreateStream();
+        target.MemSetToZero();
+        accelerator.Synchronize();
+        AbandonBuffers(accelerator);
+        stream.BeginCapture(CudaStreamCaptureMode.Global);
+        source.View.CopyTo(stream, target.View);
+        for (int round = 0; round < 3; round++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
+        using var graph = stream.EndCapture();
+        if (accelerator.NumberFinalizedObjects < 1) throw new Exception("nothing was collected during the capture: this did not test what it names");
+        using var exec = graph.Instantiate();
+        exec.Launch(stream);
+        stream.Synchronize();
+        var got = target.GetAsArray1D();
+        for (int i = 0; i < length; i++)
+            if (got[i] != host[i]) throw new Exception($"byte {i} = {got[i]}, expected {host[i]}");
+        if (accelerator.NumberFinalizedObjects != 0) throw new Exception($"{accelerator.NumberFinalizedObjects} objects were not released after the capture");
+        await Task.CompletedTask;
+    });
+
     // CudaStream.WaitFor as fork / join inside a graph capture (Tuvok 2026-11-10: two independent GEMVs of a decode
     // layer as parallel graph branches). Fork: the side stream waits on the capturing stream and joins its capture.
     // Join: the capturing stream waits on the side stream before EndCapture. Each replay must run BOTH branches and then

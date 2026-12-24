@@ -76,6 +76,9 @@ namespace ILGPU.Runtime
         public ArrayView<T> ArrayView { get; private set; }
 
         /// <inheritdoc/>
+        internal override bool HoldsMemory => true;
+
+        /// <inheritdoc/>
         protected override void DisposeAcceleratorObject(bool disposing)
         {
             if (disposing)

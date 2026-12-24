@@ -248,20 +248,23 @@ namespace ILGPU.IR.Construction
                         0),
                     CompareKind.NotEqual);
             }
-            // Match bool to X
-            else if (node.BasicValueType == BasicValueType.Int1)
+            // Match bool to X (a constant bool is folded below)
+            else if (node.BasicValueType == BasicValueType.Int1 &&
+                node is not PrimitiveValue)
             {
+                // The number 1 of the target type: the raw value 1 of a float type
+                // is not 1.0 but the smallest number above zero
                 return CreatePredicate(
                     location,
                     node,
-                    CreatePrimitiveValue(
+                    CreateConvert(
                         location,
-                        targetPrimitiveType.BasicValueType,
-                        1),
-                    CreatePrimitiveValue(
+                        CreatePrimitiveValue(location, true),
+                        targetPrimitiveType),
+                    CreateConvert(
                         location,
-                        targetPrimitiveType.BasicValueType,
-                        0));
+                        CreatePrimitiveValue(location, false),
+                        targetPrimitiveType));
             }
 
 

@@ -11,7 +11,7 @@ cd SpawnDev.ILGPU.NodeTests
 npm install
 dotnet build -c Release
 node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs                  # all tests
-node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs RadixSort        # tests whose name contains RadixSort
+node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs RadixSort        # tests whose name contains RadixSort (or several names: A,B)
 node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs --skip=A,B       # leave out tests whose name contains A or B
 ```
 

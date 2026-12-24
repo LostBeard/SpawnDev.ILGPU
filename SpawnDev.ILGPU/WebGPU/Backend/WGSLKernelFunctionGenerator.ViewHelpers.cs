@@ -40,9 +40,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// The view parameters of the helper being emitted whose root is a LOCAL array of a caller (LocalMemory): each is
         /// a <c>ptr&lt;function, array&lt;T, N&gt;&gt;</c> parameter (value: that WGSL array type) plus an element offset.
         /// Unlike a kernel binding, the caller's array is not visible inside the function, so an access does not
-        /// redirect to the root: it indexes through the pointer (GenerateCode(LoadElementAddress)).
+        /// redirect to the root: it indexes through the pointer (GenerateCode(LoadElementAddress)). Pointer: the name of that
+        /// parameter, or of an earlier one when the call passes the same array twice (<see cref="SharedPointers"/>).
         /// </summary>
-        private readonly Dictionary<Parameter, string> _localViewParams = new();
+        private readonly Dictionary<Parameter, (string ArrayType, string Pointer)> _localViewParams = new();
 
         /// <summary>True when <paramref name="value"/> is a view parameter of the helper being emitted (bound or local).</summary>
         private bool IsHelperViewParam(Value value) =>
@@ -66,7 +67,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private string LocalRootArrayType(Value root)
         {
             if (root is Parameter p && _localViewParams.TryGetValue(p, out var forwarded))
-                return forwarded;
+                return forwarded.ArrayType;
             var alloca = LocalArrayOf(root)!;
             string type = Load(alloca).Type;
             if (!type.StartsWith("array<", StringComparison.Ordinal))
@@ -158,6 +159,41 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return to64 ? $"i64_from_i32({expr})" : $"i64_to_i32({expr})";
         }
 
+        /// <summary>The pointer to a local root: the address of the kernel's (or this helper's) local array, or a forwarded pointer parameter.</summary>
+        private string LocalRootPointer(Value root) =>
+            root is Parameter p ? _localViewParams[p].Pointer : "&" + Load(LocalArrayOf(root)!).Name;
+
+        /// <summary>
+        /// For each argument that is a pointer in WGSL (a local array, a reference to a local variable): the first argument with the
+        /// same pointer, or -1. WGSL forbids two parameters for one variable when the function writes through either of them
+        /// ("invalid aliased pointer argument"; Chrome's check only, naga and DXC let it pass), and C# allows it: a transform in place
+        /// takes its input and its output from one array. So the variable is passed once, and the later parameters use that pointer,
+        /// each with its own element offset. (Geordi, SpawnDev.Codecs' VP9 intra kernels, 2026-12-24)
+        /// </summary>
+        private int[] SharedPointers(MethodCall methodCall, Value?[] roots)
+        {
+            var parameters = methodCall.Target.Parameters;
+            var shared = new int[parameters.Count];
+            var first = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < shared.Length; i++)
+            {
+                shared[i] = -1;
+                string pointer;
+                if (roots[i] is Value root)
+                {
+                    if (!IsLocalRoot(root)) continue;       // a binding: only its offset is passed
+                    pointer = LocalRootPointer(root);
+                }
+                else if (parameters[i].ParameterType is PointerType)
+                    // the variable itself, or the pointer parameter of the helper being emitted (two of its own can share one name)
+                    pointer = "&" + Load(StripViewCasts(methodCall[i])).Name.TrimStart('&');
+                else
+                    continue;
+                if (!first.TryAdd(pointer, i)) shared[i] = first[pointer];
+            }
+            return shared;
+        }
+
         /// <summary>
         /// Emits a call to a view-taking helper as a call to its fn for this call's binding tuple, emitting that fn on first
         /// use. False when <paramref name="methodCall"/> does not call a view-taking helper.
@@ -185,13 +221,17 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 key.Append(',').Append(i).Append('=').Append(
                     IsLocalRoot(roots[i]!) ? "L:" + LocalRootArrayType(roots[i]!) : ViewRootKeyString(roots[i]!));
             }
+            // a function for each way in which arguments share a pointer
+            var shared = SharedPointers(methodCall, roots);
+            for (int i = 0; i < shared.Length; i++)
+                if (shared[i] >= 0) key.Append(',').Append(i).Append('@').Append(shared[i]);
             var lengthParams = HelperLengthParams(callee);
             string keyString = key.ToString();
             if (!_monomorphizedHelperNames.TryGetValue(keyString, out var fnName))
             {
                 fnName = $"{WGSLFunctionGenerator.GetMethodName(callee)}_m{_monomorphizedHelperNames.Count}";
                 _monomorphizedHelperNames[keyString] = fnName;
-                EmitMonomorphizedHelper(callee, roots, lengthParams, fnName);
+                EmitMonomorphizedHelper(callee, roots, shared, lengthParams, fnName);
             }
 
             var args = new List<string>(parameters.Count + 2);
@@ -199,6 +239,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 if (roots[i] is null)
                 {
+                    if (shared[i] >= 0) continue;
                     var argument = Load(methodCall[i]).ToString();
                     // a local variable passed by reference: its address (a cast of it is already `&v`)
                     if (parameters[i].ParameterType is PointerType && _localAllocaVarNames.Contains(argument))
@@ -206,13 +247,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     args.Add(argument);
                     continue;
                 }
-                if (IsLocalRoot(roots[i]!))
-                {
-                    // the array: `&v` of the kernel's (or this helper's caller's) local, or a forwarded pointer parameter
-                    args.Add(roots[i] is Parameter forwarded
-                        ? Load(forwarded).Name
-                        : "&" + Load(LocalArrayOf(roots[i]!)!).Name);
-                }
+                if (IsLocalRoot(roots[i]!) && shared[i] < 0)
+                    args.Add(LocalRootPointer(roots[i]!));
                 args.Add(ViewOffsetExpr(methodCall[i]));
                 if (lengthParams.Contains(parameters[i]))
                     args.Add(ViewLengthExpr(methodCall[i]) ?? throw new InvalidOperationException(
@@ -239,6 +275,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private void EmitMonomorphizedHelper(
             Method callee,
             Value?[] roots,
+            int[] shared,
             HashSet<Parameter> lengthParams,
             string fnName)
         {
@@ -288,7 +325,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var signature = new List<string>();
             var parameters = callee.Parameters;
             var helperViewParams = new List<Parameter>();
-            var localViewParams = new List<(Parameter Param, string ArrayType)>();
+            var localViewParams = new List<(Parameter Param, string ArrayType, string Pointer)>();
             var functionScopeStructs = new HashSet<string>();
             for (int i = 0; i < parameters.Count; i++)
             {
@@ -298,8 +335,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     string name = $"hv{i}";
                     string arrayType = LocalRootArrayType(localRoot);
                     valueVariables[param] = new Variable(name, $"ptr<function, {arrayType}>");
-                    localViewParams.Add((param, arrayType));
-                    signature.Add($"{name} : ptr<function, {arrayType}>");
+                    localViewParams.Add((param, arrayType, shared[i] < 0 ? name : $"hv{shared[i]}"));
+                    if (shared[i] < 0)
+                        signature.Add($"{name} : ptr<function, {arrayType}>");
                     signature.Add($"{name}_vo : i32");
                     if (lengthParams.Contains(param))
                         signature.Add($"{name}_vl : i32");
@@ -319,6 +357,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 }
                 else if (param.ParameterType is PointerType pointerParam)
                 {
+                    if (shared[i] >= 0)
+                    {
+                        valueVariables[param] = valueVariables[parameters[shared[i]]];
+                        continue;
+                    }
                     // a reference to a local variable of the caller: WGSL ptr<function, T>, used through `*hp{i}`
                     var variable = new Variable($"hp{i}", $"ptr<function, {TypeGenerator[pointerParam.ElementType]}>");
                     valueVariables[param] = variable;
@@ -334,10 +377,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
 
             // the outer helper's local-view parameters are not this function's: only its own are visible here
-            var savedLocalViewParams = new Dictionary<Parameter, string>(_localViewParams);
+            var savedLocalViewParams = new Dictionary<Parameter, (string ArrayType, string Pointer)>(_localViewParams);
             _localViewParams.Clear();
-            foreach (var (param, arrayType) in localViewParams)
-                _localViewParams[param] = arrayType;
+            foreach (var (param, arrayType, pointer) in localViewParams)
+                _localViewParams[param] = (arrayType, pointer);
 
             // the kernel body's own pipeline (GenerateCode()): cross-block values declared at function scope, local
             // allocations, the structured walker with function-scope deferred declarations, the scoping post-process

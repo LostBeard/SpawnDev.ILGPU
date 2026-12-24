@@ -1319,6 +1319,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 else
                     AppendLine($"{target} = uint({leftExpr}) {op} uint({rightExpr});");
             }
+            else if (value.Kind == BinaryArithmeticKind.Rem && target.Type == "int" && !value.IsUnsigned)
+                AppendLine($"{target} = {SignedRemainder(leftExpr, rightExpr)};");
             else if (value.Kind == BinaryArithmeticKind.Mul && target.Type == "float"
                 && !Backend.Context.Properties.FloatingPointContraction)
             {
@@ -1372,6 +1374,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             CorrectlyRoundedF32 && (TypeGenerator[value.Type] == "f32" || TypeGenerator[value.Type] == "float")
                 ? $"_f32_div_rn(_f32_log({left}), _f32_log({right}))"
                 : $"log({left}) / log({right})";
+
+        /// <summary>
+        /// C#'s signed remainder, which has the sign of the dividend. GLSL ES leaves <c>%</c> undefined when an operand is negative (section 5.9): ANGLE writes
+        /// HLSL's truncated one on Direct3D and SPIR-V's modulo, with the sign of the divisor, on Vulkan (Chrome on Android and Linux).
+        /// </summary>
+        protected static string SignedRemainder(string left, string right) => $"{left} - ({left} / {right}) * {right}";
 
         /// <summary>True when <paramref name="value"/> is an integer constant zero.</summary>
         protected static bool IsConstantZero(Value value) =>

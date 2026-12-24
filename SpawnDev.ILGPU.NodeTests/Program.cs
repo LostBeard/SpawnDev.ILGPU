@@ -19,7 +19,7 @@ if (args.FirstOrDefault(a => a.StartsWith("--f64guard=")) is { } guardArg)
 
 var runner = new UnitTestRunner();
 runner.SetTestTypes(new[] { typeof(WebGPUTests) });
-// `node main.mjs <text>`: only the tests whose name contains <text>
+// `node main.mjs <text>[,<text>...]`: only the tests whose name contains one of these
 var filter = args.FirstOrDefault(a => !a.StartsWith("--"));
 
 Console.WriteLine($"READY: {runner.Tests.Count} tests{(filter != null ? $" (filter '{filter}')" : "")}");
@@ -57,7 +57,7 @@ runner.TestStatusChanged += Drain;
 var skipList = (args.FirstOrDefault(a => a.StartsWith("--skip=")) is { } skipArg ? skipArg["--skip=".Length..] : "").Split(',', StringSplitOptions.RemoveEmptyEntries);
 if (filter != null || skipList.Length > 0)
 {
-    foreach (var t in runner.Tests.Where(t => (filter == null || t.TestName.Contains(filter, StringComparison.OrdinalIgnoreCase))
+    foreach (var t in runner.Tests.Where(t => (filter == null || filter.Split(',', StringSplitOptions.RemoveEmptyEntries).Any(f => t.TestName.Contains(f, StringComparison.OrdinalIgnoreCase)))
                                               && !skipList.Any(s => t.TestName.Contains(s, StringComparison.OrdinalIgnoreCase))).ToList())
         await runner.RunTest(t);
     if (skipList.Length > 0) Console.WriteLine($"SKIPPED BY --skip: {string.Join(", ", skipList)}");

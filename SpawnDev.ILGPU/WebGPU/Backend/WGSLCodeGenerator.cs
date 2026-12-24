@@ -3077,8 +3077,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
             else
             {
-                // zero every time the declaration is reached, also in a loop
-                AppendLine($"var {arrayName} : {arrayType};");
+                // Zero every time the declaration is reached, also in a loop.
+                // WORKAROUND: WGSL gives a `var` without a value its zeros each time, but Chrome on Vulkan (Android, Linux) did so only
+                // once per call until Tint's change of 2026-11-24 (https://github.com/google/dawn/commit/a61a46bb8, their bug 589814042):
+                // an array created in a loop kept what the last pass had written. With the zeros written out every version is right.
+                string zeros = _localArrays.IsCreatedInLoop(value) ? $" = {arrayType}()" : "";
+                AppendLine($"var {arrayName} : {arrayType}{zeros};");
             }
         }
 

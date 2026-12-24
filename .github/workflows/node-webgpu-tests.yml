@@ -5,7 +5,12 @@ name: Node WebGPU tests
 # check, not the release gate: it covers the WebGPU backend only (Dawn's Vulkan path, not D3D12), on a CPU device. The real-GPU
 # gate (PlaywrightMultiTest: every backend, browsers + CUDA / OpenCL) stays the release gate.
 # Manual for now (2026-11-26): measuring how long it takes and what differs on a software device before it runs on every push.
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: run tests whose name contains one of these, separated by commas (empty for all)
+        default: ''
 
 jobs:
   node-webgpu:
@@ -62,12 +67,13 @@ jobs:
       # forceFallbackAdapter gets null: measured by the probe step above (2026-11-26). So no fallback request.
       env:
         DAWN_OPTIONS: backend=vulkan
+        FILTER: ${{ inputs.filter }}
       run: |
         set +e
-        node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs > node-tests.log 2>&1
+        node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs ${FILTER:+"$FILTER"} > node-tests.log 2>&1
         code=$?
         set -e
-        grep -E '^HOST:|^READY|^RESULTS' node-tests.log || true
+        grep -E '^HOST:|^READY|^RESULTS|\|Failed\|' node-tests.log | cut -c1-600 || true
         {
           echo '## Node WebGPU tests (Dawn on lavapipe)'
           echo

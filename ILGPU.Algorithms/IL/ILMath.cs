@@ -45,34 +45,12 @@ namespace ILGPU.Algorithms.IL
 
         /// <summary cref="XMath.IEEERemainder(double, double)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static double IEEERemainder(double x, double y)
-        {
-            if (y == 0.0 ||
-                XMath.IsInfinity(x) ||
-                XMath.IsNaN(x) ||
-                XMath.IsNaN(y))
-                return double.NaN;
-
-            if (XMath.IsInfinity(y))
-                return x;
-
-            return x - (y * XMath.RoundToEven(x * XMath.Rcp(y)));
-        }
+        public static double IEEERemainder(double x, double y) =>
+            FloatRemainder.IEEERemainder(x, y); // exact: a rounded quotient decided ties wrongly
 
         /// <summary cref="XMath.IEEERemainder(float, float)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float IEEERemainder(float x, float y)
-        {
-            if (y == 0.0f ||
-                XMath.IsInfinity(x) ||
-                XMath.IsNaN(x) ||
-                XMath.IsNaN(y))
-                return float.NaN;
-
-            if (XMath.IsInfinity(y))
-                return x;
-
-            return x - (y * XMath.RoundToEven(x * XMath.Rcp(y)));
-        }
+        public static float IEEERemainder(float x, float y) =>
+            FloatRemainder.IEEERemainder(x, y); // exact: a rounded quotient decided ties wrongly
     }
 }

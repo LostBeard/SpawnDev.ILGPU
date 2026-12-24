@@ -436,6 +436,9 @@ namespace ILGPU.Runtime.OpenCL
         public CLStream CreateStream(IntPtr ptr, bool responsible) =>
             new CLStream(this, ptr, responsible);
 
+        /// <inheritdoc/>
+        internal override bool ReleasesFinalizedObjectsLater => true;
+
         /// <summary cref="Accelerator.Synchronize"/>
         protected unsafe override void SynchronizeInternal()
         {
