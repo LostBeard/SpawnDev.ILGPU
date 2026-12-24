@@ -1392,18 +1392,17 @@ namespace PlaywrightMultiTest
         // and its regression guard) without also dragging in everything whose name happens to share a
         // prefix; the alternative was two full PMT invocations, each paying the publish + static-server
         // + Chromium-launch cost again. Ported from SpawnDev.ILGPU.ML.
+        // A term with ! in front leaves tests out: "Sort,!Pairs" is every sort but the pairs, "!_Report" everything but the
+        // measurements (two of them take ten minutes each on a machine without a GPU, and the tests behind them time out).
         private static bool MatchesFilter(string filter, ProjectTest t)
         {
-            foreach (var term in filter.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-            {
-                if ((t.Name?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
-                    || (t.TestTypeName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
-                    || (t.TestMethodName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false))
-                {
-                    return true;
-                }
-            }
-            return false;
+            bool Has(string term) => (t.Name?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                || (t.TestTypeName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                || (t.TestMethodName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false);
+            var terms = filter.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            var wanted = terms.Where(term => term[0] != '!').ToArray();
+            if (terms.Any(term => term[0] == '!' && term.Length > 1 && Has(term[1..]))) return false;
+            return wanted.Length == 0 || wanted.Any(Has);
         }
 
         private static string DesktopLaneOf(string? typeName) => (typeName ?? "") switch
