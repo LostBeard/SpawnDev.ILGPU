@@ -228,6 +228,25 @@ DESIGN (to implement):
 DONE (f3a4074, local feed 5.4.26-local.1 fd55597): Geordi's gate on Codecs ab21440, interleaved, bit-exact, no regression:
 Velocity V256 recon 50.4/50.7 -> 9.7/8.9, V128 70.4/70.6 -> 10.2/10.3; LF, parse, CPU accelerator and CUDA unchanged.
 
+### OPEN: the measuring itself can cost half a minute (Geordi / Anakin, 2026-12-24)
+
+MEASURED on the RX 590 PC (4 cores, ILGPU 5.4.96, Codecs LZ4 level 3, 1 MB of text): `Lz4ParseKernels.StepKernel`, 256 threads
+of very different length in one long state machine loop, takes 15.3 s per compression on Velocity and 0.1 s on the host path.
+A compression is 4 launches, and the first does nearly all the work. The first 8 wide launches of a kernel measure
+(Velocity, host, Velocity, host, ...), so launches 1 and 5 both run 15 s on Velocity before the kernel moves to the host.
+Two faults of the rule: a launch on the wrong path always runs to its end, and the median of the time per thread treats a
+nearly empty launch like a full one (here the choice was right all the same).
+
+DESIGN (after 5.4.97): try both paths INSIDE one launch. Both paths hand out groups by number (Velocity's chunks, the host's
+`ExecuteLaneLoop(gridStart, gridEnd)`), and the kernels that qualify have no barriers and no shared memory, so one launch can
+be divided: the first wide launch goes to the host except for ONE group, which runs on Velocity, timed. When that
+group is slower per thread than the host by a wide margin (much more than noise, and longer than about a millisecond), the kernel
+stays on the host at once; otherwise the measuring of today follows, by time spent instead of by launch. For StepKernel the cost
+of measuring would fall from about 30 s to one group of 8 threads (about 2 s if all groups were equal: 15.3 s x 4 cores / 32
+groups; not measured). The host path must use Velocity's group size for a divided launch.
+Tests: a launch divided at every place gives the same results; a kernel with one heavy launch and three empty ones settles on the
+host in its first launch; a uniform arithmetic kernel still ends on Velocity.
+
 ### Loop filter on Velocity (84 ms/frame V256) - what the "31% barrier spin" is (Data, 2026-11-10 21:40, code reading)
 
 The LF WavefrontKernel launches `KernelConfig(rows, 64)`: on Vector256 a group is 8 warps, so `teams = cores / warps` =
