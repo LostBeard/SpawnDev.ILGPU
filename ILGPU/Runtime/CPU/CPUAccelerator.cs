@@ -502,7 +502,7 @@ namespace ILGPU.Runtime.CPU
         {
             Debug.Assert(task != null, "Invalid accelerator task");
 
-            if (task.GridDim.Size == 0)
+            if (task.GridDim.LongSize == 0)
                 return;
 
             if (IsWasm)

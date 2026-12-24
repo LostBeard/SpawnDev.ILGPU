@@ -1768,9 +1768,11 @@ namespace SpawnDev.ILGPU.WebGPU
             buffers.Clear();
         }
 
-        /// <summary>The workgroup counts of a launch, folded where one dimension is over WebGPU's 65535.</summary>
-        private static (uint X, uint Y, uint Z) GetWorkgroupCounts(object dimension)
+        /// <summary>The workgroup counts of a launch, folded where one dimension is over WebGPU's 65535. <paramref name="size"/>: the workgroup size the kernel
+        /// was compiled with (64, 8 x 8 or 4 x 4 x 4, unless it was loaded with a group size of its own).</summary>
+        private static (uint X, uint Y, uint Z) GetWorkgroupCounts(object dimension, (int X, int Y, int Z) size)
         {
+            static uint Groups(long items, int size) => (uint)((items + size - 1) / size);
             uint workX = 1, workY = 1, workZ = 1;
 
             // Handle KernelConfig for explicit launches
@@ -1797,20 +1799,20 @@ namespace SpawnDev.ILGPU.WebGPU
                 // For large 1D ranges (e.g. 14.7M elements → 229,954 workgroups),
                 // spill into workY. The kernel's index formula accounts for this via
                 // group_id.y * num_workgroups.x in WGSLKernelFunctionGenerator.
-                uint totalWG = (uint)Math.Ceiling(i1.X / 64.0);
+                uint totalWG = Groups(i1.X, size.X);
                 if (totalWG > 65535u) { workX = 65535u; workY = (totalWG + 65534u) / 65535u; }
                 else workX = totalWG;
             }
-            else if (dimension is Index2D i2) { workX = (uint)Math.Ceiling(i2.X / 8.0); workY = (uint)Math.Ceiling(i2.Y / 8.0); }
-            else if (dimension is Index3D i3) { workX = (uint)Math.Ceiling(i3.X / 4.0); workY = (uint)Math.Ceiling(i3.Y / 4.0); workZ = (uint)Math.Ceiling(i3.Z / 4.0); }
+            else if (dimension is Index2D i2) { workX = Groups(i2.X, size.X); workY = Groups(i2.Y, size.Y); }
+            else if (dimension is Index3D i3) { workX = Groups(i3.X, size.X); workY = Groups(i3.Y, size.Y); workZ = Groups(i3.Z, size.Z); }
             else if (dimension is LongIndex1D l1)
             {
-                uint totalWG = (uint)Math.Ceiling(l1.X / 64.0);
+                uint totalWG = Groups(l1.X, size.X);
                 if (totalWG > 65535u) { workX = 65535u; workY = (totalWG + 65534u) / 65535u; }
                 else workX = totalWG;
             }
-            else if (dimension is LongIndex2D l2) { workX = (uint)Math.Ceiling(l2.X / 8.0); workY = (uint)Math.Ceiling(l2.Y / 8.0); }
-            else if (dimension is LongIndex3D l3) { workX = (uint)Math.Ceiling(l3.X / 4.0); workY = (uint)Math.Ceiling(l3.Y / 4.0); workZ = (uint)Math.Ceiling(l3.Z / 4.0); }
+            else if (dimension is LongIndex2D l2) { workX = Groups(l2.X, size.X); workY = Groups(l2.Y, size.Y); }
+            else if (dimension is LongIndex3D l3) { workX = Groups(l3.X, size.X); workY = Groups(l3.Y, size.Y); workZ = Groups(l3.Z, size.Z); }
             return (workX, workY, workZ);
         }
 
@@ -2040,7 +2042,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 {
                     directStream.EnsureNoOpenEncoder();
                     directStream.EnsureTimingMode(WebGPUBackend.EnableDispatchTimestamps && webGpuAccel.NativeAccelerator.HasTimestampQuery);
-                    var (groupsX, groupsY, groupsZ) = GetWorkgroupCounts(dimension);
+                    var (groupsX, groupsY, groupsZ) = GetWorkgroupCounts(dimension, compiledKernel.CompiledWorkgroupSize);
                     if (directStream.TryDirectDispatch(direct, args, shader.BatchPipelineRef, shader.BatchLayoutRef,
                         dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, dispatchGridX, groupsX, groupsY, groupsZ))
                     {
@@ -3201,7 +3203,7 @@ namespace SpawnDev.ILGPU.WebGPU
                     }
                 }
 
-                var (workX, workY, workZ) = GetWorkgroupCounts(dimension);
+                var (workX, workY, workZ) = GetWorkgroupCounts(dimension, compiledKernel.CompiledWorkgroupSize);
 
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU] Dispatching: ({workX}, {workY}, {workZ})");
 

@@ -26,6 +26,7 @@ const wgsl = (() => {
     if ((m = e.match(/^\*(\w+)$/))) return `at(${m[1]})`;
     if ((m = e.match(/^(!?)(\w+)$/)) || (m = e.match(/^(-|~)(\w+)$/))) return e;
     if ((m = e.match(/^select\((\w+), (\w+), (\w+)\)$/))) return `(${m[3]} ? ${m[2]} : ${m[1]})`;
+    if (/^!\(\w+( \|\| \w+)+\)$/.test(e)) return e;     // the flag of a loop's first exit: none of the others
     throw new Error('expression: ' + e);
   }
   function translate(src) {
@@ -59,7 +60,7 @@ const wgsl = (() => {
       if ((m = l.match(/^(\} else )?if \((.*)\) \{$/))) { out.push(`${m[1] || ''}if (${expr(m[2])}) {`); continue; }
       if ((m = l.match(/^param2\[\(i32\(_sp_\d\) \+ (\w+)\)\] = (\w+);$/))) { out.push(`put([O, ${m[1]}], ${m[2]});`); continue; }
       if ((m = l.match(/^\*(\w+) = (\w+);$/))) { out.push(`put(${m[1]}, ${m[2]});`); continue; }
-      if ((m = l.match(/^(\w+) = (.*);$/))) { const e = expr(m[2]); out.push(`${m[1]} = ${/^\(\w+ [=!<>]/.test(e) || /^(true|false|!?\w+)$/.test(e) ? e : `(${e})|0`};`); continue; }
+      if ((m = l.match(/^(\w+) = (.*);$/))) { const e = expr(m[2]); out.push(`${m[1]} = ${/^!?\(\w+ ([=!<>]|\|\|)/.test(e) || /^(true|false|!?\w+)$/.test(e) ? e : `(${e})|0`};`); continue; }
       throw new Error('statement: ' + l);
     }
     while (out.length && out[out.length - 1] !== '}') out.pop();
@@ -82,6 +83,7 @@ const glsl = (() => {
     if ((m = e.match(/^(\w+) (==|!=|<=|>=|<|>|&&|\|\||\^\^) (\w+)$/))) return `(${m[1]} ${m[2]} ${m[3]})`;
     if ((m = e.match(/^!?\(?(\w+)\)?$/)) || (m = e.match(/^[-~](\w+)$/))) return e;
     if ((m = e.match(/^\(?(\w+) \? (\w+) : (\w+)\)?$/))) return `(${m[1]} ? ${m[2]} : ${m[3]})`;
+    if (/^!\(\w+( \|\| \w+)+\)$/.test(e)) return e;     // the flag of a loop's first exit: none of the others
     throw new Error('expression: ' + e);
   }
   function translate(src) {

@@ -121,14 +121,14 @@ namespace ILGPU.Runtime.CPU
             Debug.Assert(
                 kernelExecutionDelegate != null,
                 "Invalid execution delegate");
-            if (!userConfig.IsValid)
+            if (!IsLaunch(userConfig.GridDim, userConfig.GroupDim))
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(userConfig),
                     RuntimeErrorMessages.InvalidGridDimension);
             }
 
-            if (!config.IsValid)
+            if (!IsLaunch(config.GridDim, config.GroupDim))
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(config),
@@ -141,6 +141,11 @@ namespace ILGPU.Runtime.CPU
             GroupDim = config.GroupDim;
             DynamicSharedMemoryConfig = config.SharedMemoryConfig.DynamicConfig;
         }
+
+        // no groups at all are fine (such a launch does nothing), groups without a thread are not
+        private static bool IsLaunch(Index3D grid, Index3D group) =>
+            grid.X >= 0 && grid.Y >= 0 && grid.Z >= 0 &&
+            group.X > 0 && group.Y > 0 && group.Z > 0;
 
         #endregion
 

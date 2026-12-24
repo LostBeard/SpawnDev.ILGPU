@@ -50,14 +50,50 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 var view = empty ? data.SubView(0, 0) : data;
                 line((Index1D)view.Length, view, 10);
             });
-            var fixedGroups = accelerator.LoadImplicitlyGroupedStreamKernel<Index1D, ArrayView<int>, int>(EmptyLaunch1D, 16);
-            await CheckEmptyLaunch(accelerator, "1D in groups of 16", 20, (data, empty) => fixedGroups(empty ? 0 : 64, data, 20));
+            if (accelerator.AcceleratorType != AcceleratorType.WebGL)      // no groups there
+            {
+                var fixedGroups = accelerator.LoadImplicitlyGroupedStreamKernel<Index1D, ArrayView<int>, int>(EmptyLaunch1D, 16);
+                await CheckEmptyLaunch(accelerator, "1D in groups of 16", 20, (data, empty) => fixedGroups(empty ? 0 : 64, data, 20));
+            }
             var plane = accelerator.LoadAutoGroupedStreamKernel<Index2D, ArrayView<int>, int>(EmptyLaunch2D);
             await CheckEmptyLaunch(accelerator, "2D, no columns", 100, (data, empty) => plane(empty ? new Index2D(0, 8) : new Index2D(8, 8), data, 8));
             await CheckEmptyLaunch(accelerator, "2D, no rows", 100, (data, empty) => plane(empty ? new Index2D(8, 0) : new Index2D(8, 8), data, 8));
             var space = accelerator.LoadAutoGroupedStreamKernel<Index3D, ArrayView<int>, int, int>(EmptyLaunch3D);
             await CheckEmptyLaunch(accelerator, "3D, no layers", 1000, (data, empty) => space(empty ? new Index3D(4, 4, 0) : new Index3D(4, 4, 4), data, 4, 4));
             await CheckEmptyLaunch(accelerator, "3D, nothing", 1000, (data, empty) => space(empty ? new Index3D(0, 0, 0) : new Index3D(4, 4, 4), data, 4, 4));
+        });
+
+        // An index launch of a kernel loaded with its own group size: every element once, no matter how the size divides the extent. (WebGPU counted groups of 64, 8 x 8 and
+        // 4 x 4 x 4 up to 5.4.96: with smaller groups only the first elements were reached.)
+        [TestMethod]
+        public async Task OwnGroupSize_ReachesEveryElement() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
+                throw new UnsupportedTestException("WebGL has no groups");
+            async Task Check(string what, int count, int added, Action<ArrayView<int>> launch)
+            {
+                using var data = accelerator.Allocate1D(new int[count + 8]);
+                launch(data.View);
+                await accelerator.SynchronizeAsync();
+                int[] result = await data.CopyToHostAsync<int>();
+                for (int i = 0; i < result.Length; i++)
+                {
+                    if (result[i] != (i < count ? added : 0))
+                        throw new Exception($"{what}: element {i} is {result[i]}, expected {(i < count ? added : 0)}");
+                }
+            }
+            foreach (int size in new[] { 1, 3, 16, 100, 128 })
+            {
+                if (size > accelerator.MaxNumThreadsPerGroup)
+                    continue;
+                var line = accelerator.LoadImplicitlyGroupedStreamKernel<Index1D, ArrayView<int>, int>(EmptyLaunch1D, size);
+                foreach (int count in new[] { 1, 64, 1000 })
+                    await Check($"{count} in groups of {size}", count, 7, data => line(count, data, 7));
+                var plane = accelerator.LoadImplicitlyGroupedStreamKernel<Index2D, ArrayView<int>, int>(EmptyLaunch2D, size);
+                await Check($"37 x 21 in groups of {size}", 37 * 21, 100, data => plane(new Index2D(37, 21), data, 37));
+                var space = accelerator.LoadImplicitlyGroupedStreamKernel<Index3D, ArrayView<int>, int, int>(EmptyLaunch3D, size);
+                await Check($"13 x 7 x 5 in groups of {size}", 13 * 7 * 5, 1000, data => space(new Index3D(13, 7, 5), data, 13, 7));
+            }
         });
 
         [TestMethod]

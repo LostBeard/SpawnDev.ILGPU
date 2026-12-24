@@ -557,15 +557,14 @@ namespace ILGPU
         }
 
         /// <summary>
-        /// Returns true if there is no thread to run. Such a launch does nothing; the
-        /// drivers would refuse it.
+        /// Returns true if there is no group to run. Such a launch does nothing; the
+        /// drivers would refuse it. (Groups without a thread are a mistake.)
         /// </summary>
         internal bool IsEmpty
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get =>
-                Bitwise.Or(GridDim.X == 0, GridDim.Y == 0, GridDim.Z == 0) ||
-                Bitwise.Or(GroupDim.X == 0, GroupDim.Y == 0, GroupDim.Z == 0);
+                Bitwise.Or(GridDim.X == 0, GridDim.Y == 0, GridDim.Z == 0);
         }
 
         #endregion

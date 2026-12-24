@@ -48,7 +48,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (!ShaderArtifactCache.Enabled)
                 throw new Exception("ShaderArtifactCache.Enabled is false; this test needs the default (true)");
             long hits = ShaderArtifactCache.Hits;
-            using var second = await accelerator.Device.CreateAcceleratorAsync(accelerator.Context);
+            var (context, second) = await CreateAcceleratorAsync();     // with the settings of the first one, or its shaders are others
+            using var ownContext = context;
+            using var ownAccelerator = second;
             await CheckStoppablePlan(second);
             hits = ShaderArtifactCache.Hits - hits;
             if (hits < 4)

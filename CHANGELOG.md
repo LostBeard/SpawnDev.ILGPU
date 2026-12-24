@@ -23,8 +23,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (every backend but the CPU): a comparison with a constant on its left side was wrong for NaN.** `1 < x` was true and `!(1 >= x)` false for an `x` that is
   not a number: ILGPU puts the constant on the right side, and took "less" with swapped sides for "less" negated. `!(a < b)` of two constants with a NaN among
   them, as in a helper that is called with constants, was wrong too. Tests `FloatCompares_*`. (An old fault of ILGPU itself)
-- **FIX (CUDA, OpenCL, Velocity): a launch over no threads threw a `DivideByZeroException`** or an error of the driver, for example a kernel over a list that is
+- **FIX (CUDA, OpenCL, CPU, Velocity, Wasm with barriers): a launch over no threads threw a `DivideByZeroException`** or an error of the driver, for example a kernel over a list that is
   empty this time. It does nothing now, on every backend. Tests `EmptyLaunch_*` (found by Geordi on Velocity).
+- **FIX (WebGPU): an index launch of a kernel loaded with its own group size** (`LoadImplicitlyGroupedStreamKernel`) reached only the first elements when the size
+  was below 64 (8 x 8 in 2D, 4 x 4 x 4 in 3D), and launched groups for nothing when it was above. Test `OwnGroupSize_ReachesEveryElement`.
 - **FIX (OpenCL): a `[NoInlining]` function with a parameter of type `Half`, `BFloat16` or FP8** did not compile ("use of undeclared identifier"). Test
   `NoInliningHelper_SmallFloatParameters`.
 - **WebGPU: the replay of a captured plan puts a run of dispatches into one compute pass**, as every other launch does since 5.3.1. It opened a pass for each.

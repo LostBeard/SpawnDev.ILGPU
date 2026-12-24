@@ -926,6 +926,18 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public static int _dispatchCount = 0;
 
+        private static bool IsEmptyLaunch(object dimension) => dimension switch
+        {
+            Index1D i => i.X == 0,
+            Index2D i => i.X == 0 || i.Y == 0,
+            Index3D i => i.X == 0 || i.Y == 0 || i.Z == 0,
+            LongIndex1D i => i.X == 0,
+            LongIndex2D i => i.X == 0 || i.Y == 0,
+            LongIndex3D i => i.X == 0 || i.Y == 0 || i.Z == 0,
+            KernelConfig c => c.GridDim.X == 0 || c.GridDim.Y == 0 || c.GridDim.Z == 0,
+            _ => false
+        };
+
         /// <summary>
         /// Executes a Wasm kernel. Called by the dynamic launcher. The dispatch is queued on the
         /// accelerator's pending work and runs asynchronously on the Web Worker pool; use
@@ -946,6 +958,8 @@ namespace SpawnDev.ILGPU.Wasm
             // silently hanging on a worker pool that was already torn down.
             if (wasmAccel._disposed)
                 throw new ObjectDisposedException(nameof(WasmAccelerator), "Cannot dispatch kernels on a disposed WasmAccelerator.");
+            if (IsEmptyLaunch(dimension))
+                return;
             long profLaunch = WasmDispatchProfile.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
             int dispNum = ++_dispatchCount;
