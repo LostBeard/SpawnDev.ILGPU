@@ -159,7 +159,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return to64 ? $"i64_from_i32({expr})" : $"i64_to_i32({expr})";
         }
 
-        /// <summary>The pointer to a local root: `&v` of the kernel's (or this helper's) local array, or a forwarded pointer parameter.</summary>
+        /// <summary>The pointer to a local root: the address of the kernel's (or this helper's) local array, or a forwarded pointer parameter.</summary>
         private string LocalRootPointer(Value root) =>
             root is Parameter p ? _localViewParams[p].Pointer : "&" + Load(LocalArrayOf(root)!).Name;
 
