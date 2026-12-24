@@ -14,6 +14,7 @@ using ILGPU.Util;
 using System;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime;
 
 namespace ILGPU.Runtime.Velocity
 {
@@ -136,6 +137,8 @@ namespace ILGPU.Runtime.Velocity
         internal bool ShouldLaunchOnHost(KernelConfig config)
         {
             pendingStart = 0;
+            trialRequested = false;
+            currentTrial = null;
             int maxThreads = VelocityAccelerator.HostLaunchMaxThreads;
             if (maxThreads <= 0 || !hostEligible || hostKernelState < 0)
                 return false;
@@ -143,7 +146,11 @@ namespace ILGPU.Runtime.Velocity
                 return true;
             if (!VelocityAccelerator.AdaptiveHostLaunches)
                 return false;
-            return ChooseWidePath(config.Size);
+            if (ChooseWidePath(config.Size))
+                return true;
+            // a launch on Velocity while the choice is open: LaunchOnHost prepares a trial, then Velocity goes on
+            trialRequested = wideDecision == 0 && CanDivide(config, out trialBlock);
+            return trialRequested;
         }
 
         #region Adaptive path choice for wide launches
@@ -201,6 +208,127 @@ namespace ILGPU.Runtime.Velocity
             }
         }
 
+        // A trial. The measured launches above run to their end on the path they try. For a kernel that Velocity executes a
+        // hundred times slower than the host that can take half a minute (SpawnDev.Codecs' LZ4 Lz4ParseKernels.StepKernel, 256 threads
+        // of very different length in one long state machine loop: 15.3 s on Velocity, 0.1 s on the host, 2026-12-24). So
+        // every launch that would run on Velocity while the choice is open starts with a trial: of its first three blocks of
+        // threads (a block = a group, at least a warp) the host runs the first and the third, Velocity the second, each on one
+        // processor. Is Velocity slower by TrialMargin, and would the rest of the launch take long, then the choice is made:
+        // the host runs the rest and all launches after that. Otherwise Velocity runs the rest, and the measuring goes on.
+
+        /// <summary>How many times slower than the host Velocity's block has to be.</summary>
+        private const double TrialMargin = 4.0;
+        /// <summary>What Velocity's block has to take at least (below that it says little).</summary>
+        private const double TrialMinSeconds = 0.002;
+        /// <summary>What the rest of the launch would have to take on Velocity at least (below that the measuring is cheap).</summary>
+        private const double TrialMinRestSeconds = 0.05;
+
+        /// <summary>One launch that tries both paths.</summary>
+        internal sealed class Trial
+        {
+            /// <summary>The launch, for the host.</summary>
+            public object Dimension = null!;
+            /// <summary>The arguments of the launch, for the host.</summary>
+            public object[] Arguments = null!;
+            /// <summary>Threads in each of the three blocks.</summary>
+            public int Block;
+            /// <summary>What the host needed for its two blocks together.</summary>
+            public double HostSeconds;
+            /// <summary>What Velocity needed for its block.</summary>
+            public double VelocitySeconds;
+        }
+
+        /// <summary>Between ShouldLaunchOnHost and LaunchOnHost of one launch (launches can come from several threads).</summary>
+        [ThreadStatic]
+        private static bool trialRequested;
+        [ThreadStatic]
+        private static int trialBlock;
+        /// <summary>Between LaunchOnHost and Velocity's Run of one launch.</summary>
+        [ThreadStatic]
+        private static Trial? currentTrial;
+
+        /// <summary>
+        /// True if a trial inside one launch made the choice (a diagnostic).
+        /// </summary>
+        public bool ChosenByTrial { get; private set; }
+
+        /// <summary>
+        /// True if a launch can be divided into blocks: one dimension (thread i is the same thread on both paths), and more than
+        /// a few blocks.
+        /// </summary>
+        private bool CanDivide(in KernelConfig config, out int block)
+        {
+            int warp = VelocityAccelerator.WarpSize;
+            // an implicitly grouped kernel has a group size of 1 here, and Velocity runs it in groups of a warp (or of the
+            // size it was loaded with)
+            int group = Math.Max(config.GroupDim.Size, Math.Max(1, CustomGroupSize));
+            block = IntrinsicMath.DivRoundUp(warp, group) * group;
+            return config.GridDim.Y * config.GridDim.Z == 1 && config.GroupDim.Y * config.GroupDim.Z == 1 &&
+                config.Size >= 8L * block;
+        }
+
+        /// <summary>Runs the host's blocks. Returns null when the host cannot run a part of a launch.</summary>
+        private Trial? BeginTrial(Kernel host, object dimension, object[] args, int block)
+        {
+            if (host.Accelerator is not CPU.CPUAccelerator cpu || !cpu.CanLaunchPart(host))
+                return null;
+            var trial = new Trial { Dimension = dimension, Arguments = args, Block = block };
+            long compiling = JitInfo.GetCompilationTime(currentThread: true).Ticks;
+            long start = Stopwatch.GetTimestamp();
+            LaunchPartOnHost(trial, 0, block);
+            LaunchPartOnHost(trial, 2 * block, 3 * block);
+            trial.HostSeconds = Stopwatch.GetElapsedTime(start).TotalSeconds -
+                (JitInfo.GetCompilationTime(currentThread: true).Ticks - compiling) / (double)TimeSpan.TicksPerSecond;
+            return trial;
+        }
+
+        /// <summary>The trial of the launch that the current thread is making, once.</summary>
+        internal Trial? TakeTrial()
+        {
+            var trial = currentTrial;
+            currentTrial = null;
+            return trial;
+        }
+
+        /// <summary>
+        /// Decides a trial. True: this launch and the ones after it go to the host. False: Velocity goes on, and its time starts
+        /// after the trial.
+        /// </summary>
+        internal bool HostWinsTrial(Trial trial, int numThreads)
+        {
+            double velocity = Math.Max(0.0, trial.VelocitySeconds), host = Math.Max(0.0, trial.HostSeconds) / 2;
+            int rest = Math.Max(0, numThreads - 3 * trial.Block);
+            double restSeconds = velocity / trial.Block * rest / Math.Max(1, VelocityAccelerator.NumMultiprocessors);
+            bool hostWins = velocity >= TrialMinSeconds && restSeconds >= TrialMinRestSeconds && velocity > host * TrialMargin;
+            lock (hostSamples)
+            {
+                if (hostWins)
+                {
+                    wideDecision = 1;
+                    wideLaunchesSinceDecision = 0;
+                    pendingStart = 0;
+                    ChosenByTrial = true;
+                    Trace.WriteLine($"Velocity: kernel '{CompiledKernel.Name}' wide launches on the host (a trial of {trial.Block} " +
+                        $"threads: host {host * 1000:F2} ms, Velocity {velocity * 1000:F2} ms)");
+                }
+                else if (pendingStart != 0)
+                {
+                    pendingStart = Stopwatch.GetTimestamp();
+                    pendingSize = rest;
+                }
+            }
+            return hostWins;
+        }
+
+        /// <summary>Runs the threads [first, end) of the launch of a trial on the host.</summary>
+        internal void LaunchPartOnHost(Trial trial, int first, int end)
+        {
+            var before = CPU.CPUAccelerator.LaunchPart;
+            CPU.CPUAccelerator.LaunchPart = (first, end);
+            try { InvokeHostLauncher(hostKernel.AsNotNull(), trial.Dimension, trial.Arguments); }
+            finally { CPU.CPUAccelerator.LaunchPart = before; }
+        }
+
         /// <summary>Ends the timing of a measured launch (called after the launch has completed).</summary>
         private void EndMeasuredLaunch(bool onHost)
         {
@@ -256,6 +384,9 @@ namespace ILGPU.Runtime.Velocity
         /// </summary>
         internal bool LaunchOnHost(object dimension, object[] args)
         {
+            bool isTrial = trialRequested;
+            trialRequested = false;
+            currentTrial = null;
             var host = hostKernel;
             if (host is null)
             {
@@ -273,15 +404,25 @@ namespace ILGPU.Runtime.Velocity
                 hostKernel = host;
                 hostKernelState = 1;
             }
+            if (isTrial)
+            {
+                currentTrial = BeginTrial(host, dimension, args, trialBlock);
+                return false;
+            }
+            InvokeHostLauncher(host, dimension, args);
+            VelocityAccelerator.CountHostLaunch();
+            EndMeasuredLaunch(onHost: true);
+            return true;
+        }
+
+        private static void InvokeHostLauncher(Kernel host, object dimension, object[] args)
+        {
             var reflectionArgs = new object[KernelParameterOffset + args.Length];
             reflectionArgs[KernelInstanceParamIdx] = host;
             reflectionArgs[KernelStreamParamIdx] = host.Accelerator.DefaultStream;
             reflectionArgs[KernelParamDimensionIdx] = dimension;
             args.CopyTo(reflectionArgs, KernelParameterOffset);
             host.Launcher.AsNotNull().Invoke(null, reflectionArgs);
-            VelocityAccelerator.CountHostLaunch();
-            EndMeasuredLaunch(onHost: true);
-            return true;
         }
 
         #endregion

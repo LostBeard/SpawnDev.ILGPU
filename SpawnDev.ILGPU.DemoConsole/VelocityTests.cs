@@ -303,6 +303,102 @@ public class VelocityTests : BackendTestBase
         finally { velocity.AdaptiveTeamCount = true; }
     });
 
+    static void OneLaneInFourKernel(Index1D i, ArrayView<int> runs, ArrayView<int> output, int iterations)
+    {
+        runs[i] += 1;
+        int x = i + 1;
+        for (int n = (i & 3) == 1 ? iterations : 1; n > 0; n--)
+        {
+            if ((x & 1) == 0) x = (x >> 1) ^ n; else x = x * 3 + 1;
+            if ((x & 6) == 2) x ^= 0x5A5A5A;
+        }
+        output[i] = x;
+    }
+
+    static int OneLaneInFourExpected(int i, int iterations)
+    {
+        int x = i + 1;
+        for (int n = (i & 3) == 1 ? iterations : 1; n > 0; n--)
+        {
+            if ((x & 1) == 0) x = (x >> 1) ^ n; else x = x * 3 + 1;
+            if ((x & 6) == 2) x ^= 0x5A5A5A;
+        }
+        return x;
+    }
+
+    // Every launch on Velocity while the choice is open starts with a trial of both paths (VelocityKernel's Trial). A kernel whose
+    // threads differ much in length is far slower on Velocity; its first launch has to find that out and go on on the host, not run
+    // to its end (SpawnDev.Codecs' LZ4 StepKernel: 15 s instead of 0.1).
+    [TestMethod]
+    public async Task AdaptiveHostLaunch_TrialMovesASlowKernelToTheHostInItsFirstLaunch() => await RunTest(async accelerator =>
+    {
+        const int threads = 2048, iterations = 50_000;
+        using var runs = accelerator.Allocate1D<int>(threads);
+        using var output = accelerator.Allocate1D<int>(threads);
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel);
+        var velocityKernel = (VelocityKernel)((Delegate)kernel).Target!;
+        for (int launch = 1; launch <= 2; launch++)
+        {
+            runs.MemSetToZero();
+            kernel(accelerator.DefaultStream, threads, runs.View, output.View, iterations);
+            await accelerator.SynchronizeAsync();
+            var ran = await runs.CopyToHostAsync<int>();
+            var got = await output.CopyToHostAsync<int>();
+            for (int i = 0; i < threads; i++)
+            {
+                if (ran[i] != 1) throw new Exception($"launch {launch}: thread {i} ran {ran[i]} times");
+                if (got[i] != OneLaneInFourExpected(i, iterations)) throw new Exception($"launch {launch}: [{i}] = {got[i]}");
+            }
+            if (velocityKernel.WideLaunchesOnHost != true || !velocityKernel.ChosenByTrial)
+                throw new Exception($"launch {launch}: on the host {velocityKernel.WideLaunchesOnHost?.ToString() ?? "undecided"}, by a trial {velocityKernel.ChosenByTrial}");
+        }
+    });
+
+    // A launch divided between the paths runs every thread exactly once, whatever the number of threads and the group size, in every
+    // one of the measuring launches; launches of two dimensions are not divided.
+    [TestMethod]
+    public async Task AdaptiveHostLaunch_DividedLaunchesRunEveryThreadOnce() => await RunTest(async accelerator =>
+    {
+        int warp = accelerator.WarpSize;
+        foreach (int threads in new[] { 65, 8 * warp - 1, 8 * warp, 8 * warp + 1, 1003, 4096 })
+        {
+            if (threads <= ((VelocityAccelerator)accelerator).HostLaunchMaxThreads) continue;
+            using var runs = accelerator.Allocate1D<int>(threads);
+            using var output = accelerator.Allocate1D<int>(threads);
+            async Task Check(string what)
+            {
+                await accelerator.SynchronizeAsync();
+                var ran = await runs.CopyToHostAsync<int>();
+                for (int i = 0; i < threads; i++)
+                    if (ran[i] != 1) throw new Exception($"{what}, {threads} threads: thread {i} ran {ran[i]} times");
+                runs.MemSetToZero();
+            }
+            runs.MemSetToZero();
+            var automatic = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel);
+            var custom = accelerator.LoadImplicitlyGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel, 5);
+            for (int launch = 0; launch < 10; launch++)
+            {
+                automatic(accelerator.DefaultStream, threads, runs.View, output.View, 20);
+                await Check($"automatic groups, launch {launch}");
+                custom(accelerator.DefaultStream, threads, runs.View, output.View, 20);
+                await Check($"groups of 5, launch {launch}");
+            }
+        }
+        using var plane = accelerator.Allocate1D<int>(37 * 41);
+        plane.MemSetToZero();
+        var twoD = accelerator.LoadAutoGroupedKernel<Index2D, ArrayView<int>>(CountPlaneKernel);
+        for (int launch = 1; launch <= 10; launch++)
+        {
+            twoD(accelerator.DefaultStream, new Index2D(37, 41), plane.View);
+            await accelerator.SynchronizeAsync();
+            var ran = await plane.CopyToHostAsync<int>();
+            for (int i = 0; i < ran.Length; i++)
+                if (ran[i] != launch) throw new Exception($"two dimensions: after {launch} launches thread {i} ran {ran[i]} times");
+        }
+    });
+
+    static void CountPlaneKernel(Index2D i, ArrayView<int> runs) => runs[i.Y * 37 + i.X] += 1;
+
     // Wide launches of a barrier-free kernel run on whichever path measures faster for that kernel
     // (VelocityAccelerator.AdaptiveHostLaunches; SpawnDev.Codecs' VP9 reconstruction 51.2 -> 9.6 ms per frame on
     // Vector256, 2026-11-10). Which path wins depends on the kernel and the machine, so this checks the mechanics, not the
