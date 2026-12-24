@@ -5,13 +5,13 @@ const fs = require('fs'), path = require('path'), http = require('http'), { chro
 (async () => {
   const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end('<title>tint</title>'); }).listen(0, '127.0.0.1');
   await new Promise(ok => server.on('listening', ok));
-  const browser = await chromium.launch({ channel: 'chrome', headless: false, args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--window-size=500,300'] });
+  const browser = await chromium.launch({ channel: 'chrome', headless: false, args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--window-size=500,300', ...(process.env.CHROME_ARGS || '').split(' ').filter(x => x)] });
   let bad = 0;
   try {
     const page = await browser.newPage(); page.setDefaultTimeout(0);
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     const features = await page.evaluate(async () => {
-      const adapter = await navigator.gpu.requestAdapter(), has = ['shader-f16', 'subgroups'].filter(f => adapter.features.has(f));
+      const adapter = await navigator.gpu.requestAdapter() || await navigator.gpu.requestAdapter({ forceFallbackAdapter: true }), has = ['shader-f16', 'subgroups'].filter(f => adapter.features.has(f));
       globalThis.device = await adapter.requestDevice({ requiredFeatures: has });
       return has;
     });

@@ -1,0 +1,118 @@
+name: Shader screen
+
+# The shaders the WebGPU and WebGL backends write for the test suite, SpawnDev.ILGPU.ML and SpawnDev.Codecs, this version against the
+# last release: which changed, does every kernel still give one, and do naga, Chrome (Tint), Microsoft's compiler (DXC) and ANGLE take
+# them (Scripts/WgslScreen). No GPU is needed: nothing runs, shaders are only compiled. For a release that changes how WGSL or GLSL is
+# written; hours on one PC, here each library and kind of shader has its own machine.
+on:
+  workflow_dispatch:
+    inputs:
+      old:
+        description: the version to compare with (a tag)
+        default: v5.4.96
+  push:
+    branches: [data/shader-screen]
+
+env:
+  OLD: ${{ inputs.old || 'v5.4.96' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+    - uses: actions/checkout@v5
+      with: { fetch-depth: 0 }
+    - uses: actions/setup-dotnet@v5
+      with: { dotnet-version: 10.0.x }
+    # beside both source trees, so that neither builds with SDK 11
+    - run: |
+        echo '{"sdk":{"version":"10.0.100","rollForward":"latestFeature"}}' > ../global.json
+        dotnet --version
+        git worktree add ../old "$OLD"
+    - name: naga
+      run: |
+        cargo install naga-cli --version 29.0.3 --locked --root ../naga
+        mkdir -p ../screen/tools && cp ../naga/bin/naga.exe ../screen/tools/
+    - name: Build this version and the old one
+      run: |
+        for v in new old; do
+          [ $v = new ] && tree=. || tree=../old
+          dotnet build $tree/SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
+          mkdir -p ../screen/$v/refs && cp $tree/SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/*.dll ../screen/$v/refs/
+          dotnet build Scripts/WgslScreen/Screen/Screen.csproj -c Release --nologo -v q -clp:ErrorsOnly -o ../screen/$v/tool \
+            -p:RefsDir="$(cygpath -w "$PWD/../screen/$v/refs")" -p:BaseIntermediateOutputPath="$(cygpath -m "$PWD/../obj-$v")/"
+        done
+    - name: The libraries, as an app gets them from nuget.org
+      run: |
+        mkdir -p ../consumer && cd ../consumer
+        cat > consumer.csproj <<'X'
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+          <ItemGroup>
+            <PackageReference Include="SpawnDev.ILGPU.ML" Version="*" />
+            <PackageReference Include="SpawnDev.Codecs" Version="*" />
+          </ItemGroup>
+        </Project>
+        X
+        echo 'class P { static void Main() { } }' > p.cs
+        dotnet publish consumer.csproj -c Release --nologo -v q -o out
+        dotnet list consumer.csproj package
+        mkdir -p ../screen/consumer && cp out/*.dll ../screen/consumer/
+    - uses: actions/upload-artifact@v5
+      with: { name: screen, path: ../screen }
+
+  screen:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        library: [suite, ml, codecs]
+        kind: [wgsl, wgsl-subgroups, wgsl-grouped, wgsl-grouped-subgroups, glsl]
+    name: ${{ matrix.library }} ${{ matrix.kind }}
+    runs-on: windows-latest
+    timeout-minutes: 180
+    defaults: { run: { shell: bash } }
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
+      with: { dotnet-version: 10.0.x }
+    - uses: actions/download-artifact@v5
+      with: { name: screen, path: s }
+    - name: Write the shaders with both versions
+      run: |
+        case ${{ matrix.kind }} in
+          wgsl) o=;; wgsl-subgroups) o=--subgroups;; wgsl-grouped) o=--grouped;; wgsl-grouped-subgroups) o="--grouped --subgroups";; glsl) o=--webgl;;
+        esac
+        one() {
+          case ${{ matrix.library }} in suite) a=s/$1/refs/SpawnDev.ILGPU.Demo.Shared.dll; t=BackendTestBase;; ml) a=s/consumer/SpawnDev.ILGPU.ML.dll; t=.;; codecs) a=s/consumer/SpawnDev.Codecs.dll; t=.;; esac
+          s/$1/tool/Screen.exe $a $t . out/$1 --refs s/$1/refs $o > $1.log 2>&1
+        }
+        one old & p=$!
+        one new; n=$?
+        wait $p; m=$?
+        tail -3 old.log new.log
+        [ $n = 0 ] && [ $m = 0 ]
+    - name: What changed
+      run: python Scripts/WgslScreen/compare_screens.py out/old out/new | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+    - name: naga
+      if: ${{ !cancelled() && matrix.kind != 'glsl' }}
+      run: |
+        s/new/tool/Screen.exe naga out/new --naga s/tools/naga.exe | tail -1
+        ! grep -P '\tinvalid\t' out/new/naga.tsv | cut -c1-300
+    - name: Chrome (Tint or ANGLE)
+      if: ${{ !cancelled() }}
+      run: |
+        npm install --no-audit --no-fund --silent --prefix pw playwright-core
+        check=glsl_chrome.js
+        if [ ${{ matrix.kind }} != glsl ]; then check=tint_chrome.js; export CHROME_ARGS='--enable-unsafe-swiftshader --use-webgpu-adapter=swiftshader'; fi
+        node Scripts/WgslScreen/$check "$(cygpath -m "$PWD/pw/node_modules/playwright-core")" out/new
+    - name: Microsoft's compiler, the changed ones
+      if: ${{ !cancelled() && matrix.kind != 'glsl' }}
+      run: |
+        export NAGA_EXE="$(cygpath -m "$PWD/s/tools/naga.exe")"
+        python Scripts/WgslScreen/dxc_chrome.py out/new --than out/old --timeout 900 --out out/dxc.tsv
+    - uses: actions/upload-artifact@v5
+      if: ${{ !cancelled() }}
+      with: { name: "${{ matrix.library }}-${{ matrix.kind }}", path: out }
