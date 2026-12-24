@@ -1278,6 +1278,39 @@ namespace PlaywrightMultiTest
         public bool ParallelEnabled { get; private set; }
         public bool TryGetOutcome(string name, out ScheduledOutcome outcome) => _outcomes.TryGetValue(name, out outcome!);
 
+        // What a run has done so far. NUnit reports nothing before every phase has ended, so for an hour neither the log nor
+        // _ilgpudump/playwright-latest.json said whether a test had failed, or which test was running when a run hung.
+        // pmt-live.jsonl in the working directory (PMT_LIVE_FILE): {"start"} when a test starts, {"name","status","ms","error"} when it
+        // ended; a start without an end is running. The status log gets one line per failure.
+        private readonly object _liveLock = new();
+        private StreamWriter? _live;
+        private int _liveFailed, _liveDone;
+
+        private void WriteLive(object entry)
+        {
+            try
+            {
+                _live ??= new StreamWriter(new FileStream(
+                    Environment.GetEnvironmentVariable("PMT_LIVE_FILE") is { Length: > 0 } path ? path : Path.Combine(Environment.CurrentDirectory, "pmt-live.jsonl"),
+                    FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
+                _live.WriteLine(System.Text.Json.JsonSerializer.Serialize(entry));
+            }
+            catch { /* the run matters more than its live file */ }
+        }
+
+        private void RecordOutcome(string name, ScheduledOutcome outcome)
+        {
+            _outcomes[name] = outcome;
+            string? error = outcome.Status == "Fail" ? outcome.Message : null;
+            lock (_liveLock)
+            {
+                _liveDone++;
+                WriteLive(new { name, status = outcome.Status, ms = Math.Round(outcome.DurationMs, 1), error = error?.Length > 4000 ? error[..4000] : error, at = DateTime.Now.ToString("HH:mm:ss") });
+                if (outcome.Status == "Fail")
+                    LogStatus($"FAIL {++_liveFailed} (of {_liveDone} done): {name}: {(error ?? "").Split('\n')[0].Trim()}");
+            }
+        }
+
         private static int EnvInt(string name, int dflt)
             => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) && v > 0 ? v : dflt;
 
@@ -1559,7 +1592,7 @@ namespace PlaywrightMultiTest
                 var run = ExecuteAndCaptureAsync(t, blazor.Page);
                 if (await Task.WhenAny(run, Task.Delay(testTimeout)).ConfigureAwait(false) != run)
                 {
-                    _outcomes[t.Name] = new ScheduledOutcome("Fail", $"Test {t.Name} failed with error: no response from the page after {testTimeout.TotalSeconds:0}s (page hung)", testTimeout.TotalMilliseconds);
+                    RecordOutcome(t.Name, new ScheduledOutcome("Fail", $"Test {t.Name} failed with error: no response from the page after {testTimeout.TotalSeconds:0}s (page hung)", testTimeout.TotalMilliseconds));
                     t.PageRuntimeDead = true;
                 }
                 // A test that left no result killed the page's runtime (2026-10-13: a Mono AOT assertion). Without a
@@ -1665,7 +1698,7 @@ namespace PlaywrightMultiTest
                     {
                         LogStatus($"BrowserStack session {index} did not open: {ex.Message}");
                         foreach (var t in bin)
-                            _outcomes[t.Name] = new ScheduledOutcome("Fail", $"Test {t.Name} failed with error: BrowserStack session {index} did not open: {ex.Message}", 0);
+                            RecordOutcome(t.Name, new ScheduledOutcome("Fail", $"Test {t.Name} failed with error: BrowserStack session {index} did not open: {ex.Message}", 0));
                         return;
                     }
                     await RunLaneSequentialAsync(bin, shard).ConfigureAwait(false);
@@ -1764,18 +1797,19 @@ namespace PlaywrightMultiTest
         /// </summary>
         private async Task ExecuteAndCaptureAsync(ProjectTest test, IPage? page)
         {
+            lock (_liveLock) WriteLive(new { start = test.Name, at = DateTime.Now.ToString("HH:mm:ss") });
             var sw = Stopwatch.StartNew();
             try
             {
                 await test.TestFunc(page!).ConfigureAwait(false);
                 sw.Stop();
                 var status = test.Result == TestResult.Unsupported ? "Skip" : "Pass";
-                _outcomes[test.Name] = new ScheduledOutcome(status, test.ResultMessage, sw.Elapsed.TotalMilliseconds);
+                RecordOutcome(test.Name, new ScheduledOutcome(status, test.ResultMessage, sw.Elapsed.TotalMilliseconds));
             }
             catch (Exception ex)
             {
                 sw.Stop();
-                _outcomes[test.Name] = new ScheduledOutcome("Fail", ex.Message, sw.Elapsed.TotalMilliseconds);
+                RecordOutcome(test.Name, new ScheduledOutcome("Fail", ex.Message, sw.Elapsed.TotalMilliseconds));
             }
         }
 
