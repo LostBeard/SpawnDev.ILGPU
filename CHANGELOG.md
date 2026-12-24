@@ -11,6 +11,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   failed"), since 5.4.96. An example is a search that returns from inside a loop, in a kernel that reads the same buffer afterwards. Microsoft's shader compiler
   makes an invalid program of such a loop when it sets a flag where its counter ends it; ILGPU writes no such flag any more. Shaders that a library has built in
   advance have to be built again. Tests `LoopFirstExit_*`. (Found and taken apart by Geordi)
+- **FIX (WebGPU): a helper that gets the same `LocalMemory` array, or the same `ref` variable, for two of its parameters** and writes to it, such as a transform in place, did not
+  compile in Chrome when it was not inlined ("invalid aliased pointer argument"). It gets the array once now, with an offset for each parameter. Shaders with such a call
+  that a library has built in advance have to be built again. Test `LocalViewHelpers_OneArrayForTwoParameters_MatchHost`. (Found by Geordi)
 - **WebGPU: a launch during `PrecompileAsync` waits for that build.** A launch that came before the pipeline was ready started the same build again, so starting the builds together
   with a download could cost time instead of saving it. `WebGPUAccelerator.BuildingPipelineCount` says how many pipelines the browser is building, for a progress line on a first visit.
   Tests `DeferredPipelines_ALaunchDuringPrecompileWaitsForThatBuild`, `DeferredPipelines_AFailedPrecompileLeavesTheCache`. (Found and asked for by Tuvok)
@@ -36,9 +39,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   verifier (off by default) refused such a method. Tests `SwitchToOneBlock_*`; found by the random kernels of `Scripts/ControlFlowTests`.
 - **A kernel that is loaded for the second time is kept.** Code that loads a kernel on every call and holds it for that one launch (`accelerator.LoadAutoGroupedStreamKernel<...>(K)(n, view)`) had it compiled anew after every garbage
   collection, without a sign of it. The accelerator now keeps the 512 to 1,024 kernels that were loaded again last, until `ClearCache`; a kernel that is loaded once lives as long as somebody holds it, as before.
-  `Accelerator.MaxNumberOfKeptKernels`, 0 keeps none. A kernel that was disposed is not given out by the cache any more. Tests `KernelLifetime_*`. (Found by Worf and Tuvok in ILGPU.ML)
+  The same speech program loads 91 kernels now, and loaded 215 without this rule. `Accelerator.MaxNumberOfKeptKernels`, 0 keeps none. A kernel that was disposed is not given out by the cache any more. Tests `KernelLifetime_*`. (Found by Worf and Tuvok in ILGPU.ML)
 - **FIX (CUDA, OpenCL): an object that was collected without `Dispose` could stop everything on the device.** Its finalizer released it, that is, called the driver while it held the accelerator's
-  lock. On a GeForce 940MX (driver 430.63) `cuModuleUnload` of an abandoned kernel never came back there, and every other thread waited for the lock. A buffer that was collected while a stream recorded a graph in global
+  lock. On a GeForce 940MX (driver 430.63) `cuModuleUnload` of an abandoned kernel never came back there, and every other thread waited for the lock: a program that speaks and listens hung in 5 of 5 runs, and in none of 6 now. A buffer that was collected while a stream recorded a graph in global
   mode ended the process with an access violation in the driver (RTX 4070). Finalizers do not call the driver any more: the next allocation or page lock releases abandoned buffers and page locks, a synchronization
   everything else once no stream has work left, on the thread that uses the accelerator, without the lock, and not during a capture. `Accelerator.NumberFinalizedObjects` says how many wait. Tests `FinalizedObjects_*`, `CudaGraph_FinalizersDuringACapture_*`. (Found by Worf)
 - **FIX (OpenCL): a `[NoInlining]` function with a parameter of type `Half`, `BFloat16` or FP8** did not compile ("use of undeclared identifier"). Test

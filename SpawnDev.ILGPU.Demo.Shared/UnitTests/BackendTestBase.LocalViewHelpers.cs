@@ -59,6 +59,87 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             output[i] = a * 7 + b * 13 + b2 * 31 + c;
         }
 
+        // reads one view and writes the other: a transform that also works in place
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int SameArrayStep(ArrayView<int> from, ArrayView<int> to, int factor)
+        {
+            int last = 0;
+            for (int k = 0; k < to.IntLength; k++)
+            {
+                last = from[k % from.IntLength] * factor + last % 7;
+                to[k] = last;
+            }
+            return last;
+        }
+
+        // hands its own view on twice
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int SameArrayOuter(ArrayView<int> io, ArrayView<int> other, int seed)
+        {
+            int a = SameArrayStep(io.SubView(0, 6), io.SubView(6, 6), seed % 5 + 2);
+            int b = SameArrayStep(io, other, 3);
+            if ((a & 1) == 0) return a - b;
+            return a + SameArrayStep(other.SubView(1, 4), other.SubView(3, 5), 2);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void SameVariableStep(ref int a, ref int b, int m)
+        {
+            a += m;
+            if ((a & 3) == 1) a -= 5;
+            b = b * 3 + a;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void SameVariableOuter(ref int a, ref int b, int m)
+        {
+            SameVariableStep(ref a, ref b, m);
+            SameVariableStep(ref b, ref b, m + 1);
+        }
+
+        static void SameArrayTwiceKernel(Index1D i, ArrayView<int> output)
+        {
+            var one = LocalMemory.Allocate<int>(12);
+            var two = LocalMemory.Allocate<int>(12);
+            for (int k = 0; k < 12; k++) { one[k] = (int)i * 5 + k; two[k] = k * k - (int)i; }
+            int sum = SameArrayStep(one, one, 2);                                           // the whole array in place
+            sum = sum * 5 + SameArrayStep(one.SubView(2, 5), one.SubView(4, 6), 3);         // overlapping parts of one array
+            sum = sum * 5 + SameArrayStep(one, two, 2);                                     // two arrays: the other function
+            sum = sum * 5 + SameArrayOuter(two, one, i);
+            sum = sum * 5 + SameArrayOuter(one, one, i + 1);                                // one array under two names, handed on
+            int x = i, y = (int)i * 3;
+            SameVariableStep(ref x, ref x, 4);
+            SameVariableStep(ref x, ref y, 9);
+            SameVariableOuter(ref y, ref x, 2);
+            SameVariableOuter(ref y, ref y, 6);
+            for (int k = 0; k < 12; k++) sum = sum * 3 + one[k] + two[k] * 2;
+            output[i] = sum + x * 7 + y;
+        }
+
+        /// <summary>
+        /// One local array, or one local variable, for two parameters of a helper that writes: legal C#, forbidden in WGSL for two
+        /// pointers ("invalid aliased pointer argument"). The WebGPU generator passes one pointer and two offsets. (Found by Geordi)
+        /// </summary>
+        [TestMethod]
+        public async Task LocalViewHelpers_OneArrayForTwoParameters_MatchHost() => await RunTest(async accelerator =>
+        {
+            const int n = 64;
+            using var dOut = accelerator.Allocate1D<int>(n);
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(SameArrayTwiceKernel);
+            kernel((Index1D)n, dOut.View);
+            var got = await dOut.CopyToHostAsync<int>();
+
+            using var cpuContext = Context.Create(b => b.CPU());
+            using var cpu = cpuContext.CreateCPUAccelerator(0);
+            using var hOut = cpu.Allocate1D<int>(n);
+            var cpuKernel = cpu.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(SameArrayTwiceKernel);
+            cpuKernel((Index1D)n, hOut.View);
+            cpu.Synchronize();
+            var want = await hOut.CopyToHostAsync<int>();
+            for (int t = 0; t < n; t++)
+                if (got[t] != want[t]) throw new Exception($"output[{t}] = {got[t]}, host {want[t]}");
+        });
+
         [TestMethod]
         public async Task LocalViewHelpers_LocalMemoryThroughHelpers_MatchHost() => await RunTest(async accelerator =>
         {

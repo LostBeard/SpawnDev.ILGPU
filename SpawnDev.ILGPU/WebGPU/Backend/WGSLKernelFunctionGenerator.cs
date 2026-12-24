@@ -6368,12 +6368,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 else if (effectiveSourceValue is AddressSpaceCast helperViewCast && IsHelperViewParam(StripViewCasts(helperViewCast)))
                     effectiveSourceValue = StripViewCasts(helperViewCast);
                 else if (effectiveSourceValue is global::ILGPU.IR.Values.Parameter localViewParam
-                    && _localViewParams.ContainsKey(localViewParam))
+                    && _localViewParams.TryGetValue(localViewParam, out var localArray))
                 {
                     // A LOCAL array passed to a helper emitted as a function (ViewHelpers.cs): index through its
                     // ptr<function, array<T, N>> parameter (the caller's array is not visible here).
                     string localIndex = OpaqueZeroIndex(value, $"(({ChosenViewVar(localViewParam, "vo")}) + ({offsetExpr}))");
-                    string localPtr = Load(localViewParam).Name;
+                    string localPtr = localArray.Pointer;
                     if (_crossBlockPointers.Contains(value))
                     {
                         _crossBlockPointerExprs[target.Name] = $"(*{localPtr})[{localIndex}]";
