@@ -406,7 +406,8 @@ public class CudaTests : BackendTestBase
             return;
         }
         await Task.CompletedTask;
-        throw new Exception("no launch took long enough");
+        // releasing the kernel too early shows here as well: the driver unloads it only after its launch, so the synchronization of the default stream waits for the other one
+        throw new Exception("the other stream was never busy any more after the default stream's synchronization: that waited for its launch (a kernel released too early does), or no launch took long enough");
     });
 
     // A buffer that is collected while a stream records a graph: a cuMemFree of its finalizer destroys a capture in global mode, whatever
