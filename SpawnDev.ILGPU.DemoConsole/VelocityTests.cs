@@ -354,6 +354,36 @@ public class VelocityTests : BackendTestBase
         }
     });
 
+    // What a trial decides, with times given: nothing measured, so nothing to flicker
+    [TestMethod]
+    public async Task AdaptiveHostLaunch_TrialDecidesByItsMargins() => await RunTest(async accelerator =>
+    {
+        await Task.CompletedTask;
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInFourKernel);
+        var velocityKernel = (VelocityKernel)((Delegate)kernel).Target!;
+        const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var decide = typeof(VelocityKernel).GetMethod("HostWinsTrial", Any)!;
+        var type = decide.GetParameters()[0].ParameterType;
+        void Check(string what, double host, double velocity, int threads, bool restOnHost, bool? chosen)
+        {
+            var trial = Activator.CreateInstance(type, true)!;
+            type.GetField("Block", Any)!.SetValue(trial, 8);
+            type.GetField("HostSeconds", Any)!.SetValue(trial, 2 * host);      // of its two blocks
+            type.GetField("VelocitySeconds", Any)!.SetValue(trial, velocity);
+            bool got = (bool)decide.Invoke(velocityKernel, new object[] { trial, threads })!;
+            if (got != restOnHost) throw new Exception($"{what}: the rest on the host {got}, expected {restOnHost}");
+            if (velocityKernel.WideLaunchesOnHost != chosen) throw new Exception($"{what}: chosen {velocityKernel.WideLaunchesOnHost?.ToString() ?? "nothing"}, expected {chosen?.ToString() ?? "nothing"}");
+        }
+        const int Many = 1 << 20;
+        Check("Velocity faster", 0.010, 0.005, Many, false, null);
+        Check("a little slower", 0.010, 0.013, Many, false, null);
+        Check("far slower, but too short to say", 0.0001, 0.0015, Many, false, null);
+        Check("far slower, but nothing left to run", 0.001, 0.010, 32, false, null);
+        Check("twice as slow", 0.010, 0.020, Many, true, null);
+        Check("ten times slower", 0.010, 0.100, Many, true, true);
+        if (!velocityKernel.ChosenByTrial) throw new Exception("not marked as chosen by a trial");
+    });
+
     // A launch divided between the paths runs every thread exactly once, whatever the number of threads and the group size, in every
     // one of the measuring launches; launches of two dimensions are not divided.
     [TestMethod]

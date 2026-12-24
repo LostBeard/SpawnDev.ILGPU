@@ -213,11 +213,14 @@ namespace ILGPU.Runtime.Velocity
         // of very different length in one long state machine loop: 15.3 s on Velocity, 0.1 s on the host, 2026-12-24). So
         // every launch that would run on Velocity while the choice is open starts with a trial: of its first three blocks of
         // threads (a block = a group, at least a warp) the host runs the first and the third, Velocity the second, each on one
-        // processor. Is Velocity slower by TrialMargin, and would the rest of the launch take long, then the choice is made:
-        // the host runs the rest and all launches after that. Otherwise Velocity runs the rest, and the measuring goes on.
+        // processor. Would the rest of the launch take long on Velocity, and is it slower by TrialRestMargin, the host runs the
+        // rest of this launch, and the measuring goes on: three blocks are too few to choose for good on a small difference.
+        // Is it slower by TrialMargin, the choice is made, for all launches after this one, too.
 
-        /// <summary>How many times slower than the host Velocity's block has to be.</summary>
+        /// <summary>How many times slower than the host Velocity's block has to be for the choice.</summary>
         private const double TrialMargin = 4.0;
+        /// <summary>How many times slower it has to be for the host to run the rest of this one launch.</summary>
+        private const double TrialRestMargin = 1.5;
         /// <summary>What Velocity's block has to take at least (below that it says little).</summary>
         private const double TrialMinSeconds = 0.002;
         /// <summary>What the rest of the launch would have to take on Velocity at least (below that the measuring is cheap).</summary>
@@ -291,18 +294,30 @@ namespace ILGPU.Runtime.Velocity
         }
 
         /// <summary>
-        /// Decides a trial. True: this launch and the ones after it go to the host. False: Velocity goes on, and its time starts
-        /// after the trial.
+        /// Decides a trial. True: the host runs the rest of this launch (and all launches after it when the difference is
+        /// large). False: Velocity goes on, and its time starts after the trial.
         /// </summary>
         internal bool HostWinsTrial(Trial trial, int numThreads)
         {
             double velocity = Math.Max(0.0, trial.VelocitySeconds), host = Math.Max(0.0, trial.HostSeconds) / 2;
             int rest = Math.Max(0, numThreads - 3 * trial.Block);
             double restSeconds = velocity / trial.Block * rest / Math.Max(1, VelocityAccelerator.NumMultiprocessors);
-            bool hostWins = velocity >= TrialMinSeconds && restSeconds >= TrialMinRestSeconds && velocity > host * TrialMargin;
+            bool hostWins = velocity >= TrialMinSeconds && restSeconds >= TrialMinRestSeconds && velocity > host * TrialRestMargin;
             lock (hostSamples)
             {
-                if (hostWins)
+                if (hostWins && velocity <= host * TrialMargin)
+                {
+                    // Velocity's sample of this launch is its block, as if every processor were as fast as this one: rather
+                    // too good for Velocity than too bad
+                    int pair = (measureStep - 1 - 2) / 2;
+                    if (pendingStart != 0 && !pendingOnHost && wideDecision == 0 && pair >= 0 && pair < SamplesPerPath)
+                    {
+                        velocitySamples[pair] = velocity * Stopwatch.Frequency / trial.Block /
+                            Math.Max(1, VelocityAccelerator.NumMultiprocessors);
+                    }
+                    pendingStart = 0;
+                }
+                else if (hostWins)
                 {
                     wideDecision = 1;
                     wideLaunchesSinceDecision = 0;
