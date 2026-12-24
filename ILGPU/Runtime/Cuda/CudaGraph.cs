@@ -68,6 +68,9 @@ namespace ILGPU.Runtime.Cuda
         /// <summary>True when <c>cuStreamWaitEvent</c> resolved against the loaded CUDA driver.</summary>
         public static bool SupportsStreamWaitEvent { get; }
 
+        // CUresult cuStreamQuery(CUstream), resolved on its own, too
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, CudaError> cuStreamQuery;
+
         // CUresult cuFuncGetAttribute(int*, CUfunction_attribute, CUfunction) and
         // CUresult cuFuncSetAttribute(CUfunction, CUfunction_attribute, int): the dynamic shared memory opt-in above
         // 48 KB a block, resolved on their own like cuStreamWaitEvent
@@ -94,6 +97,9 @@ namespace ILGPU.Runtime.Cuda
                 cuStreamWaitEvent = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, CudaError>)wait;
                 SupportsStreamWaitEvent = true;
             }
+
+            if (TryGet(driver, "cuStreamQuery", out var query))
+                cuStreamQuery = (delegate* unmanaged[Cdecl]<IntPtr, CudaError>)query;
 
             if (TryGet(driver, "cuFuncGetAttribute", out var getAttr) &&
                 TryGet(driver, "cuFuncSetAttribute", out var setAttr))
@@ -227,6 +233,10 @@ namespace ILGPU.Runtime.Cuda
             SupportsFuncAttributes
                 ? cuFuncSetAttribute(function, attribute, value)
                 : CudaError.CUDA_ERROR_NOT_SUPPORTED;
+
+        /// <summary>True if the stream has work that is not done. (Every driver has cuStreamQuery.)</summary>
+        public static bool StreamIsBusy(IntPtr stream) =>
+            cuStreamQuery != null && cuStreamQuery(stream) == CudaError.CUDA_ERROR_NOT_READY;
 
         public static void StreamWaitEvent(IntPtr stream, IntPtr @event)
         {

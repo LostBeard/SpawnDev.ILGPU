@@ -252,7 +252,12 @@ namespace ILGPU.Backends
             /// <param name="value">The source value to read from.</param>
             public void Add(PhiValue phi, Value value)
             {
-                LHSPhis.Add(phi);
+                // A phi value has one argument for each edge, and the cases of a switch
+                // can be several edges between the same blocks, with the same value. To
+                // assign it twice would also save an intermediate value twice, the second
+                // time after it has been overwritten.
+                if (!LHSPhis.Add(phi))
+                    return;
                 // Check whether we are assigning the value of a phi value
                 if (value is PhiValue phiValue && LHSPhis.Contains(phiValue))
                     IntermediatePhis.Add(phiValue);

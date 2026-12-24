@@ -21,7 +21,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             accelerator.CreateStream();
         }
 
-        static void CollectAndFinalize(string what)
+        protected static void CollectAndFinalize(string what)
         {
             for (int round = 0; round < 3; round++)
             {
@@ -29,6 +29,40 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (!Task.Run(GC.WaitForPendingFinalizers).Wait(5000)) throw new Exception($"{what}: a finalizer does not end within 5 s");
             }
         }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void AbandonAPageLock(Accelerator accelerator, IntPtr memory, int bytes) => accelerator.CreatePageLockFromPinned<byte>(memory, bytes);
+
+        // The memory of an abandoned page lock goes to somebody else, who locks it again: the driver refuses a second lock.
+        [TestMethod]
+        public async Task FinalizedObjects_AnAbandonedPageLockIsReleasedBeforeTheNext() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType is not (AcceleratorType.Cuda or AcceleratorType.OpenCL))
+                throw new UnsupportedTestException("Page locks call into a driver on CUDA and OpenCL only");
+            const int bytes = 1 << 22;
+            await accelerator.SynchronizeAsync();
+            var expected = new byte[bytes];
+            for (int i = 0; i < bytes; i++) expected[i] = (byte)(i * 13 + (i >> 9));
+            using var buffer = accelerator.Allocate1D<byte>(bytes);
+            var memory = System.Runtime.InteropServices.Marshal.AllocHGlobal(bytes);
+            try
+            {
+                System.Runtime.InteropServices.Marshal.Copy(expected, 0, memory, bytes);
+                AbandonAPageLock(accelerator, memory, bytes);
+                CollectAndFinalize("a page lock");
+                if (accelerator.NumberFinalizedObjects < 1) throw new Exception("the page lock was not collected");
+                using (var again = accelerator.CreatePageLockFromPinned<byte>(memory, bytes))
+                {
+                    if (accelerator.NumberFinalizedObjects != 0) throw new Exception("the abandoned page lock is still there");
+                    buffer.View.CopyFromPageLockedAsync(again);
+                    await accelerator.SynchronizeAsync();
+                }
+                var got = await buffer.CopyToHostAsync<byte>();
+                for (int i = 0; i < bytes; i++)
+                    if (got[i] != expected[i]) throw new Exception($"byte {i} = {got[i]}, expected {expected[i]}");
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(memory); }
+        });
 
         [TestMethod]
         public async Task FinalizedObjects_AreReleasedByWhoUsesTheAccelerator() => await RunTest(async accelerator =>

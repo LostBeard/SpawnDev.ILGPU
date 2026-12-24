@@ -44,6 +44,9 @@ namespace ILGPU.Runtime
                 Accelerator?.UntrackAllocation(bytes);
         }
 
+        /// <inheritdoc/>
+        internal override bool HoldsMemory => true;
+
         /// <summary>
         /// Initializes this array view buffer.
         /// </summary>

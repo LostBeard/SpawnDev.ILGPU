@@ -192,7 +192,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         // KERNEL LIFETIME + the shader-artifact cache (5.4.45). ILGPU's kernel cache is weak by design: a kernel lives as long
-        // as its owner holds its launcher, and the next GC after that frees it. A kernel loaded again after that is rebuilt; on
+        // as its owner holds its launcher, and the next GC after that frees it (unless it is loaded again before: Accelerator.MaxNumberOfKeptKernels). A kernel loaded again after that is rebuilt; on
         // the browser backends, where generating it costs the most, the process-wide shader-artifact cache rebuilds it from the
         // generated code it kept (no IR, no code generation), also after ReleaseCompilerCaches dropped the context's IR.
         // Measured 2026-11-22 before this: WebGPU's shader-resolve cache held every dispatched compiled kernel strongly
@@ -226,6 +226,49 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (launcher.IsAlive)
                 throw new Exception($"{accelerator.AcceleratorType}: the dropped kernel's launcher survived 20 full GCs; the test cannot measure its reload");
         }
+
+        public struct CacheReleaseSalt22 : ICacheReleaseSalt { public int Salt => 122; }
+        public struct CacheReleaseSalt23 : ICacheReleaseSalt { public int Salt => 123; }
+
+        // Code that loads a kernel on every call and forgets it: LeakyReLU, Sub and 150 more places in SpawnDev.ILGPU.ML (2026-12-24). It was compiled anew after every GC.
+        [TestMethod(Timeout = 180000)]
+        public async Task KernelLifetime_AKernelLoadedAgainIsKept() => await RunTest(async accelerator =>
+        {
+            Func<Action<Index1D, ArrayView<int>>> load = () => accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(CacheRelease_SaltKernel<CacheReleaseSalt22>);
+            async Task<long> LoadsAfterAGc()
+            {
+                for (int r = 0; r < 5; r++) { await Task.Delay(20); GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
+                long before = accelerator.LoadedKernelCount;
+                await CacheRelease_LoadRunAndDrop(accelerator, load, 122);
+                return accelerator.LoadedKernelCount - before;
+            }
+            await CacheRelease_LoadRunAndDrop(accelerator, load, 122);
+            await CacheRelease_LoadRunAndDrop(accelerator, load, 122);
+            for (int call = 3; call <= 5; call++)
+                if (await LoadsAfterAGc() is > 0 and var loads) throw new Exception($"call {call} loaded {loads} kernel(s) again");
+            accelerator.ClearCache(ClearCacheMode.Default);
+            if (await LoadsAfterAGc() == 0) throw new Exception("ClearCache did not let the kernel go");
+        });
+
+        // Whoever disposes a kernel that it loaded gets a new one the next time, not the disposed one out of the cache.
+        [TestMethod(Timeout = 180000)]
+        public async Task KernelLifetime_ADisposedKernelIsLoadedAnew() => await RunTest(async accelerator =>
+        {
+            const int n = 256;
+            Action<Index1D, ArrayView<int>> method = CacheRelease_SaltKernel<CacheReleaseSalt23>;
+            using var buf = accelerator.Allocate1D<int>(n);
+            for (int round = 0; round < 3; round++)
+            {
+                using var kernel = accelerator.LoadAutoGroupedKernel(method.Method);
+                var launch = kernel.CreateLauncherDelegate<Action<AcceleratorStream, Index1D, ArrayView<int>>>();
+                buf.MemSetToZero();
+                launch(accelerator.DefaultStream, n, buf.View);
+                await accelerator.SynchronizeAsync();
+                var got = await buf.CopyToHostAsync();
+                for (int i = 0; i < n; i++)
+                    if (got[i] != CacheRelease_Mix(i, 123) - 123) throw new Exception($"round {round}: element {i} is {got[i]}, expected {CacheRelease_Mix(i, 123) - 123}");
+            }
+        });
 
         [TestMethod(Timeout = 180000)]
         public async Task KernelLifetime_DroppedKernel_IsFreed_BrowserRebuildsFromArtifactWithoutCompiling() => await RunTest(async accelerator =>

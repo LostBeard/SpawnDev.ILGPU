@@ -12,6 +12,7 @@
 using ILGPU.IR;
 using ILGPU.IR.Values;
 using ILGPU.Util;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 
 namespace ILGPU.Backends.PTX
@@ -186,6 +187,36 @@ namespace ILGPU.Backends.PTX
         /// <summary cref="IBackendCodeGenerator.GenerateCode(SwitchBranch)"/>
         public void GenerateCode(SwitchBranch branch)
         {
+            // Each case and the default take their own edge: one whose target has phis goes
+            // to a place behind the switch that binds these phis, and only these, and jumps
+            // on. (All of them were bound before the indexed branch: the default had
+            // jumped already and read stale values, and a case overwrote phis of the other
+            // targets, which can still be in use where it goes.)
+            bool hasBindings = phiBindings.TryGetBindings(
+                branch.BasicBlock,
+                out var bindings);
+            var edges = new List<(BasicBlock Target, string Label)>();
+            string GetEdgeLabel(BasicBlock target)
+            {
+                foreach (var (edgeTarget, label) in edges)
+                {
+                    if (edgeTarget == target)
+                        return label;
+                }
+                if (hasBindings)
+                {
+                    foreach (var (phiValue, _) in bindings)
+                    {
+                        if (phiValue.BasicBlock != target)
+                            continue;
+                        var label = DeclareLabel();
+                        edges.Add((target, label));
+                        return label;
+                    }
+                }
+                return blockLookup[target];
+            }
+
             bool isUniform = Uniforms.IsUniform(branch);
             var idx = LoadPrimitive(branch.Condition);
             using (var lowerBoundsScope = new PredicateScope(this))
@@ -220,8 +251,7 @@ namespace ILGPU.Backends.PTX
                         upperBoundsScope.PredicateRegister,
                         true)))
                 {
-                    var defaultTarget = blockLookup[branch.DefaultBlock];
-                    command.AppendLabel(defaultTarget);
+                    command.AppendLabel(GetEdgeLabel(branch.DefaultBlock));
                 }
             }
 
@@ -232,16 +262,11 @@ namespace ILGPU.Backends.PTX
             Builder.Append(' ');
             for (int i = 0, e = branch.NumCasesWithoutDefault; i < e; ++i)
             {
-                var caseTarget = branch.GetCaseTarget(i);
-                var caseLabel = blockLookup[caseTarget];
-                Builder.Append(caseLabel);
+                Builder.Append(GetEdgeLabel(branch.GetCaseTarget(i)));
                 if (i + 1 < e)
                     Builder.Append(", ");
             }
             Builder.AppendLine(";");
-
-            // Generate all phi bindings for all cases
-            GeneratePhiBindings(branch.BasicBlock);
 
             using (var command = BeginCommand(
                 isUniform
@@ -250,6 +275,18 @@ namespace ILGPU.Backends.PTX
             {
                 command.AppendArgument(idx);
                 command.AppendLabel(targetLabel);
+            }
+
+            foreach (var (target, label) in edges)
+            {
+                FreeIntermediatePhiRegisters();
+                MarkLabel(label);
+                BindPhis(bindings, target);
+                using var command = BeginCommand(
+                    isUniform
+                        ? PTXInstructions.UniformBranchOperation
+                        : PTXInstructions.BranchOperation);
+                command.AppendLabel(blockLookup[target]);
             }
         }
     }

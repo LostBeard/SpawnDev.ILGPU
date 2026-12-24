@@ -107,6 +107,12 @@ namespace ILGPU.Runtime
         internal virtual void OnFinalized() { }
 
         /// <summary>
+        /// True for buffers and page locks: they are released before new memory is allocated or locked, not only after the
+        /// next synchronization. (A page lock's host memory may be gone already, and the next one can have its address.)
+        /// </summary>
+        internal virtual bool HoldsMemory => false;
+
+        /// <summary>
         /// Releases the native part of an object after <see cref="MarkFinalized"/>.
         /// </summary>
         internal void ReleaseFinalized()
@@ -261,13 +267,14 @@ namespace ILGPU.Runtime
         // thread that allocates or loads anything. cuModuleUnload never came back there (GeForce 940MX, driver 430.63,
         // 2026-12-24, found by Worf), and nothing went on. A cuMemFree at a random moment also destroys the graph that a
         // stream is recording. So the finalizer only puts the object into a queue, and a thread that uses the accelerator
-        // releases it, without the lock: buffers before the next allocation, everything after the next synchronization.
+        // releases it, without the lock: buffers and page locks before the next one, everything else
+        // after a synchronization when no stream has work left.
 
         /// <summary>
-        /// Finalized buffers and other finalized objects whose native parts are still there.
+        /// Finalized buffers and page locks, and other finalized objects, whose native parts are still there.
         /// </summary>
         [DebuggerBrowsable(DebuggerBrowsableState.Never)]
-        private readonly ConcurrentQueue<AcceleratorObject> finalizedBuffers = new(), finalizedObjects = new();
+        private readonly ConcurrentQueue<AcceleratorObject> finalizedMemory = new(), finalizedObjects = new();
 
         /// <summary>
         /// True if finalizers leave the release to the threads that use the accelerator: where it calls into a driver.
@@ -277,9 +284,10 @@ namespace ILGPU.Runtime
         /// <summary>
         /// The number of objects (buffers, kernels, streams, ...) that were collected without having been disposed and
         /// whose native parts have not been released yet (SpawnDev 5.4.97, a diagnostic). On CUDA and OpenCL that happens
-        /// at the next allocation (buffers) or synchronization (everything); on the other accelerators at once.
+        /// at the next allocation or page lock (buffers, page locks) or at a synchronization after which
+        /// no stream has work left (everything); on the other accelerators at once.
         /// </summary>
-        public int NumberFinalizedObjects => finalizedBuffers.Count + finalizedObjects.Count;
+        public int NumberFinalizedObjects => finalizedMemory.Count + finalizedObjects.Count;
 
         /// <summary>
         /// Takes an object from its finalizer.
@@ -289,38 +297,85 @@ namespace ILGPU.Runtime
             // the native part goes with the accelerator
             if (IsDisposed || !acceleratorObject.MarkFinalized())
                 return;
-            (acceleratorObject is MemoryBuffer ? finalizedBuffers : finalizedObjects).Enqueue(acceleratorObject);
+            (acceleratorObject.HoldsMemory ? finalizedMemory : finalizedObjects).Enqueue(acceleratorObject);
         }
 
         /// <summary>
-        /// Releases finalized buffers. Called before an allocation.
+        /// Releases finalized buffers and page locks. Called before an allocation or a page lock.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal void ReleaseFinalizedBuffers()
+        internal void ReleaseFinalizedMemory()
         {
-            if (!finalizedBuffers.IsEmpty)
-                ReleaseFinalized(finalizedBuffers);
+            if (!finalizedMemory.IsEmpty)
+                ReleaseFinalized(finalizedMemory);
         }
 
         /// <summary>
-        /// Releases everything that was finalized. Called after a synchronization.
+        /// Releases everything that was finalized, unless a stream is still busy. Called after a synchronization.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void ReleaseFinalizedObjects()
         {
-            ReleaseFinalizedBuffers();
+            ReleaseFinalizedMemory();
             if (!finalizedObjects.IsEmpty)
                 ReleaseFinalized(finalizedObjects);
         }
 
         private void ReleaseFinalized(ConcurrentQueue<AcceleratorObject> objects)
         {
-            // not while a stream records a graph (see ActiveStreamCaptures)
-            if (IsDisposed || Volatile.Read(ref ActiveStreamCaptures) > 0)
+            // Not while a stream records a graph (see ActiveStreamCaptures). One thread at a time, the others go on.
+            if (IsDisposed || Volatile.Read(ref ActiveStreamCaptures) > 0 || !Monitor.TryEnter(objects))
                 return;
-            using var binding = BindScoped();
-            while (objects.TryDequeue(out var acceleratorObject))
-                acceleratorObject.ReleaseFinalized();
+            try
+            {
+                using var binding = BindScoped();
+                // A kernel is often collected right after its launch, which may still wait in a stream. Nobody can launch
+                // it any more, so once every stream has been seen idle after that it is not in use. What is finalized
+                // from here on waits for the next time.
+                int count = objects.Count;
+                if (objects == finalizedObjects && AnyStreamIsBusy())
+                    return;
+                for (; count > 0 && objects.TryDequeue(out var acceleratorObject); --count)
+                    acceleratorObject.ReleaseFinalized();
+            }
+            finally
+            {
+                Monitor.Exit(objects);
+            }
+        }
+
+        /// <summary>
+        /// True if the stream has work that is not done, where the driver does not itself keep a kernel until its
+        /// launches are done.
+        /// </summary>
+        internal virtual bool IsBusy(AcceleratorStream stream) => false;
+
+        /// <summary>
+        /// True if a stream is busy, a finalized one, too, or if the streams cannot be asked now.
+        /// </summary>
+        private bool AnyStreamIsBusy()
+        {
+            // (another thread can hold the lock for as long as it compiles a kernel)
+            if (!Monitor.TryEnter(syncRoot))
+                return true;
+            try
+            {
+                foreach (var child in childObjects)
+                {
+                    if (child.TryGetTarget(out var target) && target is AcceleratorStream stream && IsBusy(stream))
+                        return true;
+                }
+            }
+            finally
+            {
+                Monitor.Exit(syncRoot);
+            }
+            foreach (var finalized in finalizedObjects)
+            {
+                if (finalized is AcceleratorStream stream && IsBusy(stream))
+                    return true;
+            }
+            return false;
         }
 
         #endregion
@@ -370,7 +425,7 @@ namespace ILGPU.Runtime
         /// </summary>
         private void DisposeChildObjects_SyncRoot(bool disposing)
         {
-            while (finalizedBuffers.TryDequeue(out var finalized) || finalizedObjects.TryDequeue(out finalized))
+            while (finalizedMemory.TryDequeue(out var finalized) || finalizedObjects.TryDequeue(out finalized))
                 finalized.ReleaseFinalized();
             foreach (var childObject in childObjects)
             {

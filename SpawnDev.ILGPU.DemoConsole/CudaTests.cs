@@ -361,6 +361,54 @@ public class CudaTests : BackendTestBase
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     static void AbandonBuffers(Accelerator accelerator) { for (int i = 0; i < 4; i++) accelerator.Allocate1D<byte>(1 << 20); }
 
+    static void SpinKernel(Index1D i, ArrayView<int> output, int iterations)
+    {
+        int x = output[i];
+        for (int n = 0; n < iterations; n++) x = (x ^ n) * 16777619 + 1;
+        output[i] = x;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void LaunchAndForget(Accelerator accelerator, AcceleratorStream stream, ArrayView<int> output, int iterations) =>
+        accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, int>(SpinKernel)(stream, 1, output, iterations);
+
+    // A kernel that is loaded for one launch and forgotten (ILGPU.ML's LeakyReLU did that) is collected while the launch still waits. It must
+    // not be unloaded when another stream is synchronized, only when its own is done.
+    [TestMethod]
+    public async Task FinalizedObjects_AKernelStaysUntilItsLaunchIsDone() => await RunTest(async accelerator =>
+    {
+        using var output = accelerator.Allocate1D<int>(1);
+        using var other = (CudaStream)accelerator.CreateStream();
+        var isBusy = typeof(Accelerator).GetMethod("IsBusy", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        accelerator.MaxNumberOfKeptKernels = 0; // it is loaded more than once here
+        output.MemSetToZero();
+        accelerator.Synchronize();
+        int expected = 0;
+        for (int iterations = 1 << 23; iterations <= 1 << 26; iterations *= 2)
+        {
+            LaunchAndForget(accelerator, other, output.View, iterations);
+            for (int n = 0; n < iterations; n++) expected = (expected ^ n) * 16777619 + 1;
+            LaunchAndForget(accelerator, other, output.View, iterations);
+            for (int n = 0; n < iterations; n++) expected = (expected ^ n) * 16777619 + 1;
+            CollectAndFinalize("a kernel");
+            int before = accelerator.NumberFinalizedObjects;
+            accelerator.DefaultStream.Synchronize();
+            int after = accelerator.NumberFinalizedObjects;
+            bool stillBusy = (bool)isBusy.Invoke(accelerator, new object[] { other })!; // it was at both counts, then
+            other.Synchronize();
+            int atTheEnd = accelerator.NumberFinalizedObjects;
+            var got = output.GetAsArray1D()[0];
+            if (got != expected) throw new Exception($"{iterations} iterations: {got}, expected {expected}");
+            if (!stillBusy) continue;
+            if (before < 1) throw new Exception("the kernel was not collected: this did not test what it names");
+            if (after != before) throw new Exception($"{before - after} of {before} objects were released while a stream was busy");
+            if (atTheEnd != 0) throw new Exception($"{atTheEnd} objects are left after the stream was done");
+            return;
+        }
+        await Task.CompletedTask;
+        throw new Exception("no launch took long enough");
+    });
+
     // A buffer that is collected while a stream records a graph: a cuMemFree of its finalizer destroys a capture in global mode, whatever
     // thread it comes from. It is released after the capture.
     [TestMethod]

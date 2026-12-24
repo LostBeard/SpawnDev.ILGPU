@@ -27,12 +27,17 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   empty this time. It does nothing now, on every backend. Tests `EmptyLaunch_*` (found by Geordi on Velocity).
 - **FIX (WebGPU): an index launch of a kernel loaded with its own group size** (`LoadImplicitlyGroupedStreamKernel`) reached only the first elements when the size
   was below 64 (8 x 8 in 2D, 4 x 4 x 4 in 3D), and launched groups for nothing when it was above. Test `OwnGroupSize_ReachesEveryElement`.
+- **FIX (CUDA): a `switch` could give wrong numbers, without an error.** When a case or the default goes straight to a place where values from several ways meet (the head of a loop, the code behind the switch), these values
+  have to be set on the way. The default did not set them, and every case set those of all the others, too. Each way sets its own now, as on OpenCL. Tests `SwitchEdges_*`, `SwitchToOneBlock_*`. (An old fault of ILGPU itself)
 - **FIX: a switch whose cases all go to the same place** left one argument for each case in the values behind it when the compiler made a plain jump of it. The IR
   verifier (off by default) refused such a method. Tests `SwitchToOneBlock_*`; found by the random kernels of `Scripts/ControlFlowTests`.
+- **A kernel that is loaded for the second time is kept.** Code that loads a kernel on every call and holds it for that one launch (`accelerator.LoadAutoGroupedStreamKernel<...>(K)(n, view)`) had it compiled anew after every garbage
+  collection, without a sign of it. The accelerator now keeps the 512 to 1,024 kernels that were loaded again last, until `ClearCache`; a kernel that is loaded once lives as long as somebody holds it, as before.
+  `Accelerator.MaxNumberOfKeptKernels`, 0 keeps none. A kernel that was disposed is not given out by the cache any more. Tests `KernelLifetime_*`. (Found by Worf and Tuvok in ILGPU.ML)
 - **FIX (CUDA, OpenCL): an object that was collected without `Dispose` could stop everything on the device.** Its finalizer released it, that is, called the driver while it held the accelerator's
-  lock. On a GeForce 940MX (driver 430.63) `cuModuleUnload` of an abandoned kernel never came back there, and every other thread waited for the lock. A `cuMemFree` of a finalizer also destroyed a graph that a stream was
-  recording in global mode. Finalizers do not call the driver any more: the next allocation releases abandoned buffers, the next synchronization everything else, on the thread that uses the accelerator, without the lock,
-  and not during a capture. `Accelerator.NumberFinalizedObjects` says how many wait. Tests `FinalizedObjects_*`, `CudaGraph_FinalizersDuringACapture_*`. (Found by Worf)
+  lock. On a GeForce 940MX (driver 430.63) `cuModuleUnload` of an abandoned kernel never came back there, and every other thread waited for the lock. A buffer that was collected while a stream recorded a graph in global
+  mode ended the process with an access violation in the driver (RTX 4070). Finalizers do not call the driver any more: the next allocation or page lock releases abandoned buffers and page locks, a synchronization
+  everything else once no stream has work left, on the thread that uses the accelerator, without the lock, and not during a capture. `Accelerator.NumberFinalizedObjects` says how many wait. Tests `FinalizedObjects_*`, `CudaGraph_FinalizersDuringACapture_*`. (Found by Worf)
 - **FIX (OpenCL): a `[NoInlining]` function with a parameter of type `Half`, `BFloat16` or FP8** did not compile ("use of undeclared identifier"). Test
   `NoInliningHelper_SmallFloatParameters`.
 - **WebGPU: the replay of a captured plan puts a run of dispatches into one compute pass**, as every other launch does since 5.3.1. It opened a pass for each.

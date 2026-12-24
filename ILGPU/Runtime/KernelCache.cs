@@ -336,6 +336,43 @@ namespace ILGPU.Runtime
         private Dictionary<CachedKernelKey, CachedKernel>? kernelCache;
 
         /// <summary>
+        /// The hash codes of all kernels that have been loaded (see <see cref="MaxNumberOfKeptKernels"/>).
+        /// </summary>
+        [DebuggerBrowsable(DebuggerBrowsableState.Never)]
+        private readonly HashSet<int> seenKernels = new();
+
+        /// <summary>
+        /// The kernels that are kept: those loaded again lately, and those before them.
+        /// </summary>
+        [DebuggerBrowsable(DebuggerBrowsableState.Never)]
+        private HashSet<object> keptKernels = new(ReferenceEqualityComparer.Instance),
+            olderKeptKernels = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>
+        /// How many kernels the accelerator keeps itself (SpawnDev 5.4.97). A kernel lives as long as somebody holds what
+        /// was loaded; the next garbage collection after that frees it. Code that loads a kernel where it launches it, on
+        /// every call, holds it for that one launch only, and it was compiled anew after every collection. So a kernel that
+        /// is loaded for the second time is kept, the ones used last, until <see cref="ClearCache"/> or the end of the
+        /// accelerator. A kernel that is loaded once is not. 0 keeps none.
+        /// </summary>
+        public int MaxNumberOfKeptKernels { get; set; } = 1024;
+
+        /// <summary>
+        /// Keeps a kernel that is loaded, if it is not for the first time.
+        /// </summary>
+        private void KeepReloadedKernel_SyncRoot(in CachedKernelKey key, object kernel)
+        {
+            if (seenKernels.Add(key.GetHashCode()) || MaxNumberOfKeptKernels <= 0 ||
+                !keptKernels.Add(kernel) || keptKernels.Count * 2 < MaxNumberOfKeptKernels)
+            {
+                return;
+            }
+            // Half of them is used: the other half, which were not loaded since the last time, can go
+            olderKeptKernels = keptKernels;
+            keptKernels = new(ReferenceEqualityComparer.Instance);
+        }
+
+        /// <summary>
         /// Initializes the local kernel cache.
         /// </summary>
         private void InitKernelCache()
@@ -413,7 +450,8 @@ namespace ILGPU.Runtime
                     if (!kernelCache.AsNotNull().TryGetValue(
                         cachedKey,
                         out CachedKernel cached) ||
-                        !cached.TryGetKernel(out T? result))
+                        !cached.TryGetKernel(out T? result) ||
+                        result is DisposeBase { IsDisposed: true })
                     {
                         result = cachedLoader(kernelLoader, out kernelInfo);
                         kernelCache.AsNotNull()[cachedKey] = new CachedKernel(
@@ -424,6 +462,7 @@ namespace ILGPU.Runtime
                     {
                         kernelInfo = cached.KernelInfo;
                     }
+                    KeepReloadedKernel_SyncRoot(cachedKey, result);
                     RequestGC_SyncRoot();
                     return result;
                 }
@@ -617,6 +656,9 @@ namespace ILGPU.Runtime
                 return;
             compiledKernelCache.AsNotNull().Clear();
             kernelCache.AsNotNull().Clear();
+            seenKernels.Clear();
+            keptKernels.Clear();
+            olderKeptKernels.Clear();
         }
 
         /// <summary>

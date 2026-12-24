@@ -6,7 +6,7 @@ using ILGPU.Runtime.Cuda;
 using SpawnDev.ILGPU.Demo.Shared.UnitTests;
 
 // Offline PTX of a test kernel, no CUDA device used (PTXBackend on its own): for reading the codegen while the GPU is
-// busy. `ptx-dump [O0|O1|O2] [out.ptx]`. Kernel: BackendTestBase.NestedLoopDoWhileKernel (Geordi's CUDA nested-loop
+// busy. `ptx-dump [O0|O1|O2] [out.ptx] [name of a kernel method]`. Kernel without a name: BackendTestBase.NestedLoopDoWhileKernel (Geordi's CUDA nested-loop
 // miscompile, 2026-11-08).
 static class PtxDump
 {
@@ -19,7 +19,12 @@ static class PtxDump
         var kernelDelegate = args.Length > 3 && args[3] == "divpack"
             ? BackendTestBase.DivergentPackEarlyReturnLongDelegate
             : BackendTestBase.NestedLoopDoWhileKernelDelegate;
-        var entry = EntryPointDescription.FromImplicitlyGroupedKernel(kernelDelegate.Method);
+        // or any static kernel of the shared tests by its name
+        var method = args.Length > 3 && args[3] != "divpack"
+            ? typeof(BackendTestBase).GetMethod(args[3], System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                ?? throw new ArgumentException($"BackendTestBase has no static method {args[3]}")
+            : kernelDelegate.Method;
+        var entry = EntryPointDescription.FromImplicitlyGroupedKernel(method);
         var compiled = (PTXCompiledKernel)backend.Compile(entry, default(KernelSpecialization));
         if (args.Length > 2) File.WriteAllText(args[2], compiled.PTXAssembly);
         else Console.WriteLine(compiled.PTXAssembly);

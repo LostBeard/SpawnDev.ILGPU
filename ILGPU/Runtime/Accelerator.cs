@@ -516,7 +516,7 @@ namespace ILGPU.Runtime
                 throw new BufferTooLargeException(AcceleratorType, Name, bytes, MaxBufferLengthInBytes);
 
             Bind();
-            ReleaseFinalizedBuffers();
+            ReleaseFinalizedMemory();
             if (ReclaimRegistry == null)
                 return TrackAllocation(AllocateRawInternal(length, elementSize, bitsPerElement));
 
@@ -1155,6 +1155,7 @@ namespace ILGPU.Runtime
             // first, as AllocateRaw / CreateStream / LoadKernel do, or a page lock made off the accelerator's creating
             // thread (a Task.Run read-ahead) throws "invalid device context". Test: CudaTests.Tests_PageLocked_*.
             Bind();
+            ReleaseFinalizedMemory();
             return CreatePageLockFromPinnedInternal<T>(pinned, numElements);
         }
 
