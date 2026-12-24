@@ -473,7 +473,7 @@ namespace ILGPU.Runtime.Velocity
                 int totalSize = gridSize * groupSize;
                 executionEngine.FirstThread = 0;
 
-                // A trial: the host has run the block before this one and the block after it. Velocity runs its block,
+                // A trial: the host has run the first block and the fourth. Velocity runs the two between them,
                 // and when it is much slower, or the launch measures the host, the rest of the launch goes to the host, too
                 if (trial != null)
                 {
@@ -483,9 +483,9 @@ namespace ILGPU.Runtime.Velocity
                         kernel.LaunchRestOnHost(trial, userSize);
                         return;
                     }
-                    executionEngine.FirstThread = 3 * trial.Block;
+                    executionEngine.FirstThread = VelocityKernel.TrialBlocks * trial.Block;
                     executionEngine.ChunkSize = paddedChunkSize;
-                    totalSize -= 3 * trial.Block;
+                    totalSize -= VelocityKernel.TrialBlocks * trial.Block;
                 }
                 int numChunks = IntrinsicMath.DivRoundUp(totalSize, paddedChunkSize);
 
@@ -504,13 +504,13 @@ namespace ILGPU.Runtime.Velocity
         }
 
         /// <summary>
-        /// Runs and times Velocity's block of a trial on one worker thread (its own method: the closure would cost every
+        /// Runs and times Velocity's two blocks of a trial on one worker thread (its own method: the closure would cost every
         /// launch an allocation in <see cref="Run"/>).
         /// </summary>
         private void RunTrialBlock(VelocityKernel.Trial trial)
         {
             executionEngine.FirstThread = trial.Block;
-            executionEngine.ChunkSize = trial.Block;
+            executionEngine.ChunkSize = 2 * trial.Block;
             Thread.MemoryBarrier();
             chunkRunner.Run(1, 1, (chunk, context) =>
             {

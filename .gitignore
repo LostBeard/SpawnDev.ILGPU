@@ -394,6 +394,7 @@ Scripts/*
 !Scripts/WgslScreen/
 !Scripts/BranchCost/
 !Scripts/ControlFlowTests/
+!Scripts/ConsoleTests/
 Research/
 _research/
 CLAUDE.md

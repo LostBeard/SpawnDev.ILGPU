@@ -303,7 +303,7 @@ public class VelocityTests : BackendTestBase
         finally { velocity.AdaptiveTeamCount = true; }
     });
 
-    // One thread in eight is long (a trial's block has a warp's threads, eight or more here, so its blocks are alike), and every step of it is one of twelve cases, as in a parser: Velocity runs all twelve for the whole warp, the host one for one thread
+    // One thread in eight is long (with a warp of eight a trial's blocks are alike, with one of four every second block is empty), and every step of it is one of twelve cases, as in a parser: Velocity runs all twelve for the whole warp, the host one for one thread
     static void OneLaneInEightKernel(Index1D i, ArrayView<int> runs, ArrayView<int> output, int iterations)
     {
         runs[i] += 1;
