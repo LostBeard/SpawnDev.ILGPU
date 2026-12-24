@@ -49,12 +49,6 @@ namespace ILGPU.Runtime.OpenCL
         {
             errorLog = null;
             kernelPtr = IntPtr.Zero;
-            var programError = CurrentAPI.CreateProgram(
-                accelerator.NativePtr,
-                source,
-                out programPtr);
-            if (programError != CLError.CL_SUCCESS)
-                return programError;
 
             // Specify the OpenCL C version.
             string options = "-cl-std=" + version.ToString();
@@ -70,6 +64,28 @@ namespace ILGPU.Runtime.OpenCL
             {
                 options += " -cl-fp32-correctly-rounded-divide-sqrt";
             }
+
+            var store = ProgramStore;
+            var stored = store?.TryLoad(accelerator.Device, source, options);
+            if (stored != null &&
+                TryLoadBinary(
+                    accelerator,
+                    name,
+                    stored,
+                    options,
+                    out programPtr,
+                    out kernelPtr))
+            {
+                return CLError.CL_SUCCESS;
+            }
+
+            long startTime = Stopwatch.GetTimestamp();
+            var programError = CurrentAPI.CreateProgram(
+                accelerator.NativePtr,
+                source,
+                out programPtr);
+            if (programError != CLError.CL_SUCCESS)
+                return programError;
 
             var buildError = CurrentAPI.BuildProgram(
                 programPtr,
@@ -89,10 +105,101 @@ namespace ILGPU.Runtime.OpenCL
                 return buildError;
             }
 
-            return CurrentAPI.CreateKernel(
+            var kernelError = CurrentAPI.CreateKernel(
                 programPtr,
                 name,
                 out kernelPtr);
+            if (store != null && kernelError == CLError.CL_SUCCESS)
+            {
+                var buildTime = Stopwatch.GetElapsedTime(startTime);
+                if (TryGetBinary(programPtr) is { } binary)
+                {
+                    store.Save(
+                        accelerator.Device,
+                        source,
+                        options,
+                        binary,
+                        buildTime,
+                        stored != null);
+                }
+            }
+            return kernelError;
+        }
+
+        /// <summary>
+        /// The store asked for a finished binary before the driver builds a program, and
+        /// offered each program it built. Null (the default) means no store.
+        /// </summary>
+        public static ICLProgramStore? ProgramStore { get; set; }
+
+        /// <summary>
+        /// Loads a kernel from a stored binary. Leaves nothing behind if the driver does not
+        /// take it.
+        /// </summary>
+        private static bool TryLoadBinary(
+            CLAccelerator accelerator,
+            string name,
+            byte[] binary,
+            string options,
+            out IntPtr programPtr,
+            out IntPtr kernelPtr)
+        {
+            kernelPtr = IntPtr.Zero;
+            // The options have to be the ones the binary was built with: everything else
+            // is up to the driver (OpenCL 3.0, clBuildProgram)
+            if (CurrentAPI.CreateProgramFromBinary(
+                    accelerator.NativePtr,
+                    accelerator.DeviceId,
+                    binary,
+                    out programPtr) == CLError.CL_SUCCESS &&
+                CurrentAPI.BuildProgram(
+                    programPtr,
+                    accelerator.DeviceId,
+                    options) == CLError.CL_SUCCESS &&
+                CurrentAPI.CreateKernel(
+                    programPtr,
+                    name,
+                    out kernelPtr) == CLError.CL_SUCCESS)
+            {
+                return true;
+            }
+
+            if (programPtr != IntPtr.Zero)
+                CurrentAPI.ReleaseProgram(programPtr);
+            programPtr = IntPtr.Zero;
+            kernelPtr = IntPtr.Zero;
+            return false;
+        }
+
+        /// <summary>
+        /// Returns the binary of a built program, or null if the driver has none to give.
+        /// </summary>
+        private static unsafe byte[]? TryGetBinary(IntPtr program)
+        {
+            IntPtr size;
+            if (CurrentAPI.GetProgramInfo(
+                    program,
+                    CLProgramInfo.CL_PROGRAM_BINARY_SIZES,
+                    new IntPtr(IntPtr.Size),
+                    &size,
+                    out var _) != CLError.CL_SUCCESS ||
+                size.ToInt64() < 1 || size.ToInt64() > int.MaxValue)
+            {
+                return null;
+            }
+
+            var binary = new byte[size.ToInt32()];
+            fixed (byte* data = binary)
+            {
+                return CurrentAPI.GetProgramInfo(
+                    program,
+                    CLProgramInfo.CL_PROGRAM_BINARIES,
+                    new IntPtr(IntPtr.Size),
+                    &data,
+                    out var _) == CLError.CL_SUCCESS
+                    ? binary
+                    : null;
+            }
         }
 
         /// <summary>

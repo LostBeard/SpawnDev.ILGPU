@@ -33,18 +33,9 @@ namespace SpawnDev.ILGPU;
 /// </remarks>
 public static class CudaKernelStore
 {
-    private const string FileExtension = ".ptxk";
-    private const string BuildPrefix = "build-";
-    private static readonly byte[] s_magic = "SDPTX001"u8.ToArray();   // raise the number when the layout changes
-    private const int HashBytes = 32;
-
+    private static readonly KernelFiles s_files = new("cuda-kernels", "build-", ".ptxk", "SDPTX001");
     private static readonly Store s_store = new();
-    private static readonly object s_sync = new();
-    private static Task s_writes = Task.CompletedTask;
-    private static string? s_directory;
     private static string? s_buildName;
-    private static bool s_exitHooked;
-    private static int s_hits, s_misses, s_saved, s_failures;
 
     /// <summary>Whether CUDA kernels are read from and written to the store. Default off. Affects kernels loaded from now on.</summary>
     public static bool Enabled
@@ -61,49 +52,40 @@ public static class CudaKernelStore
     /// Each library build uses its own folder in it.</summary>
     public static string Directory
     {
-        get => s_directory ??= Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
-            "SpawnDev.ILGPU", "cuda-kernels");
-        set => s_directory = Path.GetFullPath(value ?? throw new ArgumentNullException(nameof(value)));
+        get => s_files.Directory;
+        set => s_files.Directory = value;
     }
 
     /// <summary>The most bytes this build's kernels may take on disk; past it the ones unused for the longest time are deleted.</summary>
-    public static long MaxBytes { get; set; } = 512L * 1024 * 1024;
+    public static long MaxBytes { get => s_files.MaxBytes; set => s_files.MaxBytes = value; }
 
     /// <summary>A folder of another library build that no program has written to for this long is deleted.</summary>
-    public static TimeSpan OtherBuildsMaxAge { get; set; } = TimeSpan.FromDays(30);
+    public static TimeSpan OtherBuildsMaxAge { get => s_files.OtherGroupsMaxAge; set => s_files.OtherGroupsMaxAge = value; }
 
     /// <summary>Kernels taken from the store in this process.</summary>
-    public static int Hits => Volatile.Read(ref s_hits);
+    public static int Hits => s_files.Hits;
     /// <summary>Kernels looked up and compiled instead (nothing stored, or what was stored is out of date).</summary>
-    public static int Misses => Volatile.Read(ref s_misses);
+    public static int Misses => s_files.Misses;
     /// <summary>Kernels written in this process.</summary>
-    public static int Saved => Volatile.Read(ref s_saved);
+    public static int Saved => s_files.Saved;
     /// <summary>Reads and writes that failed (the kernel was compiled as without a store). See <see cref="LastFailure"/>.</summary>
-    public static int Failures => Volatile.Read(ref s_failures);
+    public static int Failures => s_files.Failures;
     /// <summary>What the last failure was, or why the last kernel was not stored.</summary>
-    public static string? LastFailure { get; private set; }
+    public static string? LastFailure => s_files.LastFailure;
 
     /// <summary>Waits until every kernel compiled so far is on disk (writes run on a background thread).</summary>
-    public static Task FlushAsync() { lock (s_sync) return s_writes; }
+    public static Task FlushAsync() => s_files.FlushAsync();
 
     /// <summary>Deletes every stored kernel, of all library builds, after the writes in progress.</summary>
-    public static async Task ClearAsync()
-    {
-        await FlushAsync().ConfigureAwait(false);
-        foreach (var folder in BuildFolders()) DeleteBuildFolder(folder);
-    }
+    public static Task ClearAsync() => s_files.ClearAsync();
 
     /// <summary>This library build's folder.</summary>
-    internal static string BuildDirectory => Path.Combine(Directory, s_buildName ??= BuildPrefix + ShortHash(
+    internal static string BuildDirectory => s_files.GroupFolder(s_buildName ??= KernelFiles.ShortHash(
         typeof(global::ILGPU.Context).Assembly.ManifestModule.ModuleVersionId + "|" +
         typeof(CudaKernelStore).Assembly.ManifestModule.ModuleVersionId));
 
     /// <summary>The file a kernel of this key is kept in.</summary>
-    internal static string FileOf(string key) => Path.Combine(BuildDirectory, ShortHash(key) + FileExtension);
-
-    private static string ShortHash(string text) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)), 0, 16).ToLowerInvariant();
+    internal static string FileOf(string key) => s_files.FileOf(BuildDirectory, key);
 
     // ---- the key ----
 
@@ -149,7 +131,7 @@ public static class CudaKernelStore
         return $"{major}.{minor},{majorIR}.{minorIR},{Convert.ToHexString(SHA256.HashData(nvvm.LibDeviceBytes))}";
     }
 
-    // ---- the file: magic, SHA-256 of the rest, then the rest (BinaryWriter) ----
+    // ---- the content of a file ----
 
     /// <summary>What one file holds.</summary>
     internal sealed record Entry(string Key, IReadOnlyList<SourceAssemblyStamp> Sources, string? StaticValues,
@@ -168,21 +150,14 @@ public static class CudaKernelStore
             w.Write(entry.SharedHasDynamic);
             w.Write(entry.Ptx);
         }
-        var content = body.GetBuffer().AsSpan(0, (int)body.Length);
-        var file = new byte[s_magic.Length + HashBytes + content.Length];
-        s_magic.CopyTo(file, 0);
-        SHA256.HashData(content, file.AsSpan(s_magic.Length, HashBytes));
-        content.CopyTo(file.AsSpan(s_magic.Length + HashBytes));
-        return file;
+        return s_files.Seal(body.GetBuffer().AsSpan(0, (int)body.Length));
     }
 
     /// <summary>Null for a file that is cut short, damaged, or of another layout.</summary>
     internal static Entry? Read(byte[] file)
     {
-        int start = s_magic.Length + HashBytes;
-        if (file.Length < start || !file.AsSpan(0, s_magic.Length).SequenceEqual(s_magic)) return null;
-        if (!SHA256.HashData(file.AsSpan(start)).AsSpan().SequenceEqual(file.AsSpan(s_magic.Length, HashBytes))) return null;
-        using var r = new BinaryReader(new MemoryStream(file, start, file.Length - start, writable: false), Encoding.UTF8);
+        if (s_files.Open(file) is not { } content) return null;
+        using var r = new BinaryReader(content, Encoding.UTF8);
         var key = r.ReadString();
         var sources = new SourceAssemblyStamp[r.ReadInt32()];
         for (int i = 0; i < sources.Length; i++) sources[i] = new SourceAssemblyStamp(r.ReadString(), new Guid(r.ReadBytes(16)));
@@ -204,19 +179,19 @@ public static class CudaKernelStore
                 if (key is null) return false;      // not one of ours: neither hit nor miss
                 path = FileOf(key);
                 if (File.Exists(path)
-                    && Read(ReadFile(path)) is { } stored
+                    && Read(KernelFiles.ReadFile(path)) is { } stored
                     && stored.Key == key
                     && KernelSourceStamps.Match(stored.Sources)
                     && (stored.StaticValues is null || KernelSourceStamps.StaticValuesMatch(entry.MethodSource!, stored.StaticValues)))
                 {
                     kernel = new PTXStoredKernel(stored.Ptx, new SharedMemorySpecification(stored.SharedStaticSize, stored.SharedHasDynamic));
-                    Interlocked.Increment(ref s_hits);
-                    MarkUsed(path);
+                    s_files.CountHit();
+                    s_files.MarkUsed(path);
                     return true;
                 }
             }
-            catch (Exception e) { NoteFailure($"reading {path}: {e.GetType().Name}: {e.Message}"); }
-            Interlocked.Increment(ref s_misses);
+            catch (Exception e) { s_files.NoteFailure($"reading {path}: {e.GetType().Name}: {e.Message}"); }
+            s_files.CountMiss();
             return false;
         }
 
@@ -229,142 +204,25 @@ public static class CudaKernelStore
                 var method = entry.MethodSource!;
                 var ptx = kernel.PTXAssembly;
                 var shared = kernel.SharedMemory;
-                Enqueue(() =>
+                s_files.Enqueue(() =>
                 {
                     // the walk through the kernel's IL is the expensive part, so it runs here and not in the caller's compile
                     if (KernelSourceStamps.TryCompute(method, out var staticValues) is not { } sources)
                     {
-                        LastFailure = $"not stored: {KernelSourceStamps.LastFailure}";
+                        s_files.LastFailure = $"not stored: {KernelSourceStamps.LastFailure}";
                         return;
                     }
-                    WriteFile(FileOf(key), Write(new Entry(key, sources, staticValues, shared.StaticSize, shared.HasDynamicMemory, ptx)));
-                    Interlocked.Increment(ref s_saved);
+                    s_files.WriteFile(FileOf(key), Write(new Entry(key, sources, staticValues, shared.StaticSize, shared.HasDynamicMemory, ptx)));
+                    s_files.CountSaved();
                 });
             }
-            catch (Exception e) { NoteFailure($"saving: {e.GetType().Name}: {e.Message}"); }
+            catch (Exception e) { s_files.NoteFailure($"saving: {e.GetType().Name}: {e.Message}"); }
         }
-    }
-
-    private static void NoteFailure(string what)
-    {
-        LastFailure = what;
-        Interlocked.Increment(ref s_failures);
-    }
-
-    /// <summary>Runs the action after all earlier ones, one at a time, off the caller's thread.</summary>
-    private static void Enqueue(Action action)
-    {
-        lock (s_sync)
-        {
-            if (!s_exitHooked)
-            {
-                s_exitHooked = true;
-                // a short program ends right after its last kernel: give the writes a moment, never hold the exit up for long
-                AppDomain.CurrentDomain.ProcessExit += static (_, _) => { try { FlushAsync().Wait(2000); } catch { } };
-                s_writes = s_writes.ContinueWith(static _ => RemoveOldBuilds(), TaskScheduler.Default);
-            }
-            s_writes = s_writes.ContinueWith(_ =>
-            {
-                try { BeforeWrite?.Invoke(); action(); }
-                catch (Exception e) { NoteFailure($"writing: {e.GetType().Name}: {e.Message}"); }
-            }, TaskScheduler.Default);
-        }
-    }
-
-    /// <summary>Reads a file in a way that lets another process replace it meanwhile.</summary>
-    private static byte[] ReadFile(string path)
-    {
-        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var content = new byte[file.Length];
-        file.ReadExactly(content);
-        return content;
-    }
-
-    /// <summary>Another process may read the file at any time: write beside it, then replace it in one step.</summary>
-    private static void WriteFile(string path, byte[] content)
-    {
-        var folder = Path.GetDirectoryName(path)!;
-        System.IO.Directory.CreateDirectory(folder);
-        var temporary = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
-        try
-        {
-            File.WriteAllBytes(temporary, content);
-            File.Move(temporary, path, overwrite: true);
-        }
-        catch
-        {
-            try { File.Delete(temporary); } catch { /* reported by the caller through the first error */ }
-            throw;
-        }
-        Trim(folder, content.Length);
-    }
-
-    private static long s_knownBytes = -1;
-
-    /// <summary>Counts what this process wrote; at the limit it measures the folder and deletes the longest unused files down to 80 %.</summary>
-    private static void Trim(string folder, int added)
-    {
-        s_knownBytes = s_knownBytes < 0 ? Measure(folder) : s_knownBytes + added;
-        if (s_knownBytes <= MaxBytes) return;
-        var files = new List<FileInfo>(new DirectoryInfo(folder).EnumerateFiles("*" + FileExtension));
-        files.Sort(static (a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
-        long total = 0;
-        foreach (var file in files) total += file.Length;
-        foreach (var file in files)
-        {
-            if (total <= MaxBytes / 5 * 4) break;
-            try { long length = file.Length; file.Delete(); total -= length; } catch (IOException) { /* in use: next time */ }
-        }
-        s_knownBytes = total;
-    }
-
-    private static long Measure(string folder)
-    {
-        long total = 0;
-        foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*" + FileExtension)) total += file.Length;
-        return total;
-    }
-
-    /// <summary>The file time is the last use, to the day: a write per kernel and start would cost more than it tells.</summary>
-    private static void MarkUsed(string path)
-    {
-        if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromDays(1)) return;
-        Enqueue(() => File.SetLastWriteTimeUtc(path, DateTime.UtcNow));
-    }
-
-    private static IEnumerable<string> BuildFolders() =>
-        System.IO.Directory.Exists(Directory) ? System.IO.Directory.GetDirectories(Directory, BuildPrefix + "*") : [];
-
-    /// <summary>A library update leaves its predecessor's folder behind: delete those nobody has used for a long time.</summary>
-    private static void RemoveOldBuilds()
-    {
-        try
-        {
-            foreach (var folder in BuildFolders())
-            {
-                if (string.Equals(folder, BuildDirectory, StringComparison.OrdinalIgnoreCase)) continue;
-                var newest = System.IO.Directory.GetLastWriteTimeUtc(folder);
-                foreach (var file in new DirectoryInfo(folder).EnumerateFiles())
-                    if (file.LastWriteTimeUtc > newest) newest = file.LastWriteTimeUtc;
-                if (DateTime.UtcNow - newest > OtherBuildsMaxAge) DeleteBuildFolder(folder);
-            }
-        }
-        catch (Exception e) { NoteFailure($"removing old builds: {e.GetType().Name}: {e.Message}"); }
-    }
-
-    /// <summary>Deletes only the files this class writes, then the folder if nothing else is in it.</summary>
-    private static void DeleteBuildFolder(string folder)
-    {
-        foreach (var pattern in new[] { "*" + FileExtension, "*.tmp" })
-            foreach (var file in System.IO.Directory.GetFiles(folder, pattern))
-                try { File.Delete(file); } catch (IOException) { /* another process reads it */ } catch (UnauthorizedAccessException) { }
-        try { System.IO.Directory.Delete(folder, recursive: false); } catch (IOException) { /* not empty */ }
-        s_knownBytes = -1;
     }
 
     /// <summary>Tests: runs on the writing thread before each write.</summary>
-    internal static Action? BeforeWrite;
+    internal static Action? BeforeWrite { get => s_files.BeforeWrite; set => s_files.BeforeWrite = value; }
 
     /// <summary>Tests: set the counters back.</summary>
-    internal static void ResetCounters() { s_hits = s_misses = s_saved = s_failures = 0; LastFailure = null; }
+    internal static void ResetCounters() => s_files.ResetCounters();
 }

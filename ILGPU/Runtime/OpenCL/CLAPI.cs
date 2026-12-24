@@ -478,6 +478,42 @@ namespace ILGPU.Runtime.OpenCL
         }
 
         /// <summary>
+        /// Creates a new program from a binary the driver made for the same device.
+        /// </summary>
+        /// <param name="context">The parent context.</param>
+        /// <param name="device">The associated device.</param>
+        /// <param name="binary">The binary.</param>
+        /// <param name="program">The created program.</param>
+        /// <returns>
+        /// The error code. A binary of another device or driver is an error.
+        /// </returns>
+        internal CLError CreateProgramFromBinary(
+            IntPtr context,
+            IntPtr device,
+            byte[] binary,
+            out IntPtr program)
+        {
+            var length = new IntPtr(binary.Length);
+            int binaryStatus = 0;
+            CLError errorStatus;
+            fixed (byte* data = binary)
+            {
+                var dataPtr = new IntPtr(data);
+                program = clCreateProgramWithBinary(
+                    context,
+                    1,
+                    &device,
+                    &length,
+                    &dataPtr,
+                    &binaryStatus,
+                    out errorStatus);
+            }
+            return errorStatus != CLError.CL_SUCCESS
+                ? errorStatus
+                : (CLError)binaryStatus;
+        }
+
+        /// <summary>
         /// Builds a program.
         /// </summary>
         /// <param name="program">The program to build.</param>

@@ -376,6 +376,12 @@ namespace ILGPU.Backends.OpenCL
         #region Methods
 
         /// <summary>
+        /// In order: struct types are declared in the order the functions ask for them, and
+        /// the source has to be the same in every run (<see cref="ICLProgramStore"/>).
+        /// </summary>
+        protected override bool GenerateFunctionsInParallel => false;
+
+        /// <summary>
         /// Creates a new <see cref="SeparateViewEntryPoint"/> instance.
         /// </summary>
         protected override EntryPoint CreateEntryPoint(
@@ -468,7 +474,7 @@ namespace ILGPU.Backends.OpenCL
 
             builder.Insert(0, typeBuilder.ToString());
 
-            var clSource = builder.ToString();
+            var clSource = CLCodeGenerator.NumberNames(builder.ToString());
             return new CLCompiledKernel(
                 Context,
                 entryPoint.AsNotNullCast<SeparateViewEntryPoint>(),

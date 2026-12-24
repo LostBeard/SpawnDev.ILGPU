@@ -1408,7 +1408,7 @@ namespace PlaywrightMultiTest
         private static string DesktopLaneOf(string? typeName) => (typeName ?? "") switch
         {
             "CudaTests" or "CudaNoLibDeviceTests" or "CudaKernelStoreTests" or "CuRandTests" or "NvJpegTests" => "cuda",
-            "OpenCLTests" => "opencl",
+            "OpenCLTests" or "OpenCLKernelStoreTests" => "opencl",
             _ => "cpu", // CPUTests + capability/logic test classes (fast, CPU-bound)
         };
 

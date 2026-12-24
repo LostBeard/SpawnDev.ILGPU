@@ -95,6 +95,16 @@
         <Parameter Name="lengths" Type="IntPtr" Flags="Ref" />
         <Parameter Name="errorCode" Type="CLError" Flags="Out" />
     </Import>
+    <Import Name="clCreateProgramWithBinary"
+            ReturnType="IntPtr">
+        <Parameter Name="context" Type="IntPtr" />
+        <Parameter Name="numDevices" Type="int" />
+        <Parameter Name="devices" Type="IntPtr*" />
+        <Parameter Name="lengths" Type="IntPtr*" />
+        <Parameter Name="binaries" Type="IntPtr*" />
+        <Parameter Name="binaryStatus" Type="int*" />
+        <Parameter Name="errorCode" Type="CLError" Flags="Out" />
+    </Import>
     <Import Name="clBuildProgram"
             StringMarshalling="Utf8">
         <Parameter Name="program" Type="IntPtr" />

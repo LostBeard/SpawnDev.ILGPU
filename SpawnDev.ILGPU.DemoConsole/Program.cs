@@ -16,6 +16,10 @@ try
     if (args.Length > 0 && args[0] == "wasm-size-ext")
         return await WasmSizeProbe.Run(args);
 
+    // the same for OpenCLKernelStoreTests: `opencl-kernel-store-start <folder> <forward|backward>`
+    if (args.Length > 2 && args[0] == "opencl-kernel-store-start")
+        return await OpenCLKernelStoreTests.StartOnceAsync(args[1], args[2] == "backward");
+
     // one start of a program for CudaKernelStoreTests, which starts it twice: `cuda-kernel-store-start <folder>`
     if (args.Length > 1 && args[0] == "cuda-kernel-store-start")
         return await CudaKernelStoreTests.StartOnceAsync(args[1]);
@@ -263,6 +267,7 @@ try
         typeof(CudaTests),
         typeof(CudaNoLibDeviceTests),   // the same suite on CUDA without the toolkit's LibDevice (driver-only machines; NV1080 gate 2026-12-13)
         typeof(CudaKernelStoreTests),   // PTX kept on disk between two starts
+        typeof(OpenCLKernelStoreTests),   // the same for the programs an OpenCL driver built
         typeof(OpenCLTests),
         typeof(AcceleratorRequirementsTests),
         typeof(PrecompileWorkFolderTests),
@@ -320,6 +325,20 @@ try
             Directory.CreateDirectory(storeFolder + "-runs");
             File.WriteAllText(Path.Combine(storeFolder + "-runs", $"{DateTime.UtcNow:HHmmssfff}-{Environment.ProcessId}.txt"),
                 $"{string.Join(" ", args)}\t{hits}\t{misses}\t{SpawnDev.ILGPU.CudaKernelStore.Saved}\t{SpawnDev.ILGPU.CudaKernelStore.Failures}\t{SpawnDev.ILGPU.CudaKernelStore.LastFailure}");
+        };
+    }
+
+    // PMT_OPENCL_STORE=<folder>: the same for the OpenCL lanes and OpenCLKernelStore
+    if (Environment.GetEnvironmentVariable("PMT_OPENCL_STORE") is { Length: > 0 } clStoreFolder && !args.Any(a => a.Contains("OpenCLKernelStore")))
+    {
+        SpawnDev.ILGPU.OpenCLKernelStore.Directory = clStoreFolder;
+        SpawnDev.ILGPU.OpenCLKernelStore.Enabled = true;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            SpawnDev.ILGPU.OpenCLKernelStore.FlushAsync().Wait(5000);
+            Directory.CreateDirectory(clStoreFolder + "-runs");
+            File.WriteAllText(Path.Combine(clStoreFolder + "-runs", $"{DateTime.UtcNow:HHmmssfff}-{Environment.ProcessId}.txt"),
+                $"{string.Join(" ", args)}\t{SpawnDev.ILGPU.OpenCLKernelStore.Hits}\t{SpawnDev.ILGPU.OpenCLKernelStore.Misses}\t{SpawnDev.ILGPU.OpenCLKernelStore.Saved}\t{SpawnDev.ILGPU.OpenCLKernelStore.Failures}\t{SpawnDev.ILGPU.OpenCLKernelStore.LastFailure}");
         };
     }
 

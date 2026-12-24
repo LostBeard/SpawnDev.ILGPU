@@ -173,7 +173,9 @@ namespace ILGPU.Backends.OpenCL
         /// <param name="typeNode">The type node.</param>
         /// <returns>The unique type name.</returns>
         public static string GetTypeName(TypeNode typeNode) =>
-            string.Format(TypeNameFormat, typeNode.Id.ToString());
+            string.Format(
+                TypeNameFormat,
+                CLCodeGenerator.GetUniqueSuffix(typeNode.Id));
 
         /// <summary>
         /// Resolves a unique field name for the field index.

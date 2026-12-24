@@ -370,6 +370,26 @@ CudaKernelStore.Enabled = true;                // opt-in, off by default; before
   deletes the store. `Hits`, `Misses`, `Saved`, `Failures` and `LastFailure` tell what it did.
 - The driver still turns PTX into machine code. It keeps its own cache for that.
 
+## Desktop OpenCL: OpenCLKernelStore
+
+An OpenCL driver builds a kernel from its source, and not every driver keeps the result: Intel's on Windows builds everything again in every
+start of a program. `OpenCLKernelStore` keeps the finished programs on disk:
+
+```csharp
+using SpawnDev.ILGPU;
+
+OpenCLKernelStore.Enabled = true;              // opt-in, off by default; before the accelerator is created
+```
+
+- **Where:** `SpawnDev.ILGPU/opencl-kernels` in the user's local application data; `OpenCLKernelStore.Directory` changes it. Each device and
+  driver version has its own folder there, bounded by `MaxBytes` (512 MB). One that no program has used for `OtherDriversMaxAge` (30 days) is deleted.
+- **When a file is used:** when the complete OpenCL source, the build options, the device and the version of the driver are the same. That is all
+  the driver builds from, so every kernel is stored, those with a `SpecializedValue<T>` parameter too. A damaged file fails its checksum, and a
+  program the driver refuses is built again and its file replaced.
+- **What it does not save:** ILGPU still generates the source from the kernel's IL in every start. `BuildTime` is the driver's part of a start:
+  the time it took to build the kernels that were not in the store.
+- `FlushAsync()`, `ClearAsync()`, `Hits`, `Misses`, `Saved`, `Failures` and `LastFailure` are the same as for CUDA.
+
 ## Pipelines: built ahead, and in the background
 
 A shader (WGSL) is only half of a first dispatch; the browser still builds its pipeline. Built synchronously, that happens inside

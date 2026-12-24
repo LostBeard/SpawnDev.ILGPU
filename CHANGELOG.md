@@ -18,6 +18,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (OpenCL): two threads that launched the same kernel at the same time got each other's arguments**: wrong numbers, without an error, for example when two
   models work at once. An OpenCL kernel object keeps the arguments of its next launch; the launcher holds a lock from the first argument to the launch now.
   Measured on an Intel HD 620: 24 of 600 launches wrong before. Test `ConcurrentLaunches_OfOneKernel_KeepTheirArguments`. (Found by Worf)
+- **OpenCL: `OpenCLKernelStore` keeps the programs the driver has built on disk** (opt-in, desktop, `Docs/precompiled-shaders.md`). Intel's driver on Windows
+  keeps none: the first answer of a language model (Qwen3 0.6B on an HD 620) took 23 to 24 s in every start. MEASURE Tests `OpenCLKernelStore_*`. (Asked for by Worf's numbers)
+- **OpenCL: the same kernel has the same source in every run.** Names carried numbers that are counted through the whole process, and the struct types came in the
+  order in which threads asked for them, so a driver that does keep its programs often did not find them again.
 - **OpenCL: page-locked arrays are page-locked.** `AllocatePageLocked1D` and `CreatePageLockFromPinned` did nothing on OpenCL. On a GPU with its own memory
   the driver locks the array now (`CLPageLockScope`): copies from and to it go straight to the device and return at once. Measured with the driver alone, an
   RTX 4070 and 64 MB: 26 GB/s both ways instead of 10.7 up and 9.2 down, and the call returns after about 8 us instead of 6-7 ms. As on CUDA, a copy is not done

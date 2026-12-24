@@ -273,6 +273,7 @@ namespace ILGPU.Runtime.OpenCL
         /// <summary>
         /// Init general device information.
         /// </summary>
+        [MemberNotNull(nameof(DriverVersion))]
         private void InitDeviceInfo()
         {
             // Resolve general device information
@@ -289,6 +290,10 @@ namespace ILGPU.Runtime.OpenCL
                 out var deviceVersion)
                 ? deviceVersion
                 : CLDeviceVersion.CL10;
+
+            DriverVersion = CurrentAPI.GetDeviceInfo(
+                DeviceId,
+                CLDeviceInfoType.CL_DRIVER_VERSION);
 
             // CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT (1 << 7) in CL_DEVICE_SINGLE_FP_CONFIG
             SupportsCorrectlyRoundedDivideSqrt = (CurrentAPI.GetDeviceInfo<long>(
@@ -520,6 +525,11 @@ namespace ILGPU.Runtime.OpenCL
         /// Returns the main accelerator vendor type.
         /// </summary>
         public CLDeviceVendor Vendor { get; private set; }
+
+        /// <summary>
+        /// Returns the version of the driver, in the vendor's own form.
+        /// </summary>
+        public string DriverVersion { get; private set; }
 
         /// <summary>
         /// Returns the OpenCL device type.

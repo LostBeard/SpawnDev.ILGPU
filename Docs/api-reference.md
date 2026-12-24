@@ -477,6 +477,7 @@ Guide: [Device Memory Budget](memory-and-buffers.md#device-memory-budget-reclaim
 | `ProfileKeyMatch.Matches(deviceKey, artifactKey, wildcards)` / `Normalize` | How a precompiled shader matches a device apart from the values its code does not depend on |
 | `PersistentShaderCache.Enabled` / `MaxUnusedVisits` / `FlushAsync()` / `ClearAsync()` | The automatic per-visit shader store in the browser's OPFS (WebGPU) |
 | `CudaKernelStore.Enabled` / `Directory` / `MaxBytes` / `FlushAsync()` / `ClearAsync()` | The same for CUDA on the desktop: the PTX of compiled kernels, kept on disk between two starts |
+| `OpenCLKernelStore.Enabled` / `Directory` / `MaxBytes` / `BuildTime` / `FlushAsync()` / `ClearAsync()` | The same for OpenCL: the programs the driver built |
 
 Guide: [Precompiled Shaders](precompiled-shaders.md).
 
