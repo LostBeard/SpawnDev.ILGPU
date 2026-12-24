@@ -60,8 +60,9 @@ jobs:
         dotnet publish consumer.csproj -c Release --nologo -v q -o out
         dotnet list consumer.csproj package
         mkdir -p ../screen/consumer && cp out/*.dll ../screen/consumer/
+    - run: mv ../screen screen      # an artifact's path must not have ..
     - uses: actions/upload-artifact@v5
-      with: { name: screen, path: ../screen }
+      with: { name: screen, path: screen }
 
   screen:
     needs: build
