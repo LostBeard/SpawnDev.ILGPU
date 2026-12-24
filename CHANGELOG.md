@@ -26,9 +26,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   a read-back of 80 bytes takes 1 ms instead of 100, and work of 20 to 27 ms is noticed after 21 to 26 ms instead of 101. In a program that reads back a lot this adds up:
   Qwen4 in ILGPU.ML answers with 6.7 to 7.7 tokens a second instead of 1.3 to 1.6, with the same words. Test `HurriedWaits_*`. (Found and measured by Lore)
 - **WebGPU: comparisons of floats without short circuits.** A comparison that must be right for NaN looks at the bits of both values first, and joined the
-  checks with `||` and `&&`. Chrome's software adapter (SwiftShader) did not finish a kernel with 42 of them; with `|`, and one integer comparison per check,
-  it takes half a second. The other side of a constant or of a converted integer needs one check only. WebGL has the shorter checks too. `BFloat16`, FP8 and
-  4-bit values are compared this way as well: NaN was not looked at. Shaders that a library has built in advance with an older version are not used any more: rebuild it. Tests `FloatCompares_*` (found by Worf, measured by Tuvok). MEASURE
+  checks with `||` and `&&`. Chrome's software adapter (SwiftShader) did not finish a kernel with 42 of them within a minute; with `|`, and one integer comparison per check,
+  it is compiled and has run after 0.35 s (ILGPU.ML's `FloorGroupImpl`, on GitHub's Windows machine). The other side of a constant or of a converted integer needs one check only. WebGL has the shorter checks too. `BFloat16`, FP8 and
+  4-bit values are compared this way as well: NaN was not looked at. Shaders that a library has built in advance with an older version are not used any more: rebuild it. Tests `FloatCompares_*` (found by Worf, measured by Tuvok).
 - **FIX (every backend but the CPU): a comparison with a constant on its left side was wrong for NaN.** `1 < x` was true and `!(1 >= x)` false for an `x` that is
   not a number: ILGPU puts the constant on the right side, and took "less" with swapped sides for "less" negated. `!(a < b)` of two constants with a NaN among
   them, as in a helper that is called with constants, was wrong too. Tests `FloatCompares_*`. (An old fault of ILGPU itself)
