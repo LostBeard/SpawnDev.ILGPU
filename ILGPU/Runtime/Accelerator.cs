@@ -370,6 +370,7 @@ namespace ILGPU.Runtime
         public void Synchronize()
         {
             Bind(); SynchronizeInternal();
+            ReleaseFinalizedObjects();
         }
 
         /// <summary>
@@ -515,6 +516,7 @@ namespace ILGPU.Runtime
                 throw new BufferTooLargeException(AcceleratorType, Name, bytes, MaxBufferLengthInBytes);
 
             Bind();
+            ReleaseFinalizedBuffers();
             if (ReclaimRegistry == null)
                 return TrackAllocation(AllocateRawInternal(length, elementSize, bitsPerElement));
 

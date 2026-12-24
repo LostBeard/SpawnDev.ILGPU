@@ -481,6 +481,9 @@ namespace ILGPU.Runtime.Cuda
         public CudaStream CreateStream(IntPtr ptr, bool responsible) =>
             new CudaStream(this, ptr, responsible);
 
+        /// <inheritdoc/>
+        internal override bool ReleasesFinalizedObjectsLater => true;
+
         /// <summary cref="Accelerator.Synchronize"/>
         protected override void SynchronizeInternal() =>
             CudaException.ThrowIfFailed(

@@ -29,6 +29,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   was below 64 (8 x 8 in 2D, 4 x 4 x 4 in 3D), and launched groups for nothing when it was above. Test `OwnGroupSize_ReachesEveryElement`.
 - **FIX: a switch whose cases all go to the same place** left one argument for each case in the values behind it when the compiler made a plain jump of it. The IR
   verifier (off by default) refused such a method. Tests `SwitchToOneBlock_*`; found by the random kernels of `Scripts/ControlFlowTests`.
+- **FIX (CUDA, OpenCL): an object that was collected without `Dispose` could stop everything on the device.** Its finalizer released it, that is, called the driver while it held the accelerator's
+  lock. On a GeForce 940MX (driver 430.63) `cuModuleUnload` of an abandoned kernel never came back there, and every other thread waited for the lock. A `cuMemFree` of a finalizer also destroyed a graph that a stream was
+  recording in global mode. Finalizers do not call the driver any more: the next allocation releases abandoned buffers, the next synchronization everything else, on the thread that uses the accelerator, without the lock,
+  and not during a capture. `Accelerator.NumberFinalizedObjects` says how many wait. Tests `FinalizedObjects_*`, `CudaGraph_FinalizersDuringACapture_*`. (Found by Worf)
 - **FIX (OpenCL): a `[NoInlining]` function with a parameter of type `Half`, `BFloat16` or FP8** did not compile ("use of undeclared identifier"). Test
   `NoInliningHelper_SmallFloatParameters`.
 - **WebGPU: the replay of a captured plan puts a run of dispatches into one compute pass**, as every other launch does since 5.3.1. It opened a pass for each.

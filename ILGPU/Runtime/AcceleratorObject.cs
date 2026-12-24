@@ -11,9 +11,11 @@
 
 using ILGPU.Util;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace ILGPU.Runtime
 {
@@ -79,10 +81,41 @@ namespace ILGPU.Runtime
             base.Dispose(disposing);
 
             // Leave the dispose functionality to the associated accelerator object
-            if (Accelerator != null)
-                Accelerator.DisposeChildObject_AcceleratorObject(this, disposing);
-            else
+            if (Accelerator == null)
                 DisposeAcceleratorObject_Accelerator(disposing);
+            else if (!disposing && Accelerator.ReleasesFinalizedObjectsLater)
+                Accelerator.AddFinalizedObject(this);
+            else
+                Accelerator.DisposeChildObject_AcceleratorObject(this, disposing);
+        }
+
+        /// <summary>
+        /// Marks an object as disposed that its finalizer leaves to
+        /// <see cref="Accelerator.ReleaseFinalizedObjects"/>. False: it has been disposed before.
+        /// </summary>
+        internal bool MarkFinalized()
+        {
+            if (!MarkDisposed_Unsafe())
+                return false;
+            OnFinalized();
+            return true;
+        }
+
+        /// <summary>
+        /// Called by the finalizer of an object whose release comes later: for what cannot wait, without the driver.
+        /// </summary>
+        internal virtual void OnFinalized() { }
+
+        /// <summary>
+        /// Releases the native part of an object after <see cref="MarkFinalized"/>.
+        /// </summary>
+        internal void ReleaseFinalized()
+        {
+            if (this is MemoryBuffer buffer)
+                buffer.UntrackDeviceBytes();
+            // nobody can do anything about an error here, least of all the thread that only wanted to synchronize
+            try { DisposeAcceleratorObject(false); }
+            catch (AcceleratorException) { }
         }
 
         /// <summary>
@@ -221,6 +254,77 @@ namespace ILGPU.Runtime
 
         #endregion
 
+        #region Finalized Objects
+
+        // The finalizer thread is the wrong place to release something of a driver. The call can wait for work of the
+        // device, and with it wait the finalizers of the whole program and, as it held the lock of the accelerator, every
+        // thread that allocates or loads anything. cuModuleUnload never came back there (GeForce 940MX, driver 430.63,
+        // 2026-12-24, found by Worf), and nothing went on. A cuMemFree at a random moment also destroys the graph that a
+        // stream is recording. So the finalizer only puts the object into a queue, and a thread that uses the accelerator
+        // releases it, without the lock: buffers before the next allocation, everything after the next synchronization.
+
+        /// <summary>
+        /// Finalized buffers and other finalized objects whose native parts are still there.
+        /// </summary>
+        [DebuggerBrowsable(DebuggerBrowsableState.Never)]
+        private readonly ConcurrentQueue<AcceleratorObject> finalizedBuffers = new(), finalizedObjects = new();
+
+        /// <summary>
+        /// True if finalizers leave the release to the threads that use the accelerator: where it calls into a driver.
+        /// </summary>
+        internal virtual bool ReleasesFinalizedObjectsLater => false;
+
+        /// <summary>
+        /// The number of objects (buffers, kernels, streams, ...) that were collected without having been disposed and
+        /// whose native parts have not been released yet (SpawnDev 5.4.97, a diagnostic). On CUDA and OpenCL that happens
+        /// at the next allocation (buffers) or synchronization (everything); on the other accelerators at once.
+        /// </summary>
+        public int NumberFinalizedObjects => finalizedBuffers.Count + finalizedObjects.Count;
+
+        /// <summary>
+        /// Takes an object from its finalizer.
+        /// </summary>
+        internal void AddFinalizedObject(AcceleratorObject acceleratorObject)
+        {
+            // the native part goes with the accelerator
+            if (IsDisposed || !acceleratorObject.MarkFinalized())
+                return;
+            (acceleratorObject is MemoryBuffer ? finalizedBuffers : finalizedObjects).Enqueue(acceleratorObject);
+        }
+
+        /// <summary>
+        /// Releases finalized buffers. Called before an allocation.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void ReleaseFinalizedBuffers()
+        {
+            if (!finalizedBuffers.IsEmpty)
+                ReleaseFinalized(finalizedBuffers);
+        }
+
+        /// <summary>
+        /// Releases everything that was finalized. Called after a synchronization.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void ReleaseFinalizedObjects()
+        {
+            ReleaseFinalizedBuffers();
+            if (!finalizedObjects.IsEmpty)
+                ReleaseFinalized(finalizedObjects);
+        }
+
+        private void ReleaseFinalized(ConcurrentQueue<AcceleratorObject> objects)
+        {
+            // not while a stream records a graph (see ActiveStreamCaptures)
+            if (IsDisposed || Volatile.Read(ref ActiveStreamCaptures) > 0)
+                return;
+            using var binding = BindScoped();
+            while (objects.TryDequeue(out var acceleratorObject))
+                acceleratorObject.ReleaseFinalized();
+        }
+
+        #endregion
+
         #region Dispose Functionality
 
         /// <summary>
@@ -266,6 +370,8 @@ namespace ILGPU.Runtime
         /// </summary>
         private void DisposeChildObjects_SyncRoot(bool disposing)
         {
+            while (finalizedBuffers.TryDequeue(out var finalized) || finalizedObjects.TryDequeue(out finalized))
+                finalized.ReleaseFinalized();
             foreach (var childObject in childObjects)
             {
                 // Try to get the actual child object and dispose it

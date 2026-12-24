@@ -77,9 +77,12 @@ namespace ILGPU.Runtime.OpenCL
         #region Methods
 
         /// <summary cref="AcceleratorStream.Synchronize"/>
-        public override void Synchronize() =>
+        public override void Synchronize()
+        {
             CLException.ThrowIfFailed(
                 CurrentAPI.FinishCommandQueue(queuePtr));
+            Accelerator.ReleaseFinalizedObjects();
+        }
 
         /// <inheritdoc/>
         protected unsafe override ProfilingMarker AddProfilingMarkerInternal()

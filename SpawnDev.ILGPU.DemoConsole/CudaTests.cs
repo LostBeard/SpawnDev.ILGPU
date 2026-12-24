@@ -358,6 +358,40 @@ public class CudaTests : BackendTestBase
         await Task.CompletedTask;
     });
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void AbandonBuffers(Accelerator accelerator) { for (int i = 0; i < 4; i++) accelerator.Allocate1D<byte>(1 << 20); }
+
+    // A buffer that is collected while a stream records a graph: a cuMemFree of its finalizer destroys a capture in global mode, whatever
+    // thread it comes from. It is released after the capture.
+    [TestMethod]
+    public async Task CudaGraph_FinalizersDuringACapture_DoNotDestroyIt() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture)
+            throw new UnsupportedTestException("The CUDA driver has no graph API");
+        const int length = 4096;
+        var host = new byte[length];
+        for (int i = 0; i < length; i++) host[i] = (byte)(i * 31 + 7);
+        using var source = accelerator.Allocate1D(host);
+        using var target = accelerator.Allocate1D<byte>(length);
+        using var stream = (CudaStream)accelerator.CreateStream();
+        target.MemSetToZero();
+        accelerator.Synchronize();
+        AbandonBuffers(accelerator);
+        stream.BeginCapture(CudaStreamCaptureMode.Global);
+        source.View.CopyTo(stream, target.View);
+        for (int round = 0; round < 3; round++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
+        using var graph = stream.EndCapture();
+        if (accelerator.NumberFinalizedObjects < 1) throw new Exception("nothing was collected during the capture: this did not test what it names");
+        using var exec = graph.Instantiate();
+        exec.Launch(stream);
+        stream.Synchronize();
+        var got = target.GetAsArray1D();
+        for (int i = 0; i < length; i++)
+            if (got[i] != host[i]) throw new Exception($"byte {i} = {got[i]}, expected {host[i]}");
+        if (accelerator.NumberFinalizedObjects != 0) throw new Exception($"{accelerator.NumberFinalizedObjects} objects were not released after the capture");
+        await Task.CompletedTask;
+    });
+
     // CudaStream.WaitFor as fork / join inside a graph capture (Tuvok 2026-11-10: two independent GEMVs of a decode
     // layer as parallel graph branches). Fork: the side stream waits on the capturing stream and joins its capture.
     // Join: the capturing stream waits on the side stream before EndCapture. Each replay must run BOTH branches and then
