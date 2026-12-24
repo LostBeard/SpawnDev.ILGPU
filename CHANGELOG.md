@@ -3,6 +3,11 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.98 (forks 2.4.54) - unreleased
 
+- **Velocity: a kernel that its vector code runs much slower than the processor's own code is found out inside its first wide launch, not after it.** Velocity measures both ways for wide
+  launches and keeps the faster one, but each measured launch ran to its end on one way: a step of the LZ4 compressor of SpawnDev.Codecs (256 threads of very different length in one loop) took 15.3 s
+  that way and 0.1 s the other. Now each launch while the choice is open begins with a trial: both ways run two of its first four blocks of threads. When Velocity is
+  slower by half, the rest of the launch goes the other way; when it is four times slower, all later launches do. The trials also overrule the measurements when a kernel works in rounds and one way got the full
+  rounds and the other the empty ones. One-dimensional launches only. `VelocityKernel.Trials` and `ChosenByTrial` show what happened. Tests `AdaptiveHostLaunch_*`. (Found and measured by Geordi)
 - **`Accelerator.GetLiveChildObjects()`**: the buffers, streams and kernels that still exist, for finding out what a program keeps or keeps creating. `NumberChildObjects` counts
   the ones that are gone, too, until its list is cleaned up. Test `LiveChildObjects_AreThoseThatExist`. (Asked for by Tuvok)
 
