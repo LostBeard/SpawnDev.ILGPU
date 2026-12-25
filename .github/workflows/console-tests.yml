@@ -16,7 +16,8 @@ jobs:
       with: { dotnet-version: 10.0.x }
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
-        for t in CPUTests.Structures_WithASizeOrPacking VelocityTests.Structures_WithASizeOrPacking CPUTests.Structures_WithASize_NestedAsValues VelocityTests.Structures_WithASize_NestedAsValues CPUTests.LocalArrays_SwappedInALoop VelocityTests.LocalArrays_SwappedInALoop CPUTests.LocalArrays_ChosenByACondition VelocityTests.LocalArrays_ChosenByACondition CPUTests.Atomic_Interlocked32_LikeTheHost VelocityTests.Atomic_Interlocked32_LikeTheHost CPUTests.Atomic_Interlocked64_LikeTheHost VelocityTests.Atomic_Interlocked64_LikeTheHost CPUTests.Expressions_Integers_LikeDotNet VelocityTests.Expressions_Integers_LikeDotNet CPUTests.Expressions_Floats_LikeDotNet VelocityTests.Expressions_Floats_LikeDotNet CPUTests.Tuples_AsParameters VelocityTests.Tuples_AsParameters CPUTests.StaticReadonly_SmallTypes VelocityTests.StaticReadonly_SmallTypes; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
+        for c in CPUTests VelocityVector256Tests VelocityScalar2Tests; do for n in Atomic_Interlocked32_LikeTheHost Atomic_Interlocked64_LikeTheHost CountedLoops_LikeCSharp Expressions_Floats_LikeDotNet Expressions_Integers_LikeDotNet FixedPoint_ConversionsInKernels IfConversion_LoopInsideABranch LocalArrays_ChosenByACondition LocalArrays_SwappedInALoop LongBuffer_UnsignedIndex StaticReadonly_SmallTypes Structures_WithASizeOrPacking Structures_WithASize_NestedAsValues Tuples_AsParameters Tuples_InStructuresInBuffers Tuples_NestedInBuffers Tuples_SortedInBuffers Vectors_EqualityInKernels Views_AlignTo_InKernels WarpGroupOperations_AllReduceInALoop; do echo "$c.$n"; done; done | xargs -P 4 -I{} bash -c 'timeout 400 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole {} > out-{}.txt 2>&1 || true'
+        for f in out-*.txt; do echo "== $f"; tail -60 "$f"; done
   red:
     name: indices as before
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
@@ -27,22 +28,11 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-dotnet@v4
       with: { dotnet-version: 10.0.x }
-    - run: git fetch --depth 1 origin f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c && git checkout f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c -- ILGPU/IR/Construction/Memory.cs && git status --short
-    - run: |
-        python3 - <<'PY'
-        import re
-        def put(p, a, b):
-            s = open(p, encoding='utf-8-sig', newline='').read().replace('\r\n', '\n'); assert s.count(a) == 1, (p, s.count(a)); open(p, 'w', encoding='utf-8').write(s.replace(a, b))
-        put('ILGPU/IR/Construction/Memory.cs', '                elementIndex = convertValue.Value;\n', '                System.Console.WriteLine($"FOLDED unsigned={convertValue.IsSourceUnsigned} {convertValue} <- {convertValue.Value}");\n                elementIndex = convertValue.Value;\n')
-        put('ILGPU/Backends/Velocity/VelocityCodeGenerator.Views.cs', '            // Load the raw element offset to multiply\n', '            System.Console.WriteLine($"LEA size={sourceType.ElementType.Size} is32={value.Is32BitAccess} offset={value.Offset.Resolve()}");\n')
-        for w in ('128', '256', '512'):
-            p = f'ILGPU/Backends/Velocity/Vec{w}/Vec{w}Operations.cs'
-            s = open(p, encoding='utf-8-sig', newline='').read().replace('\r\n', '\n'); a = f'Vector{w}<long>) MultiplyAddU64('; i = s.index('        {\n', s.index(a)); i += len('        {\n')
-            open(p, 'w', encoding='utf-8').write(s[:i] + '            System.Console.WriteLine($"MADD {first} * {second} + {third}");\n' + s[i:])
-        PY
+    - run: git fetch --depth 1 origin f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c && git checkout f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c -- ILGPU/IR/Construction/Memory.cs ILGPU/Frontend/CodeGenerator/Fields.cs ILGPU/Frontend/Intrinsic/InteropIntrinsics.cs && git status --short
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
-        for t in CPUTests.LongBuffer_UnsignedIndex VelocityTests.LongBuffer_UnsignedIndex; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
+        for c in VelocityVector256Tests VelocityScalar2Tests; do for n in LongBuffer_UnsignedIndex Structures_WithASizeOrPacking Structures_WithASize_NestedAsValues; do echo "$c.$n"; done; done | xargs -P 2 -I{} bash -c 'timeout 400 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole {} > out-{}.txt 2>&1 || true'
+        for f in out-*.txt; do echo "== $f"; tail -60 "$f"; done
   shaders:
     name: shaders of some kernels
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
