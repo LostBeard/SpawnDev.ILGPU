@@ -3,12 +3,13 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.99 (forks 2.4.55) - unreleased
 
-- **Radix sort: four bits per pass instead of two, on all backends but the CPU debug backend and WebGL**, which sort in other ways. 32-bit keys take 8 passes instead of 16. A pass counts the 16 kinds of elements in each group, scans
-  the counters, and moves every element once: it is read three times and written once for four bits, before it was read and written twice for two. The groups sort small numbers in their shared memory, not the elements, so pairs and structures of
-  any size need no more of it. Each thread works on four elements at a time, in groups of up to 256 threads, because the scans over a group cost the same for one element per thread and for four. The working memory has another
-  size: take it from `ComputeRadixSortTempStorageSize` as before. From 524,288 elements on each pass is submitted on its own in browsers, so that no command buffer gets long.
+- **Radix sort: eight bits per pass instead of two, on all backends but the CPU debug backend and WebGL**, which sort in other ways. 32-bit keys take 4 passes instead of 16. A pass counts the 256 kinds of elements in each group, scans the
+  counters, and moves every element once: it is read three times and written once for eight bits, before it was read and written twice for two. The groups sort small numbers in their shared memory, not the elements, so pairs and structures of
+  any size need no more of it. Each thread works on four elements at a time, in groups of up to 256 threads, because the scans over a group cost the same for one element per thread and for four; in long sorts a group works on four such blocks
+  with one set of counters. The working memory has another size: take it from `ComputeRadixSortTempStorageSize` as before. From 524,288 elements on each pass is submitted on its own in browsers, so that no command buffer gets long.
+  8,388,608 ints on an RTX 4070 take 2.3 ms on CUDA and 2.4 on OpenCL, pairs of ints 3.6 ms.
 - **WebGPU: `Reduce`, scans, radix sorts and random fills use up to 65,536 threads instead of 4,096.** They launch as many threads as the device says it has, and WebGPU does not tell; the guess was 16 processors with one group each, so
-  most of a larger GPU had nothing to do. On a Mac with an Apple GPU (Chrome), 5.4.98 against 5.4.99 for 8,388,608 ints: radix sort 1,957 ms and 11.6 ms, scan 57 ms and 1.6 ms; for 1,048,576 ints: 247 ms and 1.8 ms, 7.5 ms and
+  most of a larger GPU had nothing to do. On a Mac with an Apple GPU (Chrome), 5.4.98 against 5.4.99 for 8,388,608 ints: radix sort 1,957 ms and 11.3 ms, pairs 1,976 ms and 14.2 ms, scan 57 ms and 1.6 ms; for 1,048,576 ints: 247 ms and 1.8 ms, 7.5 ms and
   0.6 ms (`AlgorithmCost_Report`). `Accelerator.NumMultiprocessors` is 64 and `MaxNumThreadsPerMultiprocessor` 1,024 now. `RNG` has more generators for it: the numbers of a seed are others than before on WebGPU.
 - **Scans take two launches and nothing else** on WebGPU, OpenCL and Velocity: between them they allocated a buffer, copied and submitted, for an order that launches of a stream have anyway. Each thread scans 16 consecutive elements between two
   barriers, before it was one (on all backends but WebGL).
@@ -90,6 +91,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Velocity: `Warp.Barrier()` waits for the threads of its warp only.** It waited for the whole group, so warps that take different numbers of steps passed each other's barriers, and a `Group.Barrier()` behind them let threads
   read shared memory too early. It costs nothing now, which makes random numbers (`RNGView.Next`) faster. Test `GroupModel_WarpsWithDifferentSteps`.
 - **Wasm:** `LongIndex2D` and `LongIndex3D` as kernel arguments. Test `GroupModel_ExplicitLaunch_FirstArgumentOfAnyType`.
+- **OpenCL without sub-groups (NVIDIA's driver): kernels that use `Warp` compile.** They ended in `CL_BUILD_PROGRAM_FAILURE` ("Unresolved extern function 'get_sub_group_size'"), and with them all of `RNG`, `CreatePermutation` and random fills.
+  On such a device a warp is one thread now: `Warp.WarpSize` and `Accelerator.WarpSize` are 1, and shuffles, broadcasts, reductions and scans of a warp give the thread its own value. The `AppContext` switch `ILGPU.OpenCL.NoSubGroups`
+  (`CLAccelerator.NoSubGroupsSwitch`) makes any OpenCL device such a one, for tests. Found by `Algorithms_RandomNumbers` and `Algorithms_Permutation` on an RTX 4070.
+- **Fixed: a Debug build of ILGPU stopped at `if (CudaAsm.IsSupported)`** on CUDA and OpenCL with an internal compiler error. The packages are Release builds and were right.
 - **WebGPU: the same view for several parameters.** `multiply(n, target, source, source)` and kernels that work in place, `scale(n, data, data)`, were refused ("Storage buffer aliasing detected"), because WebGPU does not
   take one buffer for two bindings that may be written. Such a launch gets a variant of the shader in which the two are one binding. Overlapping parts of a buffer are fine, too, when the kernel only reads them. Only a
   write to one of two different parts that overlap is still refused. Tests `AliasedViews_*`.

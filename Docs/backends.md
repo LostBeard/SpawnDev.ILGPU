@@ -333,7 +333,8 @@ foreach (var device in context)
 - Uses OpenCL C kernel language
 - OpenCL 2.0+ and OpenCL 3.0 devices are supported
 - NVIDIA GPUs with OpenCL 3.0 drivers are now compatible — the `GenericAddressSpace` requirement that previously blocked these devices has been relaxed
-- Subgroup-dependent tests (e.g., `Warp.Shuffle`) are dynamically skipped on devices that don't report subgroup support
+- **Sub-groups:** a warp is a sub-group. A device without sub-groups (NVIDIA's driver) has warps of one thread: `Warp.WarpSize` is 1, and shuffles, broadcasts, reductions and scans of a warp give the thread its own value.
+  `AppContext.SetSwitch(CLAccelerator.NoSubGroupsSwitch, true)` before an accelerator is created makes any OpenCL device such a one, for a test
 - PoCL (OpenCL on the processor) up to 7.2: a `Group.Barrier()` that all threads of a group skip (`if (flag) Group.Barrier();`) makes a following group reduction, scan or broadcast wrong. PoCL's development version is right. Put
   the barrier outside the condition, or another one after it. ILGPU's own algorithms have no such barrier.
 

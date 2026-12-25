@@ -282,8 +282,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         static async Task WgRoundsCase(Accelerator accelerator, string name, int op, bool chosen)
         {
-            if (accelerator is global::ILGPU.Runtime.OpenCL.CLAccelerator { Capabilities.SubGroups: false } && (chosen || op >= 4))
-                throw new UnsupportedTestException("the OpenCL device has no sub-groups");
             const int groups = 4; string wrong = "";
             int limit = accelerator.AcceleratorType switch { AcceleratorType.CPU or AcceleratorType.Wasm => 32, AcceleratorType.Velocity => 256, _ => accelerator.MaxNumThreadsPerGroup };
             foreach (int size in new[] { 32, 100, 256, 1024 })
@@ -324,7 +322,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
             if (accelerator is SpawnDev.ILGPU.WebGPU.WebGPUAccelerator { Backend.HasSubgroups: false }) throw new UnsupportedTestException("WebGPU without subgroups has barriers of the whole group only");
-            if (accelerator is global::ILGPU.Runtime.OpenCL.CLAccelerator { Capabilities.SubGroups: false }) throw new UnsupportedTestException("the OpenCL device has no sub-groups");
             const int groups = 3; string wrong = "";
             int limit = accelerator.AcceleratorType switch { AcceleratorType.CPU or AcceleratorType.Wasm => 32, _ => 256 };
             foreach (int size in new[] { 32, 100, 256 })

@@ -45,10 +45,13 @@ jobs:
         # PoCL 6.0: its compiler needs 0.2, 0.7, 25.7 and more than 150 s for one, two, three and four choices between seven group operations in a row in a loop (plain OpenCL C), and ILGPU
         # unrolls the loop of ChosenInALoop; with groups of one thread it misses its own __pocl_work_group_alloca (GroupBroadcast, GroupsOfOneAndTwoThreads). POCL_WORK_GROUP_METHOD=cbs misses it in 122 tests.
         - { driver: pocl, package: pocl-opencl-icd, skip: "ChosenInALoop,GroupModel_GroupBroadcast_,WarpGroupOperations_GroupsOfOneAndTwoThreads,Algorithms_SortInsideASmallGroup,Algorithms_PermuteInsideASmallGroup" }
+        # As on NVIDIA's driver, which has no sub-groups: a warp is one thread
+        - { driver: pocl, package: pocl-opencl-icd, without: 1, tests: "OpenCLTests.WarpGroupOperations_,OpenCLTests.Algorithms_,OpenCLTests.GroupModel_,OpenCLTests.SubgroupShuffleTest,OpenCLTests.ReduceMinMaxTest,OpenCLTests.RegisterAttnShuffle,OpenCLTests.OpenCL_LaterAccelerators", skip: "ChosenInALoop,GroupModel_GroupBroadcast_,WarpGroupOperations_GroupsOfOneAndTwoThreads,Algorithms_SortInsideASmallGroup,Algorithms_PermuteInsideASmallGroup" }
         # Intel's driver has sub-groups, and its compiler refuses what others take in silence. Its optimizer loses a store through an address chosen from two elements of an array of the kernel
         # (the first two tests) and computes a wrong number in the third: right with -cl-opt-disable. It crashes on the fourth.
         - { driver: intel, package: intel-oneapi-runtime-opencl, skip: "ChosenAddress_OfAFieldAndOfALocalArray,LocalArrays_ChosenByACondition,LowWordNarrowing_CastsAndFullWidthReaders,WarpGroupOperations_GroupBroadcast" }
-    name: ubuntu-latest ${{ matrix.driver }} ${{ inputs.tests || 'OpenCLTests.' }}
+    name: ubuntu-latest ${{ matrix.driver }}${{ matrix.without && ' without sub-groups' || format(' {0}', inputs.tests || 'OpenCLTests.') }}
+    env: { ILGPU_TEST_NO_SUBGROUPS: "${{ matrix.without }}" }
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
@@ -67,4 +70,4 @@ jobs:
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     # MathCost_Report measures times
     - run: |
-        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ inputs.tests || 'OpenCLTests.' }}" --limit 200 --skip ${{ matrix.skip }},MathCost_Report | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ matrix.tests || inputs.tests || 'OpenCLTests.' }}" --limit 200 --skip ${{ matrix.skip }},MathCost_Report | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}

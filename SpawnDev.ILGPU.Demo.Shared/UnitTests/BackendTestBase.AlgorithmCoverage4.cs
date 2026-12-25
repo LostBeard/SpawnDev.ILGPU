@@ -203,7 +203,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task GroupModel_WarpsWithDifferentSteps() => await RunTest(async accelerator =>
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
-            if (accelerator is global::ILGPU.Runtime.OpenCL.CLAccelerator { Capabilities.SubGroups: false }) throw new UnsupportedTestException("the OpenCL device has no sub-groups");
             const int groups = 3; int size = Math.Min(64, accelerator.MaxNumThreadsPerGroup);
             using var output = accelerator.Allocate1D<int>(groups * size); using var warpSizes = accelerator.Allocate1D<int>(groups * size);
             async Task Check(string name, Action<ArrayView<int>, ArrayView<int>> kernel, Func<int, int, int> expected)

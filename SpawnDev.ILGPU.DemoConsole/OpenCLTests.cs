@@ -13,6 +13,9 @@ public class OpenCLTests : BackendTestBase
 
     protected override Task<(Context context, Accelerator accelerator)> CreateAcceleratorAsync()
     {
+        // what NVIDIA's driver is like, on a driver that has sub-groups (console-tests.yml)
+        if (Environment.GetEnvironmentVariable("ILGPU_TEST_NO_SUBGROUPS") == "1")
+            AppContext.SetSwitch(CLAccelerator.NoSubGroupsSwitch, true);
         var context = Context.Create(builder => builder.AllAccelerators().EnableAlgorithms());
         var clDevices = context.GetCLDevices();
         if (clDevices.Count == 0)
@@ -363,7 +366,8 @@ public class OpenCLTests : BackendTestBase
         }
         else if (featureName == "subgroup_shuffle")
         {
-            if (!clAccel.Capabilities.SubGroupShuffle)
+            // without sub-groups a warp is one thread, which has nobody to exchange with
+            if (clAccel.Capabilities is { SubGroups: true, SubGroupShuffle: false })
                 throw new UnsupportedTestException(reason ?? "Subgroup shuffle (Warp.Shuffle) requires cl_intel_subgroups or cl_khr_subgroup_shuffle on this OpenCL device");
         }
     }

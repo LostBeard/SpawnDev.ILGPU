@@ -1326,17 +1326,23 @@ namespace ILGPU.Backends.OpenCL
                 CLInstructions.GetGroupSize,
                 value.Dimension);
 
+        /// <summary>
+        /// True if a warp is a single thread: the device has no sub-groups (NVIDIA's
+        /// driver). See <see cref="CLAccelerator.NoSubGroupsSwitch"/>.
+        /// </summary>
+        private bool WarpsOfOneThread => !Backend.Capabilities.SubGroups;
+
         /// <summary cref="IBackendCodeGenerator.GenerateCode(WarpSizeValue)"/>
         public void GenerateCode(WarpSizeValue value) =>
             MakeIntrinsicValue(
                 value,
-                CLInstructions.GetWarpSize);
+                WarpsOfOneThread ? "1" : CLInstructions.GetWarpSize);
 
         /// <summary cref="IBackendCodeGenerator.GenerateCode(LaneIdxValue)"/>
         public void GenerateCode(LaneIdxValue value) =>
             MakeIntrinsicValue(
                 value,
-                CLInstructions.GetLaneIndexOperation);
+                WarpsOfOneThread ? "0" : CLInstructions.GetLaneIndexOperation);
 
         /// <summary cref="IBackendCodeGenerator.GenerateCode(DynamicMemoryLengthValue)"/>
         public void GenerateCode(DynamicMemoryLengthValue value)
@@ -1411,6 +1417,8 @@ namespace ILGPU.Backends.OpenCL
             // A group barrier orders shared (local) memory as well as global memory. OpenCL fences only the address
             // spaces named in the flags, and the global flag alone does not order local memory (upstream ILGPU passed
             // only CLK_GLOBAL_MEM_FENCE; NVIDIA fences everything anyway, a stricter driver need not).
+            if (barrier.Kind == BarrierKind.WarpLevel && WarpsOfOneThread)
+                return;
             using var statement = BeginStatement(
                 CLInstructions.GetBarrier(barrier.Kind));
             statement.BeginArguments();
@@ -1425,6 +1433,12 @@ namespace ILGPU.Backends.OpenCL
             var source = Load(broadcast.Variable);
             var origin = Load(broadcast.Origin);
             var target = Allocate(broadcast);
+            if (broadcast.Kind == BroadcastKind.WarpLevel && WarpsOfOneThread)
+            {
+                using var ofOne = BeginStatement(target);
+                ofOne.Append(source);
+                return;
+            }
 
             using var statement = BeginStatement(target);
             statement.AppendCommand(
@@ -1459,6 +1473,13 @@ namespace ILGPU.Backends.OpenCL
         /// <summary cref="IBackendCodeGenerator.GenerateCode(WarpShuffle)"/>
         public void GenerateCode(WarpShuffle shuffle)
         {
+            if (WarpsOfOneThread)
+            {
+                var own = Load(shuffle.Variable);
+                using var ofOne = BeginStatement(Allocate(shuffle));
+                ofOne.Append(own);
+                return;
+            }
             if (!Backend.Capabilities.SubGroupShuffle)
             {
                 throw new InvalidCodeGenerationException(

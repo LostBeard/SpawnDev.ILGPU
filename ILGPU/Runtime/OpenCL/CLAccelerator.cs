@@ -97,6 +97,18 @@ namespace ILGPU.Runtime.OpenCL
             "   c[i] = a[i] + b[i];\n}";
 
         /// <summary>
+        /// The name of an <see cref="AppContext"/> switch: if it is on, accelerators are
+        /// created as if their device had no sub-groups.
+        /// </summary>
+        /// <remarks>
+        /// A warp is a sub-group in OpenCL. Without sub-groups (NVIDIA's driver) every
+        /// thread is a warp of its own: <see cref="Warp.WarpSize"/> is 1, and shuffles,
+        /// broadcasts, reductions and scans of a warp give the thread its own value.
+        /// The switch is there to test a program for such devices on another one.
+        /// </remarks>
+        public const string NoSubGroupsSwitch = "ILGPU.OpenCL.NoSubGroups";
+
+        /// <summary>
         /// The second dummy kernel that is compiled during accelerator initialization.
         /// </summary>
         private const string DummySubGroupKernelSource =
@@ -171,6 +183,8 @@ namespace ILGPU.Runtime.OpenCL
 
             InitVendorFeatures();
             InitSubGroupSupport(description);
+            if (!Capabilities.SubGroups)
+                WarpSize = 1;
             Init(new CLBackend(Context, Capabilities, Vendor, CLStdVersion));
         }
 
@@ -225,7 +239,9 @@ namespace ILGPU.Runtime.OpenCL
         private void InitSubGroupSupport(CLDevice acceleratorId)
         {
             // Check sub group support
-            Capabilities.SubGroups = acceleratorId.HasAnyExtension(SubGroupExtensions);
+            Capabilities.SubGroups =
+                acceleratorId.HasAnyExtension(SubGroupExtensions) &&
+                !(AppContext.TryGetSwitch(NoSubGroupsSwitch, out bool without) && without);
             if (!Capabilities.SubGroups)
                 return;
 

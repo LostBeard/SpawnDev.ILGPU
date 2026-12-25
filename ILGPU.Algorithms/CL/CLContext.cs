@@ -18,6 +18,7 @@ using ILGPU.IR.Values;
 using ILGPU.Runtime.OpenCL;
 using ILGPU.Util;
 using System;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Diagnostics.CodeAnalysis;
 
@@ -133,6 +134,11 @@ namespace ILGPU.Algorithms.CL
         internal const string GroupReduceOperation = "work_group_reduce_";
 
         /// <summary>
+        /// The start of the names of OpenCL's exclusive scans of a sub-group.
+        /// </summary>
+        internal const string WarpExclusiveScanOperation = "sub_group_scan_exclusive_";
+
+        /// <summary>
         /// Generates an intrinsic reduce.
         /// </summary>
         /// <typeparam name="T">The element type.</typeparam>
@@ -157,6 +163,18 @@ namespace ILGPU.Algorithms.CL
 
             // Resolve OpenCL command
             TScanReduce scanReduce = default;
+            if (!backend.Capabilities.SubGroups &&
+                scanReduceOperation.StartsWith("sub_group_", StringComparison.Ordinal))
+            {
+                // A warp of one thread
+                using var ofOne = codeGenerator.BeginStatement(target);
+                ofOne.AppendCast(typeof(T).GetArithmeticBasicValueType());
+                if (scanReduceOperation == WarpExclusiveScanOperation)
+                    AppendConstant(ofOne, scanReduce.Identity);
+                else
+                    ofOne.Append(sourceValue);
+                return;
+            }
             var clCommand = scanReduce.CLCommand;
             if (string.IsNullOrWhiteSpace(clCommand))
                 throw new InvalidCodeGenerationException();
@@ -194,6 +212,37 @@ namespace ILGPU.Algorithms.CL
                 emitter.AppendCast(typeof(T).GetArithmeticBasicValueType());
                 emitter.Append(sourceValue);
                 emitter.EndArguments();
+            }
+        }
+
+        /// <summary>
+        /// Appends the value of a primitive type.
+        /// </summary>
+        private static void AppendConstant<T>(
+            CLCodeGenerator.StatementEmitter emitter,
+            T value)
+            where T : struct
+        {
+            switch (value)
+            {
+                case Half half:
+                    emitter.AppendConstant(half);
+                    break;
+                case float number:
+                    emitter.AppendConstant(number);
+                    break;
+                case double number:
+                    emitter.AppendConstant(number);
+                    break;
+                case ulong number:
+                    emitter.AppendConstant(number);
+                    break;
+                case IConvertible number:
+                    emitter.AppendConstant(
+                        number.ToInt64(CultureInfo.InvariantCulture));
+                    break;
+                default:
+                    throw new InvalidCodeGenerationException();
             }
         }
     }

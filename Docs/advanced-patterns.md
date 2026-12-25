@@ -78,7 +78,7 @@ Warp (subgroup) operations allow threads within a warp to communicate directly w
 | `Warp.ShuffleUp(value, delta)` | Read from lane - delta | ✅² | ❌ | ✅³ | ✅ | ✅¹ | ✅ |
 | `Warp.ShuffleXor(value, mask)` | Read from lane XOR mask | ✅² | ❌ | ✅³ | ✅ | ✅¹ | ✅ |
 
-¹ Requires device subgroup support. For OpenCL: base subgroups need `cl_khr_subgroups` or `cl_intel_subgroups`; Warp.Shuffle additionally needs `cl_intel_subgroups` (Intel) or `cl_khr_subgroup_shuffle` + `cl_khr_subgroup_shuffle_relative` (NVIDIA/AMD). Dynamically detected.  
+¹ Requires device subgroup support. For OpenCL: base subgroups need `cl_khr_subgroups` or `cl_intel_subgroups`; Warp.Shuffle additionally needs `cl_intel_subgroups` (Intel) or `cl_khr_subgroup_shuffle` + `cl_khr_subgroup_shuffle_relative` (NVIDIA/AMD). Dynamically detected. An OpenCL device without sub-groups (NVIDIA's driver) has warps of one thread: `Warp.WarpSize` is 1, and a shuffle gives the thread its own value.  
 ² Requires the adapter's `subgroups` feature (requested automatically when present; `WebGPUBackendOptions.ForceDisableSubgroups` turns it off). The shuffle kind is honored: `ShuffleXor` / `ShuffleUp` / `ShuffleDown` emit `subgroupShuffleXor` / `Up` / `Down`.  
 ³ Emulated: Wasm has no hardware warps. `WarpSize` is 8 and shuffles go through a per-lane shared-memory exchange; results match the CPU backend.
 
