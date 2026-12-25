@@ -1,6 +1,13 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.100 (forks 2.4.56) - unreleased
+
+- **WebGPU, WebGL: views and addresses chosen between different buffers.** `var v = c ? a : b;`, `(from, to) = (to, from);` in a loop, a view of shared memory or of a buffer, `ref (c ? ref a[i] : ref b[j])`, the address of one of two local
+  variables: CUDA, OpenCL, Wasm and the CPU backends always ran these, the browsers' GPU backends refused them, because WGSL and GLSL have no pointer variables. Now two numbers are chosen, which memory it is and where in it the view starts, and each use
+  is a branch for each memory it can be; accesses that follow each other share one. On WebGL views chosen between parts of ONE view work now, too. New pass `BranchOnChosenMemory`, tests `ChosenMemory_*`; see
+  [Views and Addresses Chosen at Run Time](Docs/limitations.md#views-and-addresses-chosen-at-run-time-webgpu-webgl).
+
 ## 5.4.99 (forks 2.4.55) - unreleased
 
 - **Radix sort: eight bits per pass instead of two, on all backends but the CPU debug backend and WebGL**, which sort in other ways. 32-bit keys take 4 passes instead of 16. A pass counts the 256 kinds of elements in each group, scans the

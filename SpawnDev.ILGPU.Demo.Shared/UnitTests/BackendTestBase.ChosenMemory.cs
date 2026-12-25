@@ -53,7 +53,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             await ChosenMemoryCopy(accelerator, i => (short)(i * 31 - 9000));
             await ChosenMemoryCopy(accelerator, i => (Half)(i * 0.5f));
             await ChosenMemoryCopy(accelerator, i => (i + 1L) << 33 | (uint)i);
-            await ChosenMemoryCopy(accelerator, i => i * 1.1);
+            await ChosenMemoryCopy(accelerator, i => i * 1.375);   // exact as a pair of floats, too, which is what a double is on WebGL
             await ChosenMemoryCopy(accelerator, i => new ChosenMemoryItem { X = i * 0.5f, Y = -i, Z = i << 8, W = (byte)i });
         });
 

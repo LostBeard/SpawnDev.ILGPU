@@ -914,9 +914,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
 
         public override void GenerateCode()
         {
-            // -1. A VIEW chosen at run time (a select or phi of views: `c ? x.SubView(..) : x.SubView(..)`) has no GLSL
-            //     form here - a sub-view only exists inside the element-address chain that indexes it - and generated
-            //     GLSL that read undeclared variables ("'v_N' : undeclared identifier") or lost the store. Refuse it.
+            // -1. A VIEW chosen at run time (a select or phi of views: `c ? x.SubView(..) : y`) has no GLSL form here - a
+            //     sub-view only exists inside the element-address chain that indexes it. BranchOnChosenMemory has turned
+            //     those that are only read, written and measured into numbers. What is left is refused.
             foreach (var block in Method.Blocks)
             {
                 foreach (var entry in block)
@@ -927,8 +927,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         throw new SpawnDev.ILGPU.UnsupportedKernelFeatureException(
                             feature: $"a view chosen at run time (a select or phi of views) in kernel '{Method.Name}'",
                             backend: global::ILGPU.Runtime.AcceleratorType.WebGL,
-                            remediation: "Index each view in its own branch, or pass the offset as an int and index one view " +
-                                "with it. WebGPU, CUDA, OpenCL, Wasm and the CPU backends run it.");
+                            remediation: "Supported are its elements, its length and parts of it. Do not store the view, cast it to another " +
+                                "element type or give it to a method that is not inlined. CUDA, OpenCL, Wasm and the CPU backends run it.");
                 }
             }
 

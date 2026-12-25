@@ -6,7 +6,8 @@ namespace SpawnDev.ILGPU.CodeGen;
 
 /// <summary>
 /// Addresses chosen at run time (<c>ref (c ? ref a[i] : ref b[i])</c>) for the backends whose language has no pointer variables
-/// (WGSL, GLSL). <see cref="ChooseElementIndices"/> has turned those within one view into a choice of the index, and
+/// (WGSL, GLSL). <see cref="ChooseElementIndices"/> has turned those within one view into a choice of the index,
+/// <see cref="BranchOnChosenMemory"/> those between different memories into a branch at each use, and
 /// <see cref="MergeChosenArrays"/> a choice between arrays into one of the start of an array's part.
 /// </summary>
 internal static class ChosenAddresses
@@ -23,8 +24,8 @@ internal static class ChosenAddresses
             throw new UnsupportedKernelFeatureException(
                 $"an address chosen at run time between different buffers or local variables in '{value.Method.Name}'",
                 backend,
-                "Load or store each of them in its own branch, or choose between elements of ONE view or array (supported: the " +
-                "index is chosen). CUDA, OpenCL, Wasm and the CPU backends run it.");
+                "Supported are loads, stores and atomics through it. Do not store the address, compare it, choose again from a field of " +
+                "it or give it to a method that is not inlined. CUDA, OpenCL, Wasm and the CPU backends run it.");
         if (MergeChosenArrays.IsChosenArray(value))
             throw new UnsupportedKernelFeatureException(
                 $"an array chosen at run time in '{value.Method.Name}'",

@@ -1931,8 +1931,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         throw new UnsupportedKernelFeatureException(
                             $"a view chosen at run time between {roots.Count} different buffers in kernel '{Method.Name}'",
                             global::ILGPU.Runtime.AcceleratorType.WebGPU,
-                            "WGSL cannot select or merge pointers to different bindings. Index each buffer in its own branch, " +
-                            "or choose between sub-views of ONE view (supported: the choice becomes an offset into that view).");
+                            "WGSL has no pointer variables. Supported are the elements of such a view, its length and parts of it. Do not store " +
+                            "the view, cast it to another element type or give it to a method that is not inlined.");
                     _chosenViewRoots[value] = roots.Values.First();
                 }
             }

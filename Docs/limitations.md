@@ -69,17 +69,26 @@ static void Good(Index1D i, ArrayView<int> result) { result[0] = 42; }
 
 **Helper methods called from a kernel CAN use `ref` / `out` parameters** (4.9.2-rc.18+). See [`kernels.md` — Helper Methods and Inlining](kernels.md#helper-methods-and-inlining) for when to mark helpers `[MethodImpl(MethodImplOptions.NoInlining)]` to avoid the WGSL/GLSL shader compile cliff at large kernels.
 
-## Addresses Chosen at Run Time (WebGPU, WebGL)
+## Views and Addresses Chosen at Run Time (WebGPU, WebGL)
 
-WGSL and GLSL have no pointer variables. An address that is chosen at run time works within ONE view or array; the index is chosen instead:
+WGSL and GLSL have no pointer variables. ILGPU chooses numbers instead, so these work on every backend:
 
 ```csharp
-ref var e = ref (left ? ref items[i] : ref items[j]);   // fine on every backend
+ref var e = ref (left ? ref items[i] : ref items[j]);   // one view: the index is chosen
+var from = even ? a : b;                                // two buffers (5.4.100+): which one, and where it starts
+for (int pass = 0; pass < passes; pass++)
+{
+    // ...
+    (from, to) = (to, from);                            // in a loop, too
+}
 ```
 
-If the address can lie in different buffers, or be that of a local variable, WebGPU and WebGL refuse the kernel with an
-`UnsupportedKernelFeatureException`. Load or store in each branch instead. The same goes for views (`left ? a : b`): WebGPU chooses between
-parts of one view, WebGL needs the index chosen by the kernel. CUDA, OpenCL, Wasm and the CPU backends run all of these.
+Between different buffers, shared arrays, arrays and variables of the kernel, each use of `from` is a branch: `if (it is a) x = a[..]; else x = b[..];`.
+Accesses that follow each other share it. It costs about what such a branch costs in your own code, and the shader contains the access once for each memory
+it can be, so choose between few. For parts of ONE view there is no branch on WebGPU.
+
+Refused with an `UnsupportedKernelFeatureException`: a chosen view that is stored in an array, that goes to a method which is not inlined, or that is cast to
+another element type; a chosen address of a field that is chosen from again. WebGL has the limits it has for every view: one stored element per thread, no atomics.
 
 ## No Recursion
 
