@@ -51,7 +51,7 @@ namespace ILGPU.IR.Transformations
 
             /// <summary>The view of a parameter that is a structure is read from it anew at every use.</summary>
             public GetField? ParameterField =>
-                Memory is GetField field && field.ObjectValue.Resolve() is Parameter ? field : null;
+                Memory is GetField part && part.ObjectValue.Resolve() is Parameter ? part : null;
 
             public bool Matches(in Root other) =>
                 Indexed == other.Indexed && Field.Equals(other.Field) && (Memory == other.Memory
@@ -320,6 +320,28 @@ namespace ILGPU.IR.Transformations
             }
         }
 
+        /// <summary>An access, and what is known about it before the first block is changed: phis are rebuilt with their block.</summary>
+        private readonly struct Access
+        {
+            public Access(Component component, Value access, Value memory, Value start)
+            {
+                var chain = Chain.Create(access[0]);
+                Component = component;
+                Reachable = component.Reachable[chain.Base];
+                Fields = chain.Fields;
+                MemoryPart = memory;
+                StartPart = start;
+            }
+
+            public Component Component { get; }
+            public SortedSet<int> Reachable { get; }
+            public List<FieldSpan> Fields { get; }
+            public Value Memory => MemoryPart.Resolve();
+            public Value Start => StartPart.Resolve();
+            private Value MemoryPart { get; }
+            private Value StartPart { get; }
+        }
+
         /// <summary>What is chosen instead of a view or an address.</summary>
         private enum Part { Memory, Start, Length }
 
@@ -390,11 +412,13 @@ namespace ILGPU.IR.Transformations
                         var (whenTrue, whenFalse) = (predicate.TrueValue.Resolve(), predicate.FalseValue.Resolve());
                         if (Missing(whenTrue) || Missing(whenFalse))
                             continue;
-                        values[value] = ChooseElementIndices.PositionAfter(builder, value).CreatePredicate(
-                            value.Location,
-                            predicate.Condition,
-                            values[whenTrue],
-                            values[whenFalse]);
+                        values[value] = values[whenTrue] == values[whenFalse]
+                            ? values[whenTrue]
+                            : ChooseElementIndices.PositionAfter(builder, value).CreatePredicate(
+                                value.Location,
+                                predicate.Condition,
+                                values[whenTrue],
+                                values[whenFalse]);
                     }
                     else
                     {
@@ -621,7 +645,7 @@ namespace ILGPU.IR.Transformations
 
             // Every part first (nothing is replaced while positions are looked up), then the accesses
             var constants = new Constants(builder);
-            var places = new Dictionary<Value, (Component Component, Value Memory, Value Start)>();
+            var places = new Dictionary<Value, Access>();
             var lengths = new List<(GetViewLength Length, Value Replacement)>();
             foreach (var component in components)
             {
@@ -631,7 +655,9 @@ namespace ILGPU.IR.Transformations
                 foreach (var access in component.Accesses)
                 {
                     var address = access[0].Resolve();
-                    places.Add(access, (component, memories.Create(address), starts.Create(address)));
+                    places.Add(
+                        access,
+                        new Access(component, access, memories.Create(address), starts.Create(address)));
                 }
                 foreach (var length in component.Lengths)
                 {
@@ -660,7 +686,7 @@ namespace ILGPU.IR.Transformations
         /// <summary>Finds accesses to the same chosen memory that follow each other and need nothing the others load.</summary>
         private static void FindRuns(
             BasicBlock block,
-            Dictionary<Value, (Component Component, Value Memory, Value Start)> places,
+            Dictionary<Value, Access> places,
             List<List<Value>> runs)
         {
             List<Value>? run = null;
@@ -677,7 +703,7 @@ namespace ILGPU.IR.Transformations
                 }
                 if (places.TryGetValue(value, out var place))
                 {
-                    if (run == null || places[run[0]].Memory.Resolve() != place.Memory.Resolve())
+                    if (run == null || places[run[0]].Memory != place.Memory)
                         runs.Add(run = new List<Value>());
                     run.Add(value);
                 }
@@ -692,16 +718,16 @@ namespace ILGPU.IR.Transformations
         private static void Lower(
             Method.Builder builder,
             List<Value> run,
-            Dictionary<Value, (Component Component, Value Memory, Value Start)> places)
+            Dictionary<Value, Access> places)
         {
             var last = run[run.Count - 1];
             var location = last.Location;
-            var (component, memory, _) = places[last];
-            var reachable = new List<int>(component.Reachable[Chain.Create(last[0]).Base]);
+            var component = places[last].Component;
+            var reachable = new List<int>(places[last].Reachable);
 
-            var current = builder[last.BasicBlock];
-            for (int i = 0; i < run.Count - 1; ++i)
-                current.Remove(run[i]);
+            // The last access leaves its block with the split. A removed value counts as undefined: it is replaced first.
+            var first = builder[last.BasicBlock];
+            var current = first;
             var join = current.SplitBlock(last);
             current.Terminator = null;
 
@@ -716,7 +742,7 @@ namespace ILGPU.IR.Transformations
                     var next = builder.CreateBasicBlock(location);
                     var isMemory = current.CreateCompare(
                         location,
-                        memory,
+                        places[last].Memory,
                         current.CreatePrimitiveValue(location, reachable[i]),
                         CompareKind.Equal);
                     current.CreateIfBranch(location, isMemory, body.BasicBlock, next.BasicBlock);
@@ -725,7 +751,7 @@ namespace ILGPU.IR.Transformations
                 var root = component.Roots[reachable[i]];
                 var values = new Value[run.Count];
                 for (int j = 0; j < run.Count; ++j)
-                    values[j] = CreateAccess(body, run[j], root, places[run[j]].Start);
+                    values[j] = CreateAccess(body, run[j], root, places[run[j]]);
                 body.CreateBranch(location, join.BasicBlock);
                 results.Add((body.BasicBlock, values));
             }
@@ -741,10 +767,12 @@ namespace ILGPU.IR.Transformations
                     phi.AddArgument(block, values[j]);
                 access.Replace(phi.Seal());
             }
+            for (int j = 0; j < run.Count - 1; ++j)
+                first.Remove(run[j]);
         }
 
         /// <summary>The access, to one of the memories.</summary>
-        private static Value CreateAccess(BasicBlock.Builder builder, Value access, in Root root, Value start)
+        private static Value CreateAccess(BasicBlock.Builder builder, Value access, in Root root, in Access place)
         {
             var location = access.Location;
             Value address = root.ParameterField is { } field
@@ -753,16 +781,16 @@ namespace ILGPU.IR.Transformations
             if (address.Type is ArrayType)
             {
                 var element = builder.CreateLoadArrayElementAddress(location, address);
-                element.Add(start);
+                element.Add(place.Start);
                 address = element.Seal();
             }
             else if (root.Indexed)
             {
-                address = builder.CreateLoadElementAddress(location, address, start);
+                address = builder.CreateLoadElementAddress(location, address, place.Start);
             }
             if (root.Field is { } span)
                 address = builder.CreateLoadFieldAddress(location, address, span);
-            foreach (var inner in Chain.Create(access[0]).Fields)
+            foreach (var inner in place.Fields)
                 address = builder.CreateLoadFieldAddress(location, address, inner);
             return access switch
             {
