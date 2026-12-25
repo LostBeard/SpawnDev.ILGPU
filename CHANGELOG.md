@@ -1,7 +1,6 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-<<<<<<< HEAD
 ## 5.4.98 (forks 2.4.54) - unreleased
 
 - **Velocity: a kernel that its vector code runs much slower than the processor's own code is found out inside its first wide launch, not after it.** Velocity measures both ways for wide
@@ -59,10 +58,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   crash handlers of its own for the whole process when an accelerator is created and leaves them there: from then on such an exception ended the program, anywhere in it, even when it was caught.
   ILGPU now puts .NET's handlers back after the calls that load or start a driver's compiler. PoCL does not do this. Test `OpenCL_NullAccessAndDivisionByZero_StayExceptions`. (Suspected by Tuvok, measured here)
 
-## 5.4.97 (forks 2.4.53) - unreleased
-=======
 ## 5.4.97 (forks 2.4.53) - 2026-12-25
->>>>>>> origin/master
 
 - **WebGPU: captured plans that stop on the device and go on where they stopped** (`WebGPUAccelerator.EnableStoppablePlansAsync`,
   `WebGPUDispatchPlan.MakeStoppableAsync`, `WebGPUStoppablePlan`). For work that rarely needs something only the host can bring, such as an expert of a
