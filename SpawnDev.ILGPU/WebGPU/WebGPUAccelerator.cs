@@ -3546,6 +3546,9 @@ namespace SpawnDev.ILGPU.WebGPU
         // times per pass, zipped with this at DrainDispatchTimestampsAsync. Kernel name and group size are known here only.
         internal readonly List<(string Kernel, string Label, int GroupSize, uint X, uint Y, uint Z)> _timedDispatches = new();
 
+        /// <summary>How many timed dispatches have left <see cref="_timedDispatches"/>: the number of its first one.</summary>
+        private long _timedDispatchesTaken;
+
         private WebGPULaunchMeasurement? _launchMeasurement;
 
         /// <inheritdoc/>
@@ -3567,10 +3570,14 @@ namespace SpawnDev.ILGPU.WebGPU
         {
             private readonly WebGPUAccelerator _accelerator;
             private readonly bool _wasEnabled;
+            private readonly long _first;
 
             public WebGPULaunchMeasurement(WebGPUAccelerator accelerator)
             {
                 _accelerator = accelerator;
+                // Launches from before that nobody asked for are not of this measurement
+                accelerator.FlushPendingCommands();
+                _first = accelerator._timedDispatchesTaken + accelerator._timedDispatches.Count;
                 _wasEnabled = WebGPUBackend.EnableDispatchTimestamps;
                 WebGPUBackend.EnableDispatchTimestamps = true;
             }
@@ -3581,6 +3588,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 if (report.Error != null)
                     throw new InvalidOperationException($"The launches could not be measured: {report.Error}");
                 return new LaunchReport(report.Dispatches
+                    .Skip((int)Math.Clamp(_first - report.First, 0, report.Dispatches.Count))
                     .Where(dispatch => dispatch.GpuNs >= 0)
                     .Select(dispatch => new MeasuredLaunch(
                         dispatch.Kernel,
@@ -3649,10 +3657,12 @@ namespace SpawnDev.ILGPU.WebGPU
                 }
                 k++;
             }
-            meta.RemoveRange(0, Math.Min(n, meta.Count));
+            long first = _timedDispatchesTaken;
+            meta.RemoveRange(0, dispatches.Count);
+            _timedDispatchesTaken += dispatches.Count;
             var kernels = byKernel.Select(p => new KernelGpuTime(p.Key, p.Value.Count, p.Value.Total, p.Value.Max))
                 .OrderByDescending(x => x.TotalNs).ToList();
-            return new DispatchTimestampReport { Supported = true, Dispatches = dispatches, Kernels = kernels, TotalGpuNs = total, Error = error };
+            return new DispatchTimestampReport { Supported = true, Dispatches = dispatches, Kernels = kernels, TotalGpuNs = total, Error = error, First = first };
         }
 
         // ── Dispatch-plan capture (the WebGPU twin of CUDA graph capture) ─────────────────────

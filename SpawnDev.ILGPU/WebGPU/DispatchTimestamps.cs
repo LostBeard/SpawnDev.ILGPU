@@ -36,6 +36,8 @@ namespace SpawnDev.ILGPU.WebGPU
         public double TotalGpuNs { get; init; }
         /// <summary>A problem reading the timestamps back (a failed map, a dispatch count mismatch), or null.</summary>
         public string? Error { get; init; }
+        /// <summary>The number of the first dispatch here, among all that this accelerator has timed.</summary>
+        internal long First { get; init; }
 
         /// <summary>A readable per-kernel table: kernel, count, total ms, mean ms, max ms, share of the total.</summary>
         public override string ToString()
