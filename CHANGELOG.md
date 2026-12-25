@@ -25,6 +25,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `Algorithms_Optimizer`.
 - **Wasm: warps that take different numbers of steps.** A thread that had ended while another warp of its group went on never came back from its next call, so `RNG.FillUniform` and `CreatePermutation` hung until the
   dispatcher gave up after two minutes; and a warp with fewer `Warp.Barrier()` steps than the others passed the next `Group.Barrier()` without waiting for them. Test `GroupModel_WarpsWithDifferentSteps`.
+- **Tables of constants in kernels:** `ReadOnlySpan<int> table = [2, 3, 5];`, `"text"u8`, a property `static ReadOnlySpan<byte> Table => [...]`, `stackalloc int[] { 1, 2, 3 }`, and constants for a `params ReadOnlySpan<T>`, for all number types
+  and enumerations. .NET reads them from the memory of the assembly; a kernel gets them as an array of the thread, filled once at its beginning. Spans of an array (`Span<int> s = array`, `array.AsSpan(1, 2)`) and `Fill`, `Clear`, `Reverse`,
+  `IndexOf`, `Contains` and `SequenceEqual` compile, too. Not yet: `[a, b, 3]` with values that are not constant (C# makes an inline array of it), and `CopyTo`.
 - **Velocity: `Warp.Barrier()` waits for the threads of its warp only.** It waited for the whole group, so warps that take different numbers of steps passed each other's barriers, and a `Group.Barrier()` behind them let threads
   read shared memory too early. It costs nothing now, which makes random numbers (`RNGView.Next`) faster. Test `GroupModel_WarpsWithDifferentSteps`.
 - **Wasm:** `LongIndex2D` and `LongIndex3D` as kernel arguments. Test `GroupModel_ExplicitLaunch_FirstArgumentOfAnyType`.

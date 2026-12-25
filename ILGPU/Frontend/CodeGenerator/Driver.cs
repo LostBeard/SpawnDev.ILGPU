@@ -293,6 +293,12 @@ namespace ILGPU.Frontend
                 case ILInstructionType.Localloc:
                     MakeLocalAlloc();
                     return true;
+                case ILInstructionType.Cpblk:
+                    MakeCopyBlock();
+                    return true;
+                case ILInstructionType.Initblk:
+                    MakeInitBlock();
+                    return true;
                 case ILInstructionType.Newarr:
                     MakeNewArray(instruction.GetArgumentAs<Type>());
                     return true;

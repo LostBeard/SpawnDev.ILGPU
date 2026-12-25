@@ -20,6 +20,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Diagnostics.CodeAnalysis;
 
 namespace ILGPU.Frontend
@@ -380,9 +381,7 @@ namespace ILGPU.Frontend
             {
                 var instruction = DisassembledMethod[i];
 
-                nextInstruction = i + 1 < DisassembledMethod.Count
-                    ? DisassembledMethod[i + 1]
-                    : null;
+                instructionIndex = i;
 
                 // Setup debug information
                 Location = instruction.Location;
@@ -466,6 +465,9 @@ namespace ILGPU.Frontend
             {
                 return;
             }
+            // The functions of spans and arrays: see Intrinsics
+            if (method.DeclaringType == typeof(MemoryMarshal))
+                return;
             if (NotInsideKernelAttribute.IsDefined(method) ||
                 @namespace.StartsWith(
                 "System.Runtime",

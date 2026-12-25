@@ -45,9 +45,9 @@ namespace ILGPU.Frontend
         }
 
         /// <summary>
-        /// The instruction behind the current one.
+        /// The index of the current instruction.
         /// </summary>
-        private ILInstruction? nextInstruction;
+        private int instructionIndex;
 
         /// <summary>
         /// What the local variables that are pointers point to.
@@ -59,7 +59,7 @@ namespace ILGPU.Frontend
         /// </summary>
         /// <remarks>
         /// The instruction knows the number of bytes only. The type of the elements is that
-        /// of the variable the pointer goes to, or the largest integer that fits.
+        /// of the variable or the span the pointer goes to, or the largest integer that fits.
         /// </remarks>
         private void MakeLocalAlloc()
         {
@@ -74,9 +74,7 @@ namespace ILGPU.Frontend
                     "A stackalloc in a kernel needs a constant length");
             }
 
-            Type? managedType = null;
-            if (nextInstruction is { InstructionType: ILInstructionType.Stloc } store)
-                pointerVariables.TryGetValue(store.GetArgumentAs<int>(), out managedType);
+            var managedType = FindPointerElementType();
             if (managedType is null)
             {
                 managedType = (numBytes % 8) switch

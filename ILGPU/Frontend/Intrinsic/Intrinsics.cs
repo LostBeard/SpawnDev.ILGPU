@@ -87,6 +87,7 @@ namespace ILGPU.Frontend.Intrinsic
                 { typeof(Trace), HandleDebugAndTrace },
                 { typeof(HostCheck), HandleDebugAndTrace },
                 { typeof(RuntimeHelpers), HandleRuntimeHelper },
+                { typeof(MemoryMarshal), HandleMemoryMarshal },
                 { typeof(Unsafe), HandleUnsafe }
             };
 
@@ -268,6 +269,13 @@ namespace ILGPU.Frontend.Intrinsic
                 case nameof(RuntimeHelpers.InitializeArray):
                     InitializeArray(ref context);
                     return context.Builder.CreateUndefined();
+                case nameof(RuntimeHelpers.CreateSpan):
+                    return context.CodeGenerator.CreateConstantSpan(
+                        context[0]
+                            .ResolveAs<HandleValue>()
+                            .AsNotNull()
+                            .GetHandle<FieldInfo>(),
+                        context.Method.GetReturnType());
             }
             throw context.Location.GetNotSupportedException(
                 ErrorMessages.NotSupportedIntrinsic, context.Method.Name);
@@ -277,19 +285,14 @@ namespace ILGPU.Frontend.Intrinsic
         /// Initializes arrays.
         /// </summary>
         /// <param name="context">The current invocation context.</param>
-        private static unsafe void InitializeArray(ref InvocationContext context)
+        private static void InitializeArray(ref InvocationContext context)
         {
             var builder = context.Builder;
             var location = context.Location;
 
             // Resolve the array data
             var handle = context[1].ResolveAs<HandleValue>().AsNotNull();
-            var value = handle.GetHandle<FieldInfo>().GetValue(null).AsNotNull();
-            int valueSize = Marshal.SizeOf(value);
-
-            // Load the associated array data
-            byte* data = stackalloc byte[valueSize];
-            Marshal.StructureToPtr(value, new IntPtr(data), true);
+            var data = ConstantData.Read(handle.GetHandle<FieldInfo>());
 
             // Convert unsafe data into target chunks and emit
             // appropriate store instructions
@@ -311,18 +314,16 @@ namespace ILGPU.Frontend.Intrinsic
             }
 
             // Convert values to IR values
-            int elementSize = Interop.SizeOf(elementType);
-            for (int i = 0, e = valueSize / elementSize; i < e; ++i)
+            int elementSize = ConstantData.GetElementSize(location, elementType);
+            for (int i = 0, e = data.Length / elementSize; i < e; ++i)
             {
-                byte* address = data + elementSize * i;
-                // Marshal takes a bool for a number of four bytes
-                object instance = elementType == typeof(bool)
-                    ? *address != 0
-                    : Marshal.PtrToStructure(new IntPtr(address), elementType)
-                        .AsNotNull();
-
                 // Convert element to IR value
-                var irValue = builder.CreateValue(location, instance, elementType);
+                var irValue = ConstantData.CreateElement(
+                    builder,
+                    location,
+                    data,
+                    i,
+                    elementType);
 
                 // Store element
                 var indices = new int[lengths.Length];
@@ -339,6 +340,40 @@ namespace ILGPU.Frontend.Intrinsic
                     addressBuilder.Add(builder.CreatePrimitiveValue(location, index));
                 builder.CreateStore(location, addressBuilder.Seal(), irValue);
             }
+        }
+
+        /// <summary>
+        /// Handles the functions that create spans and take them apart.
+        /// </summary>
+        /// <param name="context">The current invocation context.</param>
+        /// <returns>The resulting value.</returns>
+        private static Value HandleMemoryMarshal(ref InvocationContext context)
+        {
+            switch (context.Method.Name)
+            {
+                case nameof(MemoryMarshal.CreateSpan):
+                case nameof(MemoryMarshal.CreateReadOnlySpan):
+                    return context.CodeGenerator.CreateSpan(
+                        context.Method.GetReturnType(),
+                        context[0],
+                        context[1]);
+                case nameof(MemoryMarshal.GetReference):
+                    return context.Builder.CreateGetField(
+                        context.Location,
+                        context[0],
+                        new FieldSpan(0, 1));
+                case nameof(MemoryMarshal.GetArrayDataReference)
+                    when context.Method.IsGenericMethod:
+                    var address = context.Builder.CreateLoadArrayElementAddress(
+                        context.Location,
+                        context[0]);
+                    address.Add(context.Builder.CreatePrimitiveValue(
+                        context.Location,
+                        0));
+                    return address.Seal();
+            }
+            throw context.Location.GetNotSupportedException(
+                ErrorMessages.NotSupportedIntrinsic, context.Method.Name);
         }
 
         /// <summary>
