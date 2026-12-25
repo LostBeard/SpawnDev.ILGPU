@@ -200,7 +200,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task ArraysInStructures_StoredShaders() => await RunTest(async accelerator =>
         {
             var method = ((Func<int, int>)ArraysStoredKernel).Method;
-            string Stamp() => SpawnDev.ILGPU.CodeGen.KernelSourceStamps.TryCompute(method, out var values) != null && values != null ? values : throw new Exception("no stamp: " + SpawnDev.ILGPU.CodeGen.KernelSourceStamps.LastFailure);
+            string Stamp() => KernelSourceStamps.TryCompute(method, out var values) != null && values != null ? values : throw new Exception("no stamp: " + KernelSourceStamps.LastFailure);
             string before = Stamp();
             if (Stamp() != before) throw new Exception("two stamps of the same values differ");
             foreach (var (name, change) in new (string, Action)[]

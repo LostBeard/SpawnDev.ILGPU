@@ -192,11 +192,12 @@ public static class ShaderCompiler
     /// backend's own algorithm intrinsics. EnableAlgorithms remaps Math.Round/Truncate/... to
     /// XMath, so without it the offline shader was compiled from different IR than the one the
     /// browser actually runs - a precompiled artifact or a debugging dump could not reproduce a
-    /// runtime miscompile.
+    /// runtime miscompile. No accelerators are registered: <c>Default()</c> opened the CUDA and OpenCL drivers of the machine for
+    /// every shader, so a build waited for a graphics driver that hung (2026-12-25).
     /// </summary>
-    private static Context RuntimeEquivalentContext(AcceleratorType backend, CapabilityProfile profile) => Context.Create(b =>
+    internal static Context RuntimeEquivalentContext(AcceleratorType backend, CapabilityProfile profile) => Context.Create(b =>
     {
-        b.Default().EnableAlgorithms();
+        b.EnableAlgorithms();
         if (backend == AcceleratorType.Wasm) b.EnableWasmAlgorithms();
         else if (backend == AcceleratorType.WebGPU) b.EnableWebGPUAlgorithms();
         // the context settings the profile's key carries (ctx:...): a runtime context with them generates different code
