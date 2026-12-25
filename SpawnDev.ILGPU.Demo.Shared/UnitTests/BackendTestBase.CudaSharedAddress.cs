@@ -63,7 +63,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var values = new uint[4 * 128 + 4]; for (int i = 0; i < values.Length; i++) values[i] = (uint)(i * 11 + 1);
             using var vb = accelerator.Allocate1D(values); using var ob = accelerator.Allocate1D<uint>(128);
             bool copies = cuda.Architecture is { } arch && arch.Major * 10 + arch.Minor >= 80;
-            accelerator.LoadStreamKernel<ArrayView<uint>, ArrayView<uint>, SpecializedValue<int>>(CudaGlobalAddressKernel)(new KernelConfig(2, 64), vb.View.SubView(4), ob.View, SpecializedValue.New(copies ? 1 : 0));
+            accelerator.LoadStreamKernel<ArrayView<uint>, ArrayView<uint>, SpecializedValue<int>>(CudaGlobalAddressKernel)(new KernelConfig(2, 64), vb.View.BaseView.SubView(4), ob.View, SpecializedValue.New(copies ? 1 : 0));
             var got = await ob.CopyToHostAsync();
             for (int i = 0; i < 128; i++)
             {
