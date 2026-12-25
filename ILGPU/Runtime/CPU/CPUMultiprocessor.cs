@@ -12,7 +12,6 @@
 using ILGPU.Resources;
 using ILGPU.Util;
 using System;
-using System.Collections;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -352,50 +351,40 @@ namespace ILGPU.Runtime.CPU
 
                 try
                 {
+                    var launcher = task.KernelExecutionDelegate;
+
+                    // Split the grid into different chunks that will be processed
+                    // by the available multiprocessors
+                    int linearGridDim = task.GridDim.Size;
+                    int gridChunkSize = IntrinsicMath.DivRoundUp(
+                        linearGridDim,
+                        Accelerator.NumMultiprocessors);
+                    int gridOffset = gridChunkSize * ProcessorIndex;
+                    for (
+                        int i = gridOffset, e = gridOffset + gridChunkSize;
+                        i < e;
+                        ++i)
                     {
+                        BeginThreadProcessing();
                         try
                         {
-                            var launcher = task.KernelExecutionDelegate;
+                            // Setup the current grid index
+                            threadContext.GridIndex = Stride3D.DenseXY
+                                .ReconstructFromElementIndex(
+                                i,
+                                task.GridDim);
 
-                            // Split the grid into different chunks that will be processed
-                            // by the available multiprocessors
-                            int linearGridDim = task.GridDim.Size;
-                            int gridChunkSize = IntrinsicMath.DivRoundUp(
-                                linearGridDim,
-                                Accelerator.NumMultiprocessors);
-                            int gridOffset = gridChunkSize * ProcessorIndex;
-                            for (
-                                int i = gridOffset, e = gridOffset + gridChunkSize;
-                                i < e;
-                                ++i)
-                            {
-                                BeginThreadProcessing();
-                                try
-                                {
-                                    // Setup the current grid index
-                                    threadContext.GridIndex = Stride3D.DenseXY
-                                        .ReconstructFromElementIndex(
-                                        i,
-                                        task.GridDim);
-
-                                    // Invoke the actual kernel launcher with the index of this grid / group
-                                    // position (CPUAcceleratorTask.UserLinearIndex; -1 = outside the extent)
-                                    int globalIndex = task.UserLinearIndex(
-                                        threadContext.GridIndex,
-                                        threadContext.GroupIndex);
-                                    if (globalIndex >= 0)
-                                        launcher(task, globalIndex);
-                                }
-                                finally
-                                {
-                                    EndThreadProcessing();
-                                }
-                            }
+                            // Invoke the actual kernel launcher with the index of this grid / group
+                            // position (CPUAcceleratorTask.UserLinearIndex; -1 = outside the extent)
+                            int globalIndex = task.UserLinearIndex(
+                                threadContext.GridIndex,
+                                threadContext.GroupIndex);
+                            if (globalIndex >= 0)
+                                launcher(task, globalIndex);
                         }
                         finally
                         {
-                            // This thread has already finished processing
-                            FinishThreadProcessing();
+                            EndThreadProcessing();
                         }
                     }
                 }
@@ -531,14 +520,11 @@ namespace ILGPU.Runtime.CPU
         protected abstract void BeginThreadProcessing();
 
         /// <summary>
-        /// Ends a previously started processing task of the current thread.
+        /// The current thread has returned from the kernel: its group does not wait for it any more, neither at a group
+        /// barrier nor at a warp barrier. The next group of this multiprocessor begins when every thread of this one
+        /// has returned.
         /// </summary>
         protected abstract void EndThreadProcessing();
-
-        /// <summary>
-        /// Finishes processing of the current thread.
-        /// </summary>
-        protected abstract void FinishThreadProcessing();
 
         /// <summary>
         /// Waits for all threads in the current warp.
@@ -588,39 +574,87 @@ namespace ILGPU.Runtime.CPU
         /// </summary>
         private sealed class SequentialProcessor : CPUMultiprocessor
         {
+            #region Nested Types
+
+            /// <summary>
+            /// What a thread of the current group is doing.
+            /// </summary>
+            private enum ThreadStatus : byte
+            {
+                /// <summary>
+                /// It runs, or it can run as soon as it is its turn.
+                /// </summary>
+                Ready,
+
+                /// <summary>
+                /// It waits for the other threads of its group.
+                /// </summary>
+                AtGroupBarrier,
+
+                /// <summary>
+                /// It waits for the other threads of its warp.
+                /// </summary>
+                AtWarpBarrier,
+
+                /// <summary>
+                /// It has returned from the kernel.
+                /// </summary>
+                Returned,
+            }
+
+            /// <summary>
+            /// The barrier of a group or of a warp.
+            /// </summary>
+            private struct BarrierState
+            {
+                /// <summary>
+                /// The threads that have not returned from the kernel: the ones a barrier waits for.
+                /// </summary>
+                public int Participants;
+
+                /// <summary>
+                /// The threads that have reached the barrier.
+                /// </summary>
+                public int Waiting;
+
+                /// <summary>
+                /// The number of participants when the barrier opened last. A thread reads it when it goes on, and by
+                /// then others can have returned already.
+                /// </summary>
+                public int Released;
+            }
+
+            #endregion
+
             #region Instance
 
-            /// <summary>
-            /// The internal activity set.
-            /// </summary>
-            private volatile BitArray activitySet = new BitArray(1024);
+            // One thread runs at a time: the one whose turn it is. Only that thread reads and changes the state below, so
+            // it needs no lock; handing on the turn publishes it.
 
             /// <summary>
-            /// Threads of the current group that have not finished. This is the barrier participant count.
-            /// (activitySet.Count is the BIT ARRAY LENGTH - at least 1024 - not the number of set bits; returning
-            /// it made every group report 1024 participants, so Group.BarrierAnd was false for any group smaller
-            /// than 1024 threads. Fixed 2026-10-13, test PredicateBarrier_PopCountAndOr_MatchesReferenceTest.)
+            /// The status of each thread of the current group.
             /// </summary>
-            private int activeThreadCount;
+            private readonly ThreadStatus[] status;
 
             /// <summary>
-            /// The internal index of the currently active thread.
+            /// The barrier of the current group.
+            /// </summary>
+            private BarrierState groupBarrier;
+
+            /// <summary>
+            /// The barrier of each warp of the current group.
+            /// </summary>
+            private readonly BarrierState[] warpBarriers;
+
+            /// <summary>
+            /// The index of the thread whose turn it is.
             /// </summary>
             private volatile int activeThreadIndex;
 
             /// <summary>
-            /// Stable lock guarding <see cref="activitySet"/> scans/mutations and
-            /// <see cref="activeThreadIndex"/>. (Do NOT lock on activitySet.SyncRoot - that
-            /// object changes whenever activitySet is reallocated in BeginLaunch.)
-            /// </summary>
-            private readonly object scheduleLock = new object();
-
-            /// <summary>
-            /// Per-logical-thread monitors used to wake EXACTLY the next thread that takes
-            /// the cooperative baton (O(1) targeted Monitor.Pulse), instead of a single shared
-            /// monitor with Monitor.PulseAll (which woke all N threads on every handoff = O(N)
-            /// spurious wakeups per handoff, O(N^2) per barrier - the cause of the ~77s/launch
-            /// stall on barrier-heavy kernels). Sized to the MP's max thread count and reused.
+            /// A monitor per thread, to wake EXACTLY the thread that gets the turn. (A shared monitor with
+            /// Monitor.PulseAll wakes all N threads every time, O(N^2) per barrier: about 77 s for a launch of a kernel
+            /// with many barriers.)
             /// </summary>
             private readonly object[] threadLocks;
 
@@ -630,6 +664,8 @@ namespace ILGPU.Runtime.CPU
             public SequentialProcessor(CPUAccelerator accelerator, int processorIndex)
                 : base(accelerator, processorIndex)
             {
+                status = new ThreadStatus[MaxNumThreadsPerMultiprocessor];
+                warpBarriers = new BarrierState[NumWarpsPerMultiprocessor];
                 threadLocks = new object[MaxNumThreadsPerMultiprocessor];
                 for (int i = 0; i < threadLocks.Length; ++i)
                     threadLocks[i] = new object();
@@ -640,74 +676,128 @@ namespace ILGPU.Runtime.CPU
             #region Helper Methods
 
             /// <summary>
-            /// Puts the current thread into sleep mode (if there are some other threads
-            /// being active) and wakes up the next thread.
+            /// All threads of the next group can run.
             /// </summary>
-            /// <param name="threadOffset">The absolute thread offset.</param>
-            /// <param name="threadIndex">The current thread index.</param>
-            /// <param name="threadDimension">The current number of threads.</param>
-            private void ScheduleNextThread(
-                int threadOffset,
-                int threadIndex,
-                int threadDimension)
+            private void BeginGroup()
             {
-                // Commit memory operations
-                Thread.MemoryBarrier();
-
-                // Determine the next thread that might become active
-                int next = -1;
-                lock (scheduleLock)
+                int groupSize = groupContext.GroupSize;
+                Array.Clear(status, 0, groupSize);
+                groupBarrier = new BarrierState { Participants = groupSize };
+                for (int first = 0; first < groupSize; first += WarpSize)
                 {
-                    for (int i = 1; i < threadDimension; ++i)
+                    warpBarriers[first / WarpSize] = new BarrierState
                     {
-                        // Compute absolute thread index
-                        int index = threadOffset + ((threadIndex + i) % threadDimension);
-                        if (activitySet[index])
-                        {
-                            // This thread can become active
-                            next = index;
-                            activeThreadIndex = index;
-                            break;
-                        }
-                    }
+                        Participants = Math.Min(WarpSize, groupSize - first)
+                    };
                 }
-
-                // Wake EXACTLY that thread (O(1) targeted pulse). If no other thread is active
-                // the baton stays with the caller (activeThreadIndex unchanged) - matching the
-                // original behavior where its own next wait returns immediately.
-                if (next >= 0)
-                {
-                    lock (threadLocks[next])
-                        Monitor.Pulse(threadLocks[next]);
-                }
-
-                // Commit memory operations
-                Thread.MemoryBarrier();
             }
 
             /// <summary>
-            /// Waits for the current thread to become active.
+            /// Opens a barrier if every thread it waits for has reached it.
             /// </summary>
-            /// <param name="threadOffset">The absolute thread offset.</param>
-            /// <param name="threadIndex">The current thread index.</param>
-            /// <returns>The number of participating threads.</returns>
-            private int WaitForThreadToBecomeActive(int threadOffset, int threadIndex)
+            /// <param name="barrier">The barrier.</param>
+            /// <param name="atBarrier">The status of the threads that wait at it.</param>
+            /// <param name="firstThread">The first thread of the group or warp.</param>
+            /// <param name="endThread">The end of its threads.</param>
+            private void OpenIfComplete(
+                ref BarrierState barrier,
+                ThreadStatus atBarrier,
+                int firstThread,
+                int endThread)
             {
-                // Adjust relative thread index
-                threadIndex += threadOffset;
+                if (barrier.Waiting == 0 || barrier.Waiting < barrier.Participants)
+                    return;
+                for (int i = firstThread; i < endThread; ++i)
+                {
+                    if (status[i] == atBarrier)
+                        status[i] = ThreadStatus.Ready;
+                }
+                barrier.Waiting = 0;
+                barrier.Released = barrier.Participants;
+            }
 
-                // Wait on THIS thread's own monitor until it holds the baton. The while-recheck
-                // of the volatile activeThreadIndex makes this robust to a Pulse that races ahead
-                // of the Wait (if the baton already arrived, we never wait at all).
+            /// <summary>
+            /// Opens the barrier of the group if every thread of it has reached it.
+            /// </summary>
+            private void OpenGroupBarrierIfComplete() =>
+                OpenIfComplete(
+                    ref groupBarrier,
+                    ThreadStatus.AtGroupBarrier,
+                    0,
+                    groupContext.GroupSize);
+
+            /// <summary>
+            /// Opens the barrier of a warp if every thread of it has reached it.
+            /// </summary>
+            private void OpenWarpBarrierIfComplete(int warpIndex) =>
+                OpenIfComplete(
+                    ref warpBarriers[warpIndex],
+                    ThreadStatus.AtWarpBarrier,
+                    warpIndex * WarpSize,
+                    Math.Min((warpIndex + 1) * WarpSize, groupContext.GroupSize));
+
+            /// <summary>
+            /// Determines the next thread that can run, in the order of the threads.
+            /// </summary>
+            /// <param name="threadIndex">The current thread.</param>
+            private int GetNextThread(int threadIndex)
+            {
+                int groupSize = groupContext.GroupSize;
+                for (int i = 1; i <= groupSize; ++i)
+                {
+                    int next = (threadIndex + i) % groupSize;
+                    if (status[next] == ThreadStatus.Ready)
+                        return next;
+                }
+
+                // Every thread waits, but not at the same barrier: some threads of a warp at a barrier of the warp, the
+                // others at one of the group. No device defines that kernel; it goes on instead of waiting forever.
+                for (int i = 1; i <= groupSize; ++i)
+                {
+                    int next = (threadIndex + i) % groupSize;
+                    if (status[next] == ThreadStatus.Returned)
+                        continue;
+                    ref var barrier = ref groupBarrier;
+                    if (status[next] == ThreadStatus.AtWarpBarrier)
+                        barrier = ref warpBarriers[next / WarpSize];
+                    --barrier.Waiting;
+                    barrier.Released = barrier.Participants;
+                    status[next] = ThreadStatus.Ready;
+                    return next;
+                }
+                return threadIndex;
+            }
+
+            /// <summary>
+            /// Hands on the turn. The caller must not touch the state of this processor after that.
+            /// </summary>
+            /// <param name="threadIndex">The current thread.</param>
+            /// <param name="next">The thread that gets the turn.</param>
+            private void HandOver(int threadIndex, int next)
+            {
+                // Commit memory operations
+                Thread.MemoryBarrier();
+                activeThreadIndex = next;
+                if (next == threadIndex)
+                    return;
+                lock (threadLocks[next])
+                    Monitor.Pulse(threadLocks[next]);
+            }
+
+            /// <summary>
+            /// Waits until it is the turn of the current thread.
+            /// </summary>
+            /// <param name="threadIndex">The current thread.</param>
+            private void WaitForTurn(int threadIndex)
+            {
+                // Wait on THIS thread's own monitor. The check of the volatile activeThreadIndex makes this robust to a
+                // Pulse that comes before the Wait (then it never waits at all).
                 lock (threadLocks[threadIndex])
                 {
                     while (activeThreadIndex != threadIndex)
                         Monitor.Wait(threadLocks[threadIndex]);
                 }
-
-                // We have become active... continue processing. The participant count is the group's
-                // unfinished threads (no consumer reads the warp-barrier result).
-                return Volatile.Read(ref activeThreadCount);
+                Thread.MemoryBarrier();
             }
 
             #endregion
@@ -715,95 +805,78 @@ namespace ILGPU.Runtime.CPU
             #region Runtime Methods
 
             /// <summary>
-            /// Initializes the internal activity set.
+            /// Begins the first group.
             /// </summary>
             protected override void BeginLaunch(CPUAcceleratorTask task)
             {
-                int groupSize = task.GroupDim.Size;
-                if (activitySet.Length < groupSize)
-                    activitySet = new BitArray(groupSize);
-
-                // Mark all threads as active and activate the first one
-                activitySet.SetAll(true);
-                Volatile.Write(ref activeThreadCount, groupSize);
+                BeginGroup();
                 activeThreadIndex = 0;
             }
 
             /// <summary>
-            /// Waits for the next thread to become active.
+            /// Waits for the turn of this thread in the current group.
             /// </summary>
             protected override void BeginThreadProcessing() =>
-                WaitForThreadToBecomeActive(
-                    0,
-                    CPURuntimeThreadContext.Current.LinearGroupIndex);
+                WaitForTurn(CPURuntimeThreadContext.Current.LinearGroupIndex);
 
             /// <summary>
-            /// Schedules the next thread in the waiting list.
+            /// The current thread leaves its group; the last one begins the next group.
             /// </summary>
-            protected override void EndThreadProcessing() =>
-                ScheduleNextThread(
-                    0,
-                    CPURuntimeThreadContext.Current.LinearGroupIndex,
-                    groupContext.GroupSize);
-
-            /// <summary>
-            /// Removes the current thread from the activity set.
-            /// </summary>
-            protected override void FinishThreadProcessing()
+            protected override void EndThreadProcessing()
             {
-                // Remove the current thread from the set
-                lock (scheduleLock)
+                int threadIndex = CPURuntimeThreadContext.Current.LinearGroupIndex;
+                int warpIndex = threadIndex / WarpSize;
+                status[threadIndex] = ThreadStatus.Returned;
+                --warpBarriers[warpIndex].Participants;
+                if (--groupBarrier.Participants == 0)
                 {
-                    activitySet.Set(
-                        CPURuntimeThreadContext.Current.LinearGroupIndex,
-                        false);
-                    Interlocked.Decrement(ref activeThreadCount);
+                    groupContext.FinishGroup();
+                    BeginGroup();
+                    HandOver(threadIndex, 0);
+                    return;
                 }
+
+                // This thread may have been the last one the others were waiting for
+                OpenWarpBarrierIfComplete(warpIndex);
+                OpenGroupBarrierIfComplete();
+                HandOver(threadIndex, GetNextThread(threadIndex));
             }
 
             /// <summary>
-            /// Schedules the next thread to become active while waiting for this
-            /// thread to become active again.
+            /// Lets the other threads run until every thread of the warp has reached the barrier.
             /// </summary>
             /// <returns>The number of participating threads.</returns>
             public override int WarpBarrier()
             {
                 ThrowIfLaneLoopBarrier();
 
-                // Get warp thread index
-                var currentContext = CPURuntimeThreadContext.Current;
-                int threadOffset = currentContext.WarpIndex * WarpSize;
-                int threadIndex = currentContext.LaneIndex;
+                int threadIndex = CPURuntimeThreadContext.Current.LinearGroupIndex;
+                int warpIndex = threadIndex / WarpSize;
+                status[threadIndex] = ThreadStatus.AtWarpBarrier;
+                ++warpBarriers[warpIndex].Waiting;
+                OpenWarpBarrierIfComplete(warpIndex);
+                HandOver(threadIndex, GetNextThread(threadIndex));
 
-                // We have hit an inter-group thread barrier that requires all other
-                // threads to run until this point. The warp's OWN size: a group smaller than WarpSize (or its last,
-                // partial warp) has fewer lanes, and scheduling over WarpSize handed the baton to a lane that does not
-                // exist (activitySet keeps the bits of an earlier, larger launch set), so every thread waited forever: a
-                // shuffle in a 4-thread group on the 8-wide CPU warp hung (WarpShuffleLanes_AlignedLaneGroups_SumAsClaimed).
-                ScheduleNextThread(threadOffset, threadIndex, warpContexts[currentContext.WarpIndex].CurrentWarpSize);
-
-                // Wait for this thread to become active
-                return WaitForThreadToBecomeActive(threadOffset, threadIndex);
+                WaitForTurn(threadIndex);
+                return warpBarriers[warpIndex].Released;
             }
 
             /// <summary>
-            /// Schedules the next thread to become active while waiting for this
-            /// thread to become active again.
+            /// Lets the other threads run until every thread of the group has reached the barrier.
             /// </summary>
             /// <returns>The number of participating threads.</returns>
             public override int GroupBarrier()
             {
                 ThrowIfLaneLoopBarrier();
 
-                // Get group thread index
                 int threadIndex = CPURuntimeThreadContext.Current.LinearGroupIndex;
+                status[threadIndex] = ThreadStatus.AtGroupBarrier;
+                ++groupBarrier.Waiting;
+                OpenGroupBarrierIfComplete();
+                HandOver(threadIndex, GetNextThread(threadIndex));
 
-                // We have hit an inter-group thread barrier that requires all other
-                // threads to run until this point
-                ScheduleNextThread(0, threadIndex, groupContext.GroupSize);
-
-                // Wait for this thread to become active
-                return WaitForThreadToBecomeActive(0, threadIndex);
+                WaitForTurn(threadIndex);
+                return groupBarrier.Released;
             }
 
             #endregion
@@ -846,10 +919,11 @@ namespace ILGPU.Runtime.CPU
                 // will be reorder across this barrier
                 Thread.MemoryBarrier();
 
-                // Determine the number of participants which can be smaller than the
-                // current thread dimension. Note that it is safe to query the number of
-                // participants at this point since no other RemoveParticipant operation
-                // can be executed in parallel by construction.
+                // Determine the number of participants, which can be smaller than the
+                // current thread dimension: threads that have returned from the kernel
+                // do not take part. One can still return while this thread waits here, but
+                // then it does not reach this barrier; an operation that needs the exact
+                // number (BarrierPopCount) queries it at a barrier right after another one.
                 int numParticipants = barrier.ParticipantCount;
 
                 // Wait for all other participants
@@ -873,6 +947,11 @@ namespace ILGPU.Runtime.CPU
             private readonly Barrier[] warpBarriers;
 
             /// <summary>
+            /// Where the threads that have returned from the kernel wait for the rest of their group.
+            /// </summary>
+            private readonly Barrier endOfGroup;
+
+            /// <summary>
             /// Creates a new parallel processor.
             /// </summary>
             public ParallelProcessor(CPUAccelerator accelerator, int processorIndex)
@@ -882,6 +961,13 @@ namespace ILGPU.Runtime.CPU
                 warpBarriers = new Barrier[NumWarpsPerMultiprocessor];
                 for (int i = 0, e = NumWarpsPerMultiprocessor; i < e; ++i)
                     warpBarriers[i] = new Barrier(0);
+
+                // When all threads have returned, one of them prepares the next group while the others still wait
+                endOfGroup = new Barrier(0, _ =>
+                {
+                    groupContext.FinishGroup();
+                    BeginGroup();
+                });
             }
 
             #endregion
@@ -889,16 +975,27 @@ namespace ILGPU.Runtime.CPU
             #region Runtime Methods
 
             /// <summary>
+            /// All threads of the next group take part in its barriers.
+            /// </summary>
+            private void BeginGroup()
+            {
+                int groupSize = groupContext.GroupSize;
+                InitBarrier(barrier, groupSize);
+                for (int first = 0; first < groupSize; first += WarpSize)
+                {
+                    InitBarrier(
+                        warpBarriers[first / WarpSize],
+                        Math.Min(WarpSize, groupSize - first));
+                }
+            }
+
+            /// <summary>
             /// Ensures that the internal barriers are properly initialized.
             /// </summary>
             protected override void BeginLaunch(CPUAcceleratorTask task)
             {
-                InitBarrier(barrier, task.GroupDim.Size);
-                for (int i = 0, e = NumWarpsPerMultiprocessor; i < e; ++i)
-                {
-                    int currentWarpSize = warpContexts[i].CurrentWarpSize;
-                    InitBarrier(warpBarriers[i], currentWarpSize);
-                }
+                InitBarrier(endOfGroup, groupContext.GroupSize);
+                BeginGroup();
             }
 
             /// <summary>
@@ -907,15 +1004,16 @@ namespace ILGPU.Runtime.CPU
             protected override void BeginThreadProcessing() { }
 
             /// <summary>
-            /// Waits for the internal barrier.
+            /// The current thread leaves the barriers of its group and waits for the other threads to return.
             /// </summary>
-            protected override void EndThreadProcessing() => barrier.SignalAndWait();
-
-            /// <summary>
-            /// Removes a participant from the internal thread barrier.
-            /// </summary>
-            protected override void FinishThreadProcessing() =>
+            protected override void EndThreadProcessing()
+            {
+                Thread.MemoryBarrier();
+                int warpIndex = CPURuntimeThreadContext.Current.WarpIndex;
+                warpBarriers[warpIndex].RemoveParticipant();
                 barrier.RemoveParticipant();
+                endOfGroup.SignalAndWait();
+            }
 
             /// <summary>
             /// Waits for all threads of the current warp.
@@ -942,6 +1040,7 @@ namespace ILGPU.Runtime.CPU
                 if (disposing)
                 {
                     barrier.Dispose();
+                    endOfGroup.Dispose();
                     foreach (var warpBarrier in warpBarriers)
                         warpBarrier.Dispose();
                 }
@@ -967,7 +1066,6 @@ namespace ILGPU.Runtime.CPU
             protected override void BeginLaunch(CPUAcceleratorTask task) { }
             protected override void BeginThreadProcessing() { }
             protected override void EndThreadProcessing() { }
-            protected override void FinishThreadProcessing() { }
             public override int WarpBarrier() => 1;
             public override int GroupBarrier() => 1;
 

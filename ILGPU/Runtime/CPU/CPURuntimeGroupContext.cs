@@ -327,6 +327,12 @@ namespace ILGPU.Runtime.CPU
         public void TearDown() => ClearSharedMemoryAllocations();
 
         /// <summary>
+        /// All threads of a group have returned from the kernel: the next group allocates its own shared memory, and
+        /// all of its threads begin with the first allocation (one that returned early has made fewer of them).
+        /// </summary>
+        public void FinishGroup() => ClearSharedMemoryAllocations();
+
+        /// <summary>
         /// Clears all previously allocated shared-memory operations.
         /// </summary>
         private void ClearSharedMemoryAllocations()
