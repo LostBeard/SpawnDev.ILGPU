@@ -24,10 +24,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static unsafe void PtrStructureBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (PointerFields* p = &s[0]) { var b = (byte*)(p + i); o[i] = *(short*)(b + 4) + 3 * b[6] + 5 * *(int*)(b + 8); } }
         static unsafe void PtrLocal(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
         {
-            PointerFields x; x.A = v[i]; x.B = (short)(i - 5); x.C = (byte)(200 + i); x.D = 7; x.E = -i; var b = (byte*)&x;
+            PointerFields x; x.A = v[i]; x.B = (short)(i.X - 5); x.C = (byte)(200 + i.X); x.D = 7; x.E = -i; var b = (byte*)&x;
             o[i] = b[0] + 2 * b[1] + 3 * *(short*)(b + 4) + 5 * b[6] + 7 * b[7] + 11 * *(int*)(b + 8);
         }
-        static unsafe void PtrLocalWrite(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { int x = 0; var b = (byte*)&x; b[1] = (byte)(i + 1); b[3] = 2; o[i] = x; }
+        static unsafe void PtrLocalWrite(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { int x = 0; var b = (byte*)&x; b[1] = (byte)(i.X + 1); b[3] = 2; o[i] = x; }
         static unsafe void PtrDifference(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int* q = p + 2 * i, r = p + 3; o[i] = (int)(q - r); } }
         static unsafe void PtrLoop(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int sum = 0; int* q = p; for (int k = 0; k <= i; k++) sum += *q++ * (k + 1); o[i] = sum; } }
         static unsafe void PtrUnsafeAdd(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) =>
