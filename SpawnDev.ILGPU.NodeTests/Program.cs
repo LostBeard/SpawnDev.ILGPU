@@ -17,6 +17,11 @@ Console.WriteLine($"HOST: navigator.gpu={gpuPresent ?? "(absent)"}");
 if (args.FirstOrDefault(a => a.StartsWith("--f64guard=")) is { } guardArg)
     WebGPUTests.F64GuardForThisRun = Enum.Parse<SpawnDev.ILGPU.WebGPU.Backend.F64ErrorTermGuard>(guardArg["--f64guard=".Length..], ignoreCase: true);
 
+// --f64=dekker|ozaki|ieee: how doubles are emulated in this run (Dekker is the library's default, Ozaki this suite's)
+if (args.FirstOrDefault(a => a.StartsWith("--f64=")) is { } f64Arg)
+    WebGPUTests.F64ModeForThisRun = Enum.Parse<SpawnDev.ILGPU.F64EmulationMode>(f64Arg["--f64=".Length..], ignoreCase: true);
+Console.WriteLine($"HOST: emulated doubles: {WebGPUTests.F64ModeForThisRun}");
+
 var runner = new UnitTestRunner();
 runner.SetTestTypes(new[] { typeof(WebGPUTests) });
 // `node main.mjs <text>[,<text>...]`: only the tests whose name contains one of these

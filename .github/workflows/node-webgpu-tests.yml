@@ -14,6 +14,9 @@ on:
       os:
         description: ubuntu-24.04 (Mesa's software Vulkan) or macos-15 (Metal on the virtual machine's Apple GPU)
         default: ubuntu-24.04
+      f64:
+        description: how doubles are emulated - ozaki (as always in this suite), dekker (what apps get by default) or ieee
+        default: ozaki
 
 jobs:
   node-webgpu:
@@ -73,9 +76,10 @@ jobs:
       env:
         DAWN_OPTIONS: ${{ runner.os == 'macOS' && 'backend=metal' || 'backend=vulkan' }}
         FILTER: ${{ inputs.filter }}
+        F64: ${{ inputs.f64 }}
       run: |
         set +e
-        node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs ${FILTER:+"$FILTER"} > node-tests.log 2>&1
+        node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs ${FILTER:+"$FILTER"} "--f64=${F64:-ozaki}" > node-tests.log 2>&1
         code=$?
         set -e
         grep -E '^HOST:|^READY|^RESULTS|\|Failed\|' node-tests.log | cut -c1-600 || true

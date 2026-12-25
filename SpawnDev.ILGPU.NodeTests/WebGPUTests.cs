@@ -18,6 +18,8 @@ namespace SpawnDev.ILGPU.NodeTests
 
         /// <summary>The F64ErrorTermGuard this run's accelerators use (Program.cs: --f64guard=auto|on|off; default Auto).</summary>
         public static F64ErrorTermGuard F64GuardForThisRun { get; set; } = F64ErrorTermGuard.Auto;
+        /// <summary>How this run's accelerators emulate double (Program.cs: --f64=dekker|ozaki|ieee; default Ozaki).</summary>
+        public static F64EmulationMode F64ModeForThisRun { get; set; } = F64EmulationMode.Ozaki;
         static bool _firstCreationReported;
 
         protected override async Task<(Context context, Accelerator accelerator)> CreateAcceleratorAsync()
@@ -31,7 +33,7 @@ namespace SpawnDev.ILGPU.NodeTests
                 throw new UnsupportedTestException("No WebGPU devices found");
             var options = new WebGPUBackendOptions
             {
-                F64Emulation = F64EmulationMode.Ozaki,
+                F64Emulation = F64ModeForThisRun,
                 F64ErrorTermGuard = F64GuardForThisRun,
             };
             var sw = System.Diagnostics.Stopwatch.StartNew();
