@@ -338,13 +338,37 @@ namespace ILGPU.Backends.OpenCL
         /// Generate all forward type declarations.
         /// </summary>
         /// <param name="builder">The target builder.</param>
+        /// <remarks>
+        /// Memory can be seen as several types (<c>view.Cast</c>, pointers, spans), of which
+        /// one is written and another one read. C forbids that for all types but bytes, and
+        /// compilers used the old value. So all pointers point to types that may share their
+        /// memory with others.
+        /// </remarks>
         public void GenerateTypeDeclarations(StringBuilder builder)
         {
+            var memoryTypes = new Dictionary<string, string>();
             foreach (var entry in mapping)
             {
                 switch (entry.Key)
                 {
                     case PointerType pointerType:
+                        var elementType = pointerType.ElementType;
+                        string elementName = GetElementStorageType(elementType);
+                        if (!elementType.IsVoidType)
+                        {
+                            if (!memoryTypes.TryGetValue(elementName, out string? name))
+                            {
+                                name = $"memory_{memoryTypes.Count}";
+                                memoryTypes.Add(elementName, name);
+                                builder.Append(CLInstructions.TypeDefStatement);
+                                builder.Append(' ');
+                                builder.Append(elementName);
+                                builder.Append(" __attribute__((__may_alias__)) ");
+                                builder.Append(name);
+                                builder.AppendLine(";");
+                            }
+                            elementName = name;
+                        }
                         builder.Append(
                             CLInstructions.TypeDefStatement);
                         builder.Append(' ');
@@ -352,30 +376,7 @@ namespace ILGPU.Backends.OpenCL
                             CLInstructions.GetAddressSpacePrefix(
                                 pointerType.AddressSpace));
                         builder.Append(' ');
-                        // bf16 is stored as raw 2-byte ushort (values compute as float, but the
-                        // STORAGE pointer must be ushort* for correct 2-byte stride). The bf16
-                        // load/store handlers convert via _bf16_bits_to_f32 / _f32_to_bf16_bits.
-                        // FP8 (E4M3/E5M2) is the same idea with 1-byte uchar storage (helpers
-                        // _e*m*_bits_to_f32 / _f32_to_e*m*_bits).
-                        if (pointerType.ElementType is PrimitiveType bf16Elem
-                            && bf16Elem.BasicValueType == BasicValueType.BFloat16)
-                            builder.Append("ushort");
-                        else if (pointerType.ElementType is PrimitiveType fp8Elem
-                            && (fp8Elem.BasicValueType == BasicValueType.Float8E4M3
-                                || fp8Elem.BasicValueType == BasicValueType.Float8E5M2))
-                            builder.Append("uchar");
-                        // FP4 (E2M1) is the same idea: 1-byte uchar storage (4-bit value in the
-                        // low nibble), helpers _e2m1_bits_to_f32 / _f32_to_e2m1_bits.
-                        else if (pointerType.ElementType is PrimitiveType fp4Elem
-                            && fp4Elem.BasicValueType == BasicValueType.Float4E2M1)
-                            builder.Append("uchar");
-                        // Int4/UInt4 PACKED: 1-byte uchar storage with 2 nibbles per byte. The
-                        // load/store handlers nibble-address (byte=index>>1) + sign/zero-extend.
-                        else if (pointerType.ElementType is PrimitiveType int4Elem
-                            && int4Elem.BasicValueType == BasicValueType.QInt4)
-                            builder.Append("uchar");
-                        else
-                            builder.Append(mapping[pointerType.ElementType]);
+                        builder.Append(elementName);
                         builder.Append(CLInstructions.DereferenceOperation);
                         builder.Append(' ');
                         builder.Append(entry.Value);
@@ -389,6 +390,25 @@ namespace ILGPU.Backends.OpenCL
             }
             builder.AppendLine();
         }
+
+        /// <summary>
+        /// The type an element in memory is declared with. The small floats without a type
+        /// in OpenCL compute as <c>float</c> but have 1 or 2 bytes in memory, and so do the
+        /// 4-bit numbers, two of which share a byte. The code generator converts where an
+        /// element is loaded or stored.
+        /// </summary>
+        private string GetElementStorageType(TypeNode elementType) =>
+            elementType is PrimitiveType primitiveType
+            ? primitiveType.BasicValueType switch
+            {
+                BasicValueType.BFloat16 => "ushort",
+                BasicValueType.Float8E4M3 => "uchar",
+                BasicValueType.Float8E5M2 => "uchar",
+                BasicValueType.Float4E2M1 => "uchar",
+                BasicValueType.QInt4 => "uchar",
+                _ => mapping[elementType],
+            }
+            : mapping[elementType];
 
         /// <summary>
         /// Generate all type definitions.

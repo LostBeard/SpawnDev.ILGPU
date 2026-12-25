@@ -80,6 +80,21 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Span<int> b = a; ReadOnlySpan<int> t = [3, 1, 4, 1, 5];
             fixed (int* p = a, q = b, r = t) { p[1] += 5; o[i] = p[i.X % 4] + 3 * *(q + 1) + 5 * r[i.X % 5] + (a != null ? 7 : 11); }
         }
+        // One type is written, another one read: C compilers (OpenCL) may use the old number unless they are told that both share memory
+        static unsafe void PtrParts(Index1D i, ArrayView<int> v, ArrayView<int> o)
+        {
+            fixed (int* q = &o[2 * i])
+            {
+                *q = v[i]; ((short*)q)[1] = (short)(i.X + 3); int a = *q;
+                q[1] = a; *(float*)(q + 1) = a * 0.5f; q[1] += *(q + 1) >> 23;
+            }
+        }
+        static void PtrPartsOfViews(Index1D i, ArrayView<int> v, ArrayView<int> o)
+        {
+            var s = o.Cast<short>(); var f = o.Cast<float>();
+            o[2 * i] = v[i]; s[4 * i + 1] = (short)(i.X + 3); int a = o[2 * i];
+            o[2 * i + 1] = a; f[2 * i + 1] = a * 0.5f; o[2 * i + 1] += o[2 * i + 1] >> 23;
+        }
         static unsafe void PtrTwoBuffers(Index1D i, ArrayView<int> v, ArrayView<int> o) { fixed (int* p = &v[0], q = &o[0]) o[i] = p == q ? 1 : 2; }
 
         // What the kernels have to give, from the C# meaning of the expressions
@@ -143,6 +158,25 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await PointerCase(accelerator, "fixed arrays and spans", PtrFixedArrays, (i, v, s) => v[i + i % 4] + (i % 4 == 1 ? 5 : 0) + 3 * (v[i + 1] + 5) + 5 * new[] { 3, 1, 4, 1, 5 }[i % 5] + 7, r);
             }
             if (r.Length > 0) throw new Exception(r.ToString());
+        });
+
+        [TestMethod]
+        public async Task Pointers_PartsOfABuffer() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL) throw new UnsupportedTestException("Shaders cannot write a part of a number into a buffer.");
+            const int n = 16;
+            var v = Enumerable.Range(0, n).Select(k => k * 70001 - 5).ToArray();
+            foreach (var (name, kernel) in new (string, Action<Index1D, ArrayView<int>, ArrayView<int>>)[] { ("pointers", PtrParts), ("views", PtrPartsOfViews) })
+            {
+                using var bv = accelerator.Allocate1D(v); using var o = accelerator.Allocate1D<int>(2 * n);
+                accelerator.LoadAutoGroupedStreamKernel(kernel)(n, bv.View, o.View); await accelerator.SynchronizeAsync();
+                var got = await o.CopyToHostAsync<int>();
+                for (int i = 0; i < n; i++)
+                {
+                    int a = (v[i] & 0xFFFF) | (i + 3) << 16, b = BitConverter.SingleToInt32Bits(a * 0.5f); b += b >> 23;
+                    if (got[2 * i] != a || got[2 * i + 1] != b) throw new Exception($"{name}, {i}: {got[2 * i]} and {got[2 * i + 1]}, expected {a} and {b}");
+                }
+            }
         });
 
         // If two buffers are the same one is not known in a shader: it must not answer

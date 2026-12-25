@@ -61,15 +61,15 @@ namespace ILGPU.Frontend
             boxes.TryGetValue(value.Resolve(), out var type) ? type : null;
 
         /// <summary>
-        /// Pops an operand of a condition. Boxes and arrays are objects, so they are never
-        /// null: conditions see the number 1.
+        /// Pops an operand of a condition. Boxes and arrays are objects, which are not null:
+        /// conditions see the number 1.
         /// </summary>
         private Value PopConditionValue()
         {
             if (Block.PeekType(Location) is ArrayType)
             {
-                Block.Pop();
-                return Builder.CreatePrimitiveValue(Location, 1L);
+                bool isNull = Block.Pop().Resolve() is NullValue;
+                return Builder.CreatePrimitiveValue(Location, isNull ? 0L : 1L);
             }
             var value = Block.PopCompareValue(Location, ConvertFlags.None);
             return GetBoxedType(value) is null

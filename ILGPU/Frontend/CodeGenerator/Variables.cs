@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------------------
 
 using ILGPU.IR;
+using ILGPU.IR.Types;
 using System.Diagnostics;
 
 namespace ILGPU.Frontend
@@ -67,9 +68,19 @@ namespace ILGPU.Frontend
                 var.RefType == VariableRefType.Argument ||
                 var.RefType == VariableRefType.Local);
             var variableType = variableTypes[var];
-            var storeValue = Block.Pop(
-                variableType.Item1,
-                variableType.Item2);
+            Value storeValue;
+            if (variableType.Item1 is ArrayType && Block.PeekType(Location) is not ArrayType)
+            {
+                // The end of `fixed (int* p = array)`: a variable of the array becomes null
+                Block.Pop();
+                storeValue = Builder.CreateNull(Location, variableType.Item1);
+            }
+            else
+            {
+                storeValue = Block.Pop(
+                    variableType.Item1,
+                    variableType.Item2);
+            }
             if (variables.Contains(var))
             {
                 var address = Block.GetValue(var);

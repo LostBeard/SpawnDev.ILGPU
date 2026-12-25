@@ -1375,7 +1375,6 @@ namespace ILGPU.Backends.OpenCL
                 statement.AppendCommand(operation);
 
             statement.AppendArgument();
-            statement.AppendCast(value.ElementType.BasicValueType);
             statement.AppendConstant(value.ElementType.Size);
 
             if (isFunction)
