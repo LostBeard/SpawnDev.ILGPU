@@ -800,6 +800,8 @@ namespace ILGPU.Runtime.OpenCL
             localWorkSizes[2] = new IntPtr(blockDim.Z);
 
             result |= EnqueueBarrierIfNeeded(stream);
+            var measurement = stream.Accelerator.CurrentLaunchMeasurement;
+            var start = measurement?.Begin(stream);
             result |= clEnqueueNDRangeKernel(
                 stream.CommandQueue,
                 kernel.KernelPtr,
@@ -810,6 +812,10 @@ namespace ILGPU.Runtime.OpenCL
                 0,
                 null,
                 null);
+            if (start != null && result == CLError.CL_SUCCESS)
+                measurement.AsNotNull().End(stream, kernel, gridDim, blockDim, start);
+            else
+                start?.Dispose();
 
             binding.Recover();
             return result;

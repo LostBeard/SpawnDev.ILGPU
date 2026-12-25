@@ -3545,6 +3545,58 @@ namespace SpawnDev.ILGPU.WebGPU
         // times per pass, zipped with this at DrainDispatchTimestampsAsync. Kernel name and group size are known here only.
         internal readonly List<(string Kernel, string Label, int GroupSize, uint X, uint Y, uint Z)> _timedDispatches = new();
 
+        private WebGPULaunchMeasurement? _launchMeasurement;
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Measures with <see cref="WebGPUBackend.EnableDispatchTimestamps"/>. Chrome rounds the times to 100 microseconds unless it runs with
+        /// <c>--enable-webgpu-developer-features</c>. Launches replayed from a dispatch plan are not measured.
+        /// </remarks>
+        public override LaunchMeasurement MeasureLaunches()
+        {
+            if (!NativeAccelerator.HasTimestampQuery)
+                throw new NotSupportedException("This WebGPU device cannot measure launches: it lacks the timestamp-query feature");
+            return _launchMeasurement is null
+                ? _launchMeasurement = new WebGPULaunchMeasurement(this)
+                : throw new InvalidOperationException("The launches of this accelerator are being measured already");
+        }
+
+        /// <summary>Measures with the timestamps of <see cref="DrainDispatchTimestampsAsync"/>.</summary>
+        private sealed class WebGPULaunchMeasurement : LaunchMeasurement
+        {
+            private readonly WebGPUAccelerator _accelerator;
+            private readonly bool _wasEnabled;
+
+            public WebGPULaunchMeasurement(WebGPUAccelerator accelerator)
+            {
+                _accelerator = accelerator;
+                _wasEnabled = WebGPUBackend.EnableDispatchTimestamps;
+                WebGPUBackend.EnableDispatchTimestamps = true;
+            }
+
+            public override async Task<LaunchReport> TakeAsync()
+            {
+                var report = await _accelerator.DrainDispatchTimestampsAsync();
+                if (report.Error != null)
+                    throw new InvalidOperationException($"The launches could not be measured: {report.Error}");
+                return new LaunchReport(report.Dispatches
+                    .Where(dispatch => dispatch.GpuNs >= 0)
+                    .Select(dispatch => new MeasuredLaunch(
+                        dispatch.Kernel,
+                        new Index3D((int)dispatch.WorkgroupsX, (int)dispatch.WorkgroupsY, (int)dispatch.WorkgroupsZ),
+                        new Index3D(dispatch.GroupSize, 1, 1),
+                        TimeSpan.FromMicroseconds(dispatch.GpuNs / 1000)))
+                    .ToList());
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (_accelerator._launchMeasurement != this) return;
+                _accelerator._launchMeasurement = null;
+                WebGPUBackend.EnableDispatchTimestamps = _wasEnabled;
+            }
+        }
+
         /// <summary>
         /// Submits pending work and returns the GPU timestamps of the eager dispatches timed since the last drain
         /// (<see cref="WebGPUBackend.EnableDispatchTimestamps"/>) whose timestamps have been read back, per dispatch (in

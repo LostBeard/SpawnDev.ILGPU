@@ -171,6 +171,14 @@ namespace ILGPU.Runtime.CPU
         internal AcceleratorType KernelsCurrentType { get; set; } = AcceleratorType.CPU;
 
         /// <summary>
+        /// The accelerator that runs some of its launches on this one (Velocity), or null.
+        /// </summary>
+        internal Accelerator? LaunchesFor { get; set; }
+
+        /// <inheritdoc/>
+        public override LaunchMeasurement MeasureLaunches() => MeasureLaunchesWithMarkers();
+
+        /// <summary>
         /// Returns true if the current accelerator uses a simulated sequential execution
         /// mechanism. This is particularly useful to simplify debugging. Note that
         /// different threads for distinct multiprocessors may still run in parallel.

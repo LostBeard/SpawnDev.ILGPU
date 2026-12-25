@@ -122,6 +122,9 @@ namespace ILGPU.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected abstract ProfilingMarker AddProfilingMarkerInternal();
 
+        /// <summary>A marker in front of or behind a launch: see <see cref="Accelerator.MeasureLaunches"/>.</summary>
+        internal ProfilingMarker MarkLaunch() => AddProfilingMarkerInternal();
+
         #endregion
     }
 }

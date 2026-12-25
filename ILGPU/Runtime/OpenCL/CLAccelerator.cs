@@ -404,6 +404,13 @@ namespace ILGPU.Runtime.OpenCL
         #region Methods
 
         /// <inheritdoc/>
+        public override LaunchMeasurement MeasureLaunches() =>
+            Context.Properties.EnableProfiling
+            ? MeasureLaunchesWithMarkers()
+            : throw new NotSupportedException(
+                "OpenCL measures launches in a context with profiling only: Context.Create(builder => builder.OpenCL().Profiling())");
+
+        /// <inheritdoc/>
         public override TExtension CreateExtension<TExtension, TExtensionProvider>(
             TExtensionProvider provider) =>
             provider.CreateOpenCLExtension(this);

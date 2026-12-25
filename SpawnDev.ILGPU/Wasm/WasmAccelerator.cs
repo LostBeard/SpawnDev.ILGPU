@@ -1178,6 +1178,36 @@ namespace SpawnDev.ILGPU.Wasm
             }
         }
 
+        private WasmLaunchMeasurement? _launchMeasurement;
+
+        /// <inheritdoc/>
+        public override LaunchMeasurement MeasureLaunches() =>
+            _launchMeasurement is null
+            ? _launchMeasurement = new WasmLaunchMeasurement(this)
+            : throw new InvalidOperationException("The launches of this accelerator are being measured already");
+
+        /// <summary>The time from the start of the workers to the answer of the last of them.</summary>
+        private sealed class WasmLaunchMeasurement(WasmAccelerator accelerator) : LaunchMeasurement
+        {
+            private List<MeasuredLaunch> _launches = new();
+
+            public void Add(WasmCompiledKernel kernel, int numThreads, int groupSize, TimeSpan duration) =>
+                _launches.Add(new MeasuredLaunch(kernel.SourceMethod.Name, new Index3D((numThreads + groupSize - 1) / groupSize, 1, 1), new Index3D(groupSize, 1, 1), duration));
+
+            public override async Task<LaunchReport> TakeAsync()
+            {
+                await accelerator.SynchronizeAsync();
+                var launches = _launches;
+                _launches = new();
+                return new LaunchReport(launches);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (accelerator._launchMeasurement == this) accelerator._launchMeasurement = null;
+            }
+        }
+
         [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
         [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
         [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
@@ -1199,7 +1229,9 @@ namespace SpawnDev.ILGPU.Wasm
             // is equivalent to waiting here.
             _lastLaunchPipelined = false;
             int costKey = CostKeyFor(compiledKernel, args); // the kernel and its scalar arguments: the measured time belongs to both
-            bool pipelineCandidate = IsPipelineCandidate(compiledKernel, dimension, costKey);
+            // a measured launch runs on its own: workers that run several in a row do not say how long each of them took
+            var measurement = _launchMeasurement;
+            bool pipelineCandidate = measurement is null && IsPipelineCandidate(compiledKernel, dimension, costKey);
             Task[]? pipelinePrior = null, serializedPrior = null;
             if (pipelineCandidate)
             {
@@ -2354,6 +2386,7 @@ namespace SpawnDev.ILGPU.Wasm
                     await done;
                     return;
                 }
+                long launchStart = measurement is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 await DispatchToWorkers(
                     totalItems, gridDimX, gridDimY, scratchBase, scratchPerThread,
                     sharedMemBase, barrierBase, fenceSlot, yieldStateRegionBase, compiledKernel,
@@ -2363,6 +2396,7 @@ namespace SpawnDev.ILGPU.Wasm
                     writtenBufferIndices, traceFoundAnyBufferWrite, hostWriteSnapshot,
                     bufIndicesReadFromSnapshot,
                     dynamicSharedElements, dispNum, costKey, CleanBuffers(readViewBuffers, maybeWrittenBuffers));
+                measurement?.Add(compiledKernel, totalItems, groupSize, System.Diagnostics.Stopwatch.GetElapsedTime(launchStart));
 
                 // Clean up per-dispatch memory (only created for concurrent dispatches)
                 disposeBuffer?.Dispose();

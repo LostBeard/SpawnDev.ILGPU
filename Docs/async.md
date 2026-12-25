@@ -13,7 +13,7 @@ The browser backends - **WebGPU, WebGL, Wasm** - cannot do synchronous GPU&harr;
 | Operation | CPU / CUDA / OpenCL | WebGPU / WebGL / Wasm | Class |
 |---|---|---|---|
 | `Synchronize()` (wait for completion) | OK (blocks until done) | **THROWS `NotSupportedException`** - cannot block-wait on the single thread. Use `await SynchronizeAsync()` (wait) or `Flush()` (submit only). | wait |
-| `Flush()` (submit, no wait) | OK (eager/no-op) | **OK - valid synchronously.** WebGPU submits the batched command encoder; WebGL/Wasm are no-ops (already fire-and-forget). Submit is synchronous on every backend (even a P2P stream's send enqueue), so there is no async twin - only WAIT and host read-back are async. | submit |
+| `Flush()` (submit, no wait) | OK (CUDA and OpenCL hand queued work to the device, 5.4.98+; nothing to do on the CPU backends) | **OK - valid synchronously.** WebGPU submits the batched command encoder; WebGL/Wasm are no-ops (already fire-and-forget). Submit is synchronous on every backend (even a P2P stream's send enqueue), so there is no async twin - only WAIT and host read-back are async. | submit |
 | `CopyToCPU()` / `CopyTo()` / `GetAsArray1D()` (GPU&rarr;CPU readback) | OK (blocks) | **THROWS `NotSupportedException`**. Use `await CopyToHostAsync()` / `GetAsArray1DAsync()`. | observe |
 | `CopyToHostAsync()` (GPU&rarr;CPU) | OK (sync fallback) | `mapAsync` readback | observe |
 | sync scalar `Reduce()` &rarr; T (ends in a readback) | OK | **THROWS**. Use `await ReduceAsync<T,TReduction>()`. | observe |

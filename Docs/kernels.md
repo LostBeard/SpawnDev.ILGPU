@@ -692,6 +692,26 @@ output[i] = best != null ? *best : -1;
 
 A test for `null` reads a `bool` that ILGPU keeps beside such a pointer. Do not test it as a number (`(long)p == 0`): the first element of a buffer has the number 0 in a shader.
 
+## Finding the Launch That Takes Too Long (5.4.100+)
+
+Windows resets a graphics card that also drives the screen when it does not answer for two seconds: the program loses its accelerator, and the error appears at some later
+call. A launch that takes 0.2 seconds on a large card can take more than two on a small one. Measure before that happens, with less data or on the faster card:
+
+```csharp
+using (var measurement = accelerator.MeasureLaunches())
+{
+    RunMyKernels();
+    LaunchReport report = await measurement.TakeAsync();   // waits for the launches so far
+    Console.WriteLine(report);                             // one line per kernel: launches, total, longest
+    Console.WriteLine(report.Longest);                     // "MyKernel: 41.204 ms, 1048576 threads in 4096 groups"
+}
+```
+
+The times come from the device. OpenCL needs a context with `Profiling()`, WebGPU a device with timestamp queries (Chrome rounds to 0.1 ms unless it runs with
+`--enable-webgpu-developer-features`); WebGL cannot measure launches (`NotSupportedException`). If something else runs on the device at the same time, its work is in the times.
+
+What helps against a launch that is too long: launch over a part of the index space at a time (`SubView`, or an offset as an argument), or fewer iterations per launch.
+
 ## Spans and Tables of Constants (5.4.99+)
 
 `Span<T>` and `ReadOnlySpan<T>` work in kernels on all backends, over arrays of the kernel, `stackalloc`, and constants:

@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------------------
 
 using ILGPU.Resources;
+using ILGPU.Util;
 using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -693,6 +694,8 @@ namespace ILGPU.Runtime.Cuda
             kernel.EnsureDynamicSharedMemory(config.SharedMemoryConfig.DynamicArraySize);
 
             var binding = stream.BindScoped();
+            var measurement = stream.Accelerator.CurrentLaunchMeasurement;
+            var start = measurement?.Begin(stream);
 
             var result = LaunchKernel(
                 kernel.FunctionPtr,
@@ -706,6 +709,11 @@ namespace ILGPU.Runtime.Cuda
                 stream.StreamPtr,
                 args,
                 kernelArgs);
+
+            if (start != null && result == CudaError.CUDA_SUCCESS)
+                measurement.AsNotNull().End(stream, kernel, config.GridDim, config.GroupDim, start);
+            else
+                start?.Dispose();
 
             binding.Recover();
             return result;

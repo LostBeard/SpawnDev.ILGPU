@@ -355,6 +355,7 @@ namespace ILGPU.Runtime.Velocity
                     {
                         // Accelerator.CurrentType is Velocity in a Velocity kernel, wherever it runs
                         KernelsCurrentType = AcceleratorType.Velocity,
+                        LaunchesFor = this,
                     };
                     // Run each kernel's optimized copy: its own method starts at tier 0 (OptimizedHostKernels)
                     if (hostAccelerator.Backend is ILBackend ilBackend)
@@ -379,6 +380,9 @@ namespace ILGPU.Runtime.Velocity
         #endregion
 
         #region Launch Methods
+
+        /// <inheritdoc/>
+        public override LaunchMeasurement MeasureLaunches() => MeasureLaunchesWithMarkers();
 
         /// <summary>
         /// Main internal run method to launch loaded kernels.
@@ -409,6 +413,8 @@ namespace ILGPU.Runtime.Velocity
             // Avoid concurrent executions of kernels.. we have to wait for the current
             // kernel to finish first
             taskConcurrencyLimit.Wait();
+            var measurement = CurrentLaunchMeasurement;
+            var launchStart = measurement?.Begin(DefaultStream);
 
             // Uncomment this line to see velocity input parameters being dumped to the
             // standard output stream for debugging purposes
@@ -503,6 +509,15 @@ namespace ILGPU.Runtime.Velocity
             }
             finally
             {
+                if (launchStart != null)
+                {
+                    measurement.AsNotNull().End(
+                        DefaultStream,
+                        kernel,
+                        runtimeKernelConfig.GridDim,
+                        runtimeKernelConfig.GroupDim,
+                        launchStart);
+                }
                 // Free the current task sema
                 taskConcurrencyLimit.Release();
             }

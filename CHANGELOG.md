@@ -8,6 +8,11 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   is a branch for each memory it can be; accesses that follow each other share one. On WebGL views chosen between parts of ONE view work now, too. New pass `BranchOnChosenMemory`, tests `ChosenMemory_*`; see
   [Views and Addresses Chosen at Run Time](Docs/limitations.md#views-and-addresses-chosen-at-run-time-webgpu-webgl).
 
+- **New: `accelerator.MeasureLaunches()`** tells how long the device takes for each launch, on CUDA, OpenCL (in a context with `Profiling()`), WebGPU (with timestamp queries), Wasm and the CPU backends:
+  `using var measurement = accelerator.MeasureLaunches(); ... Console.WriteLine(await measurement.TakeAsync());` gives every launch, the totals of each kernel and the longest launch. On a graphics card that also drives the screen one launch must
+  not take longer than two seconds on Windows, and nothing told which one it was. While nobody measures, a launch costs one comparison more. See [Finding the Launch That Takes Too Long](Docs/kernels.md#finding-the-launch-that-takes-too-long).
+  Tests `LaunchMeasurement_*`.
+
 ## 5.4.99 (forks 2.4.55) - unreleased
 
 - **Radix sort: eight bits per pass instead of two, on all backends but the CPU debug backend and WebGL**, which sort in other ways. 32-bit keys take 4 passes instead of 16. A pass counts the 256 kinds of elements in each group, scans the

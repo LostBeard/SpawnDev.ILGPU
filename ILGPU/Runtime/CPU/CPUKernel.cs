@@ -61,8 +61,18 @@ namespace ILGPU.Runtime.CPU
         /// <summary>
         /// Launches a task of this kernel (called by the generated launcher method).
         /// </summary>
-        internal void Launch(CPUAcceleratorTask task) =>
+        internal void Launch(CPUAcceleratorTask task)
+        {
+            // (a part of a launch: Velocity compares itself with this accelerator)
+            var measurement = CPUAccelerator.LaunchPart is null && task.GridDim.LongSize > 0
+                ? (CPUAccelerator.LaunchesFor ?? CPUAccelerator).CurrentLaunchMeasurement
+                : null;
+            var stream = CPUAccelerator.DefaultStream;
+            var start = measurement?.Begin(stream);
             CPUAccelerator.Launch(task, LaneIndependent);
+            if (start != null)
+                measurement.AsNotNull().End(stream, this, task.GridDim, task.GroupDim, start);
+        }
 
         #endregion
 

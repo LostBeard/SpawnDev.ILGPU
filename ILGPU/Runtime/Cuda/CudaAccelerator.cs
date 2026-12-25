@@ -441,6 +441,9 @@ namespace ILGPU.Runtime.Cuda
         #region Methods
 
         /// <inheritdoc/>
+        public override LaunchMeasurement MeasureLaunches() => MeasureLaunchesWithMarkers();
+
+        /// <inheritdoc/>
         public override TExtension CreateExtension<TExtension, TExtensionProvider>(
             TExtensionProvider provider) =>
             provider.CreateCudaExtension(this);
