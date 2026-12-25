@@ -1,0 +1,50 @@
+using System;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using ILGPU;
+using ILGPU.Runtime;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
+{
+    // Structures whose layout the program sets itself. A size with room behind the fields is kept. A packing that moves fields away from their natural places cannot be read by a kernel (it read other bytes, without any
+    // error): such a buffer is refused.
+    public abstract partial class BackendTestBase
+    {
+        [StructLayout(LayoutKind.Sequential, Size = 16)] struct LayoutSized { public int A; public short B; }
+        struct LayoutOuter { public short S; public LayoutSized In; public int C; }
+        [StructLayout(LayoutKind.Sequential, Pack = 1)] struct LayoutPacked { public byte A; public int B; public short C; }
+        [StructLayout(LayoutKind.Sequential, Pack = 4)] struct LayoutPacked4 { public int A; public long B; }
+        struct LayoutHoldsPacked { public LayoutPacked P; public int I; }
+        [StructLayout(LayoutKind.Sequential, Pack = 1)] struct LayoutPackedAnyway { public int A; public short B; public byte C, D; }     // the natural layout as well
+
+        static void LayoutSizedKernel(Index1D i, ArrayView<LayoutOuter> v, ArrayView<int> o) { var x = v[i]; o[i] = x.S + 100 * x.In.A + 10000 * x.In.B + 1000000 * x.C; x.In.B += 1; x.C += 2; v[i] = x; }
+        static void LayoutPackedAnywayKernel(Index1D i, ArrayView<LayoutPackedAnyway> v, ArrayView<int> o) { var x = v[i]; o[i] = x.A + 100 * x.B + 10000 * x.C + 1000000 * x.D; x.C += 1; x.D += 2; v[i] = x; }
+
+        [TestMethod]
+        public async Task Structures_WithASizeOrPacking() => await RunTest(async accelerator =>
+        {
+            const int n = 9;
+            var a = Enumerable.Range(0, n).Select(i => new LayoutOuter { S = (short)(i + 1), In = new LayoutSized { A = i + 2, B = (short)(i + 3) }, C = i + 4 }).ToArray();
+            var b = Enumerable.Range(0, n).Select(i => new LayoutPackedAnyway { A = i + 1, B = (short)(i + 2), C = (byte)(i + 3), D = (byte)(i + 4) }).ToArray();
+            using var da = accelerator.Allocate1D(a); using var db = accelerator.Allocate1D(b); using var oa = accelerator.Allocate1D<int>(n); using var ob = accelerator.Allocate1D<int>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<LayoutOuter>, ArrayView<int>>(LayoutSizedKernel)(n, da.View, oa.View);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<LayoutPackedAnyway>, ArrayView<int>>(LayoutPackedAnywayKernel)(n, db.View, ob.View);
+            await accelerator.SynchronizeAsync();
+            var ga = await da.CopyToHostAsync<LayoutOuter>(); var gb = await db.CopyToHostAsync<LayoutPackedAnyway>(); var sa = await oa.CopyToHostAsync<int>(); var sb = await ob.CopyToHostAsync<int>();
+            for (int i = 0; i < n; i++)
+            {
+                int wantA = i + 1 + 100 * (i + 2) + 10000 * (i + 3) + 1000000 * (i + 4), wantB = wantA;
+                if (sa[i] != wantA || ga[i].S != i + 1 || ga[i].In.A != i + 2 || ga[i].In.B != i + 4 || ga[i].C != i + 6) throw new Exception($"structure of size 16, item {i}: read {sa[i]}, expected {wantA}; written {ga[i].S}, {ga[i].In.A}, {ga[i].In.B}, {ga[i].C}");
+                if (sb[i] != wantB || gb[i].A != i + 1 || gb[i].B != i + 2 || gb[i].C != i + 4 || gb[i].D != i + 6) throw new Exception($"packed, but nothing moved, item {i}: read {sb[i]}, expected {wantB}; written {gb[i].A}, {gb[i].B}, {gb[i].C}, {gb[i].D}");
+            }
+            void Refused<T>() where T : unmanaged
+            {
+                try { using var buffer = accelerator.Allocate1D<T>(4); } catch (NotSupportedException) { return; }
+                throw new Exception($"a buffer of {typeof(T).Name} was not refused");
+            }
+            Refused<LayoutPacked>(); Refused<LayoutPacked4>(); Refused<LayoutHoldsPacked>();
+        });
+    }
+}
