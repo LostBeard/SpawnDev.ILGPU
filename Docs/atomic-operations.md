@@ -55,6 +55,8 @@ i64 is emulated as `vec2<u32>` on WebGPU and WebGL. Native on Wasm, CUDA, OpenCL
 
 **Min/Max/Exchange - "[Lock]" spinlock:** These need both halves of the i64 value as one 64-bit unit, which WGSL's 32-bit atomics cannot give. A thread takes one of 64 locks (the element's index modulo 64, in a companion `array<atomic<u32>>` buffer), reads, compares and writes both words and gives the lock back. When a kernel does one of these to a parameter, its `Add`, `And`, `Or` and `Xor` on the same parameter take the lock too (5.4.99+).
 
+Locks cost time when many threads want the same element. One thread of a group at a time waits for a lock (the others wait in the group's own memory), and a `Min` or `Max` whose result the kernel does not use looks at the element first: when it holds a better number already, as it does for most threads, no lock is needed. So leave the result of `Atomic.Min` and `Atomic.Max` alone if you do not need it.
+
 All atomic functions of WGSL are *relaxed*: they put nothing in order between different memory cells, and barriers, which do, are not allowed in code that only some threads run. A lock of plain atomic loads and stores is therefore not enough: on Apple's GPUs a thread that got the lock could still load the old halves, and updates were lost (up to 5.4.98). The halves are now read with `atomicCompareExchangeWeak` and written with `atomicExchange`, which work on the memory's latest number, and the lock is released with a number computed from their results, so not before they are done. The same goes for locks of your own in a kernel for WebGPU.
 
 **CompareExchange - "[Lock]" (5.4.100+):** the same locks: a thread compares both halves and stores the new ones while it holds the element's lock. With it `Atomic.CompareExchange` and `Interlocked.CompareExchange` of `long`, `ulong` and `double` and your own operations with `Atomic.MakeAtomic` work on the views a kernel gets. In a method that stays a function of its own, and on working memory of a group, they are refused with a `NotSupportedException` when the kernel is compiled: the locks belong to the kernel's parameters.
@@ -167,6 +169,7 @@ If a buffer has BOTH atomic and non-atomic access patterns (e.g., `Atomic.And(re
 |------|------|-----------------|
 | AtomicAndLongTest | Tests19 | i64 Atomic.And with dual i32 atomics |
 | AtomicAddLongConcurrentTest | Tests19 | i64 Atomic.Add CAS loop with 64 concurrent writers |
+| Atomic_64Bit_MaxGivesTheNumberBefore | AtomicsContended | i64 Max and f64 Min return the number that was there before: the stored ones form a chain |
 | Atomic_64Bit_ManyThreadsOnAFewElements | AtomicsContended | i64 and f64 Exchange with Add, Min, Max: 12,000 threads on six elements |
 | AtomicAddLongCarryTest | Tests19 | i64 Atomic.Add CAS loop carry between lo/hi halves |
 | FullCombinedPatternTest | Tests19 | i64 Atomic.And + Add + bit packing combined |
