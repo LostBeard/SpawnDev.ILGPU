@@ -664,6 +664,15 @@ namespace ILGPU.Resources {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to The type &apos;{0}&apos; does not implement {1}&lt;{0}&gt;: its values cannot be compared in a kernel.
+        /// </summary>
+        internal static string NotSupportedComparer {
+            get {
+                return ResourceManager.GetString("NotSupportedComparer", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Not supported runtime method &apos;{0}&apos;.
         /// </summary>
         internal static string NotSupportedRuntimeMethod {

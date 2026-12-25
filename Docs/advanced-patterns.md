@@ -82,6 +82,8 @@ Warp (subgroup) operations allow threads within a warp to communicate directly w
 ² Requires the adapter's `subgroups` feature (requested automatically when present; `WebGPUBackendOptions.ForceDisableSubgroups` turns it off). The shuffle kind is honored: `ShuffleXor` / `ShuffleUp` / `ShuffleDown` emit `subgroupShuffleXor` / `Up` / `Down`.  
 ³ Emulated: Wasm has no hardware warps. `WarpSize` is 8 and shuffles go through a per-lane shared-memory exchange; results match the CPU backend.
 
+The source lane has to be inside the warp. What a shuffle returns otherwise (`ShuffleDown` in the last lanes, `ShuffleUp` in the first ones) differs between devices: use the value only in lanes that have such a neighbour, or replace it, as with `Warp.LaneIdx >= delta ? shuffled : 0`.
+
 ```csharp
 static void WarpReduceExample(ArrayView<float> data, ArrayView<float> output)
 {

@@ -180,6 +180,9 @@
   <data name="NotSupportedRecursiveProgram" xml:space="preserve">
     <value>Not supported recursive program</value>
   </data>
+  <data name="NotSupportedComparer" xml:space="preserve">
+    <value>The type '{0}' does not implement {1}&lt;{0}&gt;: its values cannot be compared in a kernel</value>
+  </data>
   <data name="NotSupportedRuntimeMethod" xml:space="preserve">
     <value>Not supported runtime method '{0}'</value>
   </data>

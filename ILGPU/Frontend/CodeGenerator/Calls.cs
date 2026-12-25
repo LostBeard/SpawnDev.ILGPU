@@ -15,6 +15,7 @@ using ILGPU.IR.Values;
 using ILGPU.Resources;
 using ILGPU.Util;
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Diagnostics.CodeAnalysis;
 using ValueList = ILGPU.Util.InlineList<ILGPU.IR.Values.ValueReference>;
@@ -102,6 +103,12 @@ namespace ILGPU.Frontend
         {
             if (target == null)
                 throw Location.GetInvalidOperationException();
+            if (IsComparer(target) && target.IsStatic && target.Name == "get_Default")
+            {
+                // The comparer itself is never used: see MakeComparerCall
+                Block.Push(Builder.CreatePrimitiveValue(Location, 0));
+                return;
+            }
             var values = Block.PopMethodArgs(Location, target, null);
             CreateCall(target, ref values);
         }
@@ -227,8 +234,98 @@ namespace ILGPU.Frontend
         /// </param>
         private void MakeVirtualCall(MethodInfo target, Type? constrainedType)
         {
+            if (constrainedType == null && IsComparer(target))
+            {
+                MakeComparerCall(target);
+                return;
+            }
             target = ResolveVirtualCallTarget(target, constrainedType);
             MakeCall(target);
+        }
+
+        /// <summary>
+        /// Returns true for a member of <see cref="EqualityComparer{T}"/> or
+        /// <see cref="Comparer{T}"/>.
+        /// </summary>
+        private static bool IsComparer(MethodBase method) =>
+            method.DeclaringType is { IsGenericType: true } type &&
+            (type.GetGenericTypeDefinition() == typeof(EqualityComparer<>) ||
+            type.GetGenericTypeDefinition() == typeof(Comparer<>));
+
+        /// <summary>
+        /// Realizes a call to the default comparer of a type, with which C# compares the
+        /// fields of record structures and .NET the items of value tuples.
+        /// </summary>
+        /// <param name="target">The method of the comparer.</param>
+        /// <remarks>
+        /// There are no objects in kernels. The default comparer calls Equals, GetHashCode
+        /// or CompareTo of the values, so the kernel does this directly.
+        /// </remarks>
+        [UnconditionalSuppressMessage("Trimming", "IL2070",
+            Justification = TrimmingAnnotations.UnconstrainedGeneric)]
+        [UnconditionalSuppressMessage("Trimming", "IL2075",
+            Justification = TrimmingAnnotations.UnconstrainedGeneric)]
+        private void MakeComparerCall(MethodInfo target)
+        {
+            var type = target.DeclaringType.AsNotNull().GetGenericArguments()[0];
+            // The values of an enumeration are compared as numbers
+            var valueType = type.IsEnum ? Enum.GetUnderlyingType(type) : type;
+            MethodInfo? function = null;
+            if (target.Name == nameof(GetHashCode))
+            {
+                function = ResolveVirtualCallTarget(
+                    typeof(object).GetMethod(nameof(GetHashCode)).AsNotNull(),
+                    valueType);
+            }
+            else
+            {
+                var definition = target.Name == nameof(Equals)
+                    ? typeof(IEquatable<>)
+                    : typeof(IComparable<>);
+                foreach (var candidate in valueType.GetInterfaces())
+                {
+                    if (candidate.IsGenericType &&
+                        candidate.GetGenericTypeDefinition() == definition &&
+                        candidate.GetGenericArguments()[0] == valueType)
+                    {
+                        function = ResolveVirtualCallTarget(
+                            candidate.GetMethods()[0],
+                            valueType);
+                    }
+                }
+                if (function is null)
+                {
+                    throw Location.GetNotSupportedException(
+                        ErrorMessages.NotSupportedComparer,
+                        type,
+                        definition == typeof(IEquatable<>)
+                            ? nameof(IEquatable<int>)
+                            : nameof(IComparable<int>));
+                }
+            }
+
+            // Take the values, then the comparer, which is of no use
+            var irType = Builder.CreateType(type);
+            var flags = type.IsUnsignedInt()
+                ? ConvertFlags.TargetUnsigned
+                : ConvertFlags.None;
+            var second = target.GetParameters().Length > 1
+                ? Block.Pop(irType, flags)
+                : null;
+            var first = Block.Pop(irType, flags);
+            Block.Pop();
+
+            // The value is the instance of the call: put it into memory
+            var instance = CreateTempAlloca(irType);
+            Builder.CreateStore(Location, instance, first);
+            var values = ValueList.Create(2);
+            values.Add(Builder.CreateAddressSpaceCast(
+                Location,
+                instance,
+                MemoryAddressSpace.Generic));
+            if (second != null)
+                values.Add(second);
+            CreateCall(function, ref values);
         }
 
         /// <summary>
