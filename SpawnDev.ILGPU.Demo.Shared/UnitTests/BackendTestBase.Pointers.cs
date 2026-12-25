@@ -56,6 +56,32 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         }
 
+        // Two arrays have two addresses, and no address of memory is null: browsers (and GPUs in local memory) count from 0 in each array
+        static unsafe void PtrCompare(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            var a = stackalloc int[4]; var b = stackalloc int[4]; int x = i; PointerFields y = s[i];
+            for (int k = 0; k < 4; k++) { a[k] = i; b[k] = k; }
+            fixed (int* p = &v[0])
+            {
+                int* c = i.X % 2 == 0 ? a : a + 1;
+                o[i] = (a == b ? 1 : 0) + (a + i.X % 4 == a + 2 ? 2 : 0) + (a != b ? 4 : 0) + (p == null ? 8 : 0) + (a == null ? 16 : 0) + (p + i < p + 3 ? 32 : 0) + ((a < b) != (b < a) ? 64 : 0)
+                    + (&x == null ? 128 : 0) + (c == b ? 256 : 0) + (c != null ? 512 : 0) + (c == a ? 1024 : 0) + (p == a ? 2048 : 0) + (&y.A == &y.E ? 4096 : 0) + (b > null ? 8192 : 0) + a[i.X % 4] * 0 + b[0] * x;
+            }
+        }
+        static void PtrReferences(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            int x = i, y = i;
+            o[i] = (Unsafe.AreSame(ref v[i], ref v[3]) ? 1 : 0) + (Unsafe.AreSame(ref x, ref y) ? 2 : 0) + (Unsafe.IsAddressLessThan(ref v[i], ref v[4]) ? 4 : 0) + (Unsafe.IsAddressGreaterThan(ref v[i], ref v[4]) ? 8 : 0)
+                + (Unsafe.IsNullRef(ref v[0]) ? 16 : 0) + (Unsafe.IsNullRef(ref x) ? 32 : 0) + 64 * (int)Unsafe.ByteOffset(ref v[1], ref v[i]) + (x - y);
+        }
+        static unsafe void PtrFixedArrays(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            var a = new int[4]; for (int k = 0; k < a.Length; k++) a[k] = v[i + k];
+            Span<int> b = a; ReadOnlySpan<int> t = [3, 1, 4, 1, 5];
+            fixed (int* p = a, q = b, r = t) { p[1] += 5; o[i] = p[i.X % 4] + 3 * *(q + 1) + 5 * r[i.X % 5] + (a != null ? 7 : 11); }
+        }
+        static unsafe void PtrTwoBuffers(Index1D i, ArrayView<int> v, ArrayView<int> o) { fixed (int* p = &v[0], q = &o[0]) o[i] = p == q ? 1 : 2; }
+
         // What the kernels have to give, from the C# meaning of the expressions
         static byte PtrByte(int[] v, int at) => (byte)(v[at / 4] >> (at % 4 * 8));
 
@@ -112,8 +138,28 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await PointerCase(accelerator, "a chosen pointer", PtrChosen, (i, v, s) => v[(i % 3 == 1 ? 5 : i) + 2] + 3 * (short)v[(i % 3 == 1 ? 5 : i) + 1], r);
                 await PointerCase(accelerator, "a bool as a byte", PtrBool, (i, v, s) => (v[i] > 0 ? 1 : 0) + (i % 2 == 1 ? 10 : 20), r);
                 await PointerCase(accelerator, "a loop that compares pointers", PtrDocs, (i, v, s) => v[0] + v[1] + v[2] + v[3] + (byte)(v[i] >> 8), r);
+                await PointerCase(accelerator, "comparisons of addresses", PtrCompare, (i, v, s) => (i % 4 == 2 ? 2 : 0) + 4 + (i < 3 ? 32 : 0) + 64 + 512 + (i % 2 == 0 ? 1024 : 0) + 8192, r);
+                await PointerCase(accelerator, "comparisons of references", PtrReferences, (i, v, s) => (i == 3 ? 1 : 0) + (i < 4 ? 4 : 0) + (i > 4 ? 8 : 0) + 64 * 4 * (i - 1), r);
+                await PointerCase(accelerator, "fixed arrays and spans", PtrFixedArrays, (i, v, s) => v[i + i % 4] + (i % 4 == 1 ? 5 : 0) + 3 * (v[i + 1] + 5) + 5 * new[] { 3, 1, 4, 1, 5 }[i % 5] + 7, r);
             }
             if (r.Length > 0) throw new Exception(r.ToString());
+        });
+
+        // If two buffers are the same one is not known in a shader: it must not answer
+        [TestMethod]
+        public async Task Pointers_ComparedAcrossBuffers() => await RunTest(async accelerator =>
+        {
+            using var v = accelerator.Allocate1D(new[] { 1, 2, 3 }); using var o = accelerator.Allocate1D<int>(3);
+            try { accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(PtrTwoBuffers)(3, v.View, o.View); await accelerator.SynchronizeAsync(); }
+            catch (Exception ex) when (accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL)
+            {
+                var e = ex; while (e.InnerException != null) e = e.InnerException;
+                if (e is not UnsupportedKernelFeatureException) throw;
+                return;
+            }
+            if (accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL) throw new Exception("the kernel was not refused");
+            var got = await o.CopyToHostAsync<int>();
+            if (got[0] != 2 || got[2] != 2) throw new Exception($"two buffers are the same: {string.Join(",", got)}");
         });
     }
 }

@@ -82,6 +82,21 @@ namespace ILGPU.IR.Construction
                     flags);
             }
 
+            // Addresses whose numbers may say something else
+            if (left is PointerAsIntCast leftAddress)
+            {
+                bool? known = right is PointerAsIntCast rightAddress
+                    ? AddressComparison.TryCompare(
+                        leftAddress.Value,
+                        rightAddress.Value,
+                        kind)
+                    : right.IsPrimitive(0)
+                    ? AddressComparison.TryCompareWithNull(leftAddress.Value, kind)
+                    : null;
+                if (known is { } result)
+                    return CreatePrimitiveValue(location, result);
+            }
+
             if (left.Type is PrimitiveType leftType &&
                 leftType.BasicValueType == BasicValueType.Int1)
             {

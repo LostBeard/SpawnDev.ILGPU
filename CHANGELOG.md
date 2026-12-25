@@ -30,9 +30,13 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   dispatcher gave up after two minutes; and a warp with fewer `Warp.Barrier()` steps than the others passed the next `Group.Barrier()` without waiting for them. Test `GroupModel_WarpsWithDifferentSteps`.
 - **Tables of constants in kernels:** `ReadOnlySpan<int> table = [2, 3, 5];`, `"text"u8`, a property `static ReadOnlySpan<byte> Table => [...]`, `stackalloc int[] { 1, 2, 3 }`, and constants for a `params ReadOnlySpan<T>`, for all number types
   and enumerations. .NET reads them from the memory of the assembly; a kernel gets them as an array of the thread, filled once at its beginning. Spans of an array (`Span<int> s = array`, `array.AsSpan(1, 2)`) and `Fill`, `Clear`, `Reverse`,
-  `IndexOf`, `Contains` and `SequenceEqual` compile, too. Not yet: `CopyTo`.
+  `IndexOf`, `Contains` and `SequenceEqual` compile, too, and so do `CopyTo` and `TryCopyTo` (also within one array), `LastIndexOf`, `Count`,
+  `StartsWith`, `EndsWith`, `fixed (T* p = span)`, `MemoryMarshal.Cast` and `AsBytes`. New section in `Docs/kernels.md`.
 - **Arrays in structures, on all backends:** inline arrays (`[InlineArray(4)]`), which is also what C# makes of `Span<int> a = [x, y, z]` and of `params ReadOnlySpan<int>`, were structures with one element and wrong. Fixed buffers
   (`fixed int V[4]`) did not work in WebGPU and WebGL kernels. Both can be variables, arguments, static readonly values and parts of a buffer. In a buffer, WebGPU and WebGL need a constant index, or a copy of the structure: `Docs/kernels.md`.
+- **Fixed: comparisons of addresses.** WebGPU and WebGL kernels compared places within each array: `a == b` was true for two arrays, and `p == null` for the address of a first element. Two pieces of memory that a
+  kernel knows to be different are never equal now, and an address of memory is never null, on all backends (CUDA and OpenCL can count from 0 in local memory, too). If two views are the same buffer is not known in a
+  shader: such a kernel is refused there. `Unsafe.AreSame`, `IsAddressLessThan`, `IsAddressGreaterThan`, `IsNullRef`, `array != null` and `fixed (int* p = array)` compile now. Tests `Pointers_LikeDotNet`, `Pointers_ComparedAcrossBuffers`.
 - **Building a library with embedded shaders opens no graphics driver.** The precompiler initialized CUDA and OpenCL for every shader, although it only writes text: a build on a machine whose driver hung waited for ever. Test
   `PrecompileWorkFolderTests.Context_OpensNoDriver`.
 - **Fixed: the prefix `unaligned.` in the code of a kernel** (C# writes it in front of the copy for `stackalloc int[] { 1, 2, 3 }`, .NET in `Unsafe.ReadUnaligned`): its alignment was read as an instruction, a 4 as "load argument 2". Such a kernel

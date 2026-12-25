@@ -51,6 +51,11 @@ public class UnsupportedKernelFeatureException : NotSupportedException
         new($"a pointer to {from} used as a pointer to {to}", backend,
             "Read the value with its own type and convert it.");
 
+    /// <summary>The exception for an address as a number, or a comparison of two addresses, whose memory is not known.</summary>
+    internal static UnsupportedKernelFeatureException PointerAsNumber(AcceleratorType backend) =>
+        new("the address of memory that is not known when the kernel is compiled, as a number or compared with an address in another buffer", backend,
+            "Buffers have no addresses here, only places within one buffer or array can be compared. Pass what the kernel has to know (whether two views are the same one, for example) as an argument.");
+
     /// <summary>
     /// Throws for the address of an element that is counted from another address, not from a view or an array: what LowerPointerArithmetic could not turn into an index. Shader languages have no such
     /// addresses, and the code written for one did not compile.

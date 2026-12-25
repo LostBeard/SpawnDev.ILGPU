@@ -116,8 +116,7 @@ namespace ILGPU.Frontend
         {
             var targets = Block.GetBuilderTerminator(2);
 
-            var comparisonValue = BoxAsCondition(
-                Block.PopCompareValue(Location, ConvertFlags.None));
+            var comparisonValue = PopConditionValue();
             var rightValue = Builder.CreatePrimitiveValue(
                 Location,
                 comparisonValue.BasicValueType,

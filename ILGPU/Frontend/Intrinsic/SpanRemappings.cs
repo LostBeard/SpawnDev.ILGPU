@@ -19,9 +19,9 @@ using System.Runtime.InteropServices;
 namespace ILGPU.Frontend.Intrinsic
 {
     /// <summary>
-    /// The functions of <see cref="Span{T}"/>, <see cref="ReadOnlySpan{T}"/> and
-    /// <see cref="MemoryExtensions"/> in kernels that .NET computes with the vector
-    /// instructions of the processor, or by the runtime.
+    /// The functions of <see cref="Span{T}"/>, <see cref="ReadOnlySpan{T}"/>,
+    /// <see cref="MemoryExtensions"/> and <see cref="MemoryMarshal"/> in kernels that .NET
+    /// computes with the vector instructions of the processor, or by the runtime.
     /// </summary>
     /// <remarks>
     /// Kernels run <see cref="Functions"/> instead. They are found as in
@@ -41,7 +41,7 @@ namespace ILGPU.Frontend.Intrinsic
         public static bool Remap(ref InvocationContext context)
         {
             var method = context.Method;
-            if (GetElementType(method) is not { } elementType)
+            if (GetElementTypes(method) is not { } elementTypes)
                 return false;
 
             var parameters = method.GetParameters();
@@ -57,11 +57,12 @@ namespace ILGPU.Frontend.Intrinsic
                 BindingFlags.Public | BindingFlags.Static))
             {
                 if (candidate.Name != name ||
-                    candidate.GetParameters().Length != types.Length)
+                    candidate.GetParameters().Length != types.Length ||
+                    candidate.GetGenericArguments().Length != elementTypes.Length)
                 {
                     continue;
                 }
-                var function = candidate.MakeGenericMethod(elementType);
+                var function = candidate.MakeGenericMethod(elementTypes);
                 var functionParameters = function.GetParameters();
                 bool matches = true;
                 for (int i = 0; i < types.Length; ++i)
@@ -75,25 +76,20 @@ namespace ILGPU.Frontend.Intrinsic
         }
 
         /// <summary>
-        /// Returns the type of the elements if the method belongs to a span.
+        /// Returns the types of the elements if the method belongs to a span.
         /// </summary>
-        private static Type? GetElementType(MethodBase method)
+        private static Type[]? GetElementTypes(MethodBase method)
         {
             var type = method.DeclaringType;
             if (type is null)
                 return null;
-            if (type == typeof(MemoryExtensions))
-            {
-                return method.IsGenericMethod &&
-                    method.GetGenericArguments() is { Length: 1 } arguments
-                    ? arguments[0]
-                    : null;
-            }
+            if (type == typeof(MemoryExtensions) || type == typeof(MemoryMarshal))
+                return method.IsGenericMethod ? method.GetGenericArguments() : null;
             if (!type.IsGenericType || method.IsGenericMethod)
                 return null;
             var definition = type.GetGenericTypeDefinition();
             return definition == typeof(Span<>) || definition == typeof(ReadOnlySpan<>)
-                ? type.GetGenericArguments()[0]
+                ? type.GetGenericArguments()
                 : null;
         }
 
@@ -138,6 +134,115 @@ namespace ILGPU.Frontend.Intrinsic
             public static Span<T> AsSpan<T>(T[] array, int start) =>
                 MemoryMarshal.CreateSpan(ref array[start], array.Length - start);
 
+            /// <summary>For <c>fixed (T* p = span)</c>.</summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ref T GetPinnableReference<T>(ref Span<T> self) =>
+                ref MemoryMarshal.GetReference(self);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ref T GetPinnableReference<T>(ref ReadOnlySpan<T> self) =>
+                ref MemoryMarshal.GetReference(self);
+
+            /// <summary>
+            /// Copies elements. Both places can overlap: if the target lies behind the
+            /// source, the last element goes first.
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool TryCopyTo<T>(
+                ref ReadOnlySpan<T> self,
+                Span<T> destination)
+            {
+                ref T source = ref MemoryMarshal.GetReference(self);
+                ref T target = ref MemoryMarshal.GetReference(destination);
+                int length = self.Length;
+                bool fits = length <= destination.Length;
+                if (fits)
+                {
+                    bool backwards = Unsafe.IsAddressLessThan(ref source, ref target);
+                    for (int i = 0; i < length; ++i)
+                    {
+                        int index = backwards ? length - 1 - i : i;
+                        Unsafe.Add(ref target, index) = Unsafe.Add(ref source, index);
+                    }
+                }
+                return fits;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool TryCopyTo<T>(ref Span<T> self, Span<T> destination)
+            {
+                ReadOnlySpan<T> source = self;
+                return TryCopyTo(ref source, destination);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void CopyTo<T>(
+                ref ReadOnlySpan<T> self,
+                Span<T> destination)
+            {
+                if (!TryCopyTo(ref self, destination))
+                    throw new ArgumentOutOfRangeException(nameof(destination));
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void CopyTo<T>(ref Span<T> self, Span<T> destination)
+            {
+                ReadOnlySpan<T> source = self;
+                CopyTo(ref source, destination);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void CopyTo<T>(T[] source, Span<T> destination)
+            {
+                var span = MemoryMarshal.CreateReadOnlySpan(
+                    ref source[0],
+                    source.Length);
+                CopyTo(ref span, destination);
+            }
+
+            /// <summary>
+            /// The number of elements of one type in the memory of another one. The sizes
+            /// are constants, so that one of the branches stays.
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static int GetCastLength<TFrom, TTo>(int length)
+                where TFrom : struct
+                where TTo : struct
+            {
+                int from = Unsafe.SizeOf<TFrom>(), to = Unsafe.SizeOf<TTo>();
+                if (from % to == 0)
+                    return length * (from / to);
+                return to % from == 0
+                    ? (int)((uint)length / (uint)(to / from))
+                    : (int)((long)length * from / to);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Span<TTo> Cast<TFrom, TTo>(Span<TFrom> span)
+                where TFrom : struct
+                where TTo : struct =>
+                MemoryMarshal.CreateSpan(
+                    ref Unsafe.As<TFrom, TTo>(ref MemoryMarshal.GetReference(span)),
+                    GetCastLength<TFrom, TTo>(span.Length));
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ReadOnlySpan<TTo> Cast<TFrom, TTo>(ReadOnlySpan<TFrom> span)
+                where TFrom : struct
+                where TTo : struct =>
+                MemoryMarshal.CreateReadOnlySpan(
+                    ref Unsafe.As<TFrom, TTo>(ref MemoryMarshal.GetReference(span)),
+                    GetCastLength<TFrom, TTo>(span.Length));
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Span<byte> AsBytes<T>(Span<T> span)
+                where T : struct =>
+                Cast<T, byte>(span);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ReadOnlySpan<byte> AsBytes<T>(ReadOnlySpan<T> span)
+                where T : struct =>
+                Cast<T, byte>(span);
+
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Fill<T>(ref Span<T> self, T value)
             {
@@ -165,23 +270,36 @@ namespace ILGPU.Frontend.Intrinsic
                 }
             }
 
+            /// <summary>
+            /// Returns true if the elements of a span from an offset on are those of
+            /// another one, which fits.
+            /// </summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static bool SequenceEqual<T>(
+            private static bool AreEqual<T>(
                 ReadOnlySpan<T> span,
-                ReadOnlySpan<T> other)
+                int offset,
+                ReadOnlySpan<T> other,
+                bool fits)
                 where T : IEquatable<T>
             {
                 ref T left = ref MemoryMarshal.GetReference(span);
                 ref T right = ref MemoryMarshal.GetReference(other);
-                int length = span.Length;
-                bool result = length == other.Length;
+                int length = other.Length;
+                bool result = fits;
                 for (int i = 0; result && i < length; ++i)
                 {
-                    result = Unsafe.Add(ref left, i).Equals(
+                    result = Unsafe.Add(ref left, offset + i).Equals(
                         Unsafe.Add(ref right, i));
                 }
                 return result;
             }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool SequenceEqual<T>(
+                ReadOnlySpan<T> span,
+                ReadOnlySpan<T> other)
+                where T : IEquatable<T> =>
+                AreEqual(span, 0, other, span.Length == other.Length);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static bool SequenceEqual<T>(Span<T> span, ReadOnlySpan<T> other)
@@ -207,6 +325,70 @@ namespace ILGPU.Frontend.Intrinsic
             public static int IndexOf<T>(Span<T> span, T value)
                 where T : IEquatable<T> =>
                 IndexOf((ReadOnlySpan<T>)span, value);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static int LastIndexOf<T>(ReadOnlySpan<T> span, T value)
+                where T : IEquatable<T>
+            {
+                ref T elements = ref MemoryMarshal.GetReference(span);
+                int result = span.Length - 1;
+                while (result >= 0 && !Unsafe.Add(ref elements, result).Equals(value))
+                    --result;
+                return result;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static int LastIndexOf<T>(Span<T> span, T value)
+                where T : IEquatable<T> =>
+                LastIndexOf((ReadOnlySpan<T>)span, value);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static int Count<T>(ReadOnlySpan<T> span, T value)
+                where T : IEquatable<T>
+            {
+                ref T elements = ref MemoryMarshal.GetReference(span);
+                int length = span.Length;
+                int result = 0;
+                for (int i = 0; i < length; ++i)
+                {
+                    if (Unsafe.Add(ref elements, i).Equals(value))
+                        ++result;
+                }
+                return result;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static int Count<T>(Span<T> span, T value)
+                where T : IEquatable<T> =>
+                Count((ReadOnlySpan<T>)span, value);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool StartsWith<T>(
+                ReadOnlySpan<T> span,
+                ReadOnlySpan<T> value)
+                where T : IEquatable<T> =>
+                AreEqual(span, 0, value, value.Length <= span.Length);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool StartsWith<T>(Span<T> span, ReadOnlySpan<T> value)
+                where T : IEquatable<T> =>
+                StartsWith((ReadOnlySpan<T>)span, value);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool EndsWith<T>(
+                ReadOnlySpan<T> span,
+                ReadOnlySpan<T> value)
+                where T : IEquatable<T> =>
+                AreEqual(
+                    span,
+                    span.Length - value.Length,
+                    value,
+                    value.Length <= span.Length);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool EndsWith<T>(Span<T> span, ReadOnlySpan<T> value)
+                where T : IEquatable<T> =>
+                EndsWith((ReadOnlySpan<T>)span, value);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static bool Contains<T>(ReadOnlySpan<T> span, T value)

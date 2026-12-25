@@ -423,10 +423,51 @@ namespace ILGPU.Frontend.Intrinsic
                         context[0],
                         BinaryArithmeticKind.Sub,
                         ArithmeticFlags.None)!;
+                case nameof(Unsafe.AreSame):
+                    return CompareAddresses(ref context, CompareKind.Equal);
+                case nameof(Unsafe.IsAddressLessThan):
+                    return CompareAddresses(ref context, CompareKind.LessThan);
+                case nameof(Unsafe.IsAddressLessThanOrEqualTo):
+                    return CompareAddresses(ref context, CompareKind.LessEqual);
+                case nameof(Unsafe.IsAddressGreaterThan):
+                    return CompareAddresses(ref context, CompareKind.GreaterThan);
+                case nameof(Unsafe.IsAddressGreaterThanOrEqualTo):
+                    return CompareAddresses(ref context, CompareKind.GreaterEqual);
+                case nameof(Unsafe.IsNullRef):
+                    return context.Builder.CreateCompare(
+                        context.Location,
+                        PointerArithmetic.ToInt64(
+                            context.Builder,
+                            context.Location,
+                            context[0]),
+                        context.Builder.CreatePrimitiveValue(context.Location, 0L),
+                        CompareKind.Equal);
             }
             throw context.Location.GetNotSupportedException(
                 ErrorMessages.NotSupportedIntrinsic, context.Method.Name);
         }
+
+        /// <summary>
+        /// Compares the addresses of two references.
+        /// </summary>
+        /// <param name="context">The current invocation context.</param>
+        /// <param name="kind">The comparison.</param>
+        /// <returns>The resulting value.</returns>
+        private static Value CompareAddresses(
+            ref InvocationContext context,
+            CompareKind kind) =>
+            context.Builder.CreateCompare(
+                context.Location,
+                PointerArithmetic.ToInt64(
+                    context.Builder,
+                    context.Location,
+                    context[0]),
+                PointerArithmetic.ToInt64(
+                    context.Builder,
+                    context.Location,
+                    context[1]),
+                kind,
+                CompareFlags.UnsignedOrUnordered);
 
         /// <summary>
         /// <c>Unsafe.AsPointer(ref T)</c>: the address the reference holds, as a 64-bit integer (a <see cref="PointerAsIntCast"/>). Use it as

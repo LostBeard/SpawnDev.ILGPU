@@ -76,6 +76,47 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             return s + (c.SequenceEqual(b) ? 30000 : 0) + SpanPrimes[1..^1].IndexOf(v % 12) * 77;
         }
 
+        static int SpanSum(ReadOnlySpan<int> a) { int s = 0; foreach (int x in a) s = unchecked(s * 7 + x); return s; }
+
+        static int SpanCopies(int v)
+        {
+            Span<int> a = stackalloc int[10]; a.Clear();
+            Span<int> b = [v, 1, v * 3, 7];
+            b.CopyTo(a[(v % 6)..]);
+            int s = SpanSum(a);
+            a[..6].CopyTo(a[(v % 4)..]); s = unchecked(s * 3 + SpanSum(a));   // into itself: behind the source
+            a[(v % 5)..].CopyTo(a); s = unchecked(s * 3 + SpanSum(a));        // and in front of it
+            bool fits = b.TryCopyTo(a[(5 + v % 3)..]);                          // four elements into five, four or three
+            SpanPrimes[..(v % 7)].CopyTo(a[3..]);
+            var array = new int[3]; array[v % 3] = 5; array.CopyTo(a[1..]);
+            Span<byte> c = stackalloc byte[5]; SpanBytes.CopyTo(c[(v % 2)..]);
+            return unchecked(s * 3 + SpanSum(a) + (fits ? 1 : 2) + c[v % 5] * 5 + c[4]);
+        }
+
+        static int SpanSearches(int v)
+        {
+            Span<int> a = [v % 3, 5, v % 5, 5, 2]; ReadOnlySpan<int> head = [v % 2, 5], tail = [5, 2], longer = [1, 2, 3, 4, 5, 6];
+            return a.LastIndexOf(v % 6) + a.Count(5) * 10 + a[..2].Count(v % 4) * 100 + (a.StartsWith(head) ? 1000 : 0) + (a.EndsWith(tail) ? 2000 : 0) + (a.StartsWith(longer) ? 4000 : 0) + (a[1..].EndsWith(head) ? 8000 : 0)
+                + SpanPrimes.LastIndexOf(v % 14) * 10000 + (SpanBytes.EndsWith([(byte)0, (byte)17]) ? 100000 : 0);
+        }
+
+        public struct SpanPair { public int A; public float B; }
+
+        static int SpanCasts(int v)
+        {
+            Span<int> a = stackalloc int[] { v * 0x01020304, 77, -5 };
+            var b = System.Runtime.InteropServices.MemoryMarshal.AsBytes(a); b[v % 12] = (byte)(v + 1);
+            var c = System.Runtime.InteropServices.MemoryMarshal.Cast<int, short>(a); c[(v + 3) % 6]--;
+            int s = SpanSum(a) + b.Length * 3 + c.Length * 5;
+            Span<byte> d = stackalloc byte[11]; for (int i = 0; i < d.Length; i++) d[i] = (byte)(i * v);
+            ReadOnlySpan<uint> e = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(d);
+            s = unchecked(s * 3 + (int)e[v % 2] + e.Length);
+            Span<SpanPair> f = stackalloc SpanPair[2]; f[0] = new SpanPair { A = v, B = v * 0.5f }; f[1] = new SpanPair { A = 3, B = -1.5f };
+            var g = System.Runtime.InteropServices.MemoryMarshal.Cast<SpanPair, int>(f); g[v % 2 * 2] += 9;
+            foreach (int x in g) s = unchecked(s * 5 + x);
+            return unchecked(s + (int)(f[1].B * 4) + f[0].A);
+        }
+
         static int SpanOfArray(int v)
         {
             var b = new int[6]; Span<int> a = b; a[v % 6] = 5; b.AsSpan(4).Fill(2); b.AsSpan(1, 2)[1] += v; ReadOnlySpan<int> r = b;
@@ -93,6 +134,23 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static void SpanPropertiesKernel(Index1D i, ArrayView<int> o, int n) => o[i] = SpanProperties(i);
         static void SpanStackAllocKernel(Index1D i, ArrayView<int> o, int n) => o[i] = SpanStackAlloc(i);
         static void SpanFunctionsKernel(Index1D i, ArrayView<int> o, int n) => o[i] = SpanFunctions(i);
+        // The example of Docs/kernels.md
+        static int SpanDocs(int v)
+        {
+            ReadOnlySpan<byte> text = "table"u8;
+            Span<int> work = stackalloc int[8];
+            work.Clear();
+            SpanPrimes[1..4].CopyTo(work[2..]);
+            work[..5].CopyTo(work[1..]);
+            Span<byte> bytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(work);
+            bytes[12] += text[v % text.Length];
+            return work[3] + work.IndexOf(5) + SpanPrimes[v % SpanPrimes.Length];
+        }
+
+        static void SpanDocsKernel(Index1D i, ArrayView<int> o, int n) => o[i] = SpanDocs(i);
+        static void SpanCopiesKernel(Index1D i, ArrayView<int> o, int n) => o[i] = SpanCopies(i);
+        static void SpanSearchesKernel(Index1D i, ArrayView<int> o, int n) => o[i] = SpanSearches(i);
+        static void SpanCastsKernel(Index1D i, ArrayView<int> o, int n) => o[i] = SpanCasts(i);
         static void SpanOfArrayKernel(Index1D i, ArrayView<int> o, int n) => o[i] = SpanOfArray(i);
         static void SpanParametersKernel(Index1D i, ArrayView<int> o, int n) => o[i] = SpanParameters(i);
 
@@ -116,6 +174,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         [TestMethod]
         public async Task Spans_Functions() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, SpanFunctionsKernel, 100, 1, SpanFunctions, "functions of spans at"));
+
+        [TestMethod]
+        public async Task Spans_Documentation() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, SpanDocsKernel, 100, 1, SpanDocs, "the example at"));
+
+        [TestMethod]
+        public async Task Spans_Copies() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, SpanCopiesKernel, 100, 1, SpanCopies, "copies at"));
+
+        [TestMethod]
+        public async Task Spans_Searches() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, SpanSearchesKernel, 100, 1, SpanSearches, "searches at"));
+
+        [TestMethod]
+        public async Task Spans_Casts() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, SpanCastsKernel, 100, 1, SpanCasts, "casts at"));
 
         [TestMethod]
         public async Task Spans_OfAnArray() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, SpanOfArrayKernel, 100, 1, SpanOfArray, "span of an array at"));

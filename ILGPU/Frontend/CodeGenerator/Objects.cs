@@ -11,6 +11,7 @@
 
 using ILGPU.Backends;
 using ILGPU.IR;
+using ILGPU.IR.Types;
 using ILGPU.IR.Values;
 using ILGPU.Resources;
 using ILGPU.Util;
@@ -60,13 +61,21 @@ namespace ILGPU.Frontend
             boxes.TryGetValue(value.Resolve(), out var type) ? type : null;
 
         /// <summary>
-        /// A box is an object, so it is never null: conditions see the number 1.
+        /// Pops an operand of a condition. Boxes and arrays are objects, so they are never
+        /// null: conditions see the number 1.
         /// </summary>
-        /// <param name="value">The operand of a condition.</param>
-        private Value BoxAsCondition(Value value) =>
-            GetBoxedType(value) is null
-            ? value
-            : Builder.CreatePrimitiveValue(Location, 1L);
+        private Value PopConditionValue()
+        {
+            if (Block.PeekType(Location) is ArrayType)
+            {
+                Block.Pop();
+                return Builder.CreatePrimitiveValue(Location, 1L);
+            }
+            var value = Block.PopCompareValue(Location, ConvertFlags.None);
+            return GetBoxedType(value) is null
+                ? value
+                : Builder.CreatePrimitiveValue(Location, 1L);
+        }
 
         /// <summary>
         /// Realizes an unboxing operation: the address of the value in the box.

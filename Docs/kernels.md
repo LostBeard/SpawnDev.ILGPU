@@ -676,9 +676,37 @@ WebGPU and WebGL have no pointers. ILGPU turns each address into the index of th
 
 - a pointer chosen at run time must point into ONE view in all cases;
 - a part of a number can be read everywhere, but written in local variables only: in a buffer, another thread could write the rest of the same number at the same time;
+- two addresses can be compared if they lie in one buffer or array, or if one of them lies in an array or variable of the kernel. Whether two views are the same buffer is not known there;
 - a position within a structure in a buffer must be known when the kernel is compiled: a field is, `data[i].V[3]` is (a fixed buffer or an inline array), `data[i].V[k]` with a variable `k` is not. Copy the structure into a variable first (see below).
 
 What is not possible is refused when the kernel is compiled (`UnsupportedKernelFeatureException`).
+
+## Spans and Tables of Constants (5.4.99+)
+
+`Span<T>` and `ReadOnlySpan<T>` work in kernels on all backends, over arrays of the kernel, `stackalloc`, and constants:
+
+```csharp
+static ReadOnlySpan<int> Primes => [2, 3, 5, 7, 11, 13];
+
+static void SpanKernel(Index1D i, ArrayView<int> output)
+{
+    ReadOnlySpan<byte> text = "table"u8;                // constants: an array of the thread, filled once
+    Span<int> work = stackalloc int[8];
+    work.Clear();
+    Primes[1..4].CopyTo(work[2..]);
+    work[..5].CopyTo(work[1..]);                        // places that overlap, as in .NET
+    Span<byte> bytes = MemoryMarshal.AsBytes(work);     // the same memory as bytes
+    bytes[12] += text[i % text.Length];
+    output[i] = work[3] + work.IndexOf(5) + Primes[i % Primes.Length];
+}
+```
+
+- Indices, ranges, `foreach`, `Slice`, `Length` and `fixed (T* p = span)`;
+- `CopyTo`, `TryCopyTo`, `Fill`, `Clear`, `Reverse`, `IndexOf`, `LastIndexOf`, `Contains`, `Count`, `SequenceEqual`, `StartsWith`, `EndsWith`, `AsSpan`;
+- `MemoryMarshal.Cast`, `AsBytes`, `CreateSpan`, `CreateReadOnlySpan`, `GetReference`.
+
+Every thread has its own copy of a table. A large one that many threads read belongs into a buffer. As everywhere in kernels there is no check of indices, and `CopyTo` into a span that is too short copies nothing and
+[ends the method](#exceptions-in-kernels-5498) instead of throwing.
 
 ## Arrays in Structures (5.4.99+)
 

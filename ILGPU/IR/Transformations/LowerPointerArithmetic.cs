@@ -302,6 +302,10 @@ namespace ILGPU.IR.Transformations
             private readonly Stack<(PhiValue.Builder Index, PhiValue Source)> pendingPhis =
                 new Stack<(PhiValue.Builder, PhiValue)>();
 
+            /// <summary>Addresses that cannot be told apart: the backends refuse them.</summary>
+            private readonly HashSet<PointerAsIntCast> refused =
+                new HashSet<PointerAsIntCast>();
+
             public Lowering(Method.Builder builder)
             {
                 this.builder = builder;
@@ -354,7 +358,7 @@ namespace ILGPU.IR.Transformations
                         Load load when moved.Contains(load.Source.Resolve()) => Lower(load),
                         Store store when moved.Contains(store.Target.Resolve()) =>
                             Lower(store),
-                        PointerAsIntCast cast => Lower(cast),
+                        PointerAsIntCast cast when !refused.Contains(cast) => Lower(cast),
                         _ => false,
                     };
                 }
@@ -1123,15 +1127,42 @@ namespace ILGPU.IR.Transformations
                 return true;
             }
 
-            /// <summary>Two addresses of one view: their indices are compared.</summary>
+            /// <summary>
+            /// Two addresses of one view: their indices are compared. If two buffers are the
+            /// same one is not known here.
+            /// </summary>
             private bool Lower(CompareValue compare)
             {
                 if (compare.Left.Resolve() is not PointerAsIntCast leftAddress ||
-                    compare.Right.Resolve() is not PointerAsIntCast rightAddress ||
-                    forms[leftAddress.Value.Resolve()] is not { } left ||
-                    forms[rightAddress.Value.Resolve()] is not { } right ||
-                    !left.Root.Matches(right.Root))
+                    forms[leftAddress.Value.Resolve()] is not { } left)
                 {
+                    return false;
+                }
+                if (compare.Right.IsPrimitive(0))
+                {
+                    return Decide(
+                        compare,
+                        AddressComparison.IsTrueForMemory(compare.Kind));
+                }
+                if (compare.Right.Resolve() is not PointerAsIntCast rightAddress ||
+                    forms[rightAddress.Value.Resolve()] is not { } right)
+                {
+                    return false;
+                }
+                if (!left.Root.Matches(right.Root))
+                {
+                    if (AddressComparison.TryCompare(
+                        left.Root.Source,
+                        right.Root.Source,
+                        compare.Kind) is { } known)
+                    {
+                        return Decide(compare, known);
+                    }
+                    if (compare.Kind is CompareKind.Equal or CompareKind.NotEqual)
+                    {
+                        refused.Add(leftAddress);
+                        refused.Add(rightAddress);
+                    }
                     return false;
                 }
                 var block = PositionAt(compare);
@@ -1152,6 +1183,14 @@ namespace ILGPU.IR.Transformations
                         CreateIndex(block, location, left, size),
                         CreateIndex(block, location, right, size),
                         compare.Kind));
+                return true;
+            }
+
+            private bool Decide(CompareValue compare, bool result)
+            {
+                Replace(
+                    compare,
+                    PositionAt(compare).CreatePrimitiveValue(compare.Location, result));
                 return true;
             }
 

@@ -3065,14 +3065,11 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             AppendLine($"{target} = {source}; // intAsPtr");
         }
 
-        /// <summary>Emits a constructor cast of the pointer value to the target integer type.</summary>
+        /// <summary>Refuses the kernel: an address is a number here only where LowerPointerArithmetic knows the buffer or array it belongs to.</summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(PointerAsIntCast value)
-        {
-            var target = Load(value); var source = Load(value.Value);
-            Declare(target);
-            AppendLine($"{target} = {target.Type}({source}); // ptrAsInt");
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(PointerAsIntCast value) =>
+            throw SpawnDev.ILGPU.UnsupportedKernelFeatureException.PointerAsNumber(global::ILGPU.Runtime.AcceleratorType.WebGL);
 
         /// <summary>
         /// Refuses the kernel: GLSL has no pointers. What pointers can do here has become an index, a field or a shift before (LowerPointerArithmetic); a copy of
