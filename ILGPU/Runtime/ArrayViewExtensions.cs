@@ -2397,18 +2397,12 @@ namespace ILGPU.Runtime
             if (data is null)
                 throw new ArgumentNullException(nameof(data));
 
-            if (data.Length < 1)
-            {
-                return new MemoryBuffer1D<T, Stride1D.Dense>(
-                    accelerator,
-                    ArrayView1D<T, Stride1D.Dense>.Empty);
-            }
-
             // Allocate the raw buffer
             var buffer = accelerator.Allocate1D<T>(data.Length);
 
             // Copy the data
-            buffer.View.CopyFromCPU(stream, data);
+            if (data.Length > 0)
+                buffer.View.CopyFromCPU(stream, data);
 
             return buffer;
         }

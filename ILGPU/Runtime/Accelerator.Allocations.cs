@@ -88,8 +88,8 @@ namespace ILGPU.Runtime
             if (leadingDimSize < 0 || leadingDimSize > int.MaxValue)
                 throw new ArgumentOutOfRangeException(nameof(extent));
 
-            // Build the stride
-            return buildStride(extent, (int)leadingDimSize);
+            // Build the stride. An extent of 0 has no elements, but strides start at 1
+            return buildStride(extent, Math.Max((int)leadingDimSize, 1));
         }
 
         /// <summary>
@@ -283,8 +283,8 @@ namespace ILGPU.Runtime
             if (leadingDimSize < 0 || leadingDimSize > int.MaxValue)
                 throw new ArgumentOutOfRangeException(nameof(extent));
 
-            // Build the stride
-            return buildStride(extent, (int)leadingDimSize);
+            // Build the stride. An extent of 0 has no elements, but strides start at 1
+            return buildStride(extent, Math.Max((int)leadingDimSize, 1));
         }
 
         /// <summary>
@@ -345,7 +345,8 @@ namespace ILGPU.Runtime
                 (ex, leadingDim) =>
                 {
                     IndexTypeExtensions.AssertIntIndexRange(ex.X);
-                    return new Stride3D.DenseXY((int)ex.X, leadingDim);
+                    int yStride = Math.Max((int)ex.X, 1);
+                    return new Stride3D.DenseXY(yStride, Math.Max(leadingDim, yStride));
                 });
 
         /// <summary>
@@ -367,7 +368,8 @@ namespace ILGPU.Runtime
                 (ex, leadingDim) =>
                 {
                     IndexTypeExtensions.AssertIntIndexRange(ex.Z);
-                    return new Stride3D.DenseZY(leadingDim, (int)ex.Z);
+                    int yStride = Math.Max((int)ex.Z, 1);
+                    return new Stride3D.DenseZY(Math.Max(leadingDim, yStride), yStride);
                 });
 
         /// <summary>
@@ -430,7 +432,8 @@ namespace ILGPU.Runtime
                 (ex, leadingDim) =>
                 {
                     IndexTypeExtensions.AssertIntIndexRange(ex.X);
-                    return new Stride3D.DenseXY((int)ex.X, leadingDim);
+                    int yStride = Math.Max((int)ex.X, 1);
+                    return new Stride3D.DenseXY(yStride, Math.Max(leadingDim, yStride));
                 },
                 xyAlignmentInBytes);
 
@@ -457,7 +460,8 @@ namespace ILGPU.Runtime
                 (ex, leadingDim) =>
                 {
                     IndexTypeExtensions.AssertIntIndexRange(ex.Z);
-                    return new Stride3D.DenseZY(leadingDim, (int)ex.Z);
+                    int yStride = Math.Max((int)ex.Z, 1);
+                    return new Stride3D.DenseZY(Math.Max(leadingDim, yStride), yStride);
                 },
                 yzAlignmentInBytes);
 
