@@ -42,6 +42,14 @@ public class CPUTests : BackendTestBase
         }
     }
 
+    // 4 groups are all cases of Stay. More work is more launches, each a step of its own: 100 groups in one launch took a busy Windows machine up to 40 s (0.4 s a group: 16 threads have to get their turn one after another
+    // at each barrier), which looked like threads that hang.
+    const int Groups = 4, Launches = 8;
+    static void InLaunches(Action<string> at, string what, Action launchAndCheck)
+    {
+        for (int launch = 1; launch <= Launches; launch++) { at($"{what}, launch {launch} of {Launches}"); launchAndCheck(); }
+    }
+
     static int Stay(int g, int size) => (g % 4) switch { 0 => size / 2, 1 => size, 2 => 1, _ => size - 1 };
 
     static void AllocatesAfterTheReturnKernel(ArrayView<int> input, ArrayView<int> output)
@@ -57,23 +65,26 @@ public class CPUTests : BackendTestBase
     [TestMethod]
     public Task CPU_Barrier_SharedMemoryAfterAnEarlyReturn() => WithOneProcessor((accelerator, at) =>
     {
-        const int groups = 100;
+        const int groups = Groups;
         foreach (int size in new[] { 16, 8, 6, 1 })
         {
-            at($"groups of {size}");
             var input = Enumerable.Range(0, groups * size).Select(i => i * 7 % 1000 + 1).ToArray();
             using var ib = accelerator.Allocate1D(input);
             using var o = accelerator.Allocate1D<int>(input.Length);
-            o.MemSetToZero();
-            accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(AllocatesAfterTheReturnKernel)(new KernelConfig(groups, size), ib.View, o.View);
-            accelerator.Synchronize();
-            var got = o.GetAsArray1D();
-            for (int g = 0; g < groups; g++)
-                for (int t = 0; t < size; t++)
-                {
-                    int stay = Stay(g, size), expected = t >= stay ? 0 : input[g * size + (t + 1) % stay];
-                    if (got[g * size + t] != expected) throw new Exception($"group {g}, thread {t} ({stay} of {size} stay): {got[g * size + t]}, expected {expected}");
-                }
+            var kernel = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(AllocatesAfterTheReturnKernel);
+            InLaunches(at, $"groups of {size}", () =>
+            {
+                o.MemSetToZero();
+                kernel(new KernelConfig(groups, size), ib.View, o.View);
+                accelerator.Synchronize();
+                var got = o.GetAsArray1D();
+                for (int g = 0; g < groups; g++)
+                    for (int t = 0; t < size; t++)
+                    {
+                        int stay = Stay(g, size), expected = t >= stay ? 0 : input[g * size + (t + 1) % stay];
+                        if (got[g * size + t] != expected) throw new Exception($"group {g}, thread {t} ({stay} of {size} stay): {got[g * size + t]}, expected {expected}");
+                    }
+            });
         }
     });
 
@@ -87,18 +98,22 @@ public class CPUTests : BackendTestBase
     [TestMethod]
     public Task CPU_Barrier_CountsTheThreadsThatAreLeft() => WithOneProcessor((accelerator, at) =>
     {
-        const int groups = 100, size = 16;
+        const int groups = Groups, size = 16;
         using var o = accelerator.Allocate1D<int>(groups * size);
-        o.MemSetToZero();
-        accelerator.LoadStreamKernel<ArrayView<int>>(CountsAfterTheReturnKernel)(new KernelConfig(groups, size), o.View);
-        accelerator.Synchronize();
-        var got = o.GetAsArray1D();
-        for (int g = 0; g < groups; g++)
-            for (int t = 0; t < size; t++)
-            {
-                int stay = Stay(g, size), expected = t >= stay ? 0 : (stay + 1) / 2 * 4 + 2;
-                if (got[g * size + t] != expected) throw new Exception($"group {g}, thread {t} ({stay} of {size} stay): {got[g * size + t]}, expected {expected}");
-            }
+        var kernel = accelerator.LoadStreamKernel<ArrayView<int>>(CountsAfterTheReturnKernel);
+        InLaunches(at, "groups of 16", () =>
+        {
+            o.MemSetToZero();
+            kernel(new KernelConfig(groups, size), o.View);
+            accelerator.Synchronize();
+            var got = o.GetAsArray1D();
+            for (int g = 0; g < groups; g++)
+                for (int t = 0; t < size; t++)
+                {
+                    int stay = Stay(g, size), expected = t >= stay ? 0 : (stay + 1) / 2 * 4 + 2;
+                    if (got[g * size + t] != expected) throw new Exception($"group {g}, thread {t} ({stay} of {size} stay): {got[g * size + t]}, expected {expected}");
+                }
+        });
     });
 
     static void WarpBarrierAfterTheReturnKernel(ArrayView<int> input, ArrayView<int> output)
@@ -116,20 +131,24 @@ public class CPUTests : BackendTestBase
     [TestMethod]
     public Task CPU_WarpBarrier_LanesThatReturnAreNotWaitedFor() => WithOneProcessor((accelerator, at) =>
     {
-        const int groups = 100, size = 16;
+        const int groups = Groups, size = 16;
         var input = Enumerable.Range(0, groups * size).Select(i => i * 13 % 1000 + 1).ToArray();
         using var ib = accelerator.Allocate1D(input);
         using var o = accelerator.Allocate1D<int>(input.Length);
-        o.MemSetToZero();
-        accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(WarpBarrierAfterTheReturnKernel)(new KernelConfig(groups, size), ib.View, o.View);
-        accelerator.Synchronize();
-        var got = o.GetAsArray1D();
-        for (int g = 0; g < groups; g++)
-            for (int t = 0; t < size; t++)
-            {
-                int lane = t % 4, stay = 1 + (g + t / 4) % 4, first = g * size + t - lane, expected = lane >= stay ? 0 : input[first + (lane + 1) % stay] + input[first];
-                if (got[g * size + t] != expected) throw new Exception($"group {g}, thread {t} ({stay} lanes stay): {got[g * size + t]}, expected {expected}");
-            }
+        var kernel = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(WarpBarrierAfterTheReturnKernel);
+        InLaunches(at, "groups of 16", () =>
+        {
+            o.MemSetToZero();
+            kernel(new KernelConfig(groups, size), ib.View, o.View);
+            accelerator.Synchronize();
+            var got = o.GetAsArray1D();
+            for (int g = 0; g < groups; g++)
+                for (int t = 0; t < size; t++)
+                {
+                    int lane = t % 4, stay = 1 + (g + t / 4) % 4, first = g * size + t - lane, expected = lane >= stay ? 0 : input[first + (lane + 1) % stay] + input[first];
+                    if (got[g * size + t] != expected) throw new Exception($"group {g}, thread {t} ({stay} lanes stay): {got[g * size + t]}, expected {expected}");
+                }
+        });
     });
 
     // A thread that is done must not get the turn again. That takes a thread which is paused at the wrong moment, so: many launches on a machine whose processors are all busy.
