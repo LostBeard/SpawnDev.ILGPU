@@ -18,6 +18,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   those for other devices, too, which were kept for good. SpawnDev.Codecs 1.1.20 has 82 of them: 22 MB in its DLL, and 40 MB more as strings. Now each is packed by itself, 2.5 MB in all,
   and unpacked when its kernel is compiled. Measured with those 82 in .NET WebAssembly (interpreted): the first use of a kernel reads 0.4 MB in 35 ms instead of 40 MB in 315 ms. A library gets this by building with this version; the JSON of older ones is still read. The resource's name is `SpawnDev.ILGPU.PrecompiledShaders.bin`
   now. Tests `PrecompiledShaders_BundleFormat_RoundTrips`, `PrecompiledShaders_EmbeddedLibrary_UnpacksOnlyWhatIsUsed`. (Found by Lore)
+- **Shader schema version 11** (`CapabilityProfile.CurrentSchemaVersion`): shaders that an older version built into a library, or that a browser kept from an earlier visit, count as stale, because some of
+  them compute what is fixed below. Their kernels compile when they are first used until the library is built with this version.
 - **Pointers in kernels count as they do in C#.** `*(p + i)`, `p[-1]`, `p++`, `(byte*)p + 1`, `q - p`, pointers to structures, and `Unsafe.Add`, `Subtract`, `AddByteOffset`, `SubtractByteOffset` and `ByteOffset`.
   C# compiles them to additions of bytes, and ILGPU divided the bytes by the size of the target: `((byte*)p)[1]` of an int pointer read byte 0, a structure whose size is no power of two was read at the wrong place,
   and `q - p` did not compile. In the browser (WebGPU and WebGL have no pointers) indices, fields and shifts take their place, also for the bytes of a number, a float read as an int, and a pointer chosen at run time or moved in a

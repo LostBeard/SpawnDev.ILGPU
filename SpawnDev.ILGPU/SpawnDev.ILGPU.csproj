@@ -4,12 +4,12 @@
 		<TargetFramework>net10.0</TargetFramework>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-		<Version>5.4.97</Version>
+		<Version>5.4.98</Version>
 		<!-- Brief current-version highlights only. Full per-version history with code samples lives in CHANGELOG.md (linked from the README). -->
 		<!-- This is the text nuget.org shows on the listing page. It MUST lead with the version being shipped:
 		     Directory.Build.targets (SDPKG001) fails the build when the leading version differs from <Version>.
 		     It sat at "v5.4.16" through 5.4.29 because nothing checked it. -->
-		<PackageReleaseNotes>v5.4.97 (forks 2.4.53) - OpenCL: two threads can launch the same kernel at once (they got each other's arguments), built kernels can be kept on disk, page-locked arrays are page-locked, launches cost less. Every GPU backend: float comparisons are right for NaN. WebGPU: captured plans can stop on the device and go on. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v5.4.98 (forks 2.4.54) - Kernels understand more of C#: pointers count as in C#, System.Numerics vectors and matrices, records and tuples, type tests and generic numbers, throw, stackalloc. A wrong view or index on the host throws an exception instead of ending the program. A library's embedded shaders stay packed until they are needed; rebuild such libraries with this version. CUDA and OpenCL: Flush submits the work. Fixes for array literals, empty buffers, and Asin, Acos and Atan on WebGPU. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>
@@ -75,8 +75,8 @@
 		<ProjectReference Include="..\ILGPU.Algorithms\ILGPU.Algorithms.csproj" />
 	</ItemGroup>
 	<ItemGroup Condition="!Exists('$(MSBuildThisFileDirectory)..\ILGPU\ILGPU.csproj')">
-		<PackageReference Include="SpawnDev.ILGPU.Fork" Version="2.4.53" />
-		<PackageReference Include="SpawnDev.ILGPU.Algorithms.Fork" Version="2.4.53" />
+		<PackageReference Include="SpawnDev.ILGPU.Fork" Version="2.4.54" />
+		<PackageReference Include="SpawnDev.ILGPU.Algorithms.Fork" Version="2.4.54" />
 	</ItemGroup>
 
 	<ItemGroup>
