@@ -131,6 +131,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **The tests of the OpenCL backend run on GitHub, too** (`console-tests.yml`, with [PoCL](https://portablecl.org) on the processor): a second driver beside NVIDIA's.
 - **The packages `SpawnDev.ILGPU.Fork` and `SpawnDev.ILGPU.Algorithms.Fork` have the SpawnDev icon.** (Found by Seven)
 
+Gates: development machine (RTX 4070), all lanes, 13012 / 0 / 1554; SpawnDev.ILGPU.ML's kernel tests on every lane with 5.4.97-local.6 447 / 8 / 129, the 8 a fault of ML's own check of model files (Tuvok).
+
 ## 5.4.96 (forks 2.4.52) - 2026-12-23
 
 Gates: development machine (RTX 4070), all lanes, 12378 / 0 / 1443; SpawnDev.ILGPU.ML's tests on 5.4.96-local.7 2651 / 0 / 318 (Tuvok); SpawnDev.Codecs' changed kernels on 5.4.96-local.7
