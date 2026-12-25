@@ -27,6 +27,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   three. The results are the same bit for bit (compared for all floats and 300 million doubles). New lines in `MathCost_Report`.
 - **`Atan2` divides once, not up to twice, takes a third less time on Macs (WebGPU: 3.0 ms instead of 4.4 for 67 million calls), and is more exact.** It compares the coordinates first, chooses what to divide, and adds up all parts of the angle in one step. The largest error is as before (1.5 ulp), but 5.6 % of the results are not
   the float nearest to the exact angle, before 12.5 % (400 million points in all quadrants and sizes); for `double` 4.8 % and before 14.1 %. Test `Atan2_PairsOfSpecialNumbers_MatchHost`.
+- **WebGPU, WebGL: products and quotients of `double` with a factor above 8.3e34 were NaN.** An emulated `double` has the range of a `float`, up to 3.4e38, but a factor was split into its upper and lower half with
+  4097 times the factor, and that overflowed. The halves are taken from its bits now: the same results everywhere else (30 million products compared), and a multiplication and two subtractions less for each factor.
+  Test `F64Emulation_LargeFactors`.
 - **WebGPU: constants of type `double` are numbers in the shader.** Each one was a call that split the bits of the double into two or four floats, some 40 operations each time the shader ran and for the driver's compiler to go through; WebGL had the numbers
   already. Test `F64_Constants_LikeLoadedValues`.
 - **Shader schema version 14** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because the sort's kernels have changed.

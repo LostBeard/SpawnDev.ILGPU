@@ -976,12 +976,11 @@ fn f64_sub(a: emu_f64, b: emu_f64) -> emu_f64 {
     return f64_add(a, f64_neg(b));
 }
 
-// Helper: split f32 into high and low parts for multiplication
+// The upper 12 bits of a number and the rest, for a product whose parts are exact. By its bits: Dekker's 4097 * a
+// overflowed from 8.3e34 on, and every product with such a factor was NaN.
 fn f64_split(a: f32) -> vec2<f32> {
-    let c = _f32_opq(4097.0 * a);  // 2^12 + 1
-    let a_hi = _f32_opq(c - _f32_opq(c - a));
-    let a_lo = a - a_hi;
-    return vec2<f32>(a_hi, a_lo);
+    let a_hi = bitcast<f32>(bitcast<u32>(a) & 0xFFFFF000u);
+    return vec2<f32>(a_hi, a - a_hi);
 }
 
 // Helper: two-product algorithm (exact a*b = p + e)
@@ -2126,11 +2125,10 @@ fn f64_sub(a: emu_f64, b: emu_f64) -> emu_f64 {
     return f64_add(a, f64_neg(b));
 }
 
+// by its bits, see the other library: 4097 * a overflowed
 fn f64_split(a: f32) -> vec2<f32> {
-    let c = _f32_opq(4097.0 * a);
-    let a_hi = _f32_opq(c - _f32_opq(c - a));
-    let a_lo = a - a_hi;
-    return vec2<f32>(a_hi, a_lo);
+    let a_hi = bitcast<f32>(bitcast<u32>(a) & 0xFFFFF000u);
+    return vec2<f32>(a_hi, a - a_hi);
 }
 
 fn f64_two_prod(a: f32, b: f32) -> vec2<f32> {

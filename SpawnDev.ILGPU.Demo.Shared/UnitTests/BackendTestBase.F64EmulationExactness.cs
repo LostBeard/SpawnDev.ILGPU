@@ -85,6 +85,37 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             });
         });
 
+        // Factors near the largest float: the split of a factor overflowed from 8.3e34 on, and the product was NaN
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void F64X_LargeBody(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o)
+        {
+            o[i * 5] = a[i] * b[i]; o[i * 5 + 1] = b[i] * a[i]; o[i * 5 + 2] = a[i] / b[i]; o[i * 5 + 3] = b[i] / a[i]; o[i * 5 + 4] = Math.Sqrt(Math.Abs(a[i]));
+        }
+        static void F64X_Large_Dekker(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeBody(i, a, b, o);
+        static void F64X_Large_Ozaki(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeBody(i, a, b, o);
+
+        [TestMethod]
+        public async Task F64Emulation_LargeFactors() => await RunEmulatedTest(async accelerator =>
+        {
+            var x = new double[] { 1e35, 8.3e34, 8.4e34, -1.7014118346046923e38, 3.3e38, 3.4028234e38, -1e36 / 3, 2e38, 7e37 / 9, 1e30 };
+            var y = new double[] { 0.1, 4000, -1.0 / 3, 0.1, 1e-3, 0.7, 1e-12, -1.0 / 7, 3, 1e8 / 3 };
+            string wrong = "";
+            await ForEachF64Mode(accelerator, async (variant, mode) =>
+            {
+                int n = x.Length;
+                using var a = accelerator.Allocate1D(x); using var b = accelerator.Allocate1D(y); using var o = accelerator.Allocate1D<double>(n * 5);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<double>, ArrayView<double>, ArrayView<double>>(variant == 0 ? F64X_Large_Dekker : F64X_Large_Ozaki)(n, a.View, b.View, o.View);
+                await accelerator.SynchronizeAsync();
+                var got = await o.CopyToHostAsync<double>();
+                for (int i = 0; i < n; i++)
+                    foreach (var (k, what, want) in new[] { (0, "a * b", x[i] * y[i]), (1, "b * a", y[i] * x[i]), (2, "a / b", x[i] / y[i]), (3, "b / a", y[i] / x[i]), (4, "sqrt |a|", Math.Sqrt(Math.Abs(x[i]))) })
+                        // the emulated numbers have the range of a float, the last bits of a result below 1e-25 are below that range, and below 1.2e-38 a GPU may give zero
+                        if (Math.Abs(want) is < 3.4e38 and > 1e-25 && !(Math.Abs(got[i * 5 + k] - want) <= Math.Abs(want) * 1e-13)) wrong += $"\n[{mode}] {what} of {x[i]:R} and {y[i]:R}: {got[i * 5 + k]:R}, expected {want:R}";
+                        else if (Math.Abs(want) is <= 1e-25 and > 1.2e-38 && !(Math.Abs(got[i * 5 + k] - want) <= Math.Abs(want) * 1e-5)) wrong += $"\n[{mode}] {what} of {x[i]:R} and {y[i]:R}: {got[i * 5 + k]:R}, expected about {want:R}";
+            });
+            if (wrong != "") throw new Exception(wrong);
+        });
+
         // ---- 2. integer -> double ----
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

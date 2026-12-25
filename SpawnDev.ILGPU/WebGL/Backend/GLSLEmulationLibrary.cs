@@ -784,12 +784,11 @@ vec2 f64_neg(vec2 a) { return vec2(-a.x, -a.y); }
 // Based on the battle-tested luma.gl/deck.gl fp64 implementation.
 // ============================================================================
 
-// Dekker split: a = a_hi + a_lo, a_hi has <= 12 significant bits
+// a = a_hi + a_lo, a_hi has the upper 12 bits. By the bits: Dekker's 4097 * a overflowed from 8.3e34 on, and every
+// product with such a factor was NaN.
 vec2 f64_split(float a) {
-    float c = _f64_keep(4097.0 * a);
-    float a_hi = _f64_keep(c * u_one - _f64_keep(c - a));
-    float a_lo = a * u_one - a_hi;
-    return vec2(a_hi, a_lo);
+    float a_hi = uintBitsToFloat(floatBitsToUint(a) & 0xFFFFF000u);
+    return vec2(a_hi, a * u_one - a_hi);
 }
 
 // Two-sum: s = a + b exactly as (sum, error) — Knuth's algorithm
@@ -2116,10 +2115,8 @@ vec4 f64_sub(vec4 a, vec4 b) {
 }
 
 vec2 f64_split_oz(float a) {
-    float c = _f64_keep(4097.0 * a);
-    float a_hi = _f64_keep(c * u_one - _f64_keep(c - a));
-    float a_lo = a * u_one - a_hi;
-    return vec2(a_hi, a_lo);
+    float a_hi = uintBitsToFloat(floatBitsToUint(a) & 0xFFFFF000u);
+    return vec2(a_hi, a * u_one - a_hi);
 }
 
 vec2 f64_two_prod_oz(float a, float b) {
