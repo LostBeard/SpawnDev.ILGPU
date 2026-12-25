@@ -3073,17 +3073,14 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             AppendLine($"{target} = {target.Type}({source}); // ptrAsInt");
         }
 
-        /// <summary>Emits a plain copy; GLSL pointers are integer indices. A structure cannot be read through one.</summary>
+        /// <summary>
+        /// Refuses the kernel: GLSL has no pointers. What pointers can do here has become an index, a field or a shift before (LowerPointerArithmetic); a copy of
+        /// the address, as emitted until 5.4.97, gave wrong numbers without a word.
+        /// </summary>
         /// <param name="value">The IR value.</param>
-        /// <exception cref="SpawnDev.ILGPU.UnsupportedKernelFeatureException">The target is a pointer to a structure.</exception>
-        public virtual void GenerateCode(PointerCast value)
-        {
-            if (value.TargetElementType is StructureType)
-                throw SpawnDev.ILGPU.UnsupportedKernelFeatureException.PointerCast(global::ILGPU.Runtime.AcceleratorType.WebGL, $"{value.SourceElementType}", $"{value.TargetElementType}");
-            var target = Load(value); var source = Load(value.Value);
-            Declare(target);
-            AppendLine($"{target} = {source}; // ptrCast");
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(PointerCast value) =>
+            throw SpawnDev.ILGPU.UnsupportedKernelFeatureException.PointerCast(global::ILGPU.Runtime.AcceleratorType.WebGL, $"{value.SourceElementType}", $"{value.TargetElementType}");
 
         /// <summary>Emits a plain copy; GLSL has no address spaces.</summary>
         /// <param name="value">The IR value.</param>

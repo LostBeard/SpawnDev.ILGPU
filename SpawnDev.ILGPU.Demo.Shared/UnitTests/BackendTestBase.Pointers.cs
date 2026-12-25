@@ -33,9 +33,26 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static unsafe void PtrUnsafeAdd(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) =>
             o[i] = Unsafe.Add(ref v[0], i) + 3 * Unsafe.Add(ref v[5], -2) + 5 * Unsafe.Subtract(ref v[12], i) + 7 * Unsafe.Add(ref s[0], i).E + 11 * Unsafe.Add(ref v[0], (nint)i);
         static unsafe void PtrUnsafeBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) => o[i] = Unsafe.AddByteOffset(ref v[0], (nint)(4 * i)) + 3 * Unsafe.AddByteOffset(ref v[1], (nint)4);
+        static unsafe void PtrWrite(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0], q = &o[0]) *(q + i) = p[i] ^ 5; }
+        static unsafe void PtrWriteFloat(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* q = &o[0]) *(float*)(q + i) = i.X * 0.5f - 1; }
+        static unsafe void PtrFloatBits(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { float f = i.X * 0.5f - 1; fixed (int* p = &v[0]) o[i] = *(int*)&f + (int)(*(float*)(p + i) * 0) + ((byte*)&f)[3]; }
+        static unsafe void PtrLongParts(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { long x = v[i] * 300L; var p = (int*)&x; int parts = p[0] ^ p[1]; p[1] = i.X + 7; o[i] = parts + 3 * (int)(x >> 32) + 5 * (int)x; }
+        static unsafe void PtrStack(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            var a = stackalloc int[8]; for (int k = 0; k < 8; k++) a[k] = v[k + i.X];
+            var b = (byte*)a; b[4 * (i.X % 8) + 1] = 77; o[i] = *(a + i.X % 8) + 3 * a[7] + 5 * b[9];
+        }
+        static unsafe void PtrChosen(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int* q = i.X % 3 == 1 ? p + 5 : p + i; o[i] = q[2] + 3 * *(short*)(q + 1); } }
+        static unsafe void PtrBool(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { bool x = v[i] > 0, y = false; *(byte*)&y = (byte)(i.X % 2); o[i] = *(byte*)&x + (y ? 10 : 20); }
 
         // What the kernels have to give, from the C# meaning of the expressions
         static byte PtrByte(int[] v, int at) => (byte)(v[at / 4] >> (at % 4 * 8));
+
+        static int PointerStack(int i, int[] v, PointerFields[] s)
+        {
+            var bytes = new byte[32]; Buffer.BlockCopy(v, 4 * i, bytes, 0, 32); bytes[4 * (i % 8) + 1] = 77;
+            return unchecked(BitConverter.ToInt32(bytes, 4 * (i % 8)) + 3 * BitConverter.ToInt32(bytes, 28) + 5 * bytes[9]);
+        }
 
         async Task PointerCase(Accelerator accelerator, string name, Action<Index1D, ArrayView<int>, ArrayView<PointerFields>, ArrayView<int>> kernel, Func<int, int[], PointerFields[], int> want, System.Text.StringBuilder report)
         {
@@ -76,6 +93,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await PointerCase(accelerator, "a walking pointer", PtrLoop, (i, v, s) => Enumerable.Range(0, i + 1).Aggregate(0, (sum, k) => sum + v[k] * (k + 1)), r);
                 await PointerCase(accelerator, "Unsafe.Add", PtrUnsafeAdd, (i, v, s) => v[i] + 3 * v[3] + 5 * v[12 - i] + 7 * s[i].E + 11 * v[i], r);
                 await PointerCase(accelerator, "Unsafe.AddByteOffset", PtrUnsafeBytes, (i, v, s) => v[i] + 3 * v[2], r);
+                await PointerCase(accelerator, "writes", PtrWrite, (i, v, s) => v[i] ^ 5, r);
+                await PointerCase(accelerator, "a float written into ints", PtrWriteFloat, (i, v, s) => BitConverter.SingleToInt32Bits(i * 0.5f - 1), r);
+                await PointerCase(accelerator, "the bits of a float", PtrFloatBits, (i, v, s) => BitConverter.SingleToInt32Bits(i * 0.5f - 1) + (int)((uint)BitConverter.SingleToInt32Bits(i * 0.5f - 1) >> 24), r);
+                await PointerCase(accelerator, "parts of a long", PtrLongParts, (i, v, s) => ((int)(v[i] * 300L) ^ (int)(v[i] * 300L >> 32)) + 3 * (i + 7) + 5 * (int)(v[i] * 300L), r);
+                await PointerCase(accelerator, "stackalloc", PtrStack, PointerStack, r);
+                await PointerCase(accelerator, "a chosen pointer", PtrChosen, (i, v, s) => v[(i % 3 == 1 ? 5 : i) + 2] + 3 * (short)v[(i % 3 == 1 ? 5 : i) + 1], r);
+                await PointerCase(accelerator, "a bool as a byte", PtrBool, (i, v, s) => (v[i] > 0 ? 1 : 0) + (i % 2 == 1 ? 10 : 20), r);
             }
             if (r.Length > 0) throw new Exception(r.ToString());
         });
