@@ -701,9 +701,13 @@ namespace ILGPU.Frontend
             {
                 case ILOpCode.No:
                     AddFlags(ILInstructionFlags.Unchecked);
+                    // Which checks: a byte, that is not an instruction
+                    ReadByteArg();
                     return true;
                 case ILOpCode.Unaligned:
                     AddFlags(ILInstructionFlags.Unaligned);
+                    // The alignment: a byte, that is not an instruction
+                    ReadByteArg();
                     return true;
                 case ILOpCode.Volatile:
                     AddFlags(ILInstructionFlags.Volatile);

@@ -77,11 +77,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
 
         [TestMethod]
-        public async Task Algorithms_SortInsideAGroup() => await RunTest(accelerator => SortInsideAGroup(accelerator, 2, 16, 64, 256));
+        public async Task Algorithms_SortInsideAGroup() => await RunTest(accelerator => SortInsideAGroup(accelerator, 16, 64, 256));
 
-        /// <summary>A group of one thread. (PoCL 6 cannot run a group operation in it: Scripts/ConsoleTests leaves this test out there.)</summary>
+        /// <summary>Groups of one and two threads. (PoCL 6 cannot run a group operation in them: Scripts/ConsoleTests leaves this test out there.)</summary>
         [TestMethod]
-        public async Task Algorithms_SortInsideAGroupOfOne() => await RunTest(accelerator => SortInsideAGroup(accelerator, 1));
+        public async Task Algorithms_SortInsideASmallGroup() => await RunTest(accelerator => SortInsideAGroup(accelerator, 1, 2));
 
         static async Task SortInsideAGroup(Accelerator accelerator, params int[] groupSizes)
         {
@@ -148,7 +148,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (accelerator.AcceleratorType != AcceleratorType.WebGPU) await PermuteInsideAGroup(accelerator, i => (short)(3 * i), 16, 64, 256);
         });
 
-        /// <summary>Groups of one and two threads. (Too few for PoCL 6, as in <see cref="Algorithms_SortInsideAGroupOfOne"/>.)</summary>
+        /// <summary>Groups of one and two threads. (Too few for PoCL 6, as in <see cref="Algorithms_SortInsideASmallGroup"/>.)</summary>
         [TestMethod]
         public async Task Algorithms_PermuteInsideASmallGroup() => await RunTest(async accelerator =>
         {

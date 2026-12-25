@@ -91,7 +91,7 @@ namespace SpawnDev.ILGPU.WebGPU
             // CHECK may not have completed by the time the caller's sync runs, and the queued
             // error leaks into a later dispatch's sync (the rc.13 ILGPUReduceHalfTest leak).
             var capturedModule = _shaderModule;
-            accelerator.TrackShaderCheck(CheckShaderAsync(capturedModule, entryPoint, device, accelerator));
+            accelerator.TrackShaderCheck(CheckShaderAsync(capturedModule, entryPoint, device, accelerator, wgslSource));
         }
 
         /// <summary>
@@ -277,7 +277,19 @@ namespace SpawnDev.ILGPU.WebGPU
             Accelerator.Dispatch(this, workgroupCountX, workgroupCountY, workgroupCountZ);
         }
 
-        private static async Task CheckShaderAsync(GPUShaderModule shaderModule, string entryPoint, GPUDevice device, WebGPUNativeAccelerator accelerator)
+        /// <summary>The lines of the shader around an error, and the line in which each variable of the wrong line appears first.</summary>
+        private static string LinesAround(string[] lines, int number)
+        {
+            var result = new System.Text.StringBuilder();
+            if (number < 1 || number > lines.Length) return "";
+            foreach (System.Text.RegularExpressions.Match name in System.Text.RegularExpressions.Regex.Matches(lines[number - 1], @"\b[a-z]\w*_\w+\b"))
+                for (int i = 0; i < number - 4; i++)
+                    if (System.Text.RegularExpressions.Regex.IsMatch(lines[i], $@"\b{name.Value}\b")) { result.Append($"\n      {i + 1}: {lines[i].Trim()}"); break; }
+            for (int i = Math.Max(0, number - 4); i < Math.Min(lines.Length, number + 2); i++) result.Append($"\n    {(i == number - 1 ? "> " : "  ")}{i + 1}: {lines[i].TrimEnd()}");
+            return result.ToString();
+        }
+
+        private static async Task CheckShaderAsync(GPUShaderModule shaderModule, string entryPoint, GPUDevice device, WebGPUNativeAccelerator accelerator, string source)
         {
             try
             {
@@ -295,11 +307,12 @@ namespace SpawnDev.ILGPU.WebGPU
                     try
                     {
                         using var info = await shaderModule.GetCompilationInfo();
+                        string[]? lines = null;
                         foreach (var msg in info.Messages)
                         {
                             if (msg.Type == "error")
                             {
-                                errorMsg += $"\n  L{msg.LineNum}:{msg.LinePos} - {msg.Message}";
+                                errorMsg += $"\n  L{msg.LineNum}:{msg.LinePos} - {msg.Message}{LinesAround(lines ??= source.Split('\n'), (int)msg.LineNum)}";
                                 if (Backend.WebGPUBackend.VerboseLogging)
                                     Backend.WebGPUBackend.Log($"[WGSL-ERROR] {entryPoint} L{msg.LineNum}:{msg.LinePos} - {msg.Message}");
                             }

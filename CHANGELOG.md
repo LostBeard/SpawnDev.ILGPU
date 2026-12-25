@@ -28,6 +28,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Tables of constants in kernels:** `ReadOnlySpan<int> table = [2, 3, 5];`, `"text"u8`, a property `static ReadOnlySpan<byte> Table => [...]`, `stackalloc int[] { 1, 2, 3 }`, and constants for a `params ReadOnlySpan<T>`, for all number types
   and enumerations. .NET reads them from the memory of the assembly; a kernel gets them as an array of the thread, filled once at its beginning. Spans of an array (`Span<int> s = array`, `array.AsSpan(1, 2)`) and `Fill`, `Clear`, `Reverse`,
   `IndexOf`, `Contains` and `SequenceEqual` compile, too. Not yet: `[a, b, 3]` with values that are not constant (C# makes an inline array of it), and `CopyTo`.
+- **Fixed: the prefix `unaligned.` in the code of a kernel** (C# writes it in front of the copy for `stackalloc int[] { 1, 2, 3 }`, .NET in `Unsafe.ReadUnaligned`): its alignment was read as an instruction, a 4 as "load argument 2". Such a kernel
+  did not compile, or loaded a value too many. An error of the original ILGPU, too.
+- **WebGPU:** the message about a shader the browser refuses shows the lines around the error.
 - **Velocity: `Warp.Barrier()` waits for the threads of its warp only.** It waited for the whole group, so warps that take different numbers of steps passed each other's barriers, and a `Group.Barrier()` behind them let threads
   read shared memory too early. It costs nothing now, which makes random numbers (`RNGView.Next`) faster. Test `GroupModel_WarpsWithDifferentSteps`.
 - **Wasm:** `LongIndex2D` and `LongIndex3D` as kernel arguments. Test `GroupModel_ExplicitLaunch_FirstArgumentOfAnyType`.
