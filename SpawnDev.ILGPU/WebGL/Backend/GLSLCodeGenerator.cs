@@ -2156,6 +2156,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(LoadElementAddress value)
         {
+            SpawnDev.ILGPU.UnsupportedKernelFeatureException.ThrowIfMovedPointer(global::ILGPU.Runtime.AcceleratorType.WebGL, value);
             var target = Load(value);
             var source = Load(value.Source);
             var offset = Load(value.Offset);

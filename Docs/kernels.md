@@ -643,7 +643,7 @@ WebGPU and WebGL have no pointers. ILGPU turns each address into the index of th
 
 - a pointer chosen at run time must point into ONE view in all cases;
 - a part of a number can be read everywhere, but written in local variables only: in a buffer, another thread could write the rest of the same number at the same time;
-- a position within a structure must be known when the kernel is compiled (a field is; `((int*)&s)[k]` with a variable `k` is not).
+- a position within a structure must be known when the kernel is compiled (a field is; `((int*)&s)[k]` with a variable `k` is not), so fixed buffers (`fixed int V[4]`) do not work there.
 
 What is not possible is refused when the kernel is compiled (`UnsupportedKernelFeatureException`).
 

@@ -6353,6 +6353,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         public override void GenerateCode(LoadElementAddress value)
         {
+            SpawnDev.ILGPU.UnsupportedKernelFeatureException.ThrowIfMovedPointer(global::ILGPU.Runtime.AcceleratorType.WebGPU, value);
             var target = Load(value);
             var offset = Load(value.Offset);
 

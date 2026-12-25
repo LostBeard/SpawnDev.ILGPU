@@ -51,6 +51,20 @@ public class UnsupportedKernelFeatureException : NotSupportedException
         new($"a pointer to {from} used as a pointer to {to} (a fixed buffer, for example)", backend,
             "Use separate fields, or an array created in the kernel, instead of a fixed buffer.");
 
+    /// <summary>
+    /// Throws for the address of an element that is counted from another address, not from a view or an array: what LowerPointerArithmetic could not turn into an index. Shader languages have no such
+    /// addresses, and the code written for one did not compile.
+    /// </summary>
+    internal static void ThrowIfMovedPointer(AcceleratorType backend, global::ILGPU.IR.Values.LoadElementAddress address)
+    {
+        global::ILGPU.IR.Value source = address.Source.Resolve();
+        while (source is global::ILGPU.IR.Values.AddressSpaceCast cast)
+            source = cast.Value.Resolve();
+        if (source.Type is global::ILGPU.IR.Types.PointerType pointer && !(source is global::ILGPU.IR.Values.Alloca { IsSimpleAllocation: false }))
+            throw new UnsupportedKernelFeatureException($"a pointer to {pointer.ElementType} moved to a place that is not known when the kernel is compiled (a fixed buffer, for example)", backend,
+                "Point into a view or an array created in the kernel, and use separate fields instead of a fixed buffer.");
+    }
+
     /// <summary>The <see cref="Feature"/> of an inline PTX block (<c>CudaAsm.Emit</c>) on a backend other than CUDA.</summary>
     public const string InlinePtxFeature = "CudaAsm.Emit (inline PTX)";
 

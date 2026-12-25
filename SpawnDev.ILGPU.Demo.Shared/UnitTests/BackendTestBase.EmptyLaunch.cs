@@ -68,13 +68,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task ImpossibleLaunch_Throws() => await RunTest(async accelerator =>
         {
             var wrong = new System.Text.StringBuilder(); using var data = accelerator.Allocate1D(new int[64]);
-            void Refused(string what, Action launch)
+            void Refused(string what, Action launch, bool whenLoaded = false)
             {
                 try { launch(); wrong.Append($" {what}: no exception;"); }
                 catch (ArgumentOutOfRangeException) { }
                 catch (OverflowException) { }
-                catch (NotSupportedException) { }     // a 64-bit index, when the kernel is loaded
-                catch (Exception e) when (e.InnerException is NotSupportedException) { }
+                catch (Exception e) when (whenLoaded && (e is NotSupportedException || e.InnerException is NotSupportedException)) { }
                 catch (Exception e) { wrong.Append($" {what}: {e.GetType().Name} {e.Message.Split('\n')[0]};"); }
             }
             var line = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, int>(EmptyLaunch1D);
@@ -87,7 +86,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Refused("3D, 4 x -4 x -4", () => space(new Index3D(4, -4, -4), data.View, 4, 4));
             Refused("groups, -2 x -3", () => new KernelConfig(new Index2D(-2, -3), new Index2D(4, 4)));
             Refused("groups of -2 x -2 threads", () => new KernelConfig(new Index2D(2, 2), new Index2D(-2, -2)));
-            Refused("1D, 2^32 + 16", () => accelerator.LoadAutoGroupedStreamKernel<LongIndex1D, ArrayView<int>, int>(ImpossibleLaunchLong)((1L << 32) + 16, data.View, 1));
+            Refused("1D, 2^32 + 16", () => accelerator.LoadAutoGroupedStreamKernel<LongIndex1D, ArrayView<int>, int>(ImpossibleLaunchLong)((1L << 32) + 16, data.View, 1), whenLoaded: true);     // a 64-bit index is refused as such
             await accelerator.SynchronizeAsync();
             if ((await data.CopyToHostAsync<int>()).Any(x => x != 0)) wrong.Append(" a refused launch has run;");
             if (wrong.Length > 0) throw new Exception(wrong.ToString());
