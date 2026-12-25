@@ -489,5 +489,47 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (got2[g] != 7090 + (g & 7))
                     throw new Exception($"Index2D argument: out[{g}] = {got2[g]}, expected {7090 + (g & 7)} (the passed (7, 9))");
         });
+
+        public struct GmPair { public int A; public float B; }
+
+        static void GmFirstLongIndex1(LongIndex1D first, ArrayView<int> data) => data[Grid.GlobalIndex.X] = (int)(first.X >> 3) + Group.IdxX;
+        static void GmFirstLongIndex2(LongIndex2D first, ArrayView<int> data) => data[Grid.GlobalIndex.X] = (int)(first.X * 100 + first.Y) + Group.IdxX;
+        static void GmFirstLongIndex3(LongIndex3D first, ArrayView<int> data) => data[Grid.GlobalIndex.X] = (int)(first.X * 10000 + first.Y * 100 + first.Z) + Group.IdxX;
+        static void GmFirstLong(long first, ArrayView<int> data) => data[Grid.GlobalIndex.X] = (int)(first >> 32) + Group.IdxX;
+        static void GmFirstFloat(float first, ArrayView<int> data) => data[Grid.GlobalIndex.X] = (int)(first * 4f) + Group.IdxX;
+        static void GmFirstDouble(double first, ArrayView<int> data) => data[Grid.GlobalIndex.X] = (int)(first * 4.0) + Group.IdxX;
+        static void GmFirstUInt(uint first, ArrayView<int> data) => data[Grid.GlobalIndex.X] = (int)(first >> 28) + Group.IdxX;
+        static void GmFirstStruct(GmPair first, ArrayView<int> data) => data[Grid.GlobalIndex.X] = first.A + (int)(first.B * 2f) + Group.IdxX;
+        static void GmSecondLongIndex(ArrayView<int> data, LongIndex1D second) => data[Grid.GlobalIndex.X] = (int)(second.X >> 3) + Group.IdxX;
+
+        // The first argument of a grouped kernel can be of any type
+        [TestMethod]
+        public async Task GroupModel_ExplicitLaunch_FirstArgumentOfAnyType() => await RunTest(async accelerator =>
+        {
+            const int group = 4, n = 12; var config = new KernelConfig(n / group, group); var wrong = new System.Text.StringBuilder();
+            async Task Check(string what, int expected, Action<ArrayView<int>> launch)
+            {
+                try
+                {
+                    using var data = accelerator.Allocate1D<int>(n); launch(data.View.AsContiguous()); await accelerator.SynchronizeAsync();
+                    var got = await data.CopyToHostAsync<int>();
+                    for (int i = 0; i < n; i++) if (got[i] != expected + i % group) { wrong.Append($" {what}: [{i}] = {got[i]}, expected {expected + i % group};"); return; }
+                }
+                catch (Exception e) { wrong.Append($" {what}: {e.GetType().Name} {e.Message.Split('\n')[0]};"); }
+            }
+            await Check("LongIndex1D", 5000, data => accelerator.LoadStreamKernel<LongIndex1D, ArrayView<int>>(GmFirstLongIndex1)(config, new LongIndex1D(40000), data));
+            if (accelerator.AcceleratorType != AcceleratorType.Wasm) // refused there, with a message
+            {
+                await Check("LongIndex2D", 709, data => accelerator.LoadStreamKernel<LongIndex2D, ArrayView<int>>(GmFirstLongIndex2)(config, new LongIndex2D(7, 9), data));
+                await Check("LongIndex3D", 70911, data => accelerator.LoadStreamKernel<LongIndex3D, ArrayView<int>>(GmFirstLongIndex3)(config, new LongIndex3D(7, 9, 11), data));
+            }
+            await Check("long", 77, data => accelerator.LoadStreamKernel<long, ArrayView<int>>(GmFirstLong)(config, (77L << 32) + 5, data));
+            await Check("float", 9, data => accelerator.LoadStreamKernel<float, ArrayView<int>>(GmFirstFloat)(config, 2.25f, data));
+            await Check("double", 9, data => accelerator.LoadStreamKernel<double, ArrayView<int>>(GmFirstDouble)(config, 2.25, data));
+            await Check("uint", 13, data => accelerator.LoadStreamKernel<uint, ArrayView<int>>(GmFirstUInt)(config, 0xD0000001u, data));
+            await Check("a struct", 105, data => accelerator.LoadStreamKernel<GmPair, ArrayView<int>>(GmFirstStruct)(config, new GmPair { A = 100, B = 2.5f }, data));
+            await Check("LongIndex1D as second", 5000, data => accelerator.LoadStreamKernel<ArrayView<int>, LongIndex1D>(GmSecondLongIndex)(config, data, new LongIndex1D(40000)));
+            if (wrong.Length > 0) throw new Exception(wrong.ToString());
+        });
     }
 }

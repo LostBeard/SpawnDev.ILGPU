@@ -2357,8 +2357,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     break;
             }
 
-            // Bind the implicit index parameter (only for auto-grouped kernels, not LoadStreamKernel)
-            if (Method.Parameters.Count > 0 && EntryPoint.IndexType != IndexType.None)
+            // Bind the index parameter. The first argument of a grouped kernel that is no Index1D/2D/3D is an argument like the others (it was declared as an int).
+            if (Method.Parameters.Count > 0 && KernelParamOffset > 0)
             {
                 var indexParam = Method.Parameters[0];
                 string idxType = EntryPoint.IndexType switch
