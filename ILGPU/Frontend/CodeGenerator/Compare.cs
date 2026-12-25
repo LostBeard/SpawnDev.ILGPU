@@ -51,8 +51,10 @@ namespace ILGPU.Frontend
         /// <param name="flags">The comparison flags.</param>
         private Value CreateCompare(CompareKind compareKind, CompareFlags flags)
         {
-            var right = Block.PopCompareValue(Location, ConvertFlags.None);
-            var left = Block.PopCompareValue(Location, ConvertFlags.None);
+            var right = BoxAsCondition(
+                Block.PopCompareValue(Location, ConvertFlags.None));
+            var left = BoxAsCondition(
+                Block.PopCompareValue(Location, ConvertFlags.None));
             return CreateCompare(
                 left,
                 right,

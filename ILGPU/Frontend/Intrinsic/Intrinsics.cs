@@ -293,9 +293,13 @@ namespace ILGPU.Frontend.Intrinsic
 
             // Convert unsafe data into target chunks and emit
             // appropriate store instructions
-            Value target = builder.CreateArrayToViewCast(location, context[0]);
-            var arrayType = target.Type.As<ViewType>(location);
+            Value array = context[0];
+            var arrayType = array.Type.As<ArrayType>(location);
             var elementType = arrayType.ElementType.LoadManagedType();
+            // The elements of an array with several dimensions follow each other
+            Value? view = arrayType.NumDimensions > 1
+                ? builder.CreateArrayToViewCast(location, array)
+                : null;
 
             // Convert values to IR values
             int elementSize = Interop.SizeOf(elementType);
@@ -310,13 +314,22 @@ namespace ILGPU.Frontend.Intrinsic
                 var targetIndex = builder.CreatePrimitiveValue(location, i);
 
                 // Store element
-                builder.CreateStore(
-                    location,
-                    builder.CreateLoadElementAddress(
+                Value elementAddress;
+                if (view is null)
+                {
+                    var addressBuilder =
+                        builder.CreateLoadArrayElementAddress(location, array);
+                    addressBuilder.Add(targetIndex);
+                    elementAddress = addressBuilder.Seal();
+                }
+                else
+                {
+                    elementAddress = builder.CreateLoadElementAddress(
                         location,
-                        target,
-                        targetIndex),
-                    irValue);
+                        view,
+                        targetIndex);
+                }
+                builder.CreateStore(location, elementAddress, irValue);
             }
         }
 

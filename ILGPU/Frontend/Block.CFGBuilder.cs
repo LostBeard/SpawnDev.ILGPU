@@ -202,6 +202,7 @@ namespace ILGPU.Frontend
                 var targetBlock = blockMapping[target];
                 AddSuccessor(current, targetBlock);
                 targetBlock.StackCounter = stackCounter;
+                targetBlock.InitialStackCounter = stackCounter;
                 var targetIdx = offsetMapping[target];
                 SetupBasicBlocks(visited, targetBlock, targetIdx);
             }
@@ -236,6 +237,7 @@ namespace ILGPU.Frontend
                         // Wire current and new block
                         AddSuccessor(current, other);
                         other.StackCounter = stackCounter;
+                        other.InitialStackCounter = stackCounter;
                         SetupBasicBlocks(visited, other, instructionIdx);
                         break;
                     }

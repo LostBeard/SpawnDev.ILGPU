@@ -96,6 +96,7 @@ namespace ILGPU.Frontend
                 Method.IsNotCapturingLambda() ? 1 : 0;
 
             // Check for SSA variables
+            var usedLocals = new HashSet<int>();
             for (int i = 0, e = DisassembledMethod.Count; i < e; ++i)
             {
                 var instruction = DisassembledMethod[i];
@@ -110,6 +111,11 @@ namespace ILGPU.Frontend
                         variables.Add(new VariableRef(
                             instruction.GetArgumentAs<int>(),
                             VariableRefType.Local));
+                        usedLocals.Add(instruction.GetArgumentAs<int>());
+                        break;
+                    case ILInstructionType.Ldloc:
+                    case ILInstructionType.Stloc:
+                        usedLocals.Add(instruction.GetArgumentAs<int>());
                         break;
                 }
             }
@@ -178,6 +184,9 @@ namespace ILGPU.Frontend
             var localVariables = Method.GetMethodBody().AsNotNull().LocalVariables;
             for (int i = 0, e = localVariables.Count; i < e; ++i)
             {
+                // A variable of code that never runs (see TypeTests) can have any type
+                if (!usedLocals.Contains(i))
+                    continue;
                 var variable = localVariables[i];
                 var variableType = builder.CreateType(variable.LocalType);
                 if (variable.LocalType.IsPointer &&
@@ -358,6 +367,30 @@ namespace ILGPU.Frontend
         }
 
         /// <summary>
+        /// Returns the index of the first instruction that creates the exception at the end
+        /// of a block, or -1 if the block does not end with a throw.
+        /// </summary>
+        /// <param name="start">The first instruction of the block.</param>
+        /// <param name="end">The end of the block.</param>
+        private int FindThrow(int start, int end)
+        {
+            if (end <= start ||
+                DisassembledMethod[end - 1].InstructionType != ILInstructionType.Throw)
+            {
+                return -1;
+            }
+            // Go back to the place where the stack held nothing of the exception yet
+            int index = end - 1;
+            for (int missing = 1; missing > 0 && index > start;)
+            {
+                --index;
+                missing += DisassembledMethod[index].PopCount -
+                    DisassembledMethod[index].PushCount;
+            }
+            return index;
+        }
+
+        /// <summary>
         /// Generates code for the given block.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -367,9 +400,16 @@ namespace ILGPU.Frontend
                 return;
 
             int endOffset = Block.InstructionOffset + Block.InstructionCount;
+            int throwOffset = FindThrow(Block.InstructionOffset, endOffset);
             for (int i = Block.InstructionOffset; i < endOffset; ++i)
             {
                 var instruction = DisassembledMethod[i];
+                if (i == throwOffset)
+                {
+                    Location = instruction.Location;
+                    MakeThrow();
+                    break;
+                }
 
                 nextInstruction = i + 1 < DisassembledMethod.Count
                     ? DisassembledMethod[i + 1]
@@ -413,6 +453,21 @@ namespace ILGPU.Frontend
                 Builder.CreateBranch(
                     Location,
                     builderTerminator.Targets[0]);
+            }
+
+            // The successors take the values on the evaluation stack by their positions: a
+            // wrong height means a wrong value
+            foreach (var successor in Block.BasicBlock.CurrentSuccessors)
+            {
+                if (cfgBuilder[successor].InitialStackCounter != Block.StackCounter)
+                {
+                    throw CompilationStackLocation.Append(Location)
+                        .GetInvalidOperationException(string.Format(
+                            ErrorMessages.InvalidStackHeight,
+                            Method.Name,
+                            Block.StackCounter,
+                            cfgBuilder[successor].InitialStackCounter));
+                }
             }
 
             // Try to seal successor back edges
