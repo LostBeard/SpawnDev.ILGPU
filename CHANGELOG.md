@@ -51,7 +51,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (Velocity): `true` in memory was the byte 255, not 1**, seen through a pointer to a local `bool` (`*(byte*)&flag`). Test `Pointers_LikeDotNet`.
 - **FIX: `ReconstructFromElementIndex` of the general strides.** It ignored the stride in 1D, divided the wrong coordinate in 2D and multiplied the strides in 3D. Test `Strides_General_ElementBackToIndex`.
 - **FIX: a buffer made from an array without elements (`Allocate1D(new T[0])`, and the ones for two and three dimensions) is a buffer like any other.** It had no memory at all: disposing of it threw a
-  `NullReferenceException`, which ends the whole program where Intel's OpenCL driver for processors is loaded, and clearing it an `ArgumentNullException`. It is an old fault of ILGPU. Such buffers of two and three
+  `NullReferenceException`, and clearing the view of any empty buffer an `ArgumentNullException`. These are old faults of ILGPU. Such buffers of two and three
   dimensions also keep their extents now (0 x 5 was 0 x 0), and extents with a 0 can be allocated: `Allocate2DDenseX<T>(new LongIndex2D(0, 5))` failed with "yStride out of range".
   Tests `EmptyArray_*`. (Found by Tuvok)
 - **FIX (OpenCL on Linux): a null access or an integer division by zero stays an exception after Intel's driver for processors is loaded.** .NET makes these exceptions from signals. That driver installs

@@ -637,7 +637,8 @@ namespace ILGPU.Runtime
             byte value)
             where TView : IContiguousArrayView
         {
-            if (!view.IsValid)
+            // Not IsValid: it is false for every view without elements
+            if (view.Buffer is null)
                 throw new ArgumentNullException(nameof(view));
             if (view.HasNoData())
                 return;

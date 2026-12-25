@@ -296,8 +296,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             o[i] = i + 1 + (int)v.Length * 1000 + v.IntExtent.X * 10000 + v.IntExtent.Y * 100000 + v.IntExtent.Z * 1000000;
 
         /// <summary>
-        /// A buffer made from an array without elements is a buffer like any other. It had no memory at all: its Dispose threw a NullReferenceException,
-        /// clearing it an ArgumentNullException.
+        /// A buffer made from an array without elements is a buffer like any other. It had no memory at all: its Dispose threw a NullReferenceException.
+        /// Clearing the view of any empty buffer threw an ArgumentNullException.
         /// </summary>
         [TestMethod]
         public async Task EmptyArray_BecomesABufferLikeAnyOther() => await RunTest(async accelerator =>
@@ -308,8 +308,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             {
                 string what = $"new {typeof(T).Name}[0] on {BackendName}";
                 var buffer = accelerator.Allocate1D(new T[0]);
-                if (buffer.Length != 0 || buffer.View.Length != 0 || !buffer.View.IsValid) throw new Exception($"{what}: length {buffer.Length}, view of {buffer.View.Length}, valid: {buffer.View.IsValid}");
+                if (buffer.Length != 0 || buffer.View.Length != 0 || buffer.Buffer == null) throw new Exception($"{what}: length {buffer.Length}, view of {buffer.View.Length}, no memory: {buffer.Buffer == null}");
                 buffer.MemSetToZero();
+                buffer.View.MemSetToZero();
                 buffer.View.CopyFromCPU(new T[0]);
                 accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<T>, ArrayView<int>>(EmptyArray_1DKernel)(N, buffer.View, o.View);
                 var got = await o.CopyToHostAsync<int>();
