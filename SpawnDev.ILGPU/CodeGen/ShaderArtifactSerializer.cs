@@ -388,7 +388,7 @@ public static class ShaderArtifactSerializer
         var export = new ShaderCacheExport { LibraryVersion = LibraryVersion };
         foreach (var (kernelId, profileKey, specKey, artifact) in ShaderArtifactCache.Snapshot())
         {
-            if (artifact.Backend != AcceleratorType.WebGPU || artifact.Source is null) continue;
+            if (artifact.Backend != AcceleratorType.WebGPU || artifact.PackedSource is null) continue;
             if (artifact.CodegenMetadata is not WebGPUBackend.WebGPUKernelMetadata meta) continue;
             if (!IsExportable(kernelId)) continue;
             // what the shader was generated from: carried over for an imported artifact, walked from the kernel's IL for one of

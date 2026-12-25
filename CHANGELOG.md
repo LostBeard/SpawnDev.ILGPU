@@ -10,6 +10,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   rounds and the other the empty ones. One-dimensional launches only. `VelocityKernel.Trials` and `ChosenByTrial` show what happened. Tests `AdaptiveHostLaunch_*`. (Found and measured by Geordi)
 - **`Accelerator.GetLiveChildObjects()`**: the buffers, streams and kernels that still exist, for finding out what a program keeps or keeps creating. `NumberChildObjects` counts
   the ones that are gone, too, until its list is cleaned up. Test `LiveChildObjects_AreThoseThatExist`. (Asked for by Tuvok)
+- **The shaders that a library carries in its DLL stay packed until one is needed.** They were stored as plain JSON, and the first use of any kernel of the library read all of them into strings,
+  those for other devices, too, which were kept for good. SpawnDev.Codecs 1.1.20 has 82 of them: 22 MB in its DLL, and about 40 MB more as strings. Now each is packed by itself, 2.5 MB in all,
+  and unpacked when its kernel is compiled. A library gets this by building with this version; the JSON of older ones is still read. The resource's name is `SpawnDev.ILGPU.PrecompiledShaders.bin`
+  now. Tests `PrecompiledShaders_BundleFormat_RoundTrips`, `PrecompiledShaders_EmbeddedLibrary_UnpacksOnlyWhatIsUsed`. (Found by Lore)
 
 ## 5.4.97 (forks 2.4.53) - unreleased
 

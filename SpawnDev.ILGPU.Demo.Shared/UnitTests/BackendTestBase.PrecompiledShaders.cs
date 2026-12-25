@@ -170,6 +170,98 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Console.WriteLine($"[ShaderExport] embedded library shader hit with no setup ({bundle.Entries.Count} shipped, device {deviceKey[..Math.Min(40, deviceKey.Length)]}...)");
         });
 
+        // A library's shaders stay packed inside its DLL until one is needed: a library can carry many megabytes of them, of which
+        // a device uses a few (SpawnDev.Codecs 1.1.20: 82 shaders, 22 MB; as strings they took 40 MB more, for good).
+        [TestMethod]
+        public async Task PrecompiledShaders_EmbeddedLibrary_UnpacksOnlyWhatIsUsed() =>
+            await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator)
+                throw new UnsupportedTestException("WebGPU-only (the library embeds WebGPU profiles).");
+            var lib = typeof(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels).Assembly;
+            // a bundle of this test's own: nobody has asked it for anything yet
+            var fresh = EmbeddedShaderBundles.Read(() => lib.GetManifestResourceStream(EmbeddedShaderBundles.ResourceName))
+                ?? throw new Exception($"{lib.GetName().Name} has no readable resource {EmbeddedShaderBundles.ResourceName}");
+            if (fresh.Entries.Count < 2) throw new Exception($"the test needs a library with two shaders, this one has {fresh.Entries.Count}");
+            foreach (var e in fresh.Entries)
+                if (e.PackedSource is null || e.PackedSource.IsRead) throw new Exception($"{e.Meta.KernelId}: {(e.PackedSource is null ? "no text" : "unpacked before anybody asked for it")}");
+            var text = fresh.Entries[0].Source!;
+            if (!text.Contains("@compute", StringComparison.Ordinal)) throw new Exception("the first shader's text is no WGSL: " + text[..Math.Min(200, text.Length)]);
+            if (!ReferenceEquals(text, fresh.Entries[0].Source)) throw new Exception("the text was unpacked twice");
+            for (int i = 1; i < fresh.Entries.Count; i++)
+                if (fresh.Entries[i].PackedSource!.IsRead) throw new Exception($"asking for shader 0 unpacked shader {i}, too");
+
+            // the bundle ILGPU itself uses: loading a kernel unpacks that kernel's shader and no other
+            var used = EmbeddedShaderBundles.Get(lib)!;
+            var before = used.Entries.Where(e => e.PackedSource!.IsRead).ToHashSet();
+            ShaderArtifactCache.Clear();
+            ShaderArtifactCache.ResetStats();
+            accelerator.ClearCache(ClearCacheMode.Everything);
+            using var buf = accelerator.Allocate1D(new float[] { 1, 2, 3, 4 });
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, float>(SpawnDev.ILGPU.EmbeddedShadersTestLib.EmbeddedKernels.ScaleAddThree)((Index1D)4, buf.View, 2f);
+            var r = await buf.CopyToHostAsync<float>();
+            if (ShaderArtifactCache.Hits < 1) throw new Exception("the library's shader was not used");
+            if (r[0] != 5f || r[3] != 11f) throw new Exception($"wrong result: {r[0]}, {r[3]}");
+            if (!used.Entries.Any(e => e.PackedSource!.IsRead && e.Meta.KernelId.Contains("ScaleAddThree", StringComparison.Ordinal))) throw new Exception("the used shader does not count as unpacked: the check sees nothing");
+            foreach (var e in used.Entries)
+                if (e.PackedSource!.IsRead && !before.Contains(e) && !e.Meta.KernelId.Contains("ScaleAddThree", StringComparison.Ordinal))
+                    throw new Exception($"loading ScaleAddThree unpacked {e.Meta.KernelId}, too");
+        });
+
+        // The resource a library's shaders are stored in: what is written is read back, the JSON of a library built before 5.4.98 is
+        // still read, and bytes that are no bundle give null (the kernels are generated then).
+        [TestMethod]
+        public async Task PrecompiledShaders_BundleFormat_RoundTrips()
+        {
+            await Task.CompletedTask;
+            static EmbeddedShaderBundleEntry Entry(string kernel, string backend, string? source, byte[]? binary) => new()
+            {
+                Meta = new ShaderArtifactMeta { KernelId = kernel, Backend = backend, ProfileCacheKey = "key of " + kernel },
+                Wildcards = new() { "f16" }, SpecKey = "128", EntryPointName = "Kernel_" + kernel, Source = source, Binary = binary,
+            };
+            var random = new Random(5);
+            var module = new byte[5000];
+            random.NextBytes(module);
+            var bundle = new EmbeddedShaderBundle { CodegenVersion = ShaderArtifactSerializer.CodegenVersion };
+            bundle.Entries.Add(Entry("A", "WebGPU", string.Concat(Enumerable.Range(0, 3000).Select(i => $"let v{i} = {i}u;\n")), null));
+            bundle.Entries.Add(Entry("B", "WebGPU", "", null));
+            bundle.Entries.Add(Entry("C", "Wasm", null, module));
+            bundle.Entries.Add(Entry("D", "WebGL", "// \u00e4\u20ac\U0001F596 \"quoted\" \\", null));
+            bundle.Entries.Add(Entry("E", "Wasm", "(module)", Array.Empty<byte>()));
+            bundle.Entries.Add(Entry("F", "WebGPU", null, null));
+
+            void Check(EmbeddedShaderBundle? read, bool packed, string what)
+            {
+                if (read is null) throw new Exception($"{what}: not read");
+                if (read.CodegenVersion != bundle.CodegenVersion || read.Entries.Count != bundle.Entries.Count) throw new Exception($"{what}: version {read.CodegenVersion}, {read.Entries.Count} entries");
+                if (packed && read.Entries.Any(e => e.PackedSource is { IsRead: true } || e.PackedBinary is { IsRead: true })) throw new Exception($"{what}: unpacked before anybody asked");
+                for (int i = read.Entries.Count - 1; i >= 0; i--)   // from the back: no shader depends on the one before it
+                {
+                    EmbeddedShaderBundleEntry a = bundle.Entries[i], b = read.Entries[i];
+                    if (a.Source != b.Source) throw new Exception($"{what}: another text in {a.Meta.KernelId}");
+                    if (a.Binary is null != b.Binary is null || (a.Binary is not null && !a.Binary.AsSpan().SequenceEqual(b.Binary))) throw new Exception($"{what}: another module in {a.Meta.KernelId}");
+                    if (a.Meta.KernelId != b.Meta.KernelId || a.Meta.ProfileCacheKey != b.Meta.ProfileCacheKey || a.SpecKey != b.SpecKey || a.EntryPointName != b.EntryPointName || b.Wildcards is not ["f16"])
+                        throw new Exception($"{what}: another record in {a.Meta.KernelId}");
+                }
+            }
+            var bytes = EmbeddedShaderBundles.Serialize(bundle);
+            Check(EmbeddedShaderBundles.Deserialize(new MemoryStream(bytes)), packed: true, "the resource");
+            if (bundle.Entries[0].Source!.Length < bytes.Length * 3) throw new Exception($"{bytes.Length} bytes for a text of {bundle.Entries[0].Source!.Length}: not packed");
+            Check(EmbeddedShaderBundles.Deserialize(new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(bundle, EmbeddedShaderBundleJsonContext.Default.EmbeddedShaderBundle))), packed: false, "JSON");
+            Check(EmbeddedShaderBundles.Deserialize(new MemoryStream(EmbeddedShaderBundles.Serialize(EmbeddedShaderBundles.Deserialize(new MemoryStream(bytes))!))), packed: true, "written again");
+
+            for (int length = 0; length < bytes.Length; length += length < 400 ? 1 : 97)
+                if (EmbeddedShaderBundles.Deserialize(new MemoryStream(bytes, 0, length)) is not null) throw new Exception($"the first {length} of {bytes.Length} bytes were taken for a bundle");
+            if (EmbeddedShaderBundles.Deserialize(new MemoryStream(bytes.Append((byte)0).ToArray())) is not null) throw new Exception("a byte too many was not noticed");
+            var damaged = (byte[])bytes.Clone();
+            damaged[^30] ^= 0x10;   // in the last module or text
+            var broken = EmbeddedShaderBundles.Deserialize(new MemoryStream(damaged)) ?? throw new Exception("a damaged text must not cost the index");
+            bool noticed = false;
+            try { foreach (var e in broken.Entries) { _ = e.Source; _ = e.Binary; } }
+            catch (Exception e) when (e is InvalidDataException or EndOfStreamException) { noticed = true; }
+            if (!noticed) throw new Exception("a damaged text was handed out");
+        }
+
         // An explicitly grouped kernel a library precompiles at its load's group size ([PrecompiledKernel(GroupSize = 128)]),
         // loaded with that specialization: the load hits the embedded shader, PrecompileStoredShadersAsync builds its pipeline
         // ahead (embedded shaders included, before any lookup), and the first dispatch at that group size uses that pipeline

@@ -198,13 +198,15 @@ A library that ships kernels (SpawnDev.ILGPU.ML, Codecs) sets:
 
 and marks its kernels with `[PrecompiledKernel(AcceleratorType.WebGPU, "WebGPU-Dekker-Subgroups-NativeF16")]` (or lists
 profiles in `<SpawnDevPrecompileProfiles>`). After the build, the precompiler adds ONE manifest resource,
-`SpawnDev.ILGPU.PrecompiledShaders.json` (`EmbeddedShaderBundles.ResourceName`), to the library's own DLL (output and obj, so
+`SpawnDev.ILGPU.PrecompiledShaders.bin` (`EmbeddedShaderBundles.ResourceName`), to the library's own DLL (output and obj, so
 pack, ProjectReference consumers and incremental builds all have it; a rebuild replaces it). Nothing else is needed, by the
 library or by the apps that use it: the first time ILGPU looks up a kernel of that DLL for a device, it reads the DLL's
-bundle once and registers the shaders matching the device (`EmbeddedShaderBundles`). No `Configure`, no fetch, no base URL,
+bundle once and registers the shaders matching the device (`EmbeddedShaderBundles`). Each shader is packed by itself (gzip) and
+unpacked when its kernel is first compiled, so a library's other shaders cost a page no memory but their packed size (since 5.4.98;
+before, the bundle was JSON, `SpawnDev.ILGPU.PrecompiledShaders.json`, which is still read). No `Configure`, no fetch, no base URL,
 works in workers; each assembly carries its own, so two libraries (or a library's second kernel assembly) never collide.
 A strong-name-signed assembly is refused at build (adding a resource after signing breaks the signature); use `Content` there.
-Test: `PrecompiledShaders_EmbeddedLibrary_HitsWithNoSetup` (library `SpawnDev.ILGPU.EmbeddedShadersTestLib`).
+Tests: `PrecompiledShaders_EmbeddedLibrary_*`, `PrecompiledShaders_BundleFormat_RoundTrips` (library `SpawnDev.ILGPU.EmbeddedShadersTestLib`).
 
 ### Matching a device: wildcards
 

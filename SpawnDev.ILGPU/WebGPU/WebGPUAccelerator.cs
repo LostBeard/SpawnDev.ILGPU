@@ -156,14 +156,14 @@ namespace SpawnDev.ILGPU.WebGPU
             }
             foreach (var (kernelId, artifactProfile, specKey, artifact) in ShaderArtifactCache.Snapshot())
             {
-                if (artifact.Backend != AcceleratorType.WebGPU || artifact.Source is null) continue;
+                if (artifact.Backend != AcceleratorType.WebGPU || artifact.PackedSource is not { } text) continue;
                 if (artifactProfile != profileKey) continue;   // another device
                 if (artifact.SourceAssemblies is null && !artifact.Precompiled) continue;   // generated this session: built at its first dispatch
                 embeddedUsedLastVisit.TryGetValue((kernelId, specKey), out var embeddedSizes);
                 if (artifact.Embedded && !includeEmbedded && !embeddedUsedLastVisit.ContainsKey((kernelId, specKey))) continue;   // a library's whole kernel set: what the last visit used, or all on request
                 if (!includeShadersUnusedLastVisit && artifact.UnusedVisits > 0) continue;
                 if (artifact.CodegenMetadata is WebGPUBackend.WebGPUKernelMetadata meta && meta.DynamicSharedOverrides.Count > 0) continue;
-                Build(artifact.Source, artifact.Embedded ? embeddedSizes : artifact.DispatchedGroupSizes, artifact.EntryPointName);
+                Build(text.Value, artifact.Embedded ? embeddedSizes : artifact.DispatchedGroupSizes, artifact.EntryPointName);
             }
             await Task.WhenAll(builds);
             return builds.Count;
