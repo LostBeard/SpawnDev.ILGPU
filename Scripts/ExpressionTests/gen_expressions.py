@@ -63,6 +63,9 @@ unchecked((byte)(sbyte)a + (sbyte)(byte)b)
 (AlwaysTrue ? 1 : 0) == (a & 3) ? 5 : 6
 short.CopySign((short)a == short.MinValue ? (short)1 : (short)a, (short)b)
 int.Sign(a)
+a > 0 ? (b != 0 ? 0 : 1) : 2
+a > 0 ? (b > 5 ? 1 : 0) : a - 1
+(a > 0 ? (b > 5 ? 1 : 0) : a) * 3
 (sbyte)(ushort)a / 3
 (sbyte)(byte)a / 3
 (long)(uint)(sbyte)(ushort)a
@@ -140,6 +143,8 @@ MathF.BitDecrement(x)
 MathF.MaxMagnitude(x, y)
 MathF.ScaleB(x, 3)
 MathF.Sqrt(x)
+(x > y ? 1 : 0) * 0.5f
+x > 0f ? (y > 0f ? 1 : 0) : x
 MathF.Round(x * 1000f, 2)
 float.IsNaN(MathF.Log(x, 1f)) ? 5 : 6
 float.IsNaN(MathF.Log(x, 0f)) ? 5 : 6

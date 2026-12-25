@@ -87,24 +87,27 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         struct IntExpression60 : IIntExpression { public long Get(int a, int b) => (long)((AlwaysTrue ? 1 : 0) == (a & 3) ? 5 : 6); }
         struct IntExpression61 : IIntExpression { public long Get(int a, int b) => (long)(short.CopySign((short)a == short.MinValue ? (short)1 : (short)a, (short)b)); }
         struct IntExpression62 : IIntExpression { public long Get(int a, int b) => (long)(int.Sign(a)); }
-        struct IntExpression63 : IIntExpression { public long Get(int a, int b) => (long)((sbyte)(ushort)a / 3); }
-        struct IntExpression64 : IIntExpression { public long Get(int a, int b) => (long)((sbyte)(byte)a / 3); }
-        struct IntExpression65 : IIntExpression { public long Get(int a, int b) => (long)((long)(uint)(sbyte)(ushort)a); }
-        struct IntExpression66 : IIntExpression { public long Get(int a, int b) => (long)((long)(int)(uint)(long)a); }
-        struct IntExpression67 : IIntExpression { public long Get(int a, int b) => (long)((AlwaysTrue ? 1 : 0) < (b > 5 ? 1 : 0) ? 5 : 6); }
-        struct IntExpression68 : IIntExpression { public long Get(int a, int b) => (long)((AlwaysTrue ? 1 : 0) > (a & 1) ? 5 : 6); }
-        struct IntExpression69 : IIntExpression { public long Get(int a, int b) => (long)(Math.Abs((short)(a | 1))); }
-        struct IntExpression70 : IIntExpression { public long Get(int a, int b) => (long)(Math.Min((byte)a, (byte)b)); }
-        struct IntExpression71 : IIntExpression { public long Get(int a, int b) => (long)(Math.Max((ushort)a, (ushort)b) / 3); }
-        struct IntExpression72 : IIntExpression { public long Get(int a, int b) => (long)(int.Log2(a & int.MaxValue | 1)); }
-        struct IntExpression73 : IIntExpression { public long Get(int a, int b) => (long)(int.IsPow2(a) ? 5 : 6); }
-        struct IntExpression74 : IIntExpression { public long Get(int a, int b) => (long)(int.LeadingZeroCount(a)); }
-        struct IntExpression75 : IIntExpression { public long Get(int a, int b) => (long)(int.PopCount(a)); }
-        struct IntExpression76 : IIntExpression { public long Get(int a, int b) => (long)(int.RotateLeft(a, b & 31)); }
-        struct IntExpression77 : IIntExpression { public long Get(int a, int b) => (long)(int.DivRem(a, 7).Remainder); }
-        struct IntExpression78 : IIntExpression { public long Get(int a, int b) => (long)(Math.BigMul(a, b)); }
-        struct IntExpression79 : IIntExpression { public long Get(int a, int b) => (long)(int.MaxMagnitude(a, b)); }
-        struct IntExpression80 : IIntExpression { public long Get(int a, int b) => (long)(long.Clamp(a, -5L, 100L)); }
+        struct IntExpression63 : IIntExpression { public long Get(int a, int b) => (long)(a > 0 ? (b != 0 ? 0 : 1) : 2); }
+        struct IntExpression64 : IIntExpression { public long Get(int a, int b) => (long)(a > 0 ? (b > 5 ? 1 : 0) : a - 1); }
+        struct IntExpression65 : IIntExpression { public long Get(int a, int b) => (long)((a > 0 ? (b > 5 ? 1 : 0) : a) * 3); }
+        struct IntExpression66 : IIntExpression { public long Get(int a, int b) => (long)((sbyte)(ushort)a / 3); }
+        struct IntExpression67 : IIntExpression { public long Get(int a, int b) => (long)((sbyte)(byte)a / 3); }
+        struct IntExpression68 : IIntExpression { public long Get(int a, int b) => (long)((long)(uint)(sbyte)(ushort)a); }
+        struct IntExpression69 : IIntExpression { public long Get(int a, int b) => (long)((long)(int)(uint)(long)a); }
+        struct IntExpression70 : IIntExpression { public long Get(int a, int b) => (long)((AlwaysTrue ? 1 : 0) < (b > 5 ? 1 : 0) ? 5 : 6); }
+        struct IntExpression71 : IIntExpression { public long Get(int a, int b) => (long)((AlwaysTrue ? 1 : 0) > (a & 1) ? 5 : 6); }
+        struct IntExpression72 : IIntExpression { public long Get(int a, int b) => (long)(Math.Abs((short)(a | 1))); }
+        struct IntExpression73 : IIntExpression { public long Get(int a, int b) => (long)(Math.Min((byte)a, (byte)b)); }
+        struct IntExpression74 : IIntExpression { public long Get(int a, int b) => (long)(Math.Max((ushort)a, (ushort)b) / 3); }
+        struct IntExpression75 : IIntExpression { public long Get(int a, int b) => (long)(int.Log2(a & int.MaxValue | 1)); }
+        struct IntExpression76 : IIntExpression { public long Get(int a, int b) => (long)(int.IsPow2(a) ? 5 : 6); }
+        struct IntExpression77 : IIntExpression { public long Get(int a, int b) => (long)(int.LeadingZeroCount(a)); }
+        struct IntExpression78 : IIntExpression { public long Get(int a, int b) => (long)(int.PopCount(a)); }
+        struct IntExpression79 : IIntExpression { public long Get(int a, int b) => (long)(int.RotateLeft(a, b & 31)); }
+        struct IntExpression80 : IIntExpression { public long Get(int a, int b) => (long)(int.DivRem(a, 7).Remainder); }
+        struct IntExpression81 : IIntExpression { public long Get(int a, int b) => (long)(Math.BigMul(a, b)); }
+        struct IntExpression82 : IIntExpression { public long Get(int a, int b) => (long)(int.MaxMagnitude(a, b)); }
+        struct IntExpression83 : IIntExpression { public long Get(int a, int b) => (long)(long.Clamp(a, -5L, 100L)); }
         struct FloatExpression0 : IFloatExpression { public float Get(float x, float y) => 1f < x ? 5 : 6; }
         struct FloatExpression1 : IFloatExpression { public float Get(float x, float y) => !(1f >= x) ? 5 : 6; }
         struct FloatExpression2 : IFloatExpression { public float Get(float x, float y) => !(x < y) ? 5 : 6; }
@@ -162,13 +165,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         struct FloatExpression54 : IFloatExpression { public float Get(float x, float y) => MathF.MaxMagnitude(x, y); }
         struct FloatExpression55 : IFloatExpression { public float Get(float x, float y) => MathF.ScaleB(x, 3); }
         struct FloatExpression56 : IFloatExpression { public float Get(float x, float y) => MathF.Sqrt(x); }
-        struct FloatExpression57 : IFloatExpression { public float Get(float x, float y) => MathF.Round(x * 1000f, 2); }
-        struct FloatExpression58 : IFloatExpression { public float Get(float x, float y) => float.IsNaN(MathF.Log(x, 1f)) ? 5 : 6; }
-        struct FloatExpression59 : IFloatExpression { public float Get(float x, float y) => float.IsNaN(MathF.Log(x, 0f)) ? 5 : 6; }
-        struct FloatExpression60 : IFloatExpression { public float Get(float x, float y) => MathF.Abs(MathF.ReciprocalEstimate(x) * x - 1f) < 0.01f ? 5 : 6; }
-        struct FloatExpression61 : IFloatExpression { public float Get(float x, float y) => MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) < 0.01f ? 5 : 6; }
-        struct FloatExpression62 : IFloatExpression { public float Get(float x, float y) => x > y ? x : y; }
-        struct FloatExpression63 : IFloatExpression { public float Get(float x, float y) => x < y ? x : y; }
+        struct FloatExpression57 : IFloatExpression { public float Get(float x, float y) => (x > y ? 1 : 0) * 0.5f; }
+        struct FloatExpression58 : IFloatExpression { public float Get(float x, float y) => x > 0f ? (y > 0f ? 1 : 0) : x; }
+        struct FloatExpression59 : IFloatExpression { public float Get(float x, float y) => MathF.Round(x * 1000f, 2); }
+        struct FloatExpression60 : IFloatExpression { public float Get(float x, float y) => float.IsNaN(MathF.Log(x, 1f)) ? 5 : 6; }
+        struct FloatExpression61 : IFloatExpression { public float Get(float x, float y) => float.IsNaN(MathF.Log(x, 0f)) ? 5 : 6; }
+        struct FloatExpression62 : IFloatExpression { public float Get(float x, float y) => MathF.Abs(MathF.ReciprocalEstimate(x) * x - 1f) < 0.01f ? 5 : 6; }
+        struct FloatExpression63 : IFloatExpression { public float Get(float x, float y) => MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) < 0.01f ? 5 : 6; }
+        struct FloatExpression64 : IFloatExpression { public float Get(float x, float y) => x > y ? x : y; }
+        struct FloatExpression65 : IFloatExpression { public float Get(float x, float y) => x < y ? x : y; }
 
         static void IntExpressionKernel<T>(Index1D i, ArrayView<int> values, ArrayView<long> result) where T : struct, IIntExpression =>
             result[i] = default(T).Get(values[i / (int)values.Length], values[i % (int)values.Length]);
@@ -289,24 +294,27 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             wrong += await IntExpressionCheck<IntExpression60>(accelerator, "(AlwaysTrue ? 1 : 0) == (a & 3) ? 5 : 6");
             wrong += await IntExpressionCheck<IntExpression61>(accelerator, "short.CopySign((short)a == short.MinValue ? (short)1 : (short)a, (short)b)");
             wrong += await IntExpressionCheck<IntExpression62>(accelerator, "int.Sign(a)");
-            wrong += await IntExpressionCheck<IntExpression63>(accelerator, "(sbyte)(ushort)a / 3");
-            wrong += await IntExpressionCheck<IntExpression64>(accelerator, "(sbyte)(byte)a / 3");
-            wrong += await IntExpressionCheck<IntExpression65>(accelerator, "(long)(uint)(sbyte)(ushort)a");
-            wrong += await IntExpressionCheck<IntExpression66>(accelerator, "(long)(int)(uint)(long)a");
-            wrong += await IntExpressionCheck<IntExpression67>(accelerator, "(AlwaysTrue ? 1 : 0) < (b > 5 ? 1 : 0) ? 5 : 6");
-            wrong += await IntExpressionCheck<IntExpression68>(accelerator, "(AlwaysTrue ? 1 : 0) > (a & 1) ? 5 : 6");
-            wrong += await IntExpressionCheck<IntExpression69>(accelerator, "Math.Abs((short)(a | 1))");
-            wrong += await IntExpressionCheck<IntExpression70>(accelerator, "Math.Min((byte)a, (byte)b)");
-            wrong += await IntExpressionCheck<IntExpression71>(accelerator, "Math.Max((ushort)a, (ushort)b) / 3");
-            wrong += await IntExpressionCheck<IntExpression72>(accelerator, "int.Log2(a & int.MaxValue | 1)");
-            wrong += await IntExpressionCheck<IntExpression73>(accelerator, "int.IsPow2(a) ? 5 : 6");
-            wrong += await IntExpressionCheck<IntExpression74>(accelerator, "int.LeadingZeroCount(a)");
-            wrong += await IntExpressionCheck<IntExpression75>(accelerator, "int.PopCount(a)");
-            wrong += await IntExpressionCheck<IntExpression76>(accelerator, "int.RotateLeft(a, b & 31)");
-            wrong += await IntExpressionCheck<IntExpression77>(accelerator, "int.DivRem(a, 7).Remainder");
-            wrong += await IntExpressionCheck<IntExpression78>(accelerator, "Math.BigMul(a, b)");
-            wrong += await IntExpressionCheck<IntExpression79>(accelerator, "int.MaxMagnitude(a, b)");
-            wrong += await IntExpressionCheck<IntExpression80>(accelerator, "long.Clamp(a, -5L, 100L)");
+            wrong += await IntExpressionCheck<IntExpression63>(accelerator, "a > 0 ? (b != 0 ? 0 : 1) : 2");
+            wrong += await IntExpressionCheck<IntExpression64>(accelerator, "a > 0 ? (b > 5 ? 1 : 0) : a - 1");
+            wrong += await IntExpressionCheck<IntExpression65>(accelerator, "(a > 0 ? (b > 5 ? 1 : 0) : a) * 3");
+            wrong += await IntExpressionCheck<IntExpression66>(accelerator, "(sbyte)(ushort)a / 3");
+            wrong += await IntExpressionCheck<IntExpression67>(accelerator, "(sbyte)(byte)a / 3");
+            wrong += await IntExpressionCheck<IntExpression68>(accelerator, "(long)(uint)(sbyte)(ushort)a");
+            wrong += await IntExpressionCheck<IntExpression69>(accelerator, "(long)(int)(uint)(long)a");
+            wrong += await IntExpressionCheck<IntExpression70>(accelerator, "(AlwaysTrue ? 1 : 0) < (b > 5 ? 1 : 0) ? 5 : 6");
+            wrong += await IntExpressionCheck<IntExpression71>(accelerator, "(AlwaysTrue ? 1 : 0) > (a & 1) ? 5 : 6");
+            wrong += await IntExpressionCheck<IntExpression72>(accelerator, "Math.Abs((short)(a | 1))");
+            wrong += await IntExpressionCheck<IntExpression73>(accelerator, "Math.Min((byte)a, (byte)b)");
+            wrong += await IntExpressionCheck<IntExpression74>(accelerator, "Math.Max((ushort)a, (ushort)b) / 3");
+            wrong += await IntExpressionCheck<IntExpression75>(accelerator, "int.Log2(a & int.MaxValue | 1)");
+            wrong += await IntExpressionCheck<IntExpression76>(accelerator, "int.IsPow2(a) ? 5 : 6");
+            wrong += await IntExpressionCheck<IntExpression77>(accelerator, "int.LeadingZeroCount(a)");
+            wrong += await IntExpressionCheck<IntExpression78>(accelerator, "int.PopCount(a)");
+            wrong += await IntExpressionCheck<IntExpression79>(accelerator, "int.RotateLeft(a, b & 31)");
+            wrong += await IntExpressionCheck<IntExpression80>(accelerator, "int.DivRem(a, 7).Remainder");
+            wrong += await IntExpressionCheck<IntExpression81>(accelerator, "Math.BigMul(a, b)");
+            wrong += await IntExpressionCheck<IntExpression82>(accelerator, "int.MaxMagnitude(a, b)");
+            wrong += await IntExpressionCheck<IntExpression83>(accelerator, "long.Clamp(a, -5L, 100L)");
             if (wrong != "") throw new Exception("\n" + wrong);
         });
 
@@ -371,13 +379,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             wrong += await FloatExpressionCheck<FloatExpression54>(accelerator, "MathF.MaxMagnitude(x, y)");
             wrong += await FloatExpressionCheck<FloatExpression55>(accelerator, "MathF.ScaleB(x, 3)");
             wrong += await FloatExpressionCheck<FloatExpression56>(accelerator, "MathF.Sqrt(x)");
-            wrong += await FloatExpressionCheck<FloatExpression57>(accelerator, "MathF.Round(x * 1000f, 2)");
-            wrong += await FloatExpressionCheck<FloatExpression58>(accelerator, "float.IsNaN(MathF.Log(x, 1f)) ? 5 : 6");
-            wrong += await FloatExpressionCheck<FloatExpression59>(accelerator, "float.IsNaN(MathF.Log(x, 0f)) ? 5 : 6");
-            wrong += await FloatExpressionCheck<FloatExpression60>(accelerator, "MathF.Abs(MathF.ReciprocalEstimate(x) * x - 1f) < 0.01f ? 5 : 6");
-            wrong += await FloatExpressionCheck<FloatExpression61>(accelerator, "MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) < 0.01f ? 5 : 6");
-            wrong += await FloatExpressionCheck<FloatExpression62>(accelerator, "x > y ? x : y");
-            wrong += await FloatExpressionCheck<FloatExpression63>(accelerator, "x < y ? x : y");
+            wrong += await FloatExpressionCheck<FloatExpression57>(accelerator, "(x > y ? 1 : 0) * 0.5f");
+            wrong += await FloatExpressionCheck<FloatExpression58>(accelerator, "x > 0f ? (y > 0f ? 1 : 0) : x");
+            wrong += await FloatExpressionCheck<FloatExpression59>(accelerator, "MathF.Round(x * 1000f, 2)");
+            wrong += await FloatExpressionCheck<FloatExpression60>(accelerator, "float.IsNaN(MathF.Log(x, 1f)) ? 5 : 6");
+            wrong += await FloatExpressionCheck<FloatExpression61>(accelerator, "float.IsNaN(MathF.Log(x, 0f)) ? 5 : 6");
+            wrong += await FloatExpressionCheck<FloatExpression62>(accelerator, "MathF.Abs(MathF.ReciprocalEstimate(x) * x - 1f) < 0.01f ? 5 : 6");
+            wrong += await FloatExpressionCheck<FloatExpression63>(accelerator, "MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) < 0.01f ? 5 : 6");
+            wrong += await FloatExpressionCheck<FloatExpression64>(accelerator, "x > y ? x : y");
+            wrong += await FloatExpressionCheck<FloatExpression65>(accelerator, "x < y ? x : y");
             if (wrong != "") throw new Exception("\n" + wrong);
         });
     }
