@@ -143,7 +143,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var own = new int[4];
             for (int k = 0; k < 4; k++) own[k] = i * 10 + k;
             int number = i * 1000;
-            ref int address = ref own[i & 3];
+            scoped ref int address = ref own[i & 3];
             if (i % 3 == 1) address = ref number;
             address += 7;
             var view = i % 5 < 3 ? a.SubView(2) : b;
