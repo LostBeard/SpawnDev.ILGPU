@@ -208,6 +208,21 @@ works in workers; each assembly carries its own, so two libraries (or a library'
 A strong-name-signed assembly is refused at build (adding a resource after signing breaks the signature); use `Content` there.
 Tests: `PrecompiledShaders_EmbeddedLibrary_*`, `PrecompiledShaders_BundleFormat_RoundTrips` (library `SpawnDev.ILGPU.EmbeddedShadersTestLib`).
 
+**Rebuild the library when the shader version changes.** ILGPU uses embedded and stored shaders only when they were made by the same shader version
+(`CapabilityProfile.CurrentSchemaVersion`), because a newer one fixed what older shaders compute. Others are left alone, without an error: the kernels
+work, but each is compiled when it is first used, and the library's shaders are dead weight in its DLL. An app that updates SpawnDev.ILGPU across one of these lines needs a new build of the library, too:
+
+| SpawnDev.ILGPU | Shader version |
+|---|---|
+| 5.4.76 to 5.4.78 | 2 |
+| 5.4.79 to 5.4.94 | 3 |
+| 5.4.95 | 4 |
+| 5.4.96 | 7 |
+| 5.4.97 | 10 |
+| 5.4.98 | 11 |
+
+`python Scripts/WgslScreen/embedded_shaders.py <library.dll or .nupkg> [folder]` says which version made the shaders of a library, and writes them into files.
+
 ### Matching a device: wildcards
 
 A device's profile key carries values no build can know: warp width, max threads per group, the storage-buffer limit, the

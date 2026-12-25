@@ -29,6 +29,8 @@ a build with a WebGPU IR pass switched on against the same build with the pass s
 - **This version against the last release, on GitHub.** The workflow `shader-screen.yml` does all of the above for the suite, SpawnDev.ILGPU.ML and
   SpawnDev.Codecs, with and without `--subgroups`, `--grouped` and `--webgl`, each on its own machine and without a GPU; `compare_screens.py` lists
   the kernels that lost their shader and the shaders whose text changed. Start it by hand, or push to the branch `data/shader-screen`.
+- **The shaders a library already carries.** `python embedded_shaders.py <library.dll or .nupkg> [folder]` lists the shaders embedded in a DLL with the shader
+  version that made them, and writes them into a folder for the checks above. It reads the packed format of 5.4.98 and the JSON before it; other scripts can call `embedded_shaders.read(path)`.
 - **ON versus OFF.** Every group is run twice, once with the default (ON) and once with the switch set to false (OFF),
   and `report.py` compares the two: status changes, naga changes, byte-identical shaders, size totals.
 
