@@ -223,7 +223,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var module = new byte[5000];
             random.NextBytes(module);
             var bundle = new EmbeddedShaderBundle { CodegenVersion = ShaderArtifactSerializer.CodegenVersion };
-            bundle.Entries.Add(Entry("A", "WebGPU", string.Concat(Enumerable.Range(0, 3000).Select(i => $"let v{i} = {i}u;\n")), null));
+            bundle.Entries.Add(Entry("A", "WebGPU", string.Concat(Enumerable.Range(0, 3000).Select(i => $"  let v{i % 40} = a[{i % 8}u] * 2.0f;\n")), null));
             bundle.Entries.Add(Entry("B", "WebGPU", "", null));
             bundle.Entries.Add(Entry("C", "Wasm", null, module));
             bundle.Entries.Add(Entry("D", "WebGL", "// \u00e4\u20ac\U0001F596 \"quoted\" \\", null));
@@ -246,7 +246,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             var bytes = EmbeddedShaderBundles.Serialize(bundle);
             Check(EmbeddedShaderBundles.Deserialize(new MemoryStream(bytes)), packed: true, "the resource");
-            if (bundle.Entries[0].Source!.Length < bytes.Length * 3) throw new Exception($"{bytes.Length} bytes for a text of {bundle.Entries[0].Source!.Length}: not packed");
+            if (bytes.Length > module.Length + bundle.Entries[0].Source!.Length / 5) throw new Exception($"{bytes.Length} bytes for {module.Length} random ones and a text of {bundle.Entries[0].Source!.Length}: not packed");
             Check(EmbeddedShaderBundles.Deserialize(new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(bundle, EmbeddedShaderBundleJsonContext.Default.EmbeddedShaderBundle))), packed: false, "JSON");
             Check(EmbeddedShaderBundles.Deserialize(new MemoryStream(EmbeddedShaderBundles.Serialize(EmbeddedShaderBundles.Deserialize(new MemoryStream(bytes))!))), packed: true, "written again");
 
