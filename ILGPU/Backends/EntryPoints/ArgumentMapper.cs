@@ -783,7 +783,39 @@ namespace ILGPU.Backends.EntryPoints
                     FieldAttributes.Public);
             }
             // Build wrapper type and return it
-            return typeBuilder.CreateType();
+            var mappedStructType = typeBuilder.CreateType();
+            CheckFieldPlacement(structType, mappedStructType);
+            return mappedStructType;
+        }
+
+        /// <summary>
+        /// Checks that .NET places the fields of a rebuilt structure where a kernel expects
+        /// them: one behind the other. It places them as it likes if one of them is a tuple.
+        /// </summary>
+        /// <param name="structType">The source type.</param>
+        /// <param name="mappedStructType">The type that has been built for it.</param>
+        private void CheckFieldPlacement(Type structType, Type mappedStructType)
+        {
+            var typeInfo = TypeContext.GetTypeInfo(mappedStructType);
+            if (typeInfo.ByteOffsets.IsDefault)
+                return;
+            int endOffset = 0;
+            for (int i = 0, e = typeInfo.NumFields; i < e; ++i)
+            {
+                var fieldType = typeInfo.FieldTypes[i];
+                int alignment = GetAlignment(fieldType);
+                int offset = (endOffset + alignment - 1) / alignment * alignment;
+                if (typeInfo.Fields[i].Name != GetFieldName(i) ||
+                    typeInfo.ByteOffsets[i] != offset)
+                {
+                    throw new NotSupportedException(
+                        $"The structure {structType} holds a tuple beside views or " +
+                        "captured variables, and .NET places its fields in an order of " +
+                        "its own. Pass the tuple as a kernel parameter of its own, or " +
+                        "use a structure instead of the tuple.");
+                }
+                endOffset = offset + Interop.SizeOf(fieldType);
+            }
         }
 
         /// <summary>
@@ -1174,20 +1206,8 @@ namespace ILGPU.Backends.EntryPoints
         /// the fields of a tuple as it likes and knows no marshalled layout of a structure
         /// that has one inside.
         /// </summary>
-        private bool HoldsTuple(Type type)
-        {
-            // (the only field of an IntPtr is an IntPtr)
-            if (!type.IsValueType || type.IsPrimitive || type.IsEnum)
-                return false;
-            if (type.IsValueTuple())
-                return true;
-            foreach (var fieldType in TypeContext.GetTypeInfo(type).FieldTypes)
-            {
-                if (HoldsTuple(fieldType))
-                    return true;
-            }
-            return false;
-        }
+        private bool HoldsTuple(Type type) =>
+            type.IsValueType && TypeContext.GetTypeInfo(type).HoldsTuple;
 
         /// <summary>
         /// Returns the alignment of the given (mapped) type in bytes: the one of its most

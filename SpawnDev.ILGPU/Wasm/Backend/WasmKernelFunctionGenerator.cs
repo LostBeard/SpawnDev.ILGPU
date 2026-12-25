@@ -1940,7 +1940,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// element - another thread's - and zeroed it (StructBuffer_SubWordFields_LoadAndStore, Wasm).
         /// </summary>
         private static int NarrowIntFieldBytes(TypeNode fieldType) =>
-            fieldType is PrimitiveType { BasicValueType: BasicValueType.Int8 or BasicValueType.Int16 or BasicValueType.QInt4 }
+            // (a field that only fills up a structure is copied like any other: as 4 bytes it ran into the ones behind it)
+            fieldType is PrimitiveType or PaddingType && fieldType.BasicValueType is BasicValueType.Int8 or BasicValueType.Int16 or BasicValueType.QInt4
                 ? fieldType.Size : 0;
 
         /// <summary>True for a Half, BFloat16, FP8 or FP4 struct field: 1 or 2 bytes in memory, an f32 local as a value.</summary>
@@ -2993,8 +2994,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 var fieldAccess = new FieldAccess(fieldIndex);
                 int byteOffset = structType.GetOffset(fieldAccess);
                 var fieldType = structType.Fields[fieldIndex];
-                bool isInt16Field = fieldType is PrimitiveType ptI16Gf
-                    && ptI16Gf.BasicValueType == BasicValueType.Int16;
+                bool isInt16Field = NarrowIntFieldBytes(fieldType) == 2;
                 byte fieldWasmType = GetWasmTypeFromIR(fieldType);
 
                 // Push address: source + byteOffset

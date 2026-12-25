@@ -347,8 +347,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 // Velocity) all use .Empty for AddBackendOptimizations; .Transformed
                 // requires a prior pass to have already flagged the method, which a
                 // simple array kernel never gets, so LowerArrays would silently skip it.
+                // Arrays a kernel chooses between at run time become one array first: a chosen array has no length here.
                 builder.Add(Transformer.Create(
                     TransformerConfiguration.Empty,
+                    new MergeChosenArrays(),
                     new LowerArrays(MemoryAddressSpace.Local)));
 
                 // The Wasm generator emits nothing for assertions or debug output, so drop them and let the DCE remove

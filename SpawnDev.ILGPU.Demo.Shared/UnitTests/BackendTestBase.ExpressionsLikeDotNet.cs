@@ -229,6 +229,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             int n = FloatOperands.Length;
             if (text.Contains("MathF.Log(") && accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL) return "";     // no promise of a NaN there
+            if (text.Contains("^ 1u) > y") && accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL) return "";     // the smallest numbers may be read as 0 there
             try
             {
                 using var values = accelerator.Allocate1D(FloatOperands);

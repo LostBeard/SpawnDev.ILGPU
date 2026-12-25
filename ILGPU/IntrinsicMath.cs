@@ -77,7 +77,9 @@ namespace ILGPU
         /// <returns>|value|.</returns>
         [MathIntrinsic(MathIntrinsicKind.Abs)]
         public static int Abs(int value) =>
-            Math.Abs(value);
+            // (Math.Abs throws for the smallest number, which stays what it is on an
+            // accelerator)
+            value < 0 ? unchecked(-value) : value;
 
         /// <summary>
         /// Computes |value|.
@@ -86,7 +88,9 @@ namespace ILGPU
         /// <returns>|value|.</returns>
         [MathIntrinsic(MathIntrinsicKind.Abs)]
         public static long Abs(long value) =>
-            Math.Abs(value);
+            // (Math.Abs throws for the smallest number, which stays what it is on an
+            // accelerator)
+            value < 0 ? unchecked(-value) : value;
 
         #endregion
 

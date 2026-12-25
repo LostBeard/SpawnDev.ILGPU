@@ -468,8 +468,13 @@ namespace ILGPU.IR.Types
                 this,
                 typeInfo.NumFlattendedFields,
                 typeInfo.Size);
-            foreach (var field in typeInfo.Fields)
-                builder.Add(CreateType_Sync(field.FieldType, addressSpace));
+            for (int i = 0, e = typeInfo.NumFields; i < e; ++i)
+            {
+                var fieldType = CreateType_Sync(typeInfo.FieldTypes[i], addressSpace);
+                if (!typeInfo.ByteOffsets.IsDefault)
+                    builder.PadTo(typeInfo.ByteOffsets[i], fieldType.Alignment);
+                builder.Add(fieldType);
+            }
         }
 
         /// <summary>

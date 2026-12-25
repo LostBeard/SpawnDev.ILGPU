@@ -178,8 +178,49 @@ namespace ILGPU.Backends.Velocity
         }
 
         /// <inheritdoc />
-        public void GenerateCode(AlignTo value) =>
-            AliasOrStore(value, value.Source);
+        public void GenerateCode(AlignTo value)
+        {
+            // (address + (alignment - 1)) & -alignment
+            Load(value.Source);
+            LoadAlignment(value);
+            Specializer.BinaryOperation64(
+                Emitter,
+                BinaryArithmeticKind.Add,
+                VelocityWarpOperationMode.I);
+            Emitter.EmitConstant(-1L);
+            Specializer.ConvertScalarTo64(Emitter, VelocityWarpOperationMode.I);
+            Specializer.BinaryOperation64(
+                Emitter,
+                BinaryArithmeticKind.Add,
+                VelocityWarpOperationMode.I);
+            LoadAlignment(value);
+            Specializer.UnaryOperation64(
+                Emitter,
+                UnaryArithmeticKind.Neg,
+                VelocityWarpOperationMode.I);
+            Specializer.BinaryOperation64(
+                Emitter,
+                BinaryArithmeticKind.And,
+                VelocityWarpOperationMode.I);
+            Store(value);
+        }
+
+        /// <summary>
+        /// Loads the alignment of the given operation as 64-bit numbers.
+        /// </summary>
+        private void LoadAlignment(AlignTo value)
+        {
+            if (value.TryGetAlignmentConstant(out int alignment))
+            {
+                Emitter.EmitConstant((long)alignment);
+                Specializer.ConvertScalarTo64(Emitter, VelocityWarpOperationMode.I);
+            }
+            else
+            {
+                Load(value.AlignmentInBytes);
+                Specializer.Convert32To64(Emitter, VelocityWarpOperationMode.I);
+            }
+        }
 
         /// <inheritdoc />
         public void GenerateCode(AsAligned value) =>

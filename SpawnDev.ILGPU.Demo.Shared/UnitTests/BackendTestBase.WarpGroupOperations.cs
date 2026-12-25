@@ -252,13 +252,17 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static void WgRoundsKernel(ArrayView<int> wrong, int op)
         {
             int size = Group.Dimension.Size, t = Group.LinearIndex, g = Grid.IdxX * size + t, bad = 0, first = -1;
+            int lane = Warp.LaneIdx, lanes = op < 4 ? 0 : WarpExtensions.AllReduce<int, AddInt32>(1);
             for (int round = 0; round < WgRounds; round++)
             {
                 int got, want;
                 if (op == 0) { got = GroupExtensions.AllReduce<int, AddInt32>(t + round); want = size * (size - 1) / 2 + size * round; }
                 else if (op == 1) { got = Group.Broadcast(t * 1000 + round, 5); want = 5000 + round; }
                 else if (op == 2) { got = GroupExtensions.InclusiveScan<int, AddInt32>(t + round); want = t * (t + 1) / 2 + (t + 1) * round; }
-                else { got = GroupExtensions.ExclusiveScan<int, AddInt32>(t + round); want = t * (t - 1) / 2 + t * round; }
+                else if (op == 3) { got = GroupExtensions.ExclusiveScan<int, AddInt32>(t + round); want = t * (t - 1) / 2 + t * round; }
+                else if (op == 4) { got = WarpExtensions.AllReduce<int, AddInt32>(lane + round); want = lanes * (lanes - 1) / 2 + lanes * round; }
+                else if (op == 5) { got = WarpExtensions.InclusiveScan<int, AddInt32>(lane + round); want = lane * (lane + 1) / 2 + (lane + 1) * round; }
+                else { got = WarpExtensions.ExclusiveScan<int, AddInt32>(lane + round); want = lane * (lane - 1) / 2 + lane * round; }
                 if (got != want) { bad++; if (first < 0) first = round; }
             }
             wrong[g * 2] = bad; wrong[g * 2 + 1] = first;
@@ -297,6 +301,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         [TestMethod]
         public async Task WarpGroupOperations_ExclusiveScanInALoop() => await WgRoundsTest("ExclusiveScan", 3);
+
+        [TestMethod]
+        public async Task WarpGroupOperations_WarpReduceInALoop() => await WgRoundsTest("AllReduce of a warp", 4);
+
+        [TestMethod]
+        public async Task WarpGroupOperations_WarpInclusiveScanInALoop() => await WgRoundsTest("InclusiveScan of a warp", 5);
+
+        [TestMethod]
+        public async Task WarpGroupOperations_WarpExclusiveScanInALoop() => await WgRoundsTest("ExclusiveScan of a warp", 6);
 
         // --- broadcasts of several types in one kernel, and of a struct (lowered to one broadcast per field) ---
         struct WgMixed { public int A; public float B; public long C; }

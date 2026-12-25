@@ -2031,7 +2031,7 @@ namespace ILGPU.Backends.PTX
                 using var command = BeginCommand(andOperation);
                 command.AppendArgument(tempRegister);
                 command.AppendArgument(ptr);
-                command.AppendConstant(alignmentConstant);
+                command.AppendConstant(alignmentConstant - 1);
             }
             else
             {

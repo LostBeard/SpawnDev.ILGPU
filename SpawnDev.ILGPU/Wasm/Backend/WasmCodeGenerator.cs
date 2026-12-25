@@ -315,6 +315,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// </summary>
         protected static byte GetWasmTypeFromIR(TypeNode type)
         {
+            if (type is PaddingType padding)
+                type = padding.PrimitiveType;
             if (type is PrimitiveType pt)
             {
                 return pt.BasicValueType switch

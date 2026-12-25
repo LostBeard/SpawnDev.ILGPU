@@ -51,6 +51,39 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
+        public unsafe struct LayoutBuffer { public short S; public fixed int V[4]; public int C; }
+        static unsafe LayoutBuffer MakeBuffer() { var x = new LayoutBuffer { S = 5, C = 6 }; for (int i = 0; i < 4; i++) x.V[i] = 11 * (i + 1); return x; }
+        static readonly LayoutOuter LayoutStatic = new LayoutOuter { S = 3, In = new LayoutSized { A = 40, B = -5 }, C = 600 };
+        static readonly LayoutBuffer LayoutStaticBuffer = MakeBuffer();
+        static readonly TupleHolder LayoutStaticTuples = TupleHeld(7);
+        static readonly (byte, (byte, int)) LayoutStaticTuple = (201, (202, 100003));
+
+        static void LayoutStaticKernel(Index1D i, ArrayView<int> o) => o[i] = LayoutStatic.S * (i + 1) + 10 * LayoutStatic.In.A + 1000 * LayoutStatic.In.B + 7 * LayoutStatic.C;
+        static void LayoutStaticTupleKernel(Index1D i, ArrayView<int> o)
+        {
+            var t = LayoutStaticTuples; var u = LayoutStaticTuple;
+            o[i] = t.A * (i + 1) + 10 * t.T.X + 100 * t.T.Y + 1000 * t.S + 10000 * t.U.B + 7 * t.U.I + 3 * u.Item1 + 5 * u.Item2.Item1 + 11 * u.Item2.Item2;
+        }
+        static unsafe void LayoutStaticBufferKernel(Index1D i, ArrayView<int> o) { var x = LayoutStaticBuffer; o[i] = x.S * (i + 1) + 10 * x.V[0] + 100 * x.V[1] + 1000 * x.V[2] + 10000 * x.V[3] + 100000 * x.C; }
+
+        /// <summary>Static readonly structures with a size of their own, with tuples, and with a fixed buffer.</summary>
+        [TestMethod]
+        public async Task Structures_AsStaticReadonlyValues() => await RunTest(async accelerator =>
+        {
+            const int n = 5; string wrong = "";
+            async Task Check(string name, Action<Index1D, ArrayView<int>> kernel, Func<int, int> want)
+            {
+                using var o = accelerator.Allocate1D<int>(n); accelerator.LoadAutoGroupedStreamKernel(kernel)(n, o.View); await accelerator.SynchronizeAsync();
+                var got = await o.CopyToHostAsync<int>(); for (int i = 0; i < n; i++) if (got[i] != want(i)) { wrong += $" {name}, item {i}: {got[i]}, expected {want(i)};"; break; }
+            }
+            await Check("a size of its own", LayoutStaticKernel, i => 3 * (i + 1) + 400 - 5000 + 4200);
+            var t = TupleHeld(7);
+            await Check("tuples", LayoutStaticTupleKernel, i => t.A * (i + 1) + 10 * t.T.X + 100 * t.T.Y + 1000 * t.S + 10000 * t.U.B + 7 * t.U.I + 3 * 201 + 5 * 202 + 11 * 100003);
+            if (accelerator.AcceleratorType is not (AcceleratorType.WebGPU or AcceleratorType.WebGL or AcceleratorType.Wasm))
+                await Check("a fixed buffer", LayoutStaticBufferKernel, i => 5 * (i + 1) + 110 + 2200 + 33000 + 440000 + 600000);
+            if (wrong != "") throw new Exception(wrong);
+        });
+
         [TestMethod]
         public async Task Structures_WithASizeOrPacking() => await RunTest(async accelerator =>
         {
