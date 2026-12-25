@@ -45,6 +45,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   a helper was written as WGSL's `^`, which knows no bools, so that the shader did not compile. In the kernel's own code both were right: ILGPU wrote arithmetic and comparisons in two places, which had to be mended separately. Both use the same code now.
   **WebGL**: `/` and `%` of 64-bit integers, and `(Half)` of a `double`, in such a helper did not compile ("no matching overloaded function found").
   Tests `Expressions_*_InFunctions_LikeDotNet`, the expressions of `Expressions_*` once more in functions of their own, and `RandomNested_*`, 64 random kernels with values that wait on the evaluation stack (`Scripts/ExpressionTests`).
+- **FIX (OpenCL): kernels that Intel's compiler refused.** The address of a structure inside a structure had the type of its first field ("incompatible pointer types"), and a comparison of two `Half` that is
+  true for NaN called `isunordered` with a `half` and a `float` ("ambiguous"). NVIDIA's compiler and PoCL take both. Found by running the tests with Intel's OpenCL driver for processors, which
+  `console-tests.yml` now does as well.
 - **FIX (Velocity): `true` in memory was the byte 255, not 1**, seen through a pointer to a local `bool` (`*(byte*)&flag`). Test `Pointers_LikeDotNet`.
 - **FIX: `ReconstructFromElementIndex` of the general strides.** It ignored the stride in 1D, divided the wrong coordinate in 2D and multiplied the strides in 3D. Test `Strides_General_ElementBackToIndex`.
 

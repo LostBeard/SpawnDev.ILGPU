@@ -1,7 +1,7 @@
 name: Console tests
 
 # Tests of SpawnDev.ILGPU.DemoConsole on GitHub's machines, which have no GPU: what needs only a processor. The Velocity and the CPU backend on
-# Windows and Linux, and OpenCL with PoCL on Linux. (VelocityTests runs small launches as the kernel's own .NET code; VelocityVector256Tests and VelocityScalar2Tests always run Velocity's.) Start it by hand, or push to the branch data/console-tests. Not the release gate (PlaywrightMultiTest: every backend, on real GPUs).
+# Windows and Linux, and OpenCL with PoCL's and Intel's driver on Linux. (VelocityTests runs small launches as the kernel's own .NET code; VelocityVector256Tests and VelocityScalar2Tests always run Velocity's.) Start it by hand, or push to the branch data/console-tests. Not the release gate (PlaywrightMultiTest: every backend, on real GPUs).
 on:
   workflow_dispatch:
     inputs:
@@ -39,7 +39,17 @@ jobs:
 
   opencl:
     if: "!inputs.tests || startsWith(inputs.tests, 'OpenCLTests')"
-    name: ubuntu-latest ${{ inputs.tests || 'OpenCLTests.' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # PoCL 6.0: its compiler needs 0.2, 0.7, 25.7 and more than 150 s for one, two, three and four choices between seven group operations in a row in a loop (plain OpenCL C), and ILGPU
+        # unrolls the loop of ChosenInALoop; with groups of one thread it misses its own __pocl_work_group_alloca (GroupBroadcast). POCL_WORK_GROUP_METHOD=cbs misses it in 122 tests.
+        - { driver: pocl, package: pocl-opencl-icd, skip: "ChosenInALoop,GroupModel_GroupBroadcast_" }
+        # Intel's driver has sub-groups, and its compiler refuses what others take in silence. Its optimizer loses a store through an address chosen from two elements of an array of the kernel
+        # (the first two tests) and computes a wrong number in the third: right with -cl-opt-disable. It crashes on the fourth.
+        - { driver: intel, package: intel-oneapi-runtime-opencl, skip: "ChosenAddress_OfAFieldAndOfALocalArray,LocalArrays_ChosenByACondition,LowWordNarrowing_CastsAndFullWidthReaders,WarpGroupOperations_GroupBroadcast" }
+    name: ubuntu-latest ${{ matrix.driver }} ${{ inputs.tests || 'OpenCLTests.' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
@@ -47,9 +57,15 @@ jobs:
     - uses: actions/checkout@v5
     - uses: actions/setup-dotnet@v5
       with: { dotnet-version: 10.0.x }
-    - run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q pocl-opencl-icd ocl-icd-opencl-dev clinfo > /dev/null; clinfo | grep "Device Name\|Device Version" | head -2
+    - name: OpenCL driver for the processor
+      run: |
+        if [ "${{ matrix.driver }}" = intel ]; then
+          curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB | gpg --dearmor | sudo tee /usr/share/keyrings/oneapi.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/oneapi.gpg] https://apt.repos.intel.com/oneapi all main" | sudo tee /etc/apt/sources.list.d/oneAPI.list > /dev/null
+        fi
+        sudo apt-get update -q > /dev/null; sudo apt-get install -y -q ${{ matrix.package }} ocl-icd-opencl-dev clinfo > /dev/null
+        clinfo | grep "Device Name\|Device Version\|Driver Version" | head -3
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
-    # Left out because of PoCL 6.0: its compiler needs 0.2, 0.7, 25.7 and more than 150 s for one, two, three and four choices between seven group operations in a row in a loop (plain OpenCL C),
-    # and ILGPU unrolls the loop of ChosenInALoop; with groups of one thread it misses its own __pocl_work_group_alloca (GroupBroadcast). MathCost_Report measures times.
+    # MathCost_Report measures times
     - run: |
-        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ inputs.tests || 'OpenCLTests.' }}" --limit 200 --skip ChosenInALoop,GroupModel_GroupBroadcast_,MathCost_Report | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ inputs.tests || 'OpenCLTests.' }}" --limit 200 --skip ${{ matrix.skip }},MathCost_Report | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
