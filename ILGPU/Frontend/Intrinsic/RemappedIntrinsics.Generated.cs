@@ -515,37 +515,37 @@ namespace ILGPU.Frontend.Intrinsic
 
             AddRemapping(
                 sourceType,
-                targetType,
+                customTargetType,
                 "Add",
                 required: true,
                 typeof(System.Int32).MakeByRefType(), typeof(System.Int32));
             AddRemapping(
                 sourceType,
-                targetType,
+                customTargetType,
                 "Add",
                 required: true,
                 typeof(System.Int64).MakeByRefType(), typeof(System.Int64));
             AddRemapping(
                 sourceType,
-                targetType,
+                customTargetType,
                 "CompareExchange",
                 required: true,
                 typeof(System.Int32).MakeByRefType(), typeof(System.Int32), typeof(System.Int32));
             AddRemapping(
                 sourceType,
-                targetType,
+                customTargetType,
                 "CompareExchange",
                 required: true,
                 typeof(System.Int64).MakeByRefType(), typeof(System.Int64), typeof(System.Int64));
             AddRemapping(
                 sourceType,
-                targetType,
+                customTargetType,
                 "CompareExchange",
                 required: true,
                 typeof(System.Single).MakeByRefType(), typeof(System.Single), typeof(System.Single));
             AddRemapping(
                 sourceType,
-                targetType,
+                customTargetType,
                 "CompareExchange",
                 required: true,
                 typeof(System.Double).MakeByRefType(), typeof(System.Double), typeof(System.Double));
@@ -599,13 +599,13 @@ namespace ILGPU.Frontend.Intrinsic
                 typeof(System.Int64).MakeByRefType());
             AddRemapping(
                 sourceType,
-                targetType,
+                customTargetType,
                 "Add",
                 required: false,
                 typeof(System.UInt32).MakeByRefType(), typeof(System.UInt32));
             AddRemapping(
                 sourceType,
-                targetType,
+                customTargetType,
                 "Add",
                 required: false,
                 typeof(System.UInt64).MakeByRefType(), typeof(System.UInt64));
@@ -635,13 +635,13 @@ namespace ILGPU.Frontend.Intrinsic
                 typeof(System.UInt64).MakeByRefType(), typeof(System.UInt64));
             AddRemapping(
                 sourceType,
-                targetType,
+                customTargetType,
                 "CompareExchange",
                 required: false,
                 typeof(System.UInt32).MakeByRefType(), typeof(System.UInt32), typeof(System.UInt32));
             AddRemapping(
                 sourceType,
-                targetType,
+                customTargetType,
                 "CompareExchange",
                 required: false,
                 typeof(System.UInt64).MakeByRefType(), typeof(System.UInt64), typeof(System.UInt64));

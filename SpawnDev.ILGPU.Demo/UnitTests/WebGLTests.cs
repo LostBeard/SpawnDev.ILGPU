@@ -1602,6 +1602,14 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
                 "Tracked as rc.16 Bug D follow-up.");
 
         [TestMethod]
+        public new Task Atomic_Interlocked32_LikeTheHost() =>
+            throw new UnsupportedTestException("WebGL: no atomics (vertex shaders have none)");
+
+        [TestMethod]
+        public new Task Atomic_Interlocked64_LikeTheHost() =>
+            throw new UnsupportedTestException("WebGL: no atomics (vertex shaders have none)");
+
+        [TestMethod]
         public new Task Atomic_ThroughInKernelSubView_MatchesOracle() =>
             throw new UnsupportedTestException("WebGL: no atomics (vertex shaders have none)");
 

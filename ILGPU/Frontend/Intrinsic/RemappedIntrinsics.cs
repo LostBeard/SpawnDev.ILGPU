@@ -396,21 +396,72 @@ namespace ILGPU.Frontend.Intrinsic
         /// Internal class to handle the differences between functions of
         /// <see cref="System.Threading.Interlocked"/> and <see cref="Atomic"/>.
         /// </summary>
+        /// <remarks>
+        /// Add, Increment and Decrement of Interlocked return the new value, Atomic.Add
+        /// returns the old one. CompareExchange of Interlocked takes the new value before
+        /// the one to compare with, Atomic takes them the other way round.
+        /// </remarks>
         static class Interlocked
         {
-            public static int Increment(ref int value) => Atomic.Add(ref value, 1);
-            public static long Increment(ref long value) => Atomic.Add(ref value, 1L);
-            public static uint Increment(ref uint value) => Atomic.Add(ref value, 1U);
-            public static ulong Increment(ref ulong value) => Atomic.Add(ref value, 1UL);
+            public static int Add(ref int value, int add) =>
+                unchecked(Atomic.Add(ref value, add) + add);
 
-            public static int Decrement(ref int value) => Atomic.Add(ref value, -1);
-            public static long Decrement(ref long value) => Atomic.Add(ref value, -1L);
+            public static long Add(ref long value, long add) =>
+                unchecked(Atomic.Add(ref value, add) + add);
 
+            public static uint Add(ref uint value, uint add) =>
+                unchecked(Atomic.Add(ref value, add) + add);
+
+            public static ulong Add(ref ulong value, ulong add) =>
+                unchecked(Atomic.Add(ref value, add) + add);
+
+            public static int Increment(ref int value) => Add(ref value, 1);
+            public static long Increment(ref long value) => Add(ref value, 1L);
+            public static uint Increment(ref uint value) => Add(ref value, 1U);
+            public static ulong Increment(ref ulong value) => Add(ref value, 1UL);
+
+            public static int Decrement(ref int value) => Add(ref value, -1);
+            public static long Decrement(ref long value) => Add(ref value, -1L);
             public static uint Decrement(ref uint value) =>
-                (uint)Atomic.Add(ref Unsafe.As<uint, int>(ref value), -1);
-
+                Add(ref value, uint.MaxValue);
             public static ulong Decrement(ref ulong value) =>
-                (ulong)Atomic.Add(ref Unsafe.As<ulong, long>(ref value), -1L);
+                Add(ref value, ulong.MaxValue);
+
+            public static int CompareExchange(
+                ref int target,
+                int value,
+                int compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
+
+            public static long CompareExchange(
+                ref long target,
+                long value,
+                long compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
+
+            public static uint CompareExchange(
+                ref uint target,
+                uint value,
+                uint compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
+
+            public static ulong CompareExchange(
+                ref ulong target,
+                ulong value,
+                ulong compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
+
+            public static float CompareExchange(
+                ref float target,
+                float value,
+                float compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
+
+            public static double CompareExchange(
+                ref double target,
+                double value,
+                double compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
         }
 
         #endregion
