@@ -218,6 +218,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await WgCase<long, MinInt64>(accelerator, op, i64, wrong, ran);
                 await WgCase<double, MaxDouble>(accelerator, op, f64, wrong, ran);
                 await WgCase<double, MinDouble>(accelerator, op, f64, wrong, ran);
+                // all on one side of 0: a thread that is not there must not count as 0
+                await WgCase<int, MinInt32>(accelerator, op, i => 5 + i * 7919 % 1009, wrong, ran);
+                await WgCase<int, MaxInt32>(accelerator, op, i => -5 - i * 7919 % 1009, wrong, ran);
+                await WgCase<ulong, MinUInt64>(accelerator, op, u64, wrong, ran);
+                await WgCase<float, MinFloat>(accelerator, op, i => 5 + i * 7919 % 1009, wrong, ran);
+                await WgCase<float, MaxFloat>(accelerator, op, i => -5 - i * 7919 % 1009, wrong, ran);
             }
             if (op >= WgOp.WarpReduce && accelerator.AcceleratorType != AcceleratorType.OpenCL)
                 await WgCase<int, WgMultiply>(accelerator, op, i => i * 2 + 1, wrong, ran);
@@ -276,6 +282,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         static async Task WgRoundsCase(Accelerator accelerator, string name, int op, bool chosen)
         {
+            if (accelerator is global::ILGPU.Runtime.OpenCL.CLAccelerator { Capabilities.SubGroups: false } && (chosen || op >= 4))
+                throw new UnsupportedTestException("the OpenCL device has no sub-groups");
             const int groups = 4; string wrong = "";
             int limit = accelerator.AcceleratorType switch { AcceleratorType.CPU or AcceleratorType.Wasm => 32, AcceleratorType.Velocity => 256, _ => accelerator.MaxNumThreadsPerGroup };
             foreach (int size in new[] { 32, 100, 256, 1024 })

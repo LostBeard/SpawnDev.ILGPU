@@ -15,6 +15,7 @@ using ILGPU.Backends.OpenCL;
 using ILGPU.IR;
 using ILGPU.IR.Intrinsics;
 using ILGPU.IR.Values;
+using ILGPU.Runtime.OpenCL;
 using ILGPU.Util;
 using System;
 using System.Runtime.CompilerServices;
@@ -127,6 +128,11 @@ namespace ILGPU.Algorithms.CL
         }
 
         /// <summary>
+        /// The reductions of a group in OpenCL C.
+        /// </summary>
+        internal const string GroupReduceOperation = "work_group_reduce_";
+
+        /// <summary>
         /// Generates an intrinsic reduce.
         /// </summary>
         /// <typeparam name="T">The element type.</typeparam>
@@ -155,12 +161,40 @@ namespace ILGPU.Algorithms.CL
             if (string.IsNullOrWhiteSpace(clCommand))
                 throw new InvalidCodeGenerationException();
 
+            // WORKAROUND: NVIDIA's work_group_reduce_min and work_group_reduce_max count
+            // the threads that are missing in a group's last 32 as 0 (driver 621.14):
+            // the minimum of positive numbers and the maximum of negative ones are 0 in
+            // a group of 100. The scans are right, and the last thread's inclusive scan
+            // is the reduction. Test: WarpGroupOperations_GroupReduce.
+            bool lastThirtyTwo = backend.Vendor == CLDeviceVendor.Nvidia &&
+                scanReduceOperation == GroupReduceOperation &&
+                clCommand != "add";
+
             using var statement = codeGenerator.BeginStatement(target);
-            statement.AppendCommand(scanReduceOperation + clCommand);
-            statement.BeginArguments();
-            statement.AppendCast(typeof(T).GetArithmeticBasicValueType());
-            statement.Append(sourceValue);
-            statement.EndArguments();
+            if (lastThirtyTwo)
+            {
+                statement.AppendCommand(
+                    "get_local_size(0) * get_local_size(1) * get_local_size(2) % 32" +
+                    " == 0 ?");
+            }
+            AppendCall(statement, scanReduceOperation);
+            if (lastThirtyTwo)
+            {
+                statement.AppendCommand(": work_group_broadcast(");
+                AppendCall(statement, "work_group_scan_inclusive_");
+                statement.AppendCommand(
+                    ", get_local_size(0) - 1, get_local_size(1) - 1," +
+                    " get_local_size(2) - 1)");
+            }
+
+            void AppendCall(CLCodeGenerator.StatementEmitter emitter, string operation)
+            {
+                emitter.AppendCommand(operation + clCommand);
+                emitter.BeginArguments();
+                emitter.AppendCast(typeof(T).GetArithmeticBasicValueType());
+                emitter.Append(sourceValue);
+                emitter.EndArguments();
+            }
         }
     }
 }

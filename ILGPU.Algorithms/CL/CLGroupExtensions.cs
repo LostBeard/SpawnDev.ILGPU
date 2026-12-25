@@ -60,7 +60,7 @@ namespace ILGPU.Algorithms.CL
                 backend,
                 codeGenerator,
                 value,
-                "work_group_reduce_");
+                CLContext.GroupReduceOperation);
 
         #endregion
 
