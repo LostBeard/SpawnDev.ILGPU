@@ -126,8 +126,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (!accelerator.Device.Satisfies(new AcceleratorRequirements { RequiresBarriers = true, RequiresSharedMemory = true })) throw new UnsupportedTestException("needs barriers and shared memory");
             var rng = new Random(5);
             int ran = 0;
-            // the predicate barriers: OpenCL returns false from BarrierAnd for a group of 8 threads where every thread satisfies it (found by this test, an OpenCL backend bug, not fixed here)
-            bool predicates = accelerator.AcceleratorType != AcceleratorType.OpenCL;
             // power-of-two sizes (the tree reduction halves the group); up to 64 every backend launches (the limit of the CPU backend), 256 only where the device allows it
             foreach (var (groups, G) in new[] { (3, 8), (5, 16), (4, 64), (6, 256) })
             {
@@ -164,7 +162,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 }
                 Check("shared memory reverse", await o1.CopyToHostAsync<int>(), expReverse);
                 Check("tree reduction", await o2.CopyToHostAsync<int>(), expReduce);
-                if (predicates) Check("predicate barriers (popcount, and, or)", await o3.CopyToHostAsync<int>(), expPred);
+                Check("predicate barriers (popcount, and, or)", await o3.CopyToHostAsync<int>(), expPred);
                 Check("Group.Broadcast", await o5.CopyToHostAsync<int>(), expBroadcast);
                 ran++;
             }

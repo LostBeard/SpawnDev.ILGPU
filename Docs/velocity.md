@@ -95,7 +95,7 @@ Arithmetic scales with the width (2.2x from 128 to 512 bits); memory-bound kerne
 - A method without a body (an internal call nothing implements) fails to compile instead of returning a wrong value.
 - Groups above 256 threads are rejected at launch.
 - The CPU backend's debugger-friendly behavior (stepping through the original IL) does not exist here: the kernel is compiled to different IL. Debug a kernel on the CPU backend, then run it on Velocity.
-- `Group.BarrierAnd/Or/PopCount` and the other group operations behave like CUDA on Velocity; on the plain CPU backend `BarrierAnd` after other predicate barriers is wrong for one thread, and OpenCL's `BarrierAnd` is wrong for an 8-thread group (found by the shared tests, not fixed there).
+- `Group.BarrierAnd/Or/PopCount` and the other group operations behave like CUDA on Velocity.
 
 ## Tests
 

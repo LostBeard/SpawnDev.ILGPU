@@ -519,10 +519,13 @@ namespace ILGPU.IR.Transformations
                 if (++i >= unrolls)
                     break;
 
-                // Update the current start value
+                // Update the current start value (the amount of a shift is an Int32,
+                // whatever type is shifted)
+                bool isShift = bounds.UpdateOperation.Kind is
+                    BinaryArithmeticKind.Shl or BinaryArithmeticKind.Shr;
                 var iterationUpdate = current.CreatePrimitiveValue(
                     bounds.Init.Location,
-                    bounds.Init.BasicValueType,
+                    isShift ? BasicValueType.Int32 : bounds.Init.BasicValueType,
                     update);
                 startValue = current.CreateArithmetic(
                     bounds.UpdateValue.Location,

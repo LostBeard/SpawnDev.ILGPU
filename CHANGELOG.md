@@ -100,22 +100,30 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   (`if (i >= 9) break;`). The copies of an unrolled loop divided and shifted a `uint` as an `int`. The count is exact now, or the loop stays a loop. A `do .. while` loop with too many rounds to unroll it completely (38, for instance) ended the compilation with a `NullReferenceException`. Tests `CountedLoops_LikeCSharp`: 192 generated loops against C#.
 - **FIX (every backend but the CPU): small expressions that differ from C#.** `char` had no place among the numbers: `(int)c` was negative above 32767, a static `char` and a `char` parameter did not compile. `bool` values that a Release build compares with a number
   (`(a > b ? 1 : 0) < 2`) were compared as bools. A `static readonly byte` or `ushort` was read with a sign. `x - -0f` gave `-0`. `Round(x, MidpointRounding.ToPositiveInfinity)` lost the sign of a zero, and `Round(x, 2)` left floats from 1e7 to 1e8 alone.
-  Tests `Expressions_*`, `StaticReadonly_SmallTypes`: 168 generated expressions against .NET.
+  On WebGL `Math.Min` and `Math.Max` of `uint` compared signed numbers, and a `char` parameter was 0. On Wasm a logarithm to the base 0, 1 or infinity was a number instead of NaN.
+  Tests `Expressions_*`, `StaticReadonly_SmallTypes`: 170 generated expressions against .NET.
+- **FIX (WebGPU, WebGL, Wasm): local arrays that are chosen while the kernel runs,** as in `var t = a; a = b; b = t;` in a loop, or `(c ? a : b)[i]`, did not compile. Arrays of one length become one, and their part is chosen. Tests `LocalArrays_*`.
 - **FIX (every backend but the CPU): `System.Threading.Interlocked` in a kernel does what it does on the host.** `Add`, `Increment` and `Decrement` return the new value (they returned the old one, as `ILGPU.Atomic` does), and `CompareExchange` had its last two arguments
   exchanged. A kernel that was written around this has to be changed. Tests `Atomic_Interlocked32_LikeTheHost`, `Atomic_Interlocked64_LikeTheHost`.
+- **FIX (WebGPU): `CompareExchange` of a `uint`, and `Exchange` and `CompareExchange` of a `float`,** did not compile. The compare-exchange of WGSL may also fail without a reason, and then looked as if it had stored the value; it is repeated now.
 - **FIX (CUDA, Velocity, CPU): `AllReduce` and `Reduce` in a group whose size is not a multiple of the warp size** (100, 20 or 3 threads on CUDA) also added what a shuffle returns from threads that do not exist. `WarpExtensions` had the same fault, and on CUDA
   the right boundary of `InclusiveScanWithBoundaries` left out the last warp. The library itself uses full warps only. Tests `WarpGroupOperations_*` have such groups now.
-- **FIX (CUDA, Velocity): tuples as kernel parameters** (`(int, float)`, or a structure with one inside) ended in "cannot be marshaled as an unmanaged structure". Test `Tuples_AsParameters`.
-- **FIX (CUDA, Wasm): group operations in a loop.** `Group.Broadcast` (CUDA) and `GroupExtensions.AllReduce` (both) read the result while a faster thread could already write its value of the next round to the same place. On CUDA `AllReduce` needs two barriers
-  instead of three now. Tests `WarpGroupOperations_*InALoop`.
+- **FIX (OpenCL): `Group.BarrierAnd` and `BarrierOr` are barriers.** They called `work_group_all` and `work_group_any`, which do not order memory, and `BarrierAnd` was false for a group of 8 threads that all said true (NVIDIA). In a loop, `BarrierPopCount` could give the count of the
+  next round. Tests `PredicateBarrier_*`, `GroupBarrier_SeveralWarps_*`.
+- **FIX (every backend but the CPU): a tuple in a tuple, and a structure that holds one, were read from the wrong places.** .NET puts the inner tuple of `(int, (int, int))` 8 bytes from the start, not 4, and reorders the fields of a structure with a tuple in it.
+  ILGPU finds out where the fields really are now. Tuples as kernel parameters (CUDA, Velocity) ended in "cannot be marshaled as an unmanaged structure". A structure that holds a tuple beside a view is refused if .NET moves its fields. Tests `Tuples_*`.
+- **FIX (WebGPU, WebGL, Wasm, Velocity): structures with room between or behind their fields** (`Size`, or a structure with one inside). As values they did not compile on Velocity, their buffers had another layout in the browser, and on Wasm the unused bytes ran into the next field.
+  `Interop.OffsetOf` counted them wrong, and a static readonly one was incomplete. Tests `Structures_*`.
+- **FIX (CUDA, WebGPU, Wasm): group operations in a loop.** `Group.Broadcast` (CUDA) and `GroupExtensions.AllReduce` (all) read the result while a faster thread could already write its value of the next round to the same place. On CUDA `AllReduce` needs two barriers
+  instead of three now. The operations of `WarpExtensions` had the same fault on Wasm and on WebGPU devices without subgroups, and read beyond the group when its last warp is not full. Tests `WarpGroupOperations_*InALoop`.
 - **FIX (OpenCL, Velocity): `view[(long)u]` with a `uint` from 2^31 on** was the element at the negative `int` with the same bits: outside of the buffer. Test `LongBuffer_UnsignedIndex`.
 - **New in kernels:** `float.Clamp`, `Math.Sign` of floats, `CopySign` of whole numbers, `Math.IEEERemainder`, `BitOperations.Log2` and `RoundUpToPowerOf2`, `Interlocked.Read`, `Unsafe.AsRef`, `Unsafe.SizeOf`, `Unsafe.BitCast` between numbers (`BitConverter.SingleToUInt32Bits`, `float.IsEvenInteger`, `MathF.BitIncrement`),
   `MathF.ReciprocalEstimate` and `ReciprocalSqrtEstimate`, whose .NET code calls itself: Velocity ended with a stack overflow. Any other function of .NET that calls itself is refused with its name. The vector and fixed-point types of `ILGPU.Algorithms` can be compared with `==` and `!=`.
 - **FIX, with a change of behaviour: fixed-point numbers (`FixedInt2DP` and the others).** A conversion from a whole number is that number: `(FixedInt2DP)21` was 0.21, and `Min`, `Max` and `Abs` of the fixed-point vectors went through it. A conversion from a float rounds (5.29 became 5.28).
   `ToString`, `TryFormat` and `Parse` agree with each other, with negative numbers, cultures and values out of range. Tests `FixedPoint_*`.
-- **FIX: `AlignTo` of a part of a buffer, on the host,** aligned the start of the whole buffer. Test `Views_AlignTo_OfASubViewOnTheHost`.
+- **FIX: `AlignTo`.** On the host, a part of a buffer was cut where the whole buffer is aligned. In a kernel, a constant alignment gave addresses that are not aligned on CUDA, and Velocity aligned nothing. Tests `Views_AlignTo_*`.
 - **A structure with `Pack = 1`, 2 or 4 whose fields move by it is refused in a buffer** (`NotSupportedException`). A kernel has its fields at their natural places and read other bytes than the host had written. A packing that moves nothing is fine, and so is
-  `Size` (Velocity could not load a structure with a gap that `Size` leaves, or a tuple in a tuple). Tests `Structures_WithASizeOrPacking`, `Tuples_*`.
+  `Size`. Test `Structures_WithASizeOrPacking`.
 - **The packages `SpawnDev.ILGPU.Fork` and `SpawnDev.ILGPU.Algorithms.Fork` have the SpawnDev icon.** (Found by Seven)
 
 ## 5.4.96 (forks 2.4.52) - 2026-12-23

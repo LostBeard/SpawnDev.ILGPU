@@ -16,10 +16,10 @@ jobs:
       with: { dotnet-version: 10.0.x }
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
-        for c in CPUTests VelocityVector256Tests VelocityScalar2Tests; do for n in Atomic_Interlocked32_LikeTheHost Atomic_Interlocked64_LikeTheHost CountedLoops_LikeCSharp Expressions_Floats_LikeDotNet Expressions_Integers_LikeDotNet FixedPoint_ConversionsInKernels IfConversion_LoopInsideABranch LocalArrays_ChosenByACondition LocalArrays_SwappedInALoop LongBuffer_UnsignedIndex StaticReadonly_SmallTypes Structures_AsStaticReadonlyValues Structures_WithASizeOrPacking Structures_WithASize_NestedAsValues Tuples_AsParameters Tuples_InStructuresInBuffers Tuples_NestedInBuffers Tuples_SortedInBuffers Vectors_EqualityInKernels Views_AlignTo_InKernels WarpGroupOperations_AllReduceInALoop WarpGroupOperations_WarpReduceInALoop WarpGroupOperations_WarpExclusiveScanInALoop; do echo "$c.$n"; done; done | xargs -P 4 -I{} bash -c 'timeout 400 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole {} > out-{}.txt 2>&1 || true'
+        for c in CPUTests VelocityVector256Tests VelocityScalar2Tests; do for n in Atomic_Interlocked32_LikeTheHost Atomic_Interlocked64_LikeTheHost CountedLoops_LikeCSharp Expressions_Floats_LikeDotNet Expressions_Integers_LikeDotNet FixedPoint_ConversionsInKernels IfConversion_LoopInsideABranch LocalArrays_ChosenByACondition LocalArrays_SwappedInALoop LongBuffer_UnsignedIndex StaticReadonly_SmallTypes Structures_AsStaticReadonlyValues Structures_WithASizeOrPacking Structures_WithASize_NestedAsValues Tuples_AsParameters Tuples_InStructuresInBuffers Tuples_NestedInBuffers Tuples_SortedInBuffers Vectors_EqualityInKernels Views_AlignTo_InKernels WarpGroupOperations_AllReduceInALoop WarpGroupOperations_WarpReduceInALoop WarpGroupOperations_WarpExclusiveScanInALoop PredicateBarrier_InALoop PredicateBarrier_PopCountAndOr_MatchesReferenceTest GroupBarrier_SeveralWarps_SharedMemoryReductionPredicatesBroadcast; do echo "$c.$n"; done; done | xargs -P 4 -I{} bash -c 'timeout 400 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole {} > out-{}.txt 2>&1 || true'
         for f in out-*.txt; do echo "== $f"; tail -60 "$f"; done
-  loops:
-    name: loops of Velocity
+  opencl:
+    name: OpenCL on the processor (PoCL)
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -28,11 +28,11 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-dotnet@v4
       with: { dotnet-version: 10.0.x }
+    - run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q pocl-opencl-icd ocl-icd-libopencl1 ocl-icd-opencl-dev clinfo > /dev/null; clinfo | grep -i "platform name\|device name\|device version\|OpenCL C version\|generic address\|extensions\|max work group size\|sub-group" | cut -c1-600 | head -30
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
-        E=SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole
-        for c in VelocityVector256Tests VelocityScalar2Tests; do for s in none=1 DOTNET_JITMinOpts=1 DOTNET_TieredPGO=0; do for n in ZzDiag_Loops CountedLoops_LikeCSharp; do echo "$c.$n $s"; done; done; done | xargs -P 4 -L1 bash -c 'env $1 timeout 500 '$E' $0 > "out-$0-$1.txt" 2>&1 || true'
-        for f in out-*.txt; do echo "== $f"; grep "DIAG\|TEST:" "$f" | cut -c1-900; done
+        for n in Atomic_Interlocked32_LikeTheHost Atomic_Interlocked64_LikeTheHost CountedLoops_LikeCSharp Expressions_Floats_LikeDotNet Expressions_Integers_LikeDotNet FixedPoint_ConversionsInKernels IfConversion_LoopInsideABranch LocalArrays_ChosenByACondition LocalArrays_SwappedInALoop LongBuffer_UnsignedIndex StaticReadonly_SmallTypes Structures_AsStaticReadonlyValues Structures_WithASizeOrPacking Structures_WithASize_NestedAsValues Tuples_AsParameters Tuples_InStructuresInBuffers Tuples_NestedInBuffers Tuples_SortedInBuffers Vectors_EqualityInKernels Views_AlignTo_InKernels WarpGroupOperations_AllReduceInALoop WarpGroupOperations_WarpReduceInALoop WarpGroupOperations_WarpExclusiveScanInALoop PredicateBarrier_InALoop PredicateBarrier_PopCountAndOr_MatchesReferenceTest GroupBarrier_SeveralWarps_SharedMemoryReductionPredicatesBroadcast; do echo "OpenCLTests.$n"; done | xargs -P 4 -I{} bash -c 'timeout 400 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole {} > out-{}.txt 2>&1 || true'
+        for f in out-*.txt; do echo "== $f"; tail -40 "$f" | cut -c1-1500; done
   shaders:
     name: shaders of some kernels
     if: "!contains(github.event.head_commit.message, '[skip ci]')"

@@ -43,6 +43,51 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             pop2[gid] = Group.BarrierPopCount(lane < 5);
         }
 
+        static void PredicateLoopKernel(ArrayView<int> o, int rounds)
+        {
+            var shared = SharedMemory.Allocate<int>(256);
+            int t = Group.IdxX, n = Group.DimX, h = Grid.IdxX + 1, k = 0;
+            for (int r = 0; r < rounds; r++)
+            {
+                shared[t] = r * 100 + t;
+                int c = Group.BarrierPopCount((t * 7 + r) % 5 < 2);
+                int next = shared[(t + 1) % n];
+                bool all = Group.BarrierAnd(r % 3 == 0 || (t + r) % n != 0);
+                bool any = Group.BarrierOr(t == n - 1 && r % 4 == 1);
+                h = (h * 31 + c) * 3 + next + (all ? 5 : 0) + (any ? 7 : 0);
+            }
+            while (Group.BarrierOr(k < t % 7)) k++;
+            o[Grid.GlobalIndex.X] = h * 8 + k;
+        }
+
+        /// <summary>
+        /// Predicate barriers in a loop: they order shared memory as a barrier does, and no thread may take the count of the next round.
+        /// </summary>
+        [TestMethod]
+        public async Task PredicateBarrier_InALoop() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no barriers");
+            const int rounds = 50, groups = 16;
+            var kernel = accelerator.LoadStreamKernel<ArrayView<int>, int>(PredicateLoopKernel);
+            foreach (int n in new[] { 8, 20, 64 })
+            {
+                using var o = accelerator.Allocate1D<int>(groups * n);
+                kernel(new KernelConfig(groups, n), o.View, rounds);
+                var got = await o.CopyToHostAsync<int>();
+                for (int i = 0; i < got.Length; i++)
+                {
+                    int t = i % n, h = i / n + 1;
+                    for (int r = 0; r < rounds; r++)
+                    {
+                        int c = 0; for (int j = 0; j < n; j++) if ((j * 7 + r) % 5 < 2) c++;
+                        h = (h * 31 + c) * 3 + r * 100 + (t + 1) % n + (r % 3 == 0 ? 5 : 0) + (r % 4 == 1 ? 7 : 0);
+                    }
+                    int want = h * 8 + 6;
+                    if (got[i] != want) throw new Exception($"groups of {n}: group {i / n}, thread {t}: {got[i]}, expected {want}");
+                }
+            }
+        });
+
         [TestMethod]
         public async Task PredicateBarrier_PopCountAndOr_MatchesReferenceTest() => await RunTest(async accelerator =>
         {

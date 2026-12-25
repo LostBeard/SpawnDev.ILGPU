@@ -422,7 +422,10 @@ namespace ILGPU.IR.Types
                     var genericArgs = type.GetGenericArguments();
                     var offsets = ValueTuples.GetOffsets(genericArgs);
                     Array.Sort(offsets, fieldArray);
-                    byteOffsets = offsets;
+
+                    // Views and other references are not in memory as .NET has them
+                    if (FieldPlacement.GetOffsets(type, fieldArray) != null)
+                        byteOffsets = offsets;
 
                     // Retrieve the size of the ValueTuple, which may include trailing
                     // padding bytes.
