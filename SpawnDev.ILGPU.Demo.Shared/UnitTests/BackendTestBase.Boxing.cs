@@ -21,7 +21,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (value is byte or short) return 7;
             if (value is BoxFlags flags) return (int)flags + 100;
             if (value is RecordPoint { X: > 2 } p) return p.X * 10 + p.Y;
-            return value is IEquatable<long> ? 8 : value is null ? 9 : value is not IComparable ? 10 : 11;
+            return value is IEquatable<long> ? 8 : (object)value is null ? 9 : value is not IComparable ? 10 : 11;
         }
 
         static T BoxAdd<T>(T a, int b) where T : unmanaged => a switch { int i => (T)(object)(i + b), float f => (T)(object)(f + b * 0.5f), long l => (T)(object)(l * b), _ => a };

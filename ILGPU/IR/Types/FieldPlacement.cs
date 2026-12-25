@@ -53,7 +53,9 @@ namespace ILGPU.IR.Types
         [UnconditionalSuppressMessage("Trimming", "IL2060",
             Justification = TrimmingAnnotations.UnconstrainedGeneric)]
         public static int[]? GetOffsets(Type type, FieldInfo[] fields) =>
-            (int[]?)MeasureMethod
+            type.IsByRefLike
+            ? null
+            : (int[]?)MeasureMethod
                 .MakeGenericMethod(type)
                 .Invoke(null, new object[] { fields });
 
