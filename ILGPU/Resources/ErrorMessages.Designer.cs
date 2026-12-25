@@ -232,6 +232,15 @@ namespace ILGPU.Resources {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to {0} thrown in {1}.
+        /// </summary>
+        internal static string ThrowInKernel {
+            get {
+                return ResourceManager.GetString("ThrowInKernel", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to The evaluation stack of &apos;{0}&apos; holds {1} values at the end of a block, but {2} are expected: please report this error.
         /// </summary>
         internal static string InvalidStackHeight {

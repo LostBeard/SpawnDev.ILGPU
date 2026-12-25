@@ -184,7 +184,7 @@ namespace ILGPU.Frontend
             var localVariables = Method.GetMethodBody().AsNotNull().LocalVariables;
             for (int i = 0, e = localVariables.Count; i < e; ++i)
             {
-                // A variable of code that never runs (see TypeTests) can have any type
+                // A variable of code that never runs (see DeadCode) can have any type
                 if (!usedLocals.Contains(i))
                     continue;
                 var variable = localVariables[i];
@@ -367,30 +367,6 @@ namespace ILGPU.Frontend
         }
 
         /// <summary>
-        /// Returns the index of the first instruction that creates the exception at the end
-        /// of a block, or -1 if the block does not end with a throw.
-        /// </summary>
-        /// <param name="start">The first instruction of the block.</param>
-        /// <param name="end">The end of the block.</param>
-        private int FindThrow(int start, int end)
-        {
-            if (end <= start ||
-                DisassembledMethod[end - 1].InstructionType != ILInstructionType.Throw)
-            {
-                return -1;
-            }
-            // Go back to the place where the stack held nothing of the exception yet
-            int index = end - 1;
-            for (int missing = 1; missing > 0 && index > start;)
-            {
-                --index;
-                missing += DisassembledMethod[index].PopCount -
-                    DisassembledMethod[index].PushCount;
-            }
-            return index;
-        }
-
-        /// <summary>
         /// Generates code for the given block.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -400,16 +376,9 @@ namespace ILGPU.Frontend
                 return;
 
             int endOffset = Block.InstructionOffset + Block.InstructionCount;
-            int throwOffset = FindThrow(Block.InstructionOffset, endOffset);
             for (int i = Block.InstructionOffset; i < endOffset; ++i)
             {
                 var instruction = DisassembledMethod[i];
-                if (i == throwOffset)
-                {
-                    Location = instruction.Location;
-                    MakeThrow();
-                    break;
-                }
 
                 nextInstruction = i + 1 < DisassembledMethod.Count
                     ? DisassembledMethod[i + 1]

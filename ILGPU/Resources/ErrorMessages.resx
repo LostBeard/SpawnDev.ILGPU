@@ -129,6 +129,9 @@
   <data name="InvalidEntryPointInstanceKernelMethod" xml:space="preserve">
     <value>Only static methods and non-capturing lambdas are supported at the moment</value>
   </data>
+  <data name="ThrowInKernel" xml:space="preserve">
+    <value>{0} thrown in {1}</value>
+  </data>
   <data name="InvalidStackHeight" xml:space="preserve">
     <value>The evaluation stack of '{0}' holds {1} values at the end of a block, but {2} are expected: please report this error</value>
   </data>

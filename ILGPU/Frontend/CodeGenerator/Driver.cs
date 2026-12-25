@@ -141,6 +141,9 @@ namespace ILGPU.Frontend
                 case ILInstructionType.Pop:
                     MakePop();
                     return true;
+                case ILInstructionType.Throw:
+                    MakeThrow(instruction);
+                    return true;
                 case ILInstructionType.Ret:
                     MakeReturn();
                     return true;

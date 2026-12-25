@@ -92,5 +92,53 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             throw new Exception("a structure without IEquatable was compared");
         });
+
+        // Structures whose fields .NET places where it likes: LayoutKind.Auto, DateTime, and the variables that a local function shares with the method around it
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+        public struct AutoFields { public byte Small; public float Number; public short Middle; public int Whole; public byte Last; }
+
+        static int AutoLocalFunction(int v, int n)
+        {
+            int sum = 0; float scale = 1.5f; byte small = (byte)(v * 3);
+            int Add(int k) { sum += k * small; scale += 0.5f; return sum & 1; }
+            int odd = 0;
+            for (int i = 0; i < n; i++) odd += Add(i + v);
+            return sum + (int)(scale * 2) * 1000 + odd * 100000;
+        }
+
+        static void AutoLocalFunctionKernel(Index1D i, ArrayView<int> o, int n) => o[i] = AutoLocalFunction(i, n);
+
+        static AutoFields AutoChange(AutoFields f, int i) => new AutoFields { Small = f.Last, Number = f.Number * 2 + f.Small, Middle = (short)(f.Middle - f.Whole), Whole = f.Whole * 3 + i, Last = (byte)(f.Small + f.Middle) };
+
+        static void AutoFieldsKernel(Index1D i, ArrayView<AutoFields> a, ArrayView<AutoFields> b) => b[i] = AutoChange(a[i], i);
+
+        static int AutoTime(DateTime t, DateTime other) => t.Year * 1000 + t.DayOfYear + (int)t.DayOfWeek * 10000000 + (t > other ? 100000000 : 0);
+
+        static void AutoTimeKernel(Index1D i, ArrayView<DateTime> times, ArrayView<int> o, DateTime other) { o[i] = AutoTime(times[i], other); times[i] = times[i].AddTicks(864000000000L * i); }
+
+        [TestMethod]
+        public async Task Records_AutomaticLayouts_LikeDotNet() => await RunTest(async accelerator =>
+        {
+            await RecordsAgainstDotNet(accelerator, AutoLocalFunctionKernel, 50, 5, i => AutoLocalFunction(i, 5), "local function at");
+            const int n = 40;
+            var fields = new AutoFields[n]; var times = new DateTime[n]; var other = new DateTime(2024, 2, 29, 12, 0, 0);
+            for (int i = 0; i < n; i++)
+            {
+                fields[i] = new AutoFields { Small = (byte)(i * 7), Number = i * 0.25f - 3, Middle = (short)(i * 901 - 20000), Whole = i * 1234567, Last = (byte)(255 - i) };
+                times[i] = new DateTime(1990 + i * 2, 1 + i % 12, 1 + i % 28, i % 24, i % 60, 1);
+            }
+            using var a = accelerator.Allocate1D(fields); using var b = accelerator.Allocate1D<AutoFields>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<AutoFields>, ArrayView<AutoFields>>(AutoFieldsKernel)(n, a.View, b.View); await accelerator.SynchronizeAsync();
+            var got = await b.CopyToHostAsync<AutoFields>();
+            for (int i = 0; i < n; i++) if (!got[i].Equals(AutoChange(fields[i], i))) throw new Exception($"fields {i}: {got[i].Small} {got[i].Number} {got[i].Middle} {got[i].Whole} {got[i].Last} are wrong");
+            using var t = accelerator.Allocate1D(times); using var o = accelerator.Allocate1D<int>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<DateTime>, ArrayView<int>, DateTime>(AutoTimeKernel)(n, t.View, o.View, other); await accelerator.SynchronizeAsync();
+            var parts = await o.CopyToHostAsync<int>(); var later = await t.CopyToHostAsync<DateTime>();
+            for (int i = 0; i < n; i++)
+            {
+                if (parts[i] != AutoTime(times[i], other)) throw new Exception($"{times[i]:s}: the kernel gives {parts[i]}, .NET {AutoTime(times[i], other)}");
+                if (later[i] != times[i].AddTicks(864000000000L * i)) throw new Exception($"{times[i]:s} and {i} days: the kernel gives {later[i]:s}");
+            }
+        });
     }
 }

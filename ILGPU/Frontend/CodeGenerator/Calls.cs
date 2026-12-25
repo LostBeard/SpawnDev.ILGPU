@@ -113,6 +113,9 @@ namespace ILGPU.Frontend
             {
                 for (int i = target.GetParameters().Length; i > 0; --i)
                     Block.Pop();
+                // ThrowIfNegative(x) only may throw: that is not known here
+                if (!target.Name.StartsWith("ThrowIf", StringComparison.Ordinal))
+                    MakeFailedAssertion(target.Name);
                 return;
             }
             if (target.DeclaringType == typeof(Enum) &&
