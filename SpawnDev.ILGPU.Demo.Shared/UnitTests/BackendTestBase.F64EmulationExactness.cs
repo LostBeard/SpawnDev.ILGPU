@@ -94,6 +94,46 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static void F64X_Large_Dekker(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeBody(i, a, b, o);
         static void F64X_Large_Ozaki(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeBody(i, a, b, o);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void F64X_LoadPairsBody(Index1D i, ArrayView<double> a, ArrayView<double> zero, ArrayView<double> o)
+        {
+            double x = a[i];
+            o[i.X * 2] = x;
+            o[i.X * 2 + 1] = x + zero[i];
+        }
+        static void F64X_LoadPairs_Dekker(Index1D i, ArrayView<double> a, ArrayView<double> z, ArrayView<double> o) => F64X_LoadPairsBody(i, a, z, o);
+        static void F64X_LoadPairs_Ozaki(Index1D i, ArrayView<double> a, ArrayView<double> z, ArrayView<double> o) => F64X_LoadPairsBody(i, a, z, o);
+
+        /// <summary>A double that is the sum of two floats is loaded and stored exactly in the Dekker mode, which keeps two floats: 2^53 - 1 came back as 2^53 until 5.4.100.</summary>
+        [TestMethod]
+        public async Task F64Emulation_SumsOfTwoFloats_AreLoadedExactly() => await RunEmulatedTest(async accelerator =>
+        {
+            var random = new Random(5);
+            var values = new List<double> { 9007199254740991, -9007199254740991, 9007199254740989, 4503599627370495.5, 1.0000000000000002, -0.9999999999999999, 536870911, 1L << 53 };
+            while (values.Count < 4096)
+            {
+                // the upper float with 24 bits, and up to half of its last bit in steps of a double's last bit
+                double high = random.Next(1 << 23, 1 << 24) * (random.Next(2) * 2 - 1), rest = random.Next(-(1 << 24), (1 << 24) + 1) * (double)(1 << random.Next(5));
+                values.Add(Math.ScaleB(high + rest / (1 << 29), random.Next(-40, 60)));
+            }
+            var x = values.ToArray();
+            string wrong = "";
+            int count = 0;
+            await ForEachF64Mode(accelerator, async (variant, mode) =>
+            {
+                using var a = accelerator.Allocate1D(x);
+                using var zero = accelerator.Allocate1D(new double[x.Length]);
+                using var o = accelerator.Allocate1D<double>(x.Length * 2);
+                var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<double>, ArrayView<double>, ArrayView<double>>(variant == 0 ? F64X_LoadPairs_Dekker : F64X_LoadPairs_Ozaki);
+                kernel(x.Length, a.View, zero.View, o.View);
+                await accelerator.SynchronizeAsync();
+                var got = await o.CopyToHostAsync<double>();
+                for (int i = 0; i < got.Length; i++)
+                    if (got[i] != x[i / 2] && count++ < 6) wrong += $"\n[{mode}] {(i % 2 == 0 ? "x" : "x + 0")} of {x[i / 2]:R}: {got[i]:R}";
+            });
+            if (count > 0) throw new Exception($"{count} wrong:{wrong}");
+        });
+
         [TestMethod]
         public async Task F64Emulation_LargeFactors() => await RunEmulatedTest(async accelerator =>
         {
@@ -667,8 +707,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 float e = xs[i] % ys[i];
                 if (BitConverter.SingleToInt32Bits(gfk[i]) != BitConverter.SingleToInt32Bits(e) || BitConverter.SingleToInt32Bits(gfh[i]) != BitConverter.SingleToInt32Bits(e))
                     errors.Add($"float {xs[i]:R} % {ys[i]:R}: kernel={gfk[i]:R} helper={gfh[i]:R} expected={e:R}");
-                // WebGPU/WebGL f64 is EMULATED double-float (float's exponent range, ~48-bit significand): 1e300 or
-                // 2^53-1 are not representable there, so the IEEE-double expectations apply to native-f64 backends.
+                // WebGPU/WebGL f64 is EMULATED double-float (float's exponent range, ~48-bit significand): 1e300 is
+                // not representable there, so the IEEE-double expectations apply to native-f64 backends.
                 if (nativeF64)
                 {
                     double de = dxs[i] % dys[i];

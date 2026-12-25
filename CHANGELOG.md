@@ -29,6 +29,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   the float nearest to the exact angle, before 12.5 % (400 million points in all quadrants and sizes); for `double` 4.8 % and before 14.1 %. Test `Atan2_PairsOfSpecialNumbers_MatchHost`.
 - **WebGPU: each constant is written once in a kernel's shader, not each time the code uses it.** Unrolled and inlined code has thousands of `let v_41 : i32 = i32(1);`. The shaders of 60 kernels of SpawnDev.Codecs have
   19 % less text, and a browser builds their pipelines in 16 % less time with Direct3D 12 (19.4 s, now 16.3), 12 % less with Vulkan, 6 % less with Metal. Test `WgslLetValues_BranchySteps_MatchOracle_AndWgslUsesLets`.
+- **WebGPU and WebGL: a `double` loaded from a buffer keeps one bit more (Dekker mode, the default).** What two floats can hold is loaded exactly: 2^53 - 1 (the largest exact integer) came in as 2^53. The mean error of other
+  numbers is half of what it was. It costs one addition per load. Test `F64Emulation_SumsOfTwoFloats_AreLoadedExactly`.
 - **WebGPU, WebGL: products and quotients of `double` with a factor above 8.3e34 were NaN.** An emulated `double` has the range of a `float`, up to 3.4e38, but a factor was split into its upper and lower half with
   4097 times the factor, and that overflowed. The halves are taken from its bits now: the same results everywhere else (30 million products compared), and a multiplication and two subtractions less for each factor.
   Test `F64Emulation_LargeFactors`.

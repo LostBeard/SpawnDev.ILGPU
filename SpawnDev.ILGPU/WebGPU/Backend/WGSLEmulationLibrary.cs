@@ -874,8 +874,8 @@ fn _f32_opq(x: f32) -> f32 {
 // ============================================================================
 
 // --- IEEE 754 double bits <-> double-float (hi, lo) ---
-// Exact split of the 53-bit significand (_f64_bits_to_components); the 29 bits below hi are
-// rounded to nearest into lo - the representation keeps ~48 bits.
+// Exact split of the 53-bit significand (_f64_bits_to_components). hi is the nearest f32, lo what is left, rounded once:
+// the last five bits are added at the very end, because 2^53 - 1 = 2^53 and -1 fits, but its lower 29 bits do not fit into one f32.
 fn f64_from_ieee754_bits(lo: u32, hi: u32) -> emu_f64 {
     let c = _f64_bits_to_components(lo, hi);
     let l = c.y + c.z;
@@ -883,7 +883,7 @@ fn f64_from_ieee754_bits(lo: u32, hi: u32) -> emu_f64 {
     // c.x alone when exact, zero, Inf or NaN (the error term of an Inf would be NaN). (c.x, l) unrenormalised when the
     // sum overflows: a double within half an f32 ulp of 2^128 loaded as (Inf, -Inf), NaN in everything after.
     let s_finite = (bitcast<u32>(s) & 0x7F800000u) != 0x7F800000u;
-    let pair = select(emu_f64(c.x, l), emu_f64(s, l - _f32_opq(s - c.x)), s_finite);
+    let pair = select(emu_f64(c.x, l), emu_f64(s, _f32_opq(c.y - _f32_opq(s - c.x)) + c.z), s_finite);
     return select(pair, emu_f64(c.x, 0.0), c.y == 0.0 && c.z == 0.0);
 }
 

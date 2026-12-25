@@ -709,7 +709,8 @@ vec2 f64_from_ieee754_bits(uint lo, uint hi) {
     vec4 c = _f64_bits_to_components(lo, hi);
     float l = _f64_keep(c.y + c.z);
     float s = _f64_keep(c.x + l);
-    vec2 pair = vec2(s, l - _f64_keep(s * u_one - c.x));
+    // the last five bits (c.z) at the very end: 2^53 - 1 = 2^53 and -1 fits into a pair, its lower 29 bits not into one float
+    vec2 pair = vec2(s, _f64_keep(c.y - _f64_keep(s * u_one - c.x)) + c.z);
     // c.x alone when exact, zero, Inf or NaN (the error term of an Inf would be NaN). (c.x, l) unrenormalised when the
     // sum overflows: a double within half an f32 ulp of 2^128 loaded as (Inf, -Inf), NaN in everything after.
     bool s_finite = (floatBitsToUint(s) & 0x7F800000u) != 0x7F800000u;

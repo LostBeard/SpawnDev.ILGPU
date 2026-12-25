@@ -42,7 +42,7 @@ internal static class DoubleConstants
         {
             float l = Single(f1 + f2), sum = Single(f0 + l);
             // unrenormalised at the overflow edge, as the shader
-            return float.IsFinite(sum) ? new[] { sum, Single(l - Single(sum - f0)) } : new[] { f0, l };
+            return float.IsFinite(sum) ? new[] { sum, Single(Single(f1 - Single(sum - f0)) + f2) } : new[] { f0, l };
         }
         // f32_quick_renorm(vec4(f0, f1, f2, 0), 0)
         static (float S, float E) Qts(float a, float b) { float s = a + b; return (s, b - (s - a)); }
