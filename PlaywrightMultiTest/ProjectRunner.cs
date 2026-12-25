@@ -249,6 +249,11 @@ namespace PlaywrightMultiTest
             // add tests to _tests list based on the projects found. You can use the ProjectDetails to determine what kind of project it is and how to get the tests from it. For example, if it's a Blazor WASM project, you might want to start a Playwright instance and navigate to the app to get the tests. If it's a console app, you might want to run the exe with a specific argument to get the tests.
             foreach (var project in projects)
             {
+                if (IsLeftOut(laneFilter, project.AppProjectType))
+                {
+                    LogStatus($"{project.Name} is left out: PMT_LANES names none of its lanes.");
+                    continue;
+                }
                 if (project.AppProjectType == ProjectType.BlazorWasm)
                 {
                     var testableProject = new TestableBlazorWasm
@@ -1377,6 +1382,18 @@ namespace PlaywrightMultiTest
             var env = Environment.GetEnvironmentVariable("PMT_LANES");
             if (string.IsNullOrWhiteSpace(env)) return null;
             return env.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        // The starts of the lane names that only one of the two test programs has. A run for lanes of one of them does not publish and start the other one:
+        // that takes minutes, and the desktop program opens every graphics driver of the PC.
+        private static readonly string[] BrowserLaneNames = { "WebGPU", "WebGL", "Wasm" };
+        private static readonly string[] DesktopLaneNames = { "Cuda", "CuRand", "NvJpeg", "OpenCL", "CPU", "Velocity", "Autolykos" };
+
+        /// <summary>True if PMT_LANES names lanes of the other test program only.</summary>
+        private static bool IsLeftOut(string[]? lanes, ProjectType type)
+        {
+            var others = type switch { ProjectType.BlazorWasm => DesktopLaneNames, ProjectType.Exe => BrowserLaneNames, _ => null };
+            return lanes is { Length: > 0 } && others != null && lanes.All(lane => others.Any(name => lane.StartsWith(name, StringComparison.OrdinalIgnoreCase)));
         }
 
         private static bool MatchesLane(string[]? lanes, string? testTypeName)
