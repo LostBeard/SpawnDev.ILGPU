@@ -32,6 +32,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   did not compile, or loaded a value too many. An error of the original ILGPU, too.
 - **WebGPU, fixed: functions with shared memory of their own** (reductions, scans, your own helpers) took a field of one of their parameters for a field of the kernel's parameter with the same number: a shader the browser refuses
   (`Optimizer`), or a wrong value. And an early `return` out of nested loops in such a function ran the code behind the loops. They are inlined like all other functions now, with one array for all calls as before.
+- **OpenCL, fixed: wrong values from kernels with dynamic shared memory, or with shared memory in a function that is not inlined, on CPU devices.** The pointer to that memory was one variable for all groups, so groups that ran at the
+  same time could use each other's memory (Intel's driver: 23 of 120 launches wrong). And `SharedMemory.Allocate<T>()` without a length did not compile in such a function.
 - **WebGPU:** the message about a shader the browser refuses shows the lines around the error.
 - **Velocity: `Warp.Barrier()` waits for the threads of its warp only.** It waited for the whole group, so warps that take different numbers of steps passed each other's barriers, and a `Group.Barrier()` behind them let threads
   read shared memory too early. It costs nothing now, which makes random numbers (`RNGView.Next`) faster. Test `GroupModel_WarpsWithDifferentSteps`.

@@ -158,5 +158,51 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (got[i] != expected) throw new Exception($"thread {i}: {got[i]} instead of {expected}");
             }
         });
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int SharedInAFunction(int v, int me, int size)
+        {
+            ref int sum = ref SharedMemory.Allocate<int>();
+            var table = SharedMemory.AllocateDynamic<int>();
+            if (me == 0) sum = 5;
+            table[me] = v;
+            Group.Barrier();
+            Atomic.Add(ref sum, v);
+            Group.Barrier();
+            int got = table[(me + 1) % size] + sum * 3 + table.IntLength * 1000;
+            Group.Barrier();
+            return got;
+        }
+
+        static void SharedInAFunctionKernel(ArrayView<int> output, int seed)
+        {
+            int i = Grid.GlobalIndex.X;
+            output[i] = SharedInAFunction(i + seed, Group.IdxX, Group.DimX);
+        }
+
+        /// <summary>
+        /// A shared value and a dynamic shared array of a function, in many groups at the same time. On OpenCL all groups had ONE pointer to each: on a CPU a
+        /// group could get the memory of another one.
+        /// </summary>
+        [TestMethod]
+        public async Task SharedMemory_OfAFunction_ManyGroups() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no shared memory");
+            const int groups = 200, size = SharedHelperGroup, launches = 20, length = 20;
+            using var o = accelerator.Allocate1D<int>(groups * size);
+            var kernel = accelerator.LoadStreamKernel<ArrayView<int>, int>(SharedInAFunctionKernel);
+            for (int launch = 0; launch < launches; launch++)
+            {
+                kernel(new KernelConfig(groups, size, SharedMemoryConfig.RequestDynamic<int>(length)), o.View, launch);
+                await accelerator.SynchronizeAsync();
+                var got = await o.CopyToHostAsync();
+                for (int i = 0; i < got.Length; i++)
+                {
+                    int me = i % size, first = i - me, sum = 5 + size * (first + launch) + size * (size - 1) / 2;
+                    int expected = first + (me + 1) % size + launch + sum * 3 + length * 1000;
+                    if (got[i] != expected) throw new Exception($"launch {launch}, thread {i}: {got[i]} instead of {expected}");
+                }
+            }
+        });
     }
 }

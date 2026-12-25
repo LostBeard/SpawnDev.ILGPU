@@ -43,7 +43,7 @@ namespace ILGPU.IR.Transformations
         /// <paramref name="inlineBudgetSurvivors"/>: also inline calls whose target IS marked
         /// <see cref="MethodFlags.Inline"/> but was left as a call once the <see cref="Inliner"/>'s cumulative
         /// budget ran out, or came into the kernel after it (the implementations of reductions and scans). For
-        /// WebGPU, which has no functions with barriers. All copies of a helper's shared array use one array
+        /// WebGPU, whose generator wrote them into the kernel itself before. All copies of a helper's shared array use one array
         /// (<see cref="MergeSharedArrays"/>). With <c>false</c> (WebGL: every surviving call is a GLSL function)
         /// only address-taking calls are inlined.
         /// </summary>

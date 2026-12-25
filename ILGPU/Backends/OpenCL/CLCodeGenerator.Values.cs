@@ -46,6 +46,19 @@ namespace ILGPU.Backends.OpenCL
                 var variable = Load(argument);
                 statementEmitter.AppendArgument(variable);
             }
+            if (FunctionSharedArrays.TryGetValue(target, out var sharedArrays))
+            {
+                foreach (var allocaInfo in sharedArrays)
+                {
+                    statementEmitter.AppendArgument(
+                        GetSharedMemoryAllocationVariable(allocaInfo));
+                    if (allocaInfo.IsDynamicArray)
+                    {
+                        statementEmitter.AppendArgument(
+                            GetSharedMemoryAllocationLengthVariable(allocaInfo));
+                    }
+                }
+            }
             statementEmitter.EndArguments();
 
             // End call
@@ -1331,7 +1344,7 @@ namespace ILGPU.Backends.OpenCL
             if (value.AddressSpace != MemoryAddressSpace.Shared)
                 throw new InvalidCodeGenerationException();
 
-            // Resolve the name of the global variable containing the length of the
+            // Resolve the name of the variable containing the length of the
             // shared dynamic memory buffer.
             var dynamicView = value.GetFirstUseNode().ResolveAs<Alloca>().AsNotNull();
             var lengthVariableName = GetSharedMemoryAllocationLengthName(dynamicView);

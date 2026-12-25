@@ -101,6 +101,26 @@ namespace ILGPU.Backends.OpenCL
             builder.AppendLine("(");
             var setupLogic = new FunctionParameterSetupLogic(TypeGenerator);
             SetupParameters(builder, ref setupLogic, 0);
+
+            // The shared arrays of this function and of those it calls
+            if (FunctionSharedArrays.TryGetValue(Method, out var sharedArrays))
+            {
+                bool attachComma = Method.NumParameters > 0;
+                foreach (var allocaInfo in sharedArrays)
+                {
+                    if (attachComma)
+                        builder.AppendLine(",");
+                    attachComma = true;
+                    builder.Append('\t');
+                    AppendSharedMemoryAllocation(builder, allocaInfo);
+                    if (allocaInfo.IsDynamicArray)
+                    {
+                        builder.AppendLine(",");
+                        builder.Append('\t');
+                        AppendSharedMemoryAllocationLength(builder, allocaInfo);
+                    }
+                }
+            }
             builder.AppendLine(")");
         }
 

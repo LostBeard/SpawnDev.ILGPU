@@ -14,9 +14,12 @@ using ILGPU.Backends.OpenCL.Transformations;
 using ILGPU.IR;
 using ILGPU.IR.Analyses;
 using ILGPU.IR.Transformations;
+using ILGPU.IR.Values;
 using ILGPU.Runtime;
 using ILGPU.Runtime.OpenCL;
 using ILGPU.Util;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 
 namespace ILGPU.Backends.OpenCL
@@ -433,8 +436,57 @@ namespace ILGPU.Backends.OpenCL
                 entryPoint.AsNotNullCast<SeparateViewEntryPoint>(),
                 backendContext.SharedAllocations,
                 backendContext.DynamicSharedAllocations,
+                GetFunctionSharedArrays(backendContext),
                 alignments);
             return builder;
+        }
+
+        /// <summary>
+        /// Determines the shared arrays each function (but the kernel) needs, itself or for
+        /// a function it calls.
+        /// </summary>
+        private static Dictionary<Method, List<AllocaInformation>>
+            GetFunctionSharedArrays(in BackendContext backendContext)
+        {
+            var arrays = new Dictionary<Method, Dictionary<NodeId, AllocaInformation>>();
+            foreach (var (method, allocas) in backendContext)
+            {
+                var own = new Dictionary<NodeId, AllocaInformation>();
+                foreach (var allocaInfo in allocas.SharedAllocations)
+                    own.Add(allocaInfo.Alloca.Id, allocaInfo);
+                foreach (var allocaInfo in allocas.DynamicSharedAllocations)
+                    own.Add(allocaInfo.Alloca.Id, allocaInfo);
+                arrays.Add(method, own);
+            }
+
+            // Pass them on to the callers until nothing changes
+            bool changed = arrays.Values.Any(own => own.Count > 0);
+            while (changed)
+            {
+                changed = false;
+                foreach (var (method, own) in arrays)
+                {
+                    method.Blocks.ForEachValue<MethodCall>(call =>
+                    {
+                        if (call.Target == method ||
+                            !arrays.TryGetValue(call.Target, out var others))
+                        {
+                            return;
+                        }
+                        foreach (var (id, allocaInfo) in others)
+                            changed |= own.TryAdd(id, allocaInfo);
+                    });
+                }
+            }
+
+            return arrays.
+                Where(entry => entry.Value.Count > 0).
+                ToDictionary(
+                    entry => entry.Key,
+                    entry => entry.Value.
+                        OrderBy(array => array.Key).
+                        Select(array => array.Value).
+                        ToList());
         }
 
         /// <summary>

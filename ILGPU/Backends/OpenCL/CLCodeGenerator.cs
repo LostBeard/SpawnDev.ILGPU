@@ -41,8 +41,10 @@ namespace ILGPU.Backends.OpenCL
                 SeparateViewEntryPoint entryPoint,
                 in AllocaKindInformation sharedAllocations,
                 in AllocaKindInformation dynamicSharedAllocations,
+                Dictionary<Method, List<AllocaInformation>> functionSharedArrays,
                 PointerAlignments.AlignmentInfo pointerAlignments)
             {
+                FunctionSharedArrays = functionSharedArrays;
                 Backend = backend;
                 PointerAlignments = pointerAlignments;
                 TypeGenerator = typeGenerator;
@@ -74,6 +76,12 @@ namespace ILGPU.Backends.OpenCL
             /// Returns all shared allocations.
             /// </summary>
             public AllocaKindInformation SharedAllocations { get; }
+
+            /// <summary>
+            /// Returns the shared arrays each function gets as additional parameters (see
+            /// <see cref="CLCodeGenerator.FunctionSharedArrays"/>).
+            /// </summary>
+            internal Dictionary<Method, List<AllocaInformation>> FunctionSharedArrays { get; }
 
             /// <summary>
             /// Returns all dynamic shared allocations.
@@ -245,6 +253,7 @@ namespace ILGPU.Backends.OpenCL
             Backend = args.Backend;
             PointerAlignments = args.PointerAlignments;
             HasDynamicSharedMemory = args.DynamicSharedAllocations.Length > 0;
+            FunctionSharedArrays = args.FunctionSharedArrays;
             Method = method;
             EntryPoint = args.EntryPoint;
             ImplementationProvider = Backend.IntrinsicProvider;
@@ -286,6 +295,14 @@ namespace ILGPU.Backends.OpenCL
         public IntrinsicImplementationProvider<CLIntrinsic.Handler>
             ImplementationProvider
         { get; }
+
+        /// <summary>
+        /// The shared arrays each function needs, itself or for a function it calls. OpenCL C has no such arrays outside
+        /// of a kernel: the kernel declares them and passes them on as parameters. (They were variables of the PROGRAM
+        /// once, which has one of each for all groups: on a CPU device groups that ran at the same time used the shared
+        /// memory of each other. Found with Intel's driver, 2026-12-25: 23 of 120 launches wrong.)
+        /// </summary>
+        internal Dictionary<Method, List<AllocaInformation>> FunctionSharedArrays { get; }
 
         /// <summary>
         /// Returns the associated string builder.
@@ -606,6 +623,39 @@ namespace ILGPU.Backends.OpenCL
                     statement.AppendIndexer("0");
             }
             Builder.AppendLine();
+        }
+
+        /// <summary>
+        /// Appends the type and the name of the variable that points to a shared array.
+        /// </summary>
+        /// <param name="builder">The target builder to use.</param>
+        /// <param name="allocaInfo">The allocation.</param>
+        protected void AppendSharedMemoryAllocation(
+            StringBuilder builder,
+            in AllocaInformation allocaInfo)
+        {
+            builder.Append(CLInstructions.GetAddressSpacePrefix(
+                MemoryAddressSpace.Shared));
+            builder.Append(' ');
+            builder.Append(TypeGenerator[allocaInfo.ElementType]);
+            builder.Append(CLInstructions.DereferenceOperation);
+            builder.Append(' ');
+            builder.Append(GetSharedMemoryAllocationName(allocaInfo));
+        }
+
+        /// <summary>
+        /// Appends the type and the name of the variable that holds the length of a
+        /// dynamic shared array.
+        /// </summary>
+        /// <param name="builder">The target builder to use.</param>
+        /// <param name="allocaInfo">The allocation.</param>
+        protected void AppendSharedMemoryAllocationLength(
+            StringBuilder builder,
+            in AllocaInformation allocaInfo)
+        {
+            builder.Append(TypeGenerator[allocaInfo.Alloca.ArrayLength.Type]);
+            builder.Append(' ');
+            builder.Append(GetSharedMemoryAllocationLengthName(allocaInfo));
         }
 
         /// <summary>
