@@ -11,6 +11,7 @@
 
 using ILGPU.Algorithms.RadixSortOperations;
 using ILGPU.Algorithms.Random;
+using ILGPU.Algorithms.Sequencers;
 using ILGPU.Runtime;
 using ILGPU.Util;
 using System;
