@@ -108,7 +108,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
 
             var webgpu = accelerator as WebGPUAccelerator;
-            bool poolingWas = WebGPUBackend.EnableBufferPooling;
+            bool poolingWas = WebGPUBackend.EnableBufferPooling, arenaWas = WebGPUBackend.BatchScalarArena;
+            long arenaSlots = WebGPUBackend.ScalarArenaSlotsUsed[0] + WebGPUBackend.ScalarArenaSlotsUsed[1];
             try
             {
                 using var input = accelerator.Allocate1D(src);
@@ -117,6 +118,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
                 // CONTROL: pooling OFF. A fresh 256-byte buffer per dispatch cannot be recycled, so
                 // no dispatch can have its scalars rewritten under it. This is the reference.
+                // The scalars of a batch lie in an arena by default, and then no buffer of the pool is used at all
+                WebGPUBackend.BatchScalarArena = false;
                 WebGPUBackend.EnableBufferPooling = false;
                 await RunSequenceAsync(input, unpooledOut);
 
@@ -127,6 +130,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await RunSequenceAsync(input, pooledOut);
                 long destroysAfter = WebGPUAccelerator.ScalarDestroyedByPoolingOff
                                    + WebGPUAccelerator.ScalarDestroyedByPoolOverflow;
+                if (WebGPUBackend.ScalarArenaSlotsUsed[0] + WebGPUBackend.ScalarArenaSlotsUsed[1] != arenaSlots)
+                    throw new Exception("ScalarBufferPool: the scalars were written into an arena, so the runs compared nothing about the pool");
 
                 // GPU-side compare - reads back 2 floats, not 2M (Rule 4: bulk data stays on the GPU
                 // in tests too).
@@ -171,6 +176,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             {
                 await accelerator.SynchronizeAsync();
                 WebGPUBackend.EnableBufferPooling = poolingWas;
+                WebGPUBackend.BatchScalarArena = arenaWas;
             }
         });
 
@@ -218,13 +224,16 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
 
             var webgpu = accelerator as WebGPUAccelerator;
-            bool poolingWas = WebGPUBackend.EnableBufferPooling;
+            bool poolingWas = WebGPUBackend.EnableBufferPooling, arenaWas = WebGPUBackend.BatchScalarArena;
+            long arenaSlots = WebGPUBackend.ScalarArenaSlotsUsed[0] + WebGPUBackend.ScalarArenaSlotsUsed[1];
             try
             {
                 using var input = accelerator.Allocate1D(src);
                 using var pooledOut = accelerator.Allocate1D<float>(N);
                 using var unpooledOut = accelerator.Allocate1D<float>(N);
 
+                // The scalars of a batch lie in an arena by default, and then no buffer of the pool is used at all
+                WebGPUBackend.BatchScalarArena = false;
                 WebGPUBackend.EnableBufferPooling = false;
                 await RunSequenceAsync(input, unpooledOut);
 
@@ -234,6 +243,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await RunSequenceAsync(input, pooledOut);
                 long destroysAfter = WebGPUAccelerator.ScalarDestroyedByPoolingOff
                                    + WebGPUAccelerator.ScalarDestroyedByPoolOverflow;
+                if (WebGPUBackend.ScalarArenaSlotsUsed[0] + WebGPUBackend.ScalarArenaSlotsUsed[1] != arenaSlots)
+                    throw new Exception("ScalarBufferPool: the scalars were written into an arena, so the runs compared nothing about the pool");
 
                 var (meanError, maxError) = await GpuTestVerify.CompareBuffers(
                     accelerator, pooledOut, unpooledOut, N);
@@ -258,6 +269,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             {
                 await accelerator.SynchronizeAsync();
                 WebGPUBackend.EnableBufferPooling = poolingWas;
+                WebGPUBackend.BatchScalarArena = arenaWas;
             }
         });
     }
