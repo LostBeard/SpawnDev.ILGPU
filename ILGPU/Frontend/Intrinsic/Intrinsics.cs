@@ -338,6 +338,32 @@ namespace ILGPU.Frontend.Intrinsic
                     return ConvertUnsafeAsPointer(ref context);
                 case nameof(Unsafe.BitCast):
                     return ConvertUnsafeBitCast(ref context);
+                case nameof(Unsafe.Add):
+                    return ConvertUnsafeAdd(ref context, false);
+                case nameof(Unsafe.Subtract):
+                    return ConvertUnsafeAdd(ref context, true);
+                case nameof(Unsafe.AddByteOffset):
+                    return PointerArithmetic.Move(
+                        context.Builder,
+                        context.Location,
+                        context[0],
+                        context[1],
+                        false);
+                case nameof(Unsafe.SubtractByteOffset):
+                    return PointerArithmetic.Move(
+                        context.Builder,
+                        context.Location,
+                        context[0],
+                        context[1],
+                        true);
+                case nameof(Unsafe.ByteOffset):
+                    return PointerArithmetic.TryCreate(
+                        context.Builder,
+                        context.Location,
+                        context[1],
+                        context[0],
+                        BinaryArithmeticKind.Sub,
+                        ArithmeticFlags.None)!;
             }
             throw context.Location.GetNotSupportedException(
                 ErrorMessages.NotSupportedIntrinsic, context.Method.Name);
@@ -383,6 +409,33 @@ namespace ILGPU.Frontend.Intrinsic
             }
             throw location.GetNotSupportedException(
                 ErrorMessages.NotSupportedIntrinsic, context.Method.ToString()!);
+        }
+
+        /// <summary>
+        /// Converts <c>Unsafe.Add</c> and <c>Unsafe.Subtract</c>, which move a reference (or
+        /// a <c>void*</c>) by elements.
+        /// </summary>
+        /// <param name="context">The current invocation context.</param>
+        /// <param name="backwards">True, to move backwards.</param>
+        private static Value ConvertUnsafeAdd(
+            ref InvocationContext context,
+            bool backwards)
+        {
+            var builder = context.Builder;
+            var location = context.Location;
+            Value source = context[0];
+            var elementType = builder.CreateType(
+                context.Method.GetGenericArguments()[0]);
+            var moved = PointerArithmetic.MoveByElements(
+                builder,
+                location,
+                builder.CreatePointerCast(location, source, elementType),
+                context[1],
+                backwards);
+            return builder.CreatePointerCast(
+                location,
+                moved,
+                source.Type.As<PointerType>(location).ElementType);
         }
 
         /// <summary>

@@ -74,7 +74,11 @@ namespace ILGPU.IR.Construction
 
             // Check whether we are casting a nested pointer cast
             if (node is PointerCast pointerCast)
+            {
                 node = pointerCast.Value;
+                if (node.Type.As<PointerType>(location).ElementType == targetElementType)
+                    return node;
+            }
 
             // Try to match casts of the initial base field to the its parent type
             if (

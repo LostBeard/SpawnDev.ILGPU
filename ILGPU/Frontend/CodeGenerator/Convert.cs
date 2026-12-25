@@ -38,6 +38,20 @@ namespace ILGPU.Frontend
                 convertFlags |= ConvertFlags.TargetUnsigned;
             }
             var targetTypeNode = Builder.CreateType(targetType);
+            if (!targetType.IsVoidPtr())
+            {
+                // The number behind a native integer, or an address as a number
+                if (value.Type.IsPointerType)
+                    value = PointerArithmetic.ToInt64(Builder, Location, value);
+            }
+            else if (!value.Type.IsPointerType)
+            {
+                // conv.i extends with the sign, conv.u without
+                value = CreateConversion(
+                    value,
+                    Builder.GetPrimitiveType(BasicValueType.Int64),
+                    convertFlags);
+            }
             var result = CreateConversion(
                 value,
                 targetTypeNode,
