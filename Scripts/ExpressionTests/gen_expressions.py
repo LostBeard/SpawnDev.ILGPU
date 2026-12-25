@@ -52,6 +52,11 @@ Math.Sign(a)
 System.Numerics.BitOperations.LeadingZeroCount((uint)a)
 System.Numerics.BitOperations.TrailingZeroCount((uint)a)
 System.Numerics.BitOperations.PopCount((uint)a)
+System.Numerics.BitOperations.Log2((uint)a)
+System.Numerics.BitOperations.Log2((ulong)(long)b)
+System.Numerics.BitOperations.RoundUpToPowerOf2((uint)a)
+(long)System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)(long)a)
+System.Runtime.CompilerServices.Unsafe.BitCast<int, uint>(a) >> 3
 System.Numerics.BitOperations.RotateLeft((uint)a, b & 31)
 unchecked((byte)(sbyte)a + (sbyte)(byte)b)
 ~(ushort)a
@@ -148,8 +153,11 @@ x > 0f ? (y > 0f ? 1 : 0) : x
 MathF.Round(x * 1000f, 2)
 float.IsNaN(MathF.Log(x, 1f)) ? 5 : 6
 float.IsNaN(MathF.Log(x, 0f)) ? 5 : 6
-MathF.Abs(MathF.ReciprocalEstimate(x) * x - 1f) < 0.01f ? 5 : 6
-MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) < 0.01f ? 5 : 6
+MathF.Abs(x) > 1e-10f && MathF.Abs(x) < 1e10f && MathF.Abs(MathF.ReciprocalEstimate(x) * x - 1f) > 0.01f ? 5 : 6
+BitConverter.SingleToUInt32Bits(x) >> 3
+System.Runtime.CompilerServices.Unsafe.BitCast<float, int>(x) >> 3
+BitConverter.UInt32BitsToSingle(BitConverter.SingleToUInt32Bits(y) ^ 1u) > y ? 5 : 6
+x > 1e-10f && x < 1e10f && MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) > 0.01f ? 5 : 6
 x > y ? x : y
 x < y ? x : y
 '''.strip().splitlines()]

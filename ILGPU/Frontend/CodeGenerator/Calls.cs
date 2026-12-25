@@ -49,6 +49,17 @@ namespace ILGPU.Frontend
             // Handle device functions
             if (!Intrinsics.HandleIntrinsic(ref intrinsicContext, out var result))
             {
+                // A function of .NET that calls itself is one that the JIT compiler
+                // replaces by an instruction: here it would never end
+                if (Method.HasSource && Method.Source == intrinsicContext.Method &&
+                    intrinsicContext.Method.DeclaringType?.Assembly ==
+                    typeof(object).Assembly)
+                {
+                    throw Location.GetNotSupportedException(
+                        ErrorMessages.NotSupportedRuntimeMethod,
+                        intrinsicContext.Method.Name);
+                }
+
                 var targetFunction = DeclareMethod(intrinsicContext.Method);
 
                 result = Builder.CreateCall(

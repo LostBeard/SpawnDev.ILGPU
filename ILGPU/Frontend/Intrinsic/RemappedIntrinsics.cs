@@ -143,6 +143,7 @@ namespace ILGPU.Frontend.Intrinsic
 
             RegisterMathRemappings();
             RegisterThrowingMathRemappings();
+            RegisterEstimateRemappings();
             RegisterTruncateRemappings();
             RegisterBitConverterRemappings();
             // BitOperations methods may not exist in all runtimes (e.g., Blazor WebAssembly)
@@ -485,6 +486,63 @@ namespace ILGPU.Frontend.Intrinsic
         }
 
         /// <summary>
+        /// Implementations of functions that the JIT compiler of .NET replaces by an
+        /// instruction. Their own code calls itself (ReciprocalEstimate), or asks for the
+        /// processor of the host (Log2, RoundUpToPowerOf2).
+        /// </summary>
+        static class JitFunctions
+        {
+            public static float ReciprocalEstimate(float x) => 1.0f / x;
+
+            public static double ReciprocalEstimate(double d) => 1.0 / d;
+
+            public static float ReciprocalSqrtEstimate(float x) => 1.0f / MathF.Sqrt(x);
+
+            public static double ReciprocalSqrtEstimate(double d) => 1.0 / Math.Sqrt(d);
+
+            public static int Log2(uint value) =>
+                31 - System.Numerics.BitOperations.LeadingZeroCount(value | 1);
+
+            public static int Log2(ulong value) =>
+                63 - System.Numerics.BitOperations.LeadingZeroCount(value | 1);
+
+            public static uint RoundUpToPowerOf2(uint value)
+            {
+                --value;
+                value |= value >> 1;
+                value |= value >> 2;
+                value |= value >> 4;
+                value |= value >> 8;
+                value |= value >> 16;
+                return value + 1;
+            }
+
+            public static ulong RoundUpToPowerOf2(ulong value)
+            {
+                --value;
+                value |= value >> 1;
+                value |= value >> 2;
+                value |= value >> 4;
+                value |= value >> 8;
+                value |= value >> 16;
+                value |= value >> 32;
+                return value + 1;
+            }
+        }
+
+        /// <summary>
+        /// Registers the functions of <see cref="JitFunctions"/> for floats.
+        /// </summary>
+        private static void RegisterEstimateRemappings()
+        {
+            foreach (var name in new[] { "ReciprocalEstimate", "ReciprocalSqrtEstimate" })
+            {
+                AddRemapping(typeof(MathF), typeof(JitFunctions), name, typeof(float));
+                AddRemapping(typeof(Math), typeof(JitFunctions), name, typeof(double));
+            }
+        }
+
+        /// <summary>
         /// Registers functions whose .NET version throws an exception for some arguments
         /// (min > max, NaN, an overflow) or calls the runtime, so that it could not be
         /// compiled.
@@ -531,6 +589,12 @@ namespace ILGPU.Frontend.Intrinsic
         {
             var sourceType = typeof(System.Numerics.BitOperations);
             var targetType = typeof(IntrinsicMath);
+
+            foreach (var name in new[] { "Log2", "RoundUpToPowerOf2" })
+            {
+                AddRemapping(sourceType, typeof(JitFunctions), name, typeof(uint));
+                AddRemapping(sourceType, typeof(JitFunctions), name, typeof(ulong));
+            }
 
             AddRemapping(
                 sourceType,

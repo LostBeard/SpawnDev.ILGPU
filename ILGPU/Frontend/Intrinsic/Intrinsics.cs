@@ -330,6 +330,8 @@ namespace ILGPU.Frontend.Intrinsic
                     return ConvertUnsafeAs(ref context);
                 case nameof(Unsafe.AsPointer):
                     return ConvertUnsafeAsPointer(ref context);
+                case nameof(Unsafe.BitCast):
+                    return ConvertUnsafeBitCast(ref context);
             }
             throw context.Location.GetNotSupportedException(
                 ErrorMessages.NotSupportedIntrinsic, context.Method.Name);
@@ -350,6 +352,31 @@ namespace ILGPU.Frontend.Intrinsic
             if (!source.Type.IsPointerType)
                 throw location.GetNotSupportedException(ErrorMessages.NotSupportedIntrinsic, context.Method.Name);
             return context.Builder.CreatePointerAsIntCast(location, source, BasicValueType.Int64);
+        }
+
+        /// <summary>
+        /// Converts <c>Unsafe.BitCast</c> between numbers. The functions of
+        /// <see cref="BitConverter"/> and many of <see cref="float"/> and
+        /// <see cref="MathF"/> are made of it.
+        /// </summary>
+        /// <param name="context">The current invocation context.</param>
+        private static Value ConvertUnsafeBitCast(ref InvocationContext context)
+        {
+            var location = context.Location;
+            Value value = context[0];
+            var target = context.Method.GetReturnType().GetBasicValueType();
+            if (value.Type is PrimitiveType primitiveType)
+            {
+                var source = primitiveType.BasicValueType;
+                if (source.IsFloat() && target.IsInt())
+                    value = context.Builder.CreateFloatAsIntCast(location, value);
+                else if (source.IsInt() && target.IsFloat() && source != BasicValueType.Int8)
+                    value = context.Builder.CreateIntAsFloatCast(location, value);
+                if (value.BasicValueType == target)
+                    return value;
+            }
+            throw location.GetNotSupportedException(
+                ErrorMessages.NotSupportedIntrinsic, context.Method.ToString()!);
         }
 
         /// <summary>
