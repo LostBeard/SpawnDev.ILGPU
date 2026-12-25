@@ -209,6 +209,8 @@ y != 0f ? (float)((double)x / y) : 7f
 (float)Math.Sqrt(Math.Abs((double)x))
 (float)-(double)x
 x > y ^ x > 1f ? 5 : 6
+(float)(Half)((double)x * 0.1)
+(float)(Half)x
 '''.strip().splitlines()]
 q=lambda s:'"'+s.replace('"','\\"')+'"'
 o=['''// Written by Scripts/ExpressionTests/gen_expressions.py: change the script, not this file.

@@ -231,6 +231,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         struct FloatExpression78 : IFloatExpression { public float Get(float x, float y) => (float)Math.Sqrt(Math.Abs((double)x)); }
         struct FloatExpression79 : IFloatExpression { public float Get(float x, float y) => (float)-(double)x; }
         struct FloatExpression80 : IFloatExpression { public float Get(float x, float y) => x > y ^ x > 1f ? 5 : 6; }
+        struct FloatExpression81 : IFloatExpression { public float Get(float x, float y) => (float)(Half)((double)x * 0.1); }
+        struct FloatExpression82 : IFloatExpression { public float Get(float x, float y) => (float)(Half)x; }
 
         static void IntExpressionKernel<T>(Index1D i, ArrayView<int> values, ArrayView<long> result) where T : struct, IIntExpression =>
             result[i] = default(T).Get(values[i / (int)values.Length], values[i % (int)values.Length]);
@@ -652,6 +654,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             wrong += await FloatExpressionCheck<FloatExpression78>(accelerator, "(float)Math.Sqrt(Math.Abs((double)x))");
             wrong += await FloatExpressionCheck<FloatExpression79>(accelerator, "(float)-(double)x");
             wrong += await FloatExpressionCheck<FloatExpression80>(accelerator, "x > y ^ x > 1f ? 5 : 6");
+            wrong += await FloatExpressionCheck<FloatExpression81>(accelerator, "(float)(Half)((double)x * 0.1)");
+            wrong += await FloatExpressionCheck<FloatExpression82>(accelerator, "(float)(Half)x");
             if (wrong != "") throw new Exception("\n" + wrong);
         });
 
@@ -740,6 +744,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             wrong += await FloatExpressionCheck<FloatExpression78>(accelerator, "(float)Math.Sqrt(Math.Abs((double)x))", true);
             wrong += await FloatExpressionCheck<FloatExpression79>(accelerator, "(float)-(double)x", true);
             wrong += await FloatExpressionCheck<FloatExpression80>(accelerator, "x > y ^ x > 1f ? 5 : 6", true);
+            wrong += await FloatExpressionCheck<FloatExpression81>(accelerator, "(float)(Half)((double)x * 0.1)", true);
+            wrong += await FloatExpressionCheck<FloatExpression82>(accelerator, "(float)(Half)x", true);
             if (wrong != "") throw new Exception("\n" + wrong);
         });
     }
