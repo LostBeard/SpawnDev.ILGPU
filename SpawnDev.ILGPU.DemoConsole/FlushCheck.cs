@@ -23,7 +23,7 @@ internal static class FlushCheck
         data.MemSetToZero(stream);
         var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<float>, int>(BusyKernel);
         double Milliseconds(Action work) { var w = Stopwatch.StartNew(); work(); return w.Elapsed.TotalMilliseconds; }
-        void Launch(int rounds) { for (int l = 0; l < Launches; l++) kernel(stream, (Index1D)data.IntLength, data.View, rounds); }
+        void Launch(int rounds) { for (int l = 0; l < Launches; l++) kernel(stream, data.View.IntExtent, data.View, rounds); }
 
         // work of 150 to 300 ms on this device: short enough for every watchdog, long enough to tell the two cases apart
         int rounds = 500;
