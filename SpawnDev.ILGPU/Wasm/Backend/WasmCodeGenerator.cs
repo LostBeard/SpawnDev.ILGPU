@@ -415,6 +415,39 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         }
 
         /// <summary>
+        /// Leaves log(value) / log(newBase) on the stack (both f64 locals), as Math.Log(value, newBase) computes it: NaN for the base 1, and
+        /// for the bases 0 and +infinity unless the value is 1.
+        /// </summary>
+        /// <param name="value">The local of the value.</param>
+        /// <param name="newBase">The local of the base.</param>
+        /// <param name="logImport">The imported logarithm.</param>
+        protected void EmitLogToBase(uint value, uint newBase, uint logImport)
+        {
+            var divisor = AllocateNewLocal(WasmOpCodes.F64);
+            WasmModuleBuilder.EmitLocalGet(Code, value);
+            WasmModuleBuilder.EmitCall(Code, logImport);
+            WasmModuleBuilder.EmitF64Const(Code, double.NaN);
+            WasmModuleBuilder.EmitLocalGet(Code, newBase);
+            WasmModuleBuilder.EmitCall(Code, logImport);
+            WasmModuleBuilder.EmitLocalTee(Code, divisor);
+            // the logarithm of the base is 0, or infinite and the value is not 1
+            WasmModuleBuilder.EmitLocalGet(Code, divisor);
+            WasmModuleBuilder.EmitF64Const(Code, 0.0);
+            Code.Add(WasmOpCodes.F64Eq);
+            WasmModuleBuilder.EmitLocalGet(Code, divisor);
+            Code.Add(WasmOpCodes.F64Abs);
+            WasmModuleBuilder.EmitF64Const(Code, double.PositiveInfinity);
+            Code.Add(WasmOpCodes.F64Eq);
+            WasmModuleBuilder.EmitLocalGet(Code, value);
+            WasmModuleBuilder.EmitF64Const(Code, 1.0);
+            Code.Add(WasmOpCodes.F64Ne);
+            Code.Add(WasmOpCodes.I32And);
+            Code.Add(WasmOpCodes.I32Or);
+            Code.Add(WasmOpCodes.Select);
+            Code.Add(WasmOpCodes.F64Div);
+        }
+
+        /// <summary>
         /// Allocates a new anonymous local variable (not tied to an IR Value).
         /// Anonymous locals are conservatively ALWAYS-SPILL (no IR uses to analyze).
         /// </summary>
@@ -915,14 +948,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         if (wasmType == WasmOpCodes.F32) Code.Add(WasmOpCodes.F64PromoteF32);
                         WasmModuleBuilder.EmitLocalSet(Code, leftTemp);
 
-                        // log(left)
-                        WasmModuleBuilder.EmitLocalGet(Code, leftTemp);
-                        WasmModuleBuilder.EmitCall(Code, logIdx);
-                        // log(right)
-                        WasmModuleBuilder.EmitLocalGet(Code, rightTemp);
-                        WasmModuleBuilder.EmitCall(Code, logIdx);
-                        // divide
-                        Code.Add(WasmOpCodes.F64Div);
+                        EmitLogToBase(leftTemp, rightTemp, logIdx);
                         if (wasmType == WasmOpCodes.F32) Code.Add(WasmOpCodes.F32DemoteF64);
                         WasmModuleBuilder.EmitLocalSet(Code, target);
                         return;

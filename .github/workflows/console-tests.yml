@@ -16,7 +16,7 @@ jobs:
       with: { dotnet-version: 10.0.x }
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
-        for t in CPUTests.WarpGroupOperations_WarpReduce VelocityTests.WarpGroupOperations_WarpReduce CPUTests.WarpGroupOperations_GroupReduce VelocityTests.WarpGroupOperations_GroupReduce CPUTests.WarpGroupOperations_WarpScan VelocityTests.WarpGroupOperations_WarpScan CPUTests.WarpGroupOperations_AllReduceInALoop VelocityTests.WarpGroupOperations_AllReduceInALoop CPUTests.WarpGroupOperations_BroadcastInALoop VelocityTests.WarpGroupOperations_BroadcastInALoop CPUTests.WarpGroupOperations_InclusiveScanInALoop VelocityTests.WarpGroupOperations_InclusiveScanInALoop CPUTests.WarpGroupOperations_ExclusiveScanInALoop VelocityTests.WarpGroupOperations_ExclusiveScanInALoop CPUTests.Tuples_AsParameters VelocityTests.Tuples_AsParameters CPUTests.LongBuffer_UnsignedIndex VelocityTests.LongBuffer_UnsignedIndex CPUTests.CountedLoops_LikeCSharp VelocityTests.CountedLoops_LikeCSharp; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
+        for t in CPUTests.Structures_WithASizeOrPacking VelocityTests.Structures_WithASizeOrPacking CPUTests.Structures_WithASize_NestedAsValues VelocityTests.Structures_WithASize_NestedAsValues CPUTests.LocalArrays_SwappedInALoop VelocityTests.LocalArrays_SwappedInALoop CPUTests.LocalArrays_ChosenByACondition VelocityTests.LocalArrays_ChosenByACondition CPUTests.Atomic_Interlocked32_LikeTheHost VelocityTests.Atomic_Interlocked32_LikeTheHost CPUTests.Atomic_Interlocked64_LikeTheHost VelocityTests.Atomic_Interlocked64_LikeTheHost CPUTests.Expressions_Integers_LikeDotNet VelocityTests.Expressions_Integers_LikeDotNet CPUTests.Expressions_Floats_LikeDotNet VelocityTests.Expressions_Floats_LikeDotNet CPUTests.Tuples_AsParameters VelocityTests.Tuples_AsParameters CPUTests.StaticReadonly_SmallTypes VelocityTests.StaticReadonly_SmallTypes; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
   red:
     name: indices as before
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
@@ -35,6 +35,10 @@ jobs:
             s = open(p, encoding='utf-8-sig', newline='').read().replace('\r\n', '\n'); assert s.count(a) == 1, (p, s.count(a)); open(p, 'w', encoding='utf-8').write(s.replace(a, b))
         put('ILGPU/IR/Construction/Memory.cs', '                elementIndex = convertValue.Value;\n', '                System.Console.WriteLine($"FOLDED unsigned={convertValue.IsSourceUnsigned} {convertValue} <- {convertValue.Value}");\n                elementIndex = convertValue.Value;\n')
         put('ILGPU/Backends/Velocity/VelocityCodeGenerator.Views.cs', '            // Load the raw element offset to multiply\n', '            System.Console.WriteLine($"LEA size={sourceType.ElementType.Size} is32={value.Is32BitAccess} offset={value.Offset.Resolve()}");\n')
+        for w in ('128', '256', '512'):
+            p = f'ILGPU/Backends/Velocity/Vec{w}/Vec{w}Operations.cs'
+            s = open(p, encoding='utf-8-sig', newline='').read().replace('\r\n', '\n'); a = f'Vector{w}<long>) MultiplyAddU64('; i = s.index('        {\n', s.index(a)); i += len('        {\n')
+            open(p, 'w', encoding='utf-8').write(s[:i] + '            System.Console.WriteLine($"MADD {first} * {second} + {third}");\n' + s[i:])
         PY
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
@@ -55,8 +59,8 @@ jobs:
         mkdir -p ../s/refs && cp SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/*.dll ../s/refs/
         dotnet build Scripts/WgslScreen/Screen/Screen.csproj -c Release --nologo -v q -clp:ErrorsOnly -o ../s/tool -p:RefsDir="$(cygpath -w "$PWD/../s/refs")" -p:BaseIntermediateOutputPath="$(cygpath -m "$PWD/../obj")/"
         set +e
-        for k in wgsl: subgroups:--subgroups glsl:--webgl; do
-          ../s/tool/Screen.exe ../s/refs/SpawnDev.ILGPU.Demo.Shared.dll BackendTestBase "LayoutSizedKernel|LayoutPackedAnywayKernel|SwapLocalArraysKernel|WgRoundsKernel|Interlocked32Kernel|SmallStaticsKernel" shaders/${k%%:*} --refs ../s/refs ${k#*:} 2>&1 | tail -4
+        for k in wgsl: subgroups:--subgroups glsl:--webgl "grouped:--grouped --subgroups"; do
+          ../s/tool/Screen.exe ../s/refs/SpawnDev.ILGPU.Demo.Shared.dll BackendTestBase "LayoutSizedKernel|LayoutNestedValuesKernel|ChooseLocalArraysKernel|SwapLocalArraysKernel|WgRoundsKernel|Interlocked32Kernel|SmallStaticsKernel" shaders/${k%%:*} --refs ../s/refs ${k#*:} 2>&1 | tail -4
         done
         ls -R shaders | head -60
     - uses: actions/upload-artifact@v4

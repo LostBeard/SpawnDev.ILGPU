@@ -22,6 +22,35 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static void LayoutSizedKernel(Index1D i, ArrayView<LayoutOuter> v, ArrayView<int> o) { var x = v[i]; o[i] = x.S + 100 * x.In.A + 10000 * x.In.B + 1000000 * x.C; x.In.B += 1; x.C += 2; v[i] = x; }
         static void LayoutPackedAnywayKernel(Index1D i, ArrayView<LayoutPackedAnyway> v, ArrayView<int> o) { var x = v[i]; o[i] = x.A + 100 * x.B + 10000 * x.C + 1000000 * x.D; x.C += 1; x.D += 2; v[i] = x; }
 
+        static LayoutOuter MakeOuter(LayoutSized inner, int k) => new LayoutOuter { S = (short)k, In = inner, C = k * 3 };
+        static void LayoutNestedValuesKernel(Index1D i, ArrayView<LayoutOuter> v, ArrayView<LayoutSized> s, ArrayView<int> o)
+        {
+            var x = v[i];
+            var inner = MakeOuter(x.In, i).In; inner.A += 5; s[i] = inner;
+            var y = MakeOuter(inner, i + 1); y.In.B *= 2; v[i] = y;
+            o[i] = MakeOuter(x.In, i).In.B + 100 * Interop.OffsetOf<LayoutOuter>(nameof(LayoutOuter.C));
+        }
+
+        /// <summary>A nested structure with room behind its fields, copied as a value; the offset of a field behind it.</summary>
+        [TestMethod]
+        public async Task Structures_WithASize_NestedAsValues() => await RunTest(async accelerator =>
+        {
+            const int n = 9;
+            var a = Enumerable.Range(0, n).Select(i => new LayoutOuter { S = (short)(i + 1), In = new LayoutSized { A = i + 2, B = (short)(i - 3) }, C = i + 4 }).ToArray();
+            using var v = accelerator.Allocate1D(a); using var s = accelerator.Allocate1D<LayoutSized>(n); using var o = accelerator.Allocate1D<int>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<LayoutOuter>, ArrayView<LayoutSized>, ArrayView<int>>(LayoutNestedValuesKernel)(n, v.View, s.View, o.View);
+            await accelerator.SynchronizeAsync();
+            var gv = await v.CopyToHostAsync<LayoutOuter>(); var gs = await s.CopyToHostAsync<LayoutSized>(); var go = await o.CopyToHostAsync<int>();
+            int offset = (int)System.Runtime.InteropServices.Marshal.OffsetOf<LayoutOuter>(nameof(LayoutOuter.C));
+            for (int i = 0; i < n; i++)
+            {
+                if (gs[i].A != i + 7 || gs[i].B != i - 3) throw new Exception($"inner {i}: {gs[i].A}, {gs[i].B}, expected {i + 7}, {i - 3}");
+                if (gv[i].S != i + 1 || gv[i].In.A != i + 7 || gv[i].In.B != 2 * (i - 3) || gv[i].C != 3 * (i + 1))
+                    throw new Exception($"outer {i}: {gv[i].S}, {gv[i].In.A}, {gv[i].In.B}, {gv[i].C}, expected {i + 1}, {i + 7}, {2 * (i - 3)}, {3 * (i + 1)}");
+                if (go[i] != i - 3 + 100 * offset) throw new Exception($"value {i}: {go[i]}, expected {i - 3 + 100 * offset}");
+            }
+        });
+
         [TestMethod]
         public async Task Structures_WithASizeOrPacking() => await RunTest(async accelerator =>
         {

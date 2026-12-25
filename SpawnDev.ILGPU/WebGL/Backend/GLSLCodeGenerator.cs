@@ -1132,7 +1132,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             if (value.Kind == BinaryArithmeticKind.Min || value.Kind == BinaryArithmeticKind.Max)
             {
                 string func = value.Kind == BinaryArithmeticKind.Min ? "min" : "max";
-                AppendLine($"{target} = {func}({left}, {right});");
+                // the integers of the IR are int, unsigned ones as well
+                AppendLine(value.IsUnsigned && value.BasicValueType.IsInt()
+                    ? $"{target} = {target.Type}({func}(uint({left}), uint({right})));"
+                    : $"{target} = {func}({left}, {right});");
                 return;
             }
 

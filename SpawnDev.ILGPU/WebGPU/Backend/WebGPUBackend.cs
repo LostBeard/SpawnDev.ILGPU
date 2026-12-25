@@ -949,6 +949,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // `default(T)`); fold it before codegen (Tuvok's `if (default(TStruct).Flag)`, 2026-11-09).
                     new UnreachableCodeElimination(),
                     new SimplifyControlFlow(),
+                    // `var t = a; a = b; b = t;` with two arrays of the kernel: they become one, and its part is chosen.
+                    new MergeChosenArrays(),
                     // `ref (c ? ref a[i] : ref a[j])`: WGSL has no pointer variables; the index is chosen instead.
                     new ChooseElementIndices(),
                     // `view[(long)u]` with a uint is indexed with 32 bits, as with an int.

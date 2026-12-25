@@ -182,6 +182,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     name = "struct_" + typeNode.Id;
                 }
             }
+            else if (typeNode is PaddingType paddingType)
+                name = this[paddingType.PrimitiveType];
             else if (typeNode is PrimitiveType primitiveType)
             {
                 name = GetBasicValueType(primitiveType.BasicValueType);

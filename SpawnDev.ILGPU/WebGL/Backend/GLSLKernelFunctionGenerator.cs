@@ -1827,7 +1827,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             {
                 for (int fieldIdx = 0; fieldIdx < st.NumFields; fieldIdx++)
                 {
-                    var fieldType = st.Fields[fieldIdx];
+                    var fieldType = st.Fields[fieldIdx] is PaddingType padding ? padding.PrimitiveType : st.Fields[fieldIdx];
                     string fieldPath = $"{prefix}.field_{fieldIdx}";
                     int fieldOffset = baseOffset + st.GetOffset(new FieldAccess(fieldIdx));
                     if (fieldType is StructureType nested)
@@ -4106,7 +4106,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             if (value.Kind == BinaryArithmeticKind.Min || value.Kind == BinaryArithmeticKind.Max)
             {
                 string func = value.Kind == BinaryArithmeticKind.Min ? "min" : "max";
-                AppendLine($"{prefix}{target} = {func}({left}, {right});");
+                // the integers of the IR are int, unsigned ones as well
+                AppendLine(value.IsUnsigned && value.BasicValueType.IsInt()
+                    ? $"{prefix}{target} = {target.Type}({func}(uint({left}), uint({right})));"
+                    : $"{prefix}{target} = {func}({left}, {right});");
                 return;
             }
 

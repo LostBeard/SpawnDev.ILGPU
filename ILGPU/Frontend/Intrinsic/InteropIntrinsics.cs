@@ -101,6 +101,9 @@ namespace ILGPU.Frontend.Intrinsic
                 }
             }
             var irType = context.Builder.CreateType(typeInfo.ManagedType);
+            // The padding of nested structures is made of fields as well
+            if (irType is StructureType structureType)
+                fieldIndex = structureType.RemapFieldIndex(fieldIndex);
             return context.Builder.CreateOffsetOf(
                 context.Location,
                 irType,

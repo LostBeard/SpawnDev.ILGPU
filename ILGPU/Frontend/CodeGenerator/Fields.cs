@@ -36,7 +36,13 @@ namespace ILGPU.Frontend
                 var structureType = type.As<StructureType>(Location);
                 fieldIndex = structureType.RemapFieldIndex(fieldIndex);
             }
-            return new FieldSpan(fieldIndex, typeInfo.NumFlattendedFields);
+
+            // The padding of a nested structure (an explicit size, a fixed buffer) is
+            // made of fields as well: without them its type was cut off.
+            int span = typeInfo.NumFlattendedFields;
+            if (span > 1)
+                span = StructureType.GetNumFields(Builder.CreateType(field.FieldType));
+            return new FieldSpan(fieldIndex, span);
         }
 
         /// <summary>

@@ -162,6 +162,17 @@ namespace ILGPU.Frontend.Intrinsic
             RegisterCopySignRemappings();
             RegisterFusedMultiplyAddRemappings();
             RegisterInterlockedRemappings();
+            // In the browser .NET's Interlocked.Read has no IL that could be compiled
+            AddRemapping(
+                typeof(System.Threading.Interlocked),
+                typeof(Interlocked),
+                nameof(Interlocked.Read),
+                typeof(long).MakeByRefType());
+            AddRemapping(
+                typeof(System.Threading.Interlocked),
+                typeof(Interlocked),
+                nameof(Interlocked.Read),
+                typeof(ulong).MakeByRefType());
         }
 
         #endregion
@@ -427,6 +438,12 @@ namespace ILGPU.Frontend.Intrinsic
                 Add(ref value, uint.MaxValue);
             public static ulong Decrement(ref ulong value) =>
                 Add(ref value, ulong.MaxValue);
+
+            public static long Read(ref long value) =>
+                Atomic.CompareExchange(ref value, 0L, 0L);
+
+            public static ulong Read(ref ulong value) =>
+                Atomic.CompareExchange(ref value, 0UL, 0UL);
 
             public static int CompareExchange(
                 ref int target,

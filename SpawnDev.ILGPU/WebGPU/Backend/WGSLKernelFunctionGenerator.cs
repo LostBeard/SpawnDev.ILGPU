@@ -1712,7 +1712,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             bool hasEmuField = false, hasSubWordField = false, hasPackedInt4 = false;
             for (int fi = 0; fi < structType.NumFields; fi++)
             {
-                var fieldType = structType.Fields[fi];
+                var fieldType = structType.Fields[fi] is PaddingType padding ? padding.PrimitiveType : structType.Fields[fi];
                 string wgslType = TypeGenerator[fieldType];
                 bool isEmuF64 = Backend.EnableF64Emulation && wgslType == "emu_f64";
                 bool isEmuI64u64 = Backend.EnableI64Emulation &&
@@ -1748,7 +1748,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
             for (int fi = 0; fi < structType.NumFields; fi++)
             {
-                var fieldType = structType.Fields[fi];
+                var fieldType = structType.Fields[fi] is PaddingType padding ? padding.PrimitiveType : structType.Fields[fi];
                 string wgslType = TypeGenerator[fieldType];
                 bool isEmuF64 = Backend.EnableF64Emulation && wgslType == "emu_f64";
                 bool isEmuI64u64 = Backend.EnableI64Emulation &&

@@ -95,6 +95,37 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             o[i] = a[0].A + 7 * a[1].A + 49 * a[2].A + 343 * a[3].A + (int)a[2].B;
         }
 
+        // c ? a : b, a chosen array chosen again, the length, an element whose address is chosen as well
+        static void ChooseLocalArraysKernel(Index1D i, ArrayView<int> o)
+        {
+            var a = new int[5]; var b = new int[5]; var c = new int[5];
+            for (int k = 0; k < 5; k++) { a[k] = i + k; b[k] = 100 * i + k; c[k] = -k; }
+            var x = i % 2 == 0 ? a : b; var y = i % 3 == 0 ? x : c;
+            y[1] += 1000; x[i % 5] *= 2;
+            ref int e = ref (i > 7 ? ref y[2] : ref x[3]); e -= 7;
+            int sum = y.Length * 100000;
+            for (int k = 0; k < y.Length; k++) sum += (k + 1) * (a[k] + 2 * b[k] + 3 * c[k]);
+            o[i] = sum;
+        }
+
+        /// <summary>Arrays of the kernel that are chosen with a condition, in several steps.</summary>
+        [TestMethod]
+        public async Task LocalArrays_ChosenByACondition() => await RunTest(async accelerator =>
+        {
+            const int n = 20; using var o = accelerator.Allocate1D<int>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(ChooseLocalArraysKernel)(n, o.View); await accelerator.SynchronizeAsync();
+            var got = await o.CopyToHostAsync<int>();
+            for (int i = 0; i < n; i++)
+            {
+                int[] a = new int[5], b = new int[5], c = new int[5];
+                for (int k = 0; k < 5; k++) { a[k] = i + k; b[k] = 100 * i + k; c[k] = -k; }
+                var x = i % 2 == 0 ? a : b; var y = i % 3 == 0 ? x : c;
+                y[1] += 1000; x[i % 5] *= 2; if (i > 7) y[2] -= 7; else x[3] -= 7;
+                int want = 500000; for (int k = 0; k < 5; k++) want += (k + 1) * (a[k] + 2 * b[k] + 3 * c[k]);
+                if (got[i] != want) throw new Exception($"item {i}: {got[i]}, expected {want}");
+            }
+        });
+
         [TestMethod]
         public async Task LocalArrays_SwappedInALoop() => await RunTest(async accelerator =>
         {

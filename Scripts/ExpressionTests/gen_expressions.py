@@ -26,6 +26,8 @@ Math.Clamp((byte)a, (byte)3, (byte)200)
 (short)Math.Max((ushort)a, (ushort)b)
 Math.Min((sbyte)a, (sbyte)b)
 Math.Max((uint)a, (uint)b)
+Math.Min((uint)a, (uint)b)
+Math.Max((uint)a, 2147483648u) / 3u
 Math.Min((ulong)(uint)a, (ulong)(long)b) > 7UL ? 5 : 6
 int.Clamp(a, -5, 100)
 int.CopySign(a == int.MinValue ? 1 : a, b)
@@ -234,6 +236,7 @@ o.append('''
         static async Task<string> FloatExpressionCheck<T>(Accelerator accelerator, string text) where T : struct, IFloatExpression
         {
             int n = FloatOperands.Length;
+            if (text.Contains("MathF.Log(") && accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL) return "";     // no promise of a NaN there
             try
             {
                 using var values = accelerator.Allocate1D(FloatOperands);
