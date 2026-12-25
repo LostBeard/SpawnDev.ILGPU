@@ -2,7 +2,9 @@
 // Chrome's own check (Tint) of every shader: naga accepts what Tint refuses, above all a barrier outside uniform control flow.
 // Only makes the shader modules, no pipelines, so nothing runs on the GPU.
 // --than: a shader that is refused in that folder, too, is listed and does not count. CHROME_ARGS: more arguments for Chrome.
-const at = process.argv.indexOf('--than'), than = at > 0 ? process.argv.splice(at, 2)[1] : null, before = new Set();
+// --refused: names of kernels, separated by commas, which Chrome has to refuse (their tests leave WebGPU out).
+const r = process.argv.indexOf('--refused'), refused = r > 0 ? process.argv.splice(r, 2)[1].split(',') : [];
+const at = process.argv.indexOf('--than'), than = at > 0 ? process.argv.splice(at, 2)[1] : null, before = new Set(refused.map(n => n + '.wgsl'));
 const fs = require('fs'), path = require('path'), http = require('http'), { chromium } = require(process.argv[2]);
 (async () => {
   const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end('<title>tint</title>'); }).listen(0, '127.0.0.1');
@@ -27,7 +29,7 @@ const fs = require('fs'), path = require('path'), http = require('http'), { chro
           const info = await device.createShaderModule({ code }).getCompilationInfo(), e = info.messages.find(m => m.type == 'error');
           await device.popErrorScope();
           return [name, e ? `line ${e.lineNum}: ${e.message}` : ''];
-        })), part)) if (error) { failed.push(`  ${name}: ${before.has(name) ? '(as before) ' : ''}${error.replace(/\s+/g, ' ').slice(0, 260)}`); if (dir === than) before.add(name); else if (!before.has(name)) bad++; } else ok++;
+        })), part)) if (error) { failed.push(`  ${name}: ${before.has(name) ? '(known) ' : ''}${error.replace(/\s+/g, ' ').slice(0, 260)}`); if (dir === than) before.add(name); else if (!before.has(name)) bad++; } else ok++;
       }
       console.log(`${dir}: ${ok} of ${files.length} accepted`); if (failed.length) console.log(failed.slice(0, 40).join('\n'));
     }

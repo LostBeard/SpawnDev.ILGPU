@@ -110,8 +110,10 @@ jobs:
       run: |
         npm install --no-audit --no-fund --silent --prefix pw playwright-core
         check=glsl_chrome.js
-        if [ ${{ matrix.kind }} != glsl ]; then check=tint_chrome.js; export CHROME_ARGS='--enable-unsafe-swiftshader --use-webgpu-adapter=swiftshader'; fi
-        node Scripts/WgslScreen/$check "$(cygpath -m "$PWD/pw/node_modules/playwright-core")" out/new --than out/old
+        # GroupSomeReturnEarlyKernel: a barrier after a return, which WGSL forbids
+        if [ ${{ matrix.kind }} != glsl ]; then check="tint_chrome.js --refused BackendTestBase.GroupSomeReturnEarlyKernel"; export CHROME_ARGS='--enable-unsafe-swiftshader --use-webgpu-adapter=swiftshader'; fi
+        set -- $check; script=$1; shift
+        node Scripts/WgslScreen/$script "$(cygpath -m "$PWD/pw/node_modules/playwright-core")" out/new --than out/old "$@"
     - name: Microsoft's compiler, the changed ones
       if: ${{ !cancelled() && matrix.kind != 'glsl' }}
       run: |

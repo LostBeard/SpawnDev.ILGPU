@@ -3073,10 +3073,13 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             AppendLine($"{target} = {target.Type}({source}); // ptrAsInt");
         }
 
-        /// <summary>Emits a plain copy; GLSL pointers are integer indices.</summary>
+        /// <summary>Emits a plain copy; GLSL pointers are integer indices. A structure cannot be read through one.</summary>
         /// <param name="value">The IR value.</param>
+        /// <exception cref="SpawnDev.ILGPU.UnsupportedKernelFeatureException">The target is a pointer to a structure.</exception>
         public virtual void GenerateCode(PointerCast value)
         {
+            if (value.TargetElementType is StructureType)
+                throw SpawnDev.ILGPU.UnsupportedKernelFeatureException.PointerCast(global::ILGPU.Runtime.AcceleratorType.WebGL, $"{value.SourceElementType}", $"{value.TargetElementType}");
             var target = Load(value); var source = Load(value.Value);
             Declare(target);
             AppendLine($"{target} = {source}; // ptrCast");
@@ -3298,14 +3301,11 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         public virtual void GenerateCode(DynamicMemoryLengthValue value) =>
             throw SharedMemoryUnsupported("SharedMemory.GetDynamic (dynamic shared memory)");
 
-        /// <summary>Emits a plain copy of the source; alignment is not applied in GLSL.</summary>
+        /// <summary>Refuses the kernel: GLSL has no addresses to align.</summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(AlignTo value)
-        {
-            var target = Load(value); var source = Load(value.Source);
-            Declare(target);
-            AppendLine($"{target} = {source}; // alignTo");
-        }
+        /// <exception cref="SpawnDev.ILGPU.UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(AlignTo value) =>
+            throw SpawnDev.ILGPU.UnsupportedKernelFeatureException.AlignTo(global::ILGPU.Runtime.AcceleratorType.WebGL);
 
         /// <summary>Binds the result to the source view (AsAligned is a compile-time hint; nothing is emitted).</summary>
         /// <param name="value">The IR value.</param>

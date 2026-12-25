@@ -42,6 +42,15 @@ public class UnsupportedKernelFeatureException : NotSupportedException
         Remediation = remediation;
     }
 
+    /// <summary>The exception for <c>AlignTo</c> in a kernel: browsers hide the addresses of their buffers.</summary>
+    internal static UnsupportedKernelFeatureException AlignTo(AcceleratorType backend) =>
+        new("AlignTo in a kernel", backend, "Cut the view on the host (view.AlignTo) and pass both parts to the kernel.");
+
+    /// <summary>The exception for a pointer to a value that is read as one of another structure, as a fixed buffer is.</summary>
+    internal static UnsupportedKernelFeatureException PointerCast(AcceleratorType backend, string from, string to) =>
+        new($"a pointer to {from} used as a pointer to {to} (a fixed buffer, for example)", backend,
+            "Use separate fields, or an array created in the kernel, instead of a fixed buffer.");
+
     /// <summary>The <see cref="Feature"/> of an inline PTX block (<c>CudaAsm.Emit</c>) on a backend other than CUDA.</summary>
     public const string InlinePtxFeature = "CudaAsm.Emit (inline PTX)";
 

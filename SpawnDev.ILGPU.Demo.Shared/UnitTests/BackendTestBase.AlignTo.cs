@@ -42,9 +42,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Views_AlignTo_InKernels() => await RunTest(async accelerator =>
         {
-            if (accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL or AcceleratorType.Wasm) throw new UnsupportedTestException("AlignTo in a kernel: the browser backends refuse it with an error");
             const int n = 20; using var values = accelerator.Allocate1D(Enumerable.Range(0, 100).ToArray()); using var o = accelerator.Allocate1D<int>(n * 4);
-            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(AlignToKernel)(n, values.View, o.View); await accelerator.SynchronizeAsync();
+            if (await ChosenViewRunOrRefused(accelerator, accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL or AcceleratorType.Wasm, async () =>
+            {
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(AlignToKernel)(n, values.View, o.View); await accelerator.SynchronizeAsync();
+            })) return;
             var got = await o.CopyToHostAsync<int>(); int aligned = got[0] % AlignToElements;
             for (int i = 0; i < n; i++)
             {

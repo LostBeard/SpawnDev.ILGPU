@@ -4005,15 +4005,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine($"{target} = {target.Type}({source}); // ptrAsInt");
         }
 
-        /// <summary>Base implementation emits a plain copy.</summary>
+        /// <summary>Refuses the kernel: WGSL has neither pointer casts nor variables that hold a pointer.</summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(PointerCast value)
-        {
-            var target = Load(value);
-            var source = Load(value.Value);
-            Declare(target);
-            AppendLine($"{target} = {source}; // ptrCast");
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(PointerCast value) =>
+            throw UnsupportedKernelFeatureException.PointerCast(global::ILGPU.Runtime.AcceleratorType.WebGPU, $"{value.SourceElementType}", $"{value.TargetElementType}");
 
         /// <summary>Emits a copy; a pointer-typed result is bound with <c>let</c> since WGSL pointers cannot be <c>var</c>.</summary>
         /// <param name="value">The IR value.</param>
@@ -4742,15 +4738,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 "allocate it with SharedMemory.GetDynamic<T>() in the kernel");
         }
 
-        /// <summary>Emits a plain copy of the source; alignment is not applied.</summary>
+        /// <summary>Refuses the kernel: WGSL has no addresses to align.</summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(AlignTo value)
-        {
-            var target = Load(value);
-            var source = Load(value.Source);
-            Declare(target);
-            AppendLine($"{target} = {source}; // alignTo");
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(AlignTo value) =>
+            throw UnsupportedKernelFeatureException.AlignTo(global::ILGPU.Runtime.AcceleratorType.WebGPU);
 
         /// <summary>Binds the result to the source view (AsAligned is a compile-time hint; nothing is emitted).</summary>
         /// <param name="value">The IR value.</param>

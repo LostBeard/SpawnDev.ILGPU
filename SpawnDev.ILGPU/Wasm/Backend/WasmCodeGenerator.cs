@@ -2969,14 +2969,11 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             WasmModuleBuilder.EmitLocalSet(Code, target);
         }
 
-        /// <summary>Copies the source pointer unchanged; no alignment adjustment is emitted.</summary>
+        /// <summary>Refuses the kernel: a view has another address in the module's memory in every launch.</summary>
         /// <param name="value">The align-to value.</param>
-        public virtual void GenerateCode(AlignTo value)
-        {
-            var target = AllocateLocal(value);
-            EmitGetLocal(value.Source.Resolve());
-            WasmModuleBuilder.EmitLocalSet(Code, target);
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(AlignTo value) =>
+            throw UnsupportedKernelFeatureException.AlignTo(global::ILGPU.Runtime.AcceleratorType.Wasm);
 
         /// <summary>Copies the source pointer unchanged (an alignment hint only).</summary>
         /// <param name="value">The as-aligned value.</param>

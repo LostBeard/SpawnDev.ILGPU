@@ -79,8 +79,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             await Check("a size of its own", LayoutStaticKernel, i => 3 * (i + 1) + 400 - 5000 + 4200);
             var t = TupleHeld(7);
             await Check("tuples", LayoutStaticTupleKernel, i => t.A * (i + 1) + 10 * t.T.X + 100 * t.T.Y + 1000 * t.S + 10000 * t.U.B + 7 * t.U.I + 3 * 201 + 5 * 202 + 11 * 100003);
-            if (accelerator.AcceleratorType is not (AcceleratorType.WebGPU or AcceleratorType.WebGL or AcceleratorType.Wasm))
-                await Check("a fixed buffer", LayoutStaticBufferKernel, i => 5 * (i + 1) + 110 + 2200 + 33000 + 440000 + 600000);
+            await ChosenViewRunOrRefused(accelerator, accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL,
+                () => Check("a fixed buffer", LayoutStaticBufferKernel, i => 5 * (i + 1) + 110 + 2200 + 33000 + 440000 + 600000));
             if (wrong != "") throw new Exception(wrong);
         });
 
