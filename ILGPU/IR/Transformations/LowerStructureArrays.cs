@@ -155,11 +155,11 @@ namespace ILGPU.IR.Transformations
                 var block = PositionAfter(alloca);
                 foreach (var run in runs)
                 {
-                    run.Array = block.CreateStaticAllocaArray(
+                    var array = block.CreateNewArray(
                         alloca.Location,
-                        block.CreatePrimitiveValue(alloca.Location, run.Length),
-                        run.ElementType,
-                        MemoryAddressSpace.Local);
+                        block.CreateArrayType(run.ElementType, 1));
+                    array.Add(block.CreatePrimitiveValue(alloca.Location, run.Length));
+                    run.Array = array.Seal();
                 }
                 foreach (var load in loads)
                     Lower(load);
@@ -430,6 +430,19 @@ namespace ILGPU.IR.Transformations
                 return block;
             }
 
+            private static Value CreateElementAddress(
+                IRBuilder block,
+                Location location,
+                Run run,
+                Value index)
+            {
+                var element = block.CreateLoadArrayElementAddress(
+                    location,
+                    run.Array.AsNotNull());
+                element.Add(index);
+                return element.Seal();
+            }
+
             /// <summary>The address of a field, wherever it is now.</summary>
             private Value CreateFieldAddress(IRBuilder block, Location location, int field)
             {
@@ -442,9 +455,10 @@ namespace ILGPU.IR.Transformations
                 }
                 long offset = OffsetOf(type, field) - run.Start;
                 int size = SizeOf(run.ElementType);
-                Value element = block.CreateLoadElementAddress(
+                Value element = CreateElementAddress(
+                    block,
                     location,
-                    run.Array.AsNotNull(),
+                    run,
                     block.CreatePrimitiveValue(location, (int)(offset / size)));
                 return run.ElementType is StructureType
                     ? block.CreateLoadFieldAddress(
@@ -498,9 +512,10 @@ namespace ILGPU.IR.Transformations
                 TryFindElement(address, info, out var run, out long index, out var field);
                 var location = address.Location;
                 var block = PositionAfter(address);
-                Value replacement = block.CreateLoadElementAddress(
+                Value replacement = CreateElementAddress(
+                    block,
                     location,
-                    run.Array.AsNotNull(),
+                    run,
                     Lowering.CreateSum(
                         block,
                         location,

@@ -192,6 +192,29 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             if (wrong != "") throw new Exception(wrong);
         });
+        static unsafe void ArraysIndexInBufferKernel(Index1D i, ArrayView<HoldsArrays> data, ArrayView<int> o)
+        {
+            data[i].Numbers[i.X & 3] += 5;
+            o[i] = data[i].Numbers[i.X & 3] + data[i].Fixed.V[(i.X + 1) & 3] * 100;
+        }
+
+        /// <summary>An index that is not a constant, into an array of a structure in a buffer: WebGPU and WebGL refuse it.</summary>
+        [TestMethod]
+        public async Task ArraysInStructures_IndexInABuffer() => await RunTest(async accelerator =>
+            await ChosenViewRunOrRefused(accelerator, accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL, async () =>
+            {
+                const int n = 24; var values = Enumerable.Range(0, n).Select(ArraysValue).ToArray();
+                using var d = accelerator.Allocate1D(values); using var o = accelerator.Allocate1D<int>(n);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<HoldsArrays>, ArrayView<int>>(ArraysIndexInBufferKernel)(n, d.View, o.View);
+                await accelerator.SynchronizeAsync();
+                var got = await o.CopyToHostAsync(); var back = await d.CopyToHostAsync();
+                for (int i = 0; i < n; i++)
+                {
+                    int number = i * 10 + (i & 3) + 5, want = number + (i - ((i + 1) & 3)) * 100;
+                    if (got[i] != want || back[i].Numbers[i & 3] != number) throw new Exception($"item {i}: {got[i]} instead of {want}, {back[i].Numbers[i & 3]} instead of {number} in the buffer");
+                }
+            }));
+
         static unsafe void ArraysChange(ref HoldsArrays h, int i) { h.Numbers[i & 3] = 1; h.Fixed.V[(i + 1) & 3] = 2; h.Pairs[i % 3].A = 3; h.Fixed.B[i % 6] = 4; }
     }
 }
