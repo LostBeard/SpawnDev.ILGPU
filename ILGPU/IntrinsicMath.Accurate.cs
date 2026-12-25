@@ -813,6 +813,11 @@ namespace ILGPU
                     a = ScaleUp(ia);                               // both below 2^-63
                     b = ScaleUp(ib);
                 }
+                else if (ib >= 0x7e800000u)
+                {
+                    a *= 0.25f;                                    // from 2^126 on: the sums below stay finite
+                    b *= 0.25f;
+                }
                 float numerator = a, denominator = b;
                 float high = 0.0f, low = 0.0f;                     // the arc tangent of 0, 0.5 or 1
                 if (ia == ib)
@@ -827,15 +832,15 @@ namespace ILGPU
                 }
                 else if (a >= 0.6875f * b)
                 {
-                    numerator = 0.5f * a - 0.5f * b;               // the halves: a + b can be too large for a float
-                    denominator = 0.5f * a + 0.5f * b;
+                    numerator = a - b;
+                    denominator = a + b;
                     high = 0.7853981256484985f;
                     low = 3.774894707930798e-08f;
                 }
                 else if (a >= 0.4375f * b)
                 {
-                    numerator = 0.5f * a - 0.25f * b;
-                    denominator = 0.5f * b + 0.25f * a;
+                    numerator = 2.0f * a - b;
+                    denominator = 2.0f * b + a;
                     high = 0.46364760398864746f;                   // 0x3eed6338
                     low = 5.01215824399992e-09f;                   // 0x31ac3769
                 }
@@ -1004,6 +1009,11 @@ namespace ILGPU
                     a *= 3.402823669209385e+38;                    // 2^128: the products below stay exact
                     b *= 3.402823669209385e+38;
                 }
+                else if (b > 4e307)
+                {
+                    a *= 0.25;                                     // the sums below stay finite
+                    b *= 0.25;
+                }
                 double numerator = a, denominator = b;
                 double high = 0.0, low = 0.0;                      // the arc tangent of 0, 0.5 or 1
                 if (a == b)
@@ -1018,15 +1028,15 @@ namespace ILGPU
                 }
                 else if (a >= 0.6875 * b)
                 {
-                    numerator = 0.5 * a - 0.5 * b;                 // the halves: a + b can be too large for a double
-                    denominator = 0.5 * a + 0.5 * b;
+                    numerator = a - b;
+                    denominator = a + b;
                     high = 7.85398163397448278999e-01;
                     low = 3.06161699786838301793e-17;
                 }
                 else if (a >= 0.4375 * b)
                 {
-                    numerator = 0.5 * a - 0.25 * b;
-                    denominator = 0.5 * b + 0.25 * a;
+                    numerator = 2.0 * a - b;
+                    denominator = 2.0 * b + a;
                     high = 4.63647609000806093515e-01;
                     low = 2.26987774529616870924e-17;
                 }
