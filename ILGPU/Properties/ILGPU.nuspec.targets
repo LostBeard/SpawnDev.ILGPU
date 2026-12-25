@@ -39,6 +39,15 @@
         <None Include="..\README.md" Pack="true" PackagePath="\" />
     </ItemGroup>
 
+    <!-- Icon: the one of SpawnDev.ILGPU -->
+    <PropertyGroup>
+        <PackageIcon>icon-128.png</PackageIcon>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <None Include="..\SpawnDev.ILGPU\Assets\icon-128.png" Link="Properties\icon-128.png" Pack="true" PackagePath="\" />
+    </ItemGroup>
+
     <!-- Source Link -->
     <PropertyGroup>
         <PublishRepositoryUrl>true</PublishRepositoryUrl>

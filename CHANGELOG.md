@@ -86,6 +86,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **OpenCL: no barrier in front of every launch and copy.** ILGPU's queues keep the order of their commands by themselves; each barrier cost about 1 us in the
   driver, where a launch costs 7. A stream made from a queue of yours (`CLAccelerator.CreateStream(queue, ...)`) keeps them, as it may run its
   commands in any order. Test `OpenCL_CommandsKeepTheirOrder`.
+- **The packages `SpawnDev.ILGPU.Fork` and `SpawnDev.ILGPU.Algorithms.Fork` have the SpawnDev icon.** (Found by Seven)
 
 ## 5.4.96 (forks 2.4.52) - 2026-12-23
 
