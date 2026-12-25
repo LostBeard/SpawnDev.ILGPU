@@ -82,11 +82,11 @@ Half-precision hardware atomics are not available on any backend (f16 is 2 bytes
 | AllReduce (single-workgroup) | [x] | [x] | [!] | [x] | [x] | [x] |
 | Direct Atomic.Add(ref Half) | n/a | n/a | n/a | n/a | n/a | n/a |
 
-**[W2F] Widen-to-f32:** `accelerator.Reduce<Half, AddHalf>` intercepts at the public entry in `ReductionExtensions`, allocates an f32 temp buffer, runs `Reduce<float, AddFloat>` through the existing `Atomic.Add(ref float)` CAS infrastructure, converts the final f32 result back to Half. Lossless (f16 is a strict subset of f32 encoding) and bit-for-bit identical across all 6 supported backends on the same inputs.
+**[W2F] Widen-to-f32:** `accelerator.Reduce` and `CreateReduction` with `AddHalf`, `MaxHalf` or `MinHalf` load the halves, compute in f32 (atomics included), and round the result once at the end, in the launches of the stream they are given.
 
 **Single-workgroup AllReduce** uses a lock-free shared-memory pattern (per-warp first-lane writes into private slots, first thread serially combines). No atomics required; works on every backend that has shared memory + barriers.
 
-**WebGL:** no vertex shader atomics at all, so `Reduce<Half>` legitimately throws. Matches the existing WebGL skip pattern for every `accelerator.Reduce<T>` variant.
+**WebGL:** has no atomics; its reductions are a series of launches that each combine two elements, in f32 for `Half`, too.
 
 **Long-term:** proper `Atomic.CompareExchange(ref Half, Half, Half)` intrinsics would allow a single-pass path without the widen-to-f32 temp buffer. Design parked in `Plans/PLAN-Atomic-Half-Intrinsics.md` for a future cycle; not needed for the shipping Half Reduce.
 

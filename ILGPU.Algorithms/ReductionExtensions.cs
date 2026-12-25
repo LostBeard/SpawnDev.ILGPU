@@ -138,6 +138,13 @@ namespace ILGPU.Algorithms
             where TStride : struct, IStride1D
             where TReduction : struct, IScanReduceOperation<T>
         {
+            if (typeof(T) == typeof(Half))
+            {
+                // T is Half, so this is the same delegate type
+                return (Reduction<T, TStride>)(object)
+                    CreateHalfReduction<TStride, TReduction>(accelerator);
+            }
+
             // WebGL has no shared memory / barriers / atomics, so the grid-stride
             // ReductionImplementation (which needs an atomic cross-workgroup combine)
             // cannot run. Emulate the reduction as a multi-pass tree instead: each pass
@@ -174,6 +181,186 @@ namespace ILGPU.Algorithms
                         output));
             };
         }
+
+        #region Half
+
+        /// <summary>
+        /// A reduction of 16-bit floats in 32 bits: more exact than in 16, and no backend has
+        /// atomic operations for them.
+        /// </summary>
+        /// <typeparam name="TStride">The 1D stride of the source view.</typeparam>
+        /// <typeparam name="TReduction">The reduction of 32-bit floats.</typeparam>
+        internal struct HalfReductionImplementation<TStride, TReduction> :
+            IGridStrideKernelBody
+            where TStride : struct, IStride1D
+            where TReduction : struct, IScanReduceOperation<float>
+        {
+            /// <summary>
+            /// Creates a new reduction instance.
+            /// </summary>
+            /// <param name="input">The input view.</param>
+            /// <param name="output">The output view.</param>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public HalfReductionImplementation(
+                ArrayView1D<Half, TStride> input,
+                ArrayView<float> output)
+            {
+                TReduction reduction = default;
+                Input = input;
+                Output = output;
+                ReducedValue = reduction.Identity;
+            }
+
+            /// <summary>
+            /// Returns the input view.
+            /// </summary>
+            public ArrayView1D<Half, TStride> Input { get; }
+
+            /// <summary>
+            /// Returns the output view.
+            /// </summary>
+            public ArrayView<float> Output { get; }
+
+            /// <summary>
+            /// Returns the reduced value of this thread.
+            /// </summary>
+            public float ReducedValue { get; private set; }
+
+            /// <summary>
+            /// Adds one element.
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void Execute(LongIndex1D linearIndex)
+            {
+                if (linearIndex >= Input.Extent.X)
+                    return;
+
+                TReduction reduction = default;
+                ReducedValue = reduction.Apply(ReducedValue, (float)Input[linearIndex]);
+            }
+
+            /// <summary>
+            /// Combines the values of all threads.
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void Finish()
+            {
+                TReduction reduction = default;
+                ReducedValue = GroupExtensions.Reduce<float, TReduction>(ReducedValue);
+                if (Group.IsFirstThread)
+                    reduction.AtomicApply(ref Output[0], ReducedValue);
+            }
+        }
+
+        /// <summary>
+        /// The 32-bit result of a stream's reductions before it is rounded. Launches of a
+        /// stream run in their order, so its reductions can share one.
+        /// </summary>
+        private static readonly ConditionalWeakTable<
+            AcceleratorStream,
+            MemoryBuffer1D<float, Stride1D.Dense>> HalfResults =
+            new ConditionalWeakTable<
+                AcceleratorStream,
+                MemoryBuffer1D<float, Stride1D.Dense>>();
+
+        private static void HalfToFloatKernel<TStride>(
+            Index1D index,
+            ArrayView1D<Half, TStride> source,
+            ArrayView<float> target)
+            where TStride : struct, IStride1D =>
+            target[index] = (float)source[index];
+
+        private static void FloatToHalfKernel(
+            Index1D index,
+            ArrayView<float> source,
+            ArrayView<Half> target) =>
+            target[index] = (Half)source[index];
+
+        /// <summary>
+        /// Creates a reduction of 16-bit floats.
+        /// </summary>
+        private static Reduction<Half, TStride> CreateHalfReduction<TStride, TReduction>(
+            Accelerator accelerator)
+            where TStride : struct, IStride1D
+        {
+            if (typeof(TReduction) == typeof(AddHalf))
+                return CreateWidenedReduction<TStride, AddFloat>(accelerator, default(AddHalf).Identity);
+            if (typeof(TReduction) == typeof(MaxHalf))
+                return CreateWidenedReduction<TStride, MaxFloat>(accelerator, default(MaxHalf).Identity);
+            if (typeof(TReduction) == typeof(MinHalf))
+                return CreateWidenedReduction<TStride, MinFloat>(accelerator, default(MinHalf).Identity);
+            throw new NotSupportedException(
+                $"Reduce<Half, {typeof(TReduction).Name}> is not supported. " +
+                "Half reductions widen to f32 internally and currently support " +
+                "AddHalf, MaxHalf, and MinHalf only.");
+        }
+
+        private static Reduction<Half, TStride> CreateWidenedReduction<TStride, TReduction>(
+            Accelerator accelerator,
+            Half identity)
+            where TStride : struct, IStride1D
+            where TReduction : struct, IScanReduceOperation<float>
+        {
+            var initializer = accelerator.CreateInitializer<Half, Stride1D.Dense>();
+            var round = accelerator.LoadAutoGroupedKernel<
+                Index1D, ArrayView<float>, ArrayView<Half>>(FloatToHalfKernel);
+
+            Action<AcceleratorStream, ArrayView1D<Half, TStride>, ArrayView<float>> reduce;
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
+            {
+                // No kernel of its own for the first of many passes: a copy in 32 bits
+                var widen = accelerator.LoadAutoGroupedKernel<
+                    Index1D, ArrayView1D<Half, TStride>, ArrayView<float>>(
+                    HalfToFloatKernel<TStride>);
+                var reduction = CreateWebGLMultiPassReduction<
+                    float, Stride1D.Dense, TReduction>(accelerator);
+                reduce = (stream, input, result) =>
+                {
+                    using var widened = accelerator.Allocate1D<float>(input.Extent.X);
+                    widen(stream, input.IntExtent.X, input, widened.View);
+                    reduction(stream, widened.View, result);
+                };
+            }
+            else
+            {
+                var start = accelerator.CreateInitializer<float, Stride1D.Dense>();
+                var kernel = accelerator.LoadGridStrideKernel<
+                    HalfReductionImplementation<TStride, TReduction>>();
+                reduce = (stream, input, result) =>
+                {
+                    start(stream, result, default(TReduction).Identity);
+                    kernel(
+                        stream,
+                        input.Extent,
+                        new HalfReductionImplementation<TStride, TReduction>(
+                            input,
+                            result));
+                };
+            }
+
+            return (stream, input, output) =>
+            {
+                bool isEmpty = input.IsEmpty(nameof(input));
+                if (!output.IsValid)
+                    throw new ArgumentNullException(nameof(output));
+                if (output.Length < 1)
+                    throw new ArgumentOutOfRangeException(nameof(output));
+
+                output = output.SubView(0, 1);
+                if (isEmpty)
+                {
+                    initializer(stream, output, identity);
+                    return;
+                }
+                var result = HalfResults.GetValue(
+                    stream,
+                    _ => accelerator.Allocate1D<float>(1));
+                reduce(stream, input, result.View);
+                round(stream, 1, result.View, output);
+            };
+        }
+
+        #endregion
 
         #region WebGL Multi-Pass Reduction (shared-mem/atomic-free emulation)
 
@@ -318,38 +505,6 @@ namespace ILGPU.Algorithms
             where T : unmanaged
             where TReduction : struct, IScanReduceOperation<T>
         {
-            // Half specialization: widen to f32 for the atomic combine step.
-            // Hardware Half atomics don't exist on any backend; rather than introduce
-            // a CAS-on-u32 path (which had per-backend codegen issues with
-            // Unsafe.As<Half, uint> buffer-pointer reinterpretation), we reduce into
-            // an f32 temp and convert the final result back to Half. Dispatch by
-            // TReduction type since a typed generic recursive call can't flow the
-            // constraint (TReduction is constrained to IScanReduceOperation<T>, which
-            // for T=Half means IScanReduceOperation<Half> but the compiler can't
-            // see that without a runtime cast).
-            //
-            // Backend coverage (Phase 4, 2026-04-22):
-            //   CPU    / CUDA / OpenCL / WebGPU / Wasm : supported (widen-to-f32)
-            //   WebGL  : NOT SUPPORTED - no vertex-shader atomics at all. Existing
-            //            ILGPUReduce<T> skip pattern covers this.
-            if (typeof(T) == typeof(Half))
-            {
-                var halfInput = input.Cast<Half>();
-                var halfOutput = output.Cast<Half>();
-                if (typeof(TReduction) == typeof(AddHalf))
-                    ReduceHalfWidenImpl<AddFloat>(accelerator, stream, halfInput, halfOutput);
-                else if (typeof(TReduction) == typeof(MaxHalf))
-                    ReduceHalfWidenImpl<MaxFloat>(accelerator, stream, halfInput, halfOutput);
-                else if (typeof(TReduction) == typeof(MinHalf))
-                    ReduceHalfWidenImpl<MinFloat>(accelerator, stream, halfInput, halfOutput);
-                else
-                    throw new NotSupportedException(
-                        $"Reduce<Half, {typeof(TReduction).Name}> is not supported. " +
-                        "Half reductions widen to f32 internally and currently support " +
-                        "AddHalf, MaxHalf, and MinHalf only.");
-                return;
-            }
-
             accelerator.CreateReduction<T, Stride1D.Dense, TReduction>()(
                 stream,
                 input,

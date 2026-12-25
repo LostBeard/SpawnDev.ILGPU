@@ -215,12 +215,12 @@ namespace ILGPU.Algorithms
         /// threads of a group has barriers and costs the same for one element per thread and
         /// for many.
         /// </summary>
-        private const int ElementsPerThread = 16;
+        internal const int ElementsPerThread = 16;
 
         /// <summary>
         /// The largest number of threads of a group in the multi-pass scan.
         /// </summary>
-        private const int MaxThreadsPerGroup = 256;
+        internal const int MaxThreadsPerGroup = 256;
 
         /// <summary>
         /// Divides the elements among groups.
@@ -233,7 +233,7 @@ namespace ILGPU.Algorithms
         /// <see cref="ElementsPerThread"/>.
         /// </param>
         /// <returns>The number of groups.</returns>
-        private static int GetNumTiles(
+        internal static int GetNumTiles(
             int length,
             int groupDim,
             int maxGridDim,

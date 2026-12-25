@@ -3,6 +3,7 @@ using ILGPU.Algorithms;
 using ILGPU.Algorithms.MatrixOperations;
 using ILGPU.Algorithms.Random;
 using ILGPU.Algorithms.RadixSortOperations;
+using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.Runtime;
 using SpawnDev.UnitTesting;
 
@@ -35,6 +36,43 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             ints[index] = RandomExtensions.Next(ref random, 0, 1 << 20);
             longs[index] = RandomExtensions.Next(ref random, -3L, 4L);
         }
+
+        // Sums and extremes of 16-bit floats: on a stream of one's own, with a stride, of nothing. The sums are exact in 16 bits
+        [TestMethod]
+        public async Task Algorithms_ReduceHalf() => await RunTest(async accelerator =>
+        {
+            using var own = accelerator.CreateStream();
+            using var result = accelerator.Allocate1D<global::ILGPU.Half>(3); var results = result.View.AsContiguous();
+            var add = accelerator.CreateReduction<global::ILGPU.Half, Stride1D.Dense, AddHalf>();
+            var max = accelerator.CreateReduction<global::ILGPU.Half, Stride1D.Dense, MaxHalf>();
+            var min = accelerator.CreateReduction<global::ILGPU.Half, Stride1D.Dense, MinHalf>();
+            var addStrided = accelerator.CreateReduction<global::ILGPU.Half, Stride1D.General, AddHalf>();
+            foreach (int n in accelerator.AcceleratorType == AcceleratorType.CPU ? new[] { 1, 100, 3000 } : new[] { 1, 100, 3000, 100_000 })
+            {
+                var data = new global::ILGPU.Half[n]; float sum = 0, largest = float.MinValue, smallest = float.MaxValue, third = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    float v = i == n / 2 ? 700f : i == n / 3 ? -300f : ((i * 7) % 5 - 2) * 0.5f;
+                    data[i] = (global::ILGPU.Half)v; sum += v; largest = Math.Max(largest, v); smallest = Math.Min(smallest, v); if (i % 3 == 0) third += v;
+                }
+                using var source = accelerator.Allocate1D(data);
+                foreach (var stream in new[] { accelerator.DefaultStream, own })
+                {
+                    result.View.CopyFromCPU(new global::ILGPU.Half[3]); await accelerator.SynchronizeAsync();
+                    add(stream, source.View, results.SubView(0, 1)); max(stream, source.View, results.SubView(1, 1)); min(stream, source.View, results.SubView(2, 1));
+                    await stream.SynchronizeAsync();
+                    var got = await ReadAllAsync(results);
+                    if ((float)got[0] != sum || (float)got[1] != largest || (float)got[2] != smallest)
+                        throw new Exception($"{n} halves: sum {(float)got[0]}, largest {(float)got[1]}, smallest {(float)got[2]}, expected {sum}, {largest}, {smallest}");
+                    addStrided(stream, new ArrayView1D<global::ILGPU.Half, Stride1D.General>(source.View.AsContiguous(), (n + 2) / 3, new Stride1D.General(3)), results.SubView(0, 1));
+                    await stream.SynchronizeAsync();
+                    if ((float)(await ReadAllAsync(results))[0] is var every && every != third) throw new Exception($"every third of {n} halves: sum {every}, expected {third}");
+                }
+                add(own, source.View.SubView(0, 0), results.SubView(0, 1)); max(own, source.View.SubView(0, 0), results.SubView(1, 1)); await own.SynchronizeAsync();
+                var none = await ReadAllAsync(results);
+                if ((float)none[0] != 0 || none[1] != default(MaxHalf).Identity) throw new Exception($"of nothing: sum {(float)none[0]}, largest {(float)none[1]}");
+            }
+        });
 
         // Removes consecutive duplicates: random runs, one run, no duplicates; sizes around the 16 elements of a thread, a row of a group and a group
         [TestMethod]
