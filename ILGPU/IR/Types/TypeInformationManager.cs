@@ -407,7 +407,12 @@ namespace ILGPU.IR.Types
 
             int size = 0;
             int[]? byteOffsets = null;
-            bool holdsTuple = type.IsValueTuple();
+            // The runtime places the fields of tuples where it likes, and those of all other
+            // structures with an automatic layout: DateTime, and the variables that a local
+            // function shares with the method around it
+            bool isAuto = type.IsValueType &&
+                type.StructLayoutAttribute?.Value == LayoutKind.Auto;
+            bool holdsTuple = isAuto || type.IsValueTuple();
             foreach (var field in fieldArray)
                 holdsTuple |= GetTypeInfoInternal(field.FieldType).HoldsTuple;
             if (type.IsValueType && type.StructLayoutAttribute != null)
@@ -433,12 +438,12 @@ namespace ILGPU.IR.Types
                 }
                 else
                 {
-                    size = type.StructLayoutAttribute.Value == LayoutKind.Sequential
-                        ? type.StructLayoutAttribute.Size
-                        : throw new NotSupportedException(
+                    size = type.StructLayoutAttribute.Value == LayoutKind.Explicit
+                        ? throw new NotSupportedException(
                             string.Format(
                                 ErrorMessages.NotSupportedStructureLayout,
-                                type));
+                                type))
+                        : type.StructLayoutAttribute.Size;
 
                     // A structure that holds a tuple is placed like one, whatever its
                     // layout attribute says.
