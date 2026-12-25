@@ -221,7 +221,17 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// </summary>
         public void GenerateTypeDefinitions(StringBuilder builder, HashSet<long>? skipTypeIds)
         {
+            // Looking up a field's type can add it to the mapping (the filler of a structure
+            // with a size, for example), so the structures are collected first. Structures
+            // are flat in the IR: a field never adds another structure.
+            var structures = new List<KeyValuePair<TypeNode, string>>();
             foreach (var kvp in mapping)
+            {
+                if (kvp.Key is StructureType)
+                    structures.Add(kvp);
+            }
+
+            foreach (var kvp in structures)
             {
                 if (kvp.Key is StructureType structType)
                 {
