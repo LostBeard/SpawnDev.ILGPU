@@ -756,7 +756,8 @@ uvec2 f64_to_ieee754_bits(vec2 v) {
 }
 
 
-vec2 f64_from_f32(float v) { return vec2(v, 0.0); }
+// The guard: v may be a product the driver joins with the sums to come (see f64_div)
+vec2 f64_from_f32(float v) { return vec2(_f64_keep(v), 0.0); }
 // -0 + 0 is +0: a zero sum takes v.x's sign, in integer bits (a float select of v.x vs v.x + v.y lost it on WebGL)
 float f64_to_f32(vec2 v) {
     float s = v.x + v.y;
@@ -836,7 +837,9 @@ vec2 f64_div(vec2 a, vec2 b) {
     // Non-finite quotient or divisor: the IEEE result (see f64_add).
     float _nf = a.x / b.x;
     float xn = 1.0 / b.x;
-    vec2 yn = a * xn;
+    // Rounded on their own: NVIDIA's D3D11 driver used the exact product in some of the sums below and the rounded one
+    // in others, and a quotient was right to about 25 bits (RTX 2060, 2026-12-25)
+    vec2 yn = vec2(_f64_keep(a.x * xn), _f64_keep(a.y * xn));
     float diff = (f64_sub(a, f64_mul(b, yn))).x;
     vec2 prod = f64_two_prod(xn, diff);
     vec2 q = f64_add(yn, prod);
@@ -2043,7 +2046,7 @@ uvec2 f64_to_ieee754_bits(vec4 v) {
 }
 
 
-vec4 f64_from_f32(float v) { return vec4(v, 0.0, 0.0, 0.0); }
+vec4 f64_from_f32(float v) { return vec4(_f64_keep(v), 0.0, 0.0, 0.0); }
 // Nearest f32, ties to even: x + y rounded, and on an exact tie the bits below (z + w) decide. Left to right,
 // x + y + z + w tied to even on a double just past an f32 midpoint (wrong on 1 in 7 of the cases near one; 2026-11-15).
 // v.x alone when the rest is zero: -0 + 0 is +0.
@@ -2153,11 +2156,12 @@ vec4 _f64_mul_f32(vec4 a, float b) {
 vec4 f64_div(vec4 a, vec4 b) {
     // Non-finite quotient or divisor: the IEEE result (see f64_add).
     float _nf = a.x / b.x;
-    float q0_d = a.x / b.x;
+    // Each estimate rounded on its own (see the double-float f64_div)
+    float q0_d = _f64_keep(a.x / b.x);
     vec4 r = f64_sub(a, _f64_mul_f32(b, q0_d));
-    float q1_d = r.x / b.x;
+    float q1_d = _f64_keep(r.x / b.x);
     r = f64_sub(r, _f64_mul_f32(b, q1_d));
-    float q2_d = r.x / b.x;
+    float q2_d = _f64_keep(r.x / b.x);
     r = f64_sub(r, _f64_mul_f32(b, q2_d));
     float q3_d = r.x / b.x;
     vec4 qs1 = f64_add(f64_from_f32(q0_d), f64_from_f32(q1_d));
@@ -2288,7 +2292,7 @@ vec4 f64_sqrt(vec4 a) {
     uint hb = floatBitsToUint(hi);
     bool ok = hi > 0.0 && (hb & 0x7FFFFFFFu) != 0x7F800000u;
     vec4 x = ok ? a : vec4(1.0, 0.0, 0.0, 0.0);
-    float y0 = sqrt(x.x);
+    float y0 = _f64_keep(sqrt(x.x)); // a product in some drivers (see f64_div)
     vec2 p = f64_two_prod_oz(y0, y0);
     vec4 r0 = f64_sub(x, vec4(p.x, p.y, 0.0, 0.0));
     vec4 y1 = f64_add(f64_from_f32(y0), f64_from_f32(_f64_keep(r0.x * (0.5 / y0)))); // rounded alone (see f64_two_prod_oz)
