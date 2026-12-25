@@ -413,7 +413,7 @@ namespace ILGPU.Algorithms
 
             int numGroups = accelerator.AcceleratorType == AcceleratorType.CPU
                 ? accelerator.MaxNumThreads
-                : GetSortExtent(accelerator, dataLength).NumGroups;
+                : GetMaxNumSortGroups(accelerator, dataLength);
 
             long numIntTElementsLong = Interop.ComputeRelativeSizeOf<int, T>(dataLength);
             IndexTypeExtensions.AssertIntIndexRange(numIntTElementsLong);
@@ -692,6 +692,24 @@ namespace ILGPU.Algorithms
             IndexTypeExtensions.AssertIntIndexRange(
                 (long)numGroups * blockLength * numBlocks);
             return (Math.Min(numGroups, maxGridDim), groupDim, numGroups, numBlocks);
+        }
+
+        /// <summary>
+        /// Returns the largest number of virtual groups for a number of elements and for all
+        /// smaller ones. A group takes one block until there are two for each group that
+        /// runs at the same time, so fewer elements can need more groups.
+        /// </summary>
+        /// <param name="accelerator">The accelerator.</param>
+        /// <param name="length">The largest number of elements to sort.</param>
+        private static int GetMaxNumSortGroups(Accelerator accelerator, int length)
+        {
+            int groupDim = GetSortGroupDim(accelerator);
+            int maxGridDim = Math.Max(accelerator.MaxNumThreads / groupDim, 1);
+            return Math.Max(
+                GetSortExtent(accelerator, length).NumGroups,
+                Math.Min(
+                    XMath.DivRoundUp(length, groupDim * ElementsPerThread),
+                    2 * maxGridDim - 1));
         }
 
         /// <summary>
