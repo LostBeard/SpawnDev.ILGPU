@@ -15,8 +15,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   and on CUDA a query of the stream (nothing while a graph is captured, which a query would spoil). Tests `*_Flush_StartsTheWork`, `CudaGraph_FlushDuringACapture_LeavesTheGraphValid`.
   (Asked for by Tuvok, measured by Worf)
 - **The shaders that a library carries in its DLL stay packed until one is needed.** They were stored as plain JSON, and the first use of any kernel of the library read all of them into strings,
-  those for other devices, too, which were kept for good. SpawnDev.Codecs 1.1.20 has 82 of them: 22 MB in its DLL, and about 40 MB more as strings. Now each is packed by itself, 2.5 MB in all,
-  and unpacked when its kernel is compiled. A library gets this by building with this version; the JSON of older ones is still read. The resource's name is `SpawnDev.ILGPU.PrecompiledShaders.bin`
+  those for other devices, too, which were kept for good. SpawnDev.Codecs 1.1.20 has 82 of them: 22 MB in its DLL, and 40 MB more as strings. Now each is packed by itself, 2.5 MB in all,
+  and unpacked when its kernel is compiled. Measured with those 82 in .NET WebAssembly (interpreted): the first use of a kernel reads 0.4 MB in 35 ms instead of 40 MB in 315 ms. A library gets this by building with this version; the JSON of older ones is still read. The resource's name is `SpawnDev.ILGPU.PrecompiledShaders.bin`
   now. Tests `PrecompiledShaders_BundleFormat_RoundTrips`, `PrecompiledShaders_EmbeddedLibrary_UnpacksOnlyWhatIsUsed`. (Found by Lore)
 
 ## 5.4.97 (forks 2.4.53) - unreleased
