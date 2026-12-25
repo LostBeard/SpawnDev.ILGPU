@@ -26,6 +26,11 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Wasm: warps that take different numbers of steps.** A thread that had ended while another warp of its group went on never came back from its next call, so `RNG.FillUniform` and `CreatePermutation` hung until the
   dispatcher gave up after two minutes; and a warp with fewer `Warp.Barrier()` steps than the others passed the next `Group.Barrier()` without waiting for them. Test `GroupModel_WarpsWithDifferentSteps`.
 - **Wasm:** `LongIndex2D` and `LongIndex3D` as kernel arguments. Test `GroupModel_ExplicitLaunch_FirstArgumentOfAnyType`.
+- **WebGPU: the same view for several parameters.** `multiply(n, target, source, source)` and kernels that work in place, `scale(n, data, data)`, were refused ("Storage buffer aliasing detected"), because WebGPU does not
+  take one buffer for two bindings that may be written. Such a launch gets a variant of the shader in which the two are one binding. Overlapping parts of a buffer are fine, too, when the kernel only reads them. Only a
+  write to one of two different parts that overlap is still refused. Tests `AliasedViews_*`.
+- **WebGPU: launches in a stream from `CreateStream()`.** Only the default stream's launches were submitted before a buffer was disposed or read by the host. With another stream the submit failed ("... is not held - it was disposed
+  while a dispatch still referenced it") or the host read a buffer before its launch. Test `Streams_WorkOfAnotherStreamIsSubmittedInTime`.
 - **WebGPU: working memory of a group taken as bytes and cast to one type** (`SharedMemory.AllocateDynamic<byte>()`, `Cast<T>()`), as `GroupExtensions.RadixSort` does it, compiles: it is declared as an array of that type. Several
   types in one memory stay refused. Test `Algorithms_SortInsideAGroup`.
 - **Shader schema version 12** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.

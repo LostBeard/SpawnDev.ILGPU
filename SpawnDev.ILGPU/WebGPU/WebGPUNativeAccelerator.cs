@@ -607,7 +607,8 @@ namespace SpawnDev.ILGPU.WebGPU
             string entryPoint,
             Dictionary<string, object>? overrideConstants,
             string? label,
-            bool deferBuild)
+            bool deferBuild,
+            bool trim = true)   // false in the middle of a launch: an eviction submits the batch that already holds the launch's numbers
         {
             if (!WebGPUBackend.EnableShaderCaching)
                 return CreateComputeShader(wgslSource, entryPoint, overrideConstants, label);
@@ -641,7 +642,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 : CreateComputeShader(wgslSource, entryPoint, overrideConstants, label);
             var node = _shaderLru.AddFirst(new ShaderCacheEntry { Key = cacheKey, Shader = shader });
             _shaderCache[cacheKey] = node;
-            TrimShaderCache();
+            if (trim) TrimShaderCache();
             return shader;
         }
 

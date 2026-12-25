@@ -188,8 +188,9 @@ namespace ILGPU.Algorithms
             var numParallelGroups = XMath.DivRoundUp(numDataElements, groupDim);
             var dimension = XMath.Min(gridDim, numParallelGroups);
 
-            numIterationsPerGroup =
-                XMath.DivRoundUp(numDataElements, dimension * groupDim);
+            numIterationsPerGroup = dimension > 0
+                ? XMath.DivRoundUp(numDataElements, dimension * groupDim)
+                : 0;
 
             return (dimension, groupDim);
         }

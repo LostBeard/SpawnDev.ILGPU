@@ -2590,6 +2590,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Track view (buffer) params and their binding indices for view offset entries
             var viewParamBindingIndices = new List<(int paramIndex, int bindingIndex)>();
 
+            var onlyRead = SpawnDev.ILGPU.Wasm.Backend.WasmParamAccess.ReadOnlyParameters(Method);   // by position in the list; nothing in it is Wasm's
             foreach (var param in Method.Parameters)
             {
                 if (param.Index < paramOffset) continue;
@@ -2780,7 +2781,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                 {
                                     builder.AppendLine($"// Body struct field {fi}: {fieldType} (view)");
                                 }
-                                builder.AppendLine($"@group(0) @binding({bindingIdx}) var<storage, read_write> {bindingName} : array<{bindingWgslType}>;");
+                                builder.AppendLine($"@group(0) @binding({bindingIdx}) var<storage, read_write> {bindingName} : array<{bindingWgslType}>;{(onlyRead.Contains(param.Index) ? WebGPUBindingAliases.OnlyReadMark : "")}");
                                 if (!isCoalesceLeader) _bindingElementWords[bindingIdx] = WordsPerIndexedElement(GetBufferElementType(fieldType), bindingWgslType);
                                 recordedBindingIdx = bindingIdx;
                                 bindingIdx++;
@@ -2996,7 +2997,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         continue;
                     }
 
-                    var bindingDecl = $"@group(0) @binding({bindingIdx}) var<storage, {accessMode}> param{param.Index} : array<{bindingWgslType}>;";
+                    var bindingDecl = $"@group(0) @binding({bindingIdx}) var<storage, {accessMode}> param{param.Index} : array<{bindingWgslType}>;{(isView && onlyRead.Contains(param.Index) ? WebGPUBindingAliases.OnlyReadMark : "")}";
                     builder.AppendLine(bindingDecl);
                     if (isView) _bindingElementWords[bindingIdx] = WordsPerIndexedElement(GetBufferElementType(param.ParameterType), bindingWgslType);
                     viewParamBindingIndices.Add((param.Index, bindingIdx));
