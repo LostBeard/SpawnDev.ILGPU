@@ -34,6 +34,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public static TTo SCreate<TFrom, TTo>(int v) where TFrom : System.Numerics.INumber<TFrom> where TTo : System.Numerics.INumber<TTo> => TTo.CreateSaturating(TFrom.CreateSaturating(v));
         public static T SMinMax<T>(T v) where T : System.Numerics.INumber<T> => T.Max(T.Min(v, T.CreateChecked(12)), T.CreateChecked(4)) + T.Abs(v) + T.Clamp(v, T.One, T.CreateChecked(3));
         public static int SBits<T>(T v) where T : System.Numerics.IBinaryInteger<T> => int.CreateTruncating(T.PopCount(v)) + int.CreateTruncating(T.LeadingZeroCount(v)) * 3 + int.CreateTruncating(T.RotateLeft(v, 3) >>> 2 & T.One);
+        public static int STypeOf<T>(int v) where T : unmanaged { if (typeof(T) == typeof(int)) return v; if (typeof(T) != typeof(float)) return 100; return typeof(T).IsValueType ? v + 1 : throw new NotSupportedException($"{typeof(T)}"); }
+        public static int SChecked(int v) { if (v < 0) throw new ArgumentOutOfRangeException(nameof(v), $"{v} is negative"); return v + 1; } public static int SHash<T>(T x) where T : unmanaged => x.GetHashCode();
         public static ref int SRef(int[] a, int i) => ref a[i]; public static int SIn(in SPoint p) => p.X * p.Y; public static void SOut(int v, out int a, out int b) { a = v + 1; b = v + 2; } public static void SSwap(ref int a, ref int b) => (a, b) = (b, a);
         public static int SOptional(int a, int b = 2, int c = 3) => a * b + c; public static int SParams(params int[] a) { int s = 0; for (int i = 0; i < a.Length; i++) s = s * 10 + a[i]; return s; }
         public static int SParamsSpan(params ReadOnlySpan<int> a) { int s = 0; for (int i = 0; i < a.Length; i++) s = s * 10 + a[i]; return s; }
@@ -47,6 +49,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     public struct S_enum_hasflag : ISurveyCase { public int Run(int v) { var f = (SFlags)(v & 7); return f.HasFlag(SFlags.B) ? 1 : 0; } }
     public struct S_enum_switch : ISurveyCase { public int Run(int v) { return (SFlags)(v & 7) switch { SFlags.A => 10, SFlags.B or SFlags.C => 20, _ => v }; } }
     public struct S_switch_tuple : ISurveyCase { public int Run(int v) { return (v % 2, v % 3) switch { (0, 0) => 1, (1, var k) when k > 0 => k + 5, (_, _) => 9 }; } }
+    public struct S_switch_expression_open : ISurveyCase { public int Run(int v) { return (v % 3) switch { 0 => 5, 1 => v, 2 => 7 }; } }
+    public struct S_typeof_test : ISurveyCase { public int Run(int v) { return STypeOf<int>(v) + STypeOf<float>(v) * 3 + STypeOf<SPoint>(v) * 5; } }
+    public struct S_throw_in_helper : ISurveyCase { public int Run(int v) { return SChecked(v) + SChecked(v + 3) * 2; } }
+    public struct S_throw_if : ISurveyCase { public int Run(int v) { ArgumentOutOfRangeException.ThrowIfNegative(v); ArgumentOutOfRangeException.ThrowIfGreaterThan(v, 100); return v * 3; } }
+    public struct S_gethashcode_generic : ISurveyCase { public int Run(int v) { return (v & 1) + (v > 3 ? SHash(v * 0.5f) : 5) * 3 + (v > 7 ? SHash((long)v << 31) : SHash((byte)v)); } }
     public struct S_pattern_relational : ISurveyCase { public int Run(int v) { return v is > 3 and < 20 or 25 ? 1 : 0; } }
     public struct S_pattern_property : ISurveyCase { public int Run(int v) { var p = new SPoint(v, v % 4); return p is { Y: 1 or 2, X: var x } ? x : -1; } }
     public struct S_deconstruct : ISurveyCase { public int Run(int v) { var (a, b) = new SPoint(v, 3); (a, b) = (b, a); return a * 100 + b; } }
@@ -87,6 +94,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     public struct S_char_ : ISurveyCase { public int Run(int v) { char c = (char)('a' + v % 26); return char.IsAsciiLetterLower(c) && c != 'e' ? c - 'a' : char.ToUpperInvariant(c); } }
     public struct S_char_digit : ISurveyCase { public int Run(int v) { char c = (char)('0' + v % 12); return char.IsDigit(c) ? c - '0' : char.IsAsciiDigit(c) ? 50 : 60; } }
     public struct S_array_literal : ISurveyCase { public int Run(int v) { int[] a = { 3, 1, 4, 1, 5 }; return a[v % 5]; } }
+    public struct S_array_literal_2d : ISurveyCase { public int Run(int v) { int[,] a = { { 3, 1, 4 }, { 1, 5, 9 } }; return a[v % 2, v % 3]; } }
+    public struct S_array_literal_types : ISurveyCase { public int Run(int v) { bool[] b = { true, false, true, true, false, true }; char[] c = { 'a', 'z', '\u20AC', 'd', 'e' }; byte[] d = { 1, 200, 3, 4 }; short[] e = { -5, 6, 7, 30000 }; double[] f = { 0.5, 1.5, 2.5, 1e300 }; long[] g = { 1, 1L << 40, -1 }; return (b[v % 6] ? 1 : 0) + c[v % 5] * 2 + d[v % 4] * 3 + e[v % 4] + (f[v % 4] > 1 ? 7 : 9) + (int)(g[v % 3] >> 20); } }
     public struct S_array_new : ISurveyCase { public int Run(int v) { var a = new int[8]; for (int i = 0; i < a.Length; i++) a[i] = i * v; int s = 0; foreach (var x in a) s += x; return s; } }
     public struct S_array_index_end : ISurveyCase { public int Run(int v) { var a = new int[] { v, 2, 3, v + 9 }; return a[^1] + a[^2] * 10; } }
     public struct S_array_2d : ISurveyCase { public int Run(int v) { var a = new int[3, 4]; for (int y = 0; y < 3; y++) for (int x = 0; x < 4; x++) a[y, x] = y * 10 + x + v; return a[v % 3, v % 4]; } }
@@ -169,6 +178,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             r.Add(await SurveyRun<S_enum_hasflag>(accelerator));
             r.Add(await SurveyRun<S_enum_switch>(accelerator));
             r.Add(await SurveyRun<S_switch_tuple>(accelerator));
+            r.Add(await SurveyRun<S_switch_expression_open>(accelerator));
+            r.Add(await SurveyRun<S_typeof_test>(accelerator));
+            r.Add(await SurveyRun<S_throw_in_helper>(accelerator));
+            r.Add(await SurveyRun<S_throw_if>(accelerator));
+            r.Add(await SurveyRun<S_gethashcode_generic>(accelerator));
             r.Add(await SurveyRun<S_pattern_relational>(accelerator));
             r.Add(await SurveyRun<S_pattern_property>(accelerator));
             r.Add(await SurveyRun<S_deconstruct>(accelerator));
@@ -209,6 +223,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             r.Add(await SurveyRun<S_char_>(accelerator));
             r.Add(await SurveyRun<S_char_digit>(accelerator));
             r.Add(await SurveyRun<S_array_literal>(accelerator));
+            r.Add(await SurveyRun<S_array_literal_2d>(accelerator));
+            r.Add(await SurveyRun<S_array_literal_types>(accelerator));
             r.Add(await SurveyRun<S_array_new>(accelerator));
             r.Add(await SurveyRun<S_array_index_end>(accelerator));
             r.Add(await SurveyRun<S_array_2d>(accelerator));
