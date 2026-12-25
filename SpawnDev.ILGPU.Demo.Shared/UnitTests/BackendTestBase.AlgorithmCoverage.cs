@@ -69,9 +69,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 accelerator.RepeatedBatchedSequence(stream, view, 3, 4, new Int32Sequencer());
                 SameElements($"RepeatedBatchedSequence of {n}", await ReadAllAsync(view), i => i / 4 % 3);
             }
-            using var longs = accelerator.Allocate1D<long>(300);
-            accelerator.Sequence(stream, longs.View.AsContiguous(), new Int64Sequencer());
-            SameElements("Sequence of long", await ReadAllAsync(longs.View.AsContiguous()), i => (long)i);
+            if (accelerator.AcceleratorType != AcceleratorType.WebGL)   // it takes no view of longs inside a structure, which the algorithm's kernel has
+            {
+                using var longs = accelerator.Allocate1D<long>(300);
+                accelerator.Sequence(stream, longs.View.AsContiguous(), new Int64Sequencer());
+                SameElements("Sequence of long", await ReadAllAsync(longs.View.AsContiguous()), i => (long)i);
+            }
             using var bytes = accelerator.Allocate1D<byte>(300);
             accelerator.Sequence(stream, bytes.View.AsContiguous(), new UInt8Sequencer());
             SameElements("Sequence of byte", await ReadAllAsync(bytes.View.AsContiguous()), i => (byte)i);
@@ -139,6 +142,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Algorithms_Histogram() => await RunTest(async accelerator =>
         {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no atomics");
             var stream = accelerator.DefaultStream;
             foreach (int n in AlgorithmLengths)
                 foreach (int bins in new[] { 1, 10, 256 })
@@ -167,7 +171,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task Algorithms_Permutation() => await RunTest(async accelerator =>
         {
             var stream = accelerator.DefaultStream;
-            var permute = accelerator.CreatePermutation<int, Stride1D.Dense, XorShift64Star>();
+            // WebGL takes no view of longs inside a structure: a provider without them
+            var permute = accelerator.AcceleratorType == AcceleratorType.WebGL
+                ? accelerator.CreatePermutation<int, Stride1D.Dense, XorShift32>()
+                : accelerator.CreatePermutation<int, Stride1D.Dense, XorShift64Star>();
             foreach (int n in AlgorithmLengths)
             {
                 using var buffer = accelerator.Allocate1D(Enumerable.Range(0, n).ToArray());
@@ -185,6 +192,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Algorithms_RandomNumbers() => await RunTest(async accelerator =>
         {
+            bool longViews = accelerator.AcceleratorType != AcceleratorType.WebGL;   // inside a structure
             async Task Check<TProvider>() where TProvider : unmanaged, IRandomProvider<TProvider>
             {
                 const int n = 20000;
@@ -193,7 +201,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 using var floats = accelerator.Allocate1D<float>(n);
                 using var ints = accelerator.Allocate1D<int>(n);
                 using var longs = accelerator.Allocate1D<long>(n);
-                rng.FillUniform(floats.View.AsContiguous()); rng.FillUniform(ints.View.AsContiguous()); rng.FillUniform(longs.View.AsContiguous());
+                rng.FillUniform(floats.View.AsContiguous()); rng.FillUniform(ints.View.AsContiguous()); if (longViews) rng.FillUniform(longs.View.AsContiguous());
                 var f = await ReadAllAsync(floats.View.AsContiguous());
                 var tenths = new int[10];
                 foreach (var v in f) { if (!(v >= 0f && v < 1f)) throw new Exception($"{name}: a float is {v}"); tenths[(int)(v * 10)]++; }
@@ -204,11 +212,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (i32.Distinct().Count() < n * 0.99) throw new Exception($"{name}: only {i32.Distinct().Count()} of {n} ints differ");
                 double mean = i32.Average(v => v / (double)int.MaxValue);
                 if (Math.Abs(mean - 0.5) > 0.02) throw new Exception($"{name}: the mean of the ints is {mean}");
+                if (!longViews) return;
                 var i64 = await ReadAllAsync(longs.View.AsContiguous());
                 if (i64.Any(v => v < 0)) throw new Exception($"{name}: a long is negative");
                 if (i64.Distinct().Count() < n * 0.99) throw new Exception($"{name}: only {i64.Distinct().Count()} of {n} longs differ");
             }
-            await Check<XorShift32>(); await Check<XorShift64Star>(); await Check<XorShift128>(); await Check<XorShift128Plus>();
+            await Check<XorShift32>(); await Check<XorShift128>();
+            if (longViews) { await Check<XorShift64Star>(); await Check<XorShift128Plus>(); }
         });
 
         [TestMethod]

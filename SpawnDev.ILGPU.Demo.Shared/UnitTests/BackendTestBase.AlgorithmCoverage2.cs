@@ -77,10 +77,16 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
 
         [TestMethod]
-        public async Task Algorithms_SortInsideAGroup() => await RunTest(async accelerator =>
+        public async Task Algorithms_SortInsideAGroup() => await RunTest(accelerator => SortInsideAGroup(accelerator, 2, 16, 64, 256));
+
+        /// <summary>A group of one thread. (PoCL 6 cannot run a group operation in it: Scripts/ConsoleTests leaves this test out there.)</summary>
+        [TestMethod]
+        public async Task Algorithms_SortInsideAGroupOfOne() => await RunTest(accelerator => SortInsideAGroup(accelerator, 1));
+
+        static async Task SortInsideAGroup(Accelerator accelerator, params int[] groupSizes)
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
-            foreach (int groupSize in new[] { 1, 2, 16, 64, 256 }.Where(g => g <= accelerator.MaxNumThreadsPerGroup))
+            foreach (int groupSize in groupSizes.Where(g => g <= accelerator.MaxNumThreadsPerGroup))
             {
                 const int groups = 3;
                 var data = Enumerable.Range(0, groups * groupSize).Select(i => (int)(i * 2654435761L % 2003) - 1000).ToArray();
@@ -94,7 +100,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     SameElements($"group {g} of {groupSize} threads", got.Skip(g * groupSize).Take(groupSize).ToArray(), i => expected[i]);
                 }
             }
-        });
+        }
 
         static void AlgorithmWarpSortKernel(ArrayView<int> values, ArrayView<int> sorted, ArrayView<int> lanes, ArrayView<int> warps)
         {
@@ -137,15 +143,23 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task Algorithms_PermuteInsideAGroup() => await RunTest(async accelerator =>
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
-            await PermuteInsideAGroup(accelerator, i => 3 * i);
+            await PermuteInsideAGroup(accelerator, i => 3 * i, 16, 64, 256);
             // on WebGPU shared memory has one type, and the places are ints
-            if (accelerator.AcceleratorType != AcceleratorType.WebGPU) await PermuteInsideAGroup(accelerator, i => (short)(3 * i));
+            if (accelerator.AcceleratorType != AcceleratorType.WebGPU) await PermuteInsideAGroup(accelerator, i => (short)(3 * i), 16, 64, 256);
         });
 
-        static async Task PermuteInsideAGroup<T>(Accelerator accelerator, Func<int, T> value) where T : unmanaged
+        /// <summary>Groups of one and two threads. (Too few for PoCL 6, as in <see cref="Algorithms_SortInsideAGroupOfOne"/>.)</summary>
+        [TestMethod]
+        public async Task Algorithms_PermuteInsideASmallGroup() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            await PermuteInsideAGroup(accelerator, i => 3 * i, 1, 2);
+        });
+
+        static async Task PermuteInsideAGroup<T>(Accelerator accelerator, Func<int, T> value, params int[] groupSizes) where T : unmanaged
         {
             const int groups = 3;
-            foreach (int groupSize in new[] { 2, 16, 64, 256 }.Where(g => g <= accelerator.MaxNumThreadsPerGroup))
+            foreach (int groupSize in groupSizes.Where(g => g <= accelerator.MaxNumThreadsPerGroup))
             {
                 using var rng = RNG.Create<XorShift64Star>(accelerator, new System.Random(17), groups * groupSize);
                 using var values = accelerator.Allocate1D(Enumerable.Range(0, groups * groupSize).Select(value).ToArray()); using var result = accelerator.Allocate1D<T>(groups * groupSize);

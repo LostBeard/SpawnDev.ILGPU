@@ -291,6 +291,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 return true;
             }
 
+            // The entries are the arrays of a fixed size. A dynamic one got the name of one of them when it was the first to be loaded:
+            // "redeclaration of 'shared_0'" (a kernel with SharedMemory.GetDynamic and a scan of the group, 5.4.99)
+            if (alloca.IsDynamicAllocation)
+                return false;
+
             // Two-pass matching for object identity mismatches
             string allocaElemStr = alloca.AllocaType.ToString();
             long allocaSize = alloca.ArrayLength.Resolve() is PrimitiveValue pv

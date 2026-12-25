@@ -63,6 +63,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Algorithms_VectorViews() => await RunTest(async accelerator =>
         {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("a WebGL thread writes one element per store in the code, not a whole vector in a loop");
             const int vectors = 23, dimension = 5;
             using var source = VectorView<float>.Allocate(accelerator, vectors, dimension); using var target = VectorView<float>.Allocate(accelerator, vectors, dimension); using var sums = accelerator.Allocate1D<float>(vectors);
             static float Value(int vector, int element) => (vector * 5 + element * 3) % 17;
