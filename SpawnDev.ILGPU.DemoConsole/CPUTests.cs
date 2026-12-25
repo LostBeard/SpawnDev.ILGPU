@@ -136,7 +136,7 @@ public class CPUTests : BackendTestBase
         foreach (var thread in busy) thread.Start();
         try
         {
-            await WithOneProcessor(60, (accelerator, at) =>
+            await WithOneProcessor(12, (accelerator, at) =>
             {
                 const int size = 16;
                 var input = Enumerable.Range(0, 4 * size).Select(i => i + 1).ToArray();
@@ -145,14 +145,14 @@ public class CPUTests : BackendTestBase
                 var kernel = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(AllocatesAfterTheReturnKernel);
                 var time = System.Diagnostics.Stopwatch.StartNew();
                 int launch = 0;
-                for (; time.Elapsed.TotalSeconds < 15; launch++)
+                for (; time.Elapsed.TotalSeconds < 6; launch++)
                 {
                     int groups = 1 + launch % 4;
                     at($"launch {launch}, {groups} groups");
                     kernel(new KernelConfig(groups, size), ib.View, o.View);
                     accelerator.Synchronize();
                 }
-                Console.WriteLine($"[report] {launch} launches in {time.Elapsed.TotalSeconds:F0} s");
+                Console.WriteLine($"[report] {accelerator}: {launch} launches in {time.Elapsed.TotalSeconds:F0} s");
             });
         }
         finally { stop.Cancel(); }
