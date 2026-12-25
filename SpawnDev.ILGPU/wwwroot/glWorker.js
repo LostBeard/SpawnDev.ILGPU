@@ -731,10 +731,6 @@ function dispatchKernel(msg) {
     const cached = getOrCompileProgram(programId, source, varyingNames);
     gl.useProgram(cached.program);
 
-    // ---- ANGLE f64 workaround: set u_one = 1.0 ----
-    const uOneLoc = getUniformLoc(cached, 'u_one');
-    if (uOneLoc !== null) gl.uniform1f(uOneLoc, 1.0);
-
     // ---- Loop guard: every generated loop runs `_loopN < u_loopLimit` (GLSLCodeGenerator). A uniform so
     // D3D's FXC cannot see a trip count (its loop analysis is superlinear in the body); int max so no
     // real loop is ever cut short. Absent (null) when the shader has no loops.

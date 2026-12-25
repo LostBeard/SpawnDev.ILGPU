@@ -40,7 +40,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   Test `F64Emulation_LargeFactors`.
 - **WebGPU: constants of type `double` are numbers in the shader.** Each one was a call that split the bits of the double into two or four floats, some 40 operations each time the shader ran and for the driver's compiler to go through; WebGL had the numbers
   already. Test `F64_Constants_LikeLoadedValues`.
-- **Shader schema version 14** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because the sort's kernels have changed.
+- **Shader schema version 15** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because the sort's kernels have changed.
 - **WebGPU: `Atomic.CompareExchange` and `Interlocked.CompareExchange` of `long`, `ulong` and `double`**, and with them operations of your own (`Atomic.MakeAtomic`) on 64-bit elements. They were refused, because WebGPU has 32-bit atomics only; now
   they work under the locks that `Min`, `Max` and `Exchange` have. Tests `Atomic_64Bit_CompareExchangeByManyThreads`, `Atomic_Interlocked64_LikeTheHost`.
 - **WebGPU and WebGL: a launch without threads does nothing at all.** It went to the device with 0 workgroups or 0 vertices, with its arguments, its pipeline and its place in the batch.
@@ -162,7 +162,11 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   threads now, so that no group that holds a lock is put aside for others: 262,144 threads and one element take 61 to 110 ms, a million threads on 4,000 elements 7 ms instead of 16. Threads that the GPU runs in step go for a lock one after the other. And `Min` and `Max` without a used result look first whether they change anything. Tests `Atomic_64Bit_*`, docs `atomic-operations.md`.
 - **`MathF.Pow` of a negative subnormal number** is NaN (or has its sign, with an integer exponent) also on GPUs that compare such numbers as 0.
 - **WebGPU: `WebGPUDispatchPlan.ReplayTimedAsync` runs the plan on devices without timestamps, too.** It said that it cannot measure and launched nothing, so the results were those of the replay before.
-- **Shader schema version 13** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
+- **WebGL: emulated doubles keep their precision whatever else is in the shader.** A double is a sum of two floats there, and the second one is a rounding error. D3D's shader compiler (WebGL on Windows) may regroup the steps that compute it; then it is 0,
+  and the double has the precision of a float. Which steps it regroups changes with the rest of the shader: 5.4.97 was right in our tests, and a new logarithm in the same shader was enough to make `Acosh` and `Log1P` wrong. Now no step is left to the compiler or
+  the driver, as on Apple GPUs since 5.4.78. One heavy kernel with doubles took 33 s to compile instead of 26 (RTX 2060). Test `MathFunctions_WithoutILBody_Double_MatchHost` counts the right bits now, `F64Arithmetic_RandomOperands_KeepTheLowHalf` is new, and `browser-lanes.yml` runs WebGL's
+  tests with D3D's compiler, too.
+- **Shader schema version 14** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
 - Depends on SpawnDev.SpawnJS 3.0.22 (was 3.0.14). The demo runs on ASP.NET Core 10.0.16 and SpawnDev.WebTorrent 4.2.27, which have security fixes.
 

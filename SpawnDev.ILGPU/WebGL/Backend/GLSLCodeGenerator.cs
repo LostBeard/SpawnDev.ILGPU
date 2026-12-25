@@ -2387,7 +2387,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             {
                 // Decode on the HOST (exactly as the shader would) and emit raw bits. Do NOT emit
                 // f64_from_ieee754_bits(<const>u, <const>u): with constant arguments ANGLE/FXC folds the decode and
-                // reassociates its error term `l - (s * u_one - c.x)` into `(l + c.x) - s * u_one`, which rounds the
+                // reassociated its error term `l - (s - c.x)` into `(l + c.x) - s`, which rounds the
                 // low half to exactly 0 - a branch-assigned 1e-14 became float(1e-14), so 1.0 / x = 100000001754833
                 // (WebGL only; test BackendTestBase.F64_BranchAssignedConstant_KeepsLowHalf).
                 if (Backend.UseIeeeF64Emulation)

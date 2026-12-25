@@ -51,16 +51,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             "float _f32_atan_core(float z);",
         };
 
-        /// <summary>The Apple-guarded <c>_f64_keep</c> of the double-float and quad-float libraries.</summary>
-        private const string AppleF64KeepFunction = "float _f64_keep(float x) { return uintBitsToFloat(floatBitsToUint(x) | uint(gl_VertexID >> 31)); }";
-
-        /// <summary>
-        /// The f64 library with <c>_f64_keep</c> as the identity, for a device whose compiler does not regroup the error
-        /// terms (WebGLBackend.GuardAppleCompiler off): the guard roughly doubled D3D's compile time of heavy double kernels.
-        /// </summary>
-        internal static string WithoutAppleF64Guard(string glsl) =>
-            glsl.Replace(AppleF64KeepFunction, "float _f64_keep(float x) { return x; }");
-
         /// <summary>
         /// Replaces <see cref="F32CorrectlyRoundedPlaceholder"/> in a finished shader with
         /// <see cref="F32CorrectlyRoundedFunctions"/> when it calls _f32_div_rn or _f32_sqrt_rn, else removes it.
@@ -682,25 +672,22 @@ uvec2 _f64_bits_round_nearest(uvec2 b, bool away) {
 }
 ";
 
+        /// <summary>
+        /// Emulated doubles as a sum of two floats. The low half is the rounding error of the high one, computed by exact sums
+        /// and products such as <c>s = a + b; v = s - a; (a - (s - v)) + (b - v)</c>. A compiler that calculates with real
+        /// numbers in mind makes 0 of that, and GLSL ES 3.0 has no <c>precise</c> to forbid it. Apple's Metal did it, and so did
+        /// D3D's FXC: products with a uniform that is 1 at run time protected some steps, and which of the others FXC
+        /// regrouped changed with the rest of the shader. With another logarithm in the same shader Log1P lost the low
+        /// half of its doubles (gate of 5.4.99 on an RTX 4070, the same on WARP, 2026-12-25). So every rounded step inside
+        /// those functions goes through <c>_f64_keep</c>, on every device, and the products by one are gone.
+        /// </summary>
         public const string F64Functions = @"
 // ============================================================================
 // emu_f64 Emulation Functions (Double-Float: vec2 where x=high, y=low)
 // ============================================================================
-// ANTI-OPTIMIZATION: Uses the luma.gl/deck.gl 'ONE' technique to prevent
-// GLSL compilers (especially ANGLE/D3D11) from optimizing away the error
-// terms in double-float arithmetic. The uniform u_one is set to 1.0 at
-// runtime but is unknown to the compiler at compile time, so the compiler
-// cannot simplify expressions like (s * u_one - a) into (s - a).
-// Without this, ANGLE collapses the two-sum error computation, reducing
-// ~48-bit precision back to ~24-bit (regular float).
-// ============================================================================
 
-// Runtime constant: always 1.0, but opaque to the compiler
-uniform highp float u_one;
-// _f64_keep: a rounded value kept as computed, an OR with a zero the compiler cannot see (gl_VertexID >> 31). u_one alone
-// did not stop Apple's Metal (through ANGLE) from regrouping l - (s * u_one - c) into (l + c) - s, which reuses s and
-// cancels to 0: a double lost its low half on load, store and every add (Apple M4 / M6, 2026-12-15). Every error-term
-// subtraction goes through it, as the WGSL library's _f32_opq does.
+// _f64_keep: a rounded value as it was computed, an OR with a zero the compiler cannot see (gl_VertexID >> 31). Every
+// rounded step of the exact sums and products goes through it.
 float _f64_keep(float x) { return uintBitsToFloat(floatBitsToUint(x) | uint(gl_VertexID >> 31)); }
 
 " + F64IntegerCoreFunctions + @"
@@ -710,7 +697,7 @@ vec2 f64_from_ieee754_bits(uint lo, uint hi) {
     float l = _f64_keep(c.y + c.z);
     float s = _f64_keep(c.x + l);
     // the last five bits (c.z) at the very end: 2^53 - 1 = 2^53 and -1 fits into a pair, its lower 29 bits not into one float
-    vec2 pair = vec2(s, _f64_keep(c.y - _f64_keep(s * u_one - c.x)) + c.z);
+    vec2 pair = vec2(s, _f64_keep(_f64_keep(c.y - _f64_keep(s - c.x)) + c.z));
     // c.x alone when exact, zero, Inf or NaN (the error term of an Inf would be NaN). (c.x, l) unrenormalised when the
     // sum overflows: a double within half an f32 ulp of 2^128 loaded as (Inf, -Inf), NaN in everything after.
     bool s_finite = (floatBitsToUint(s) & 0x7F800000u) != 0x7F800000u;
@@ -722,10 +709,10 @@ vec2 f64_from_ieee754_bits(uint lo, uint hi) {
 // LINE on purpose: inlined into every store, and ANGLE compiles with D3D FXC, whose compile
 // time grows superlinearly with branches (a 19-op kernel with a NoInlining helper hung).
 uvec2 f64_to_ieee754_bits(vec2 v) {
-    // TwoSum renormalisation (u_one keeps ANGLE from folding the error term away).
+    // TwoSum renormalisation
     float s = _f64_keep(v.x + v.y);
-    float bb = _f64_keep((s * u_one - v.x) * u_one);
-    float e = _f64_keep(_f64_keep(v.x - _f64_keep(s - bb) * u_one) * u_one + _f64_keep(v.y - bb));
+    float bb = _f64_keep(s - v.x);
+    float e = _f64_keep(_f64_keep(v.x - _f64_keep(s - bb)) + _f64_keep(v.y - bb));
     bool s_finite = (floatBitsToUint(s) & 0x7F800000u) != 0x7F800000u;
     float hi = s_finite ? s : v.x;
     float lo = s_finite ? e : v.y; // an unrenormalised pair at the overflow edge keeps its lo
@@ -770,7 +757,8 @@ uvec2 f64_to_ieee754_bits(vec2 v) {
 }
 
 
-vec2 f64_from_f32(float v) { return vec2(v, 0.0); }
+// The guard: v may be a product the driver joins with the sums to come (see f64_div)
+vec2 f64_from_f32(float v) { return vec2(_f64_keep(v), 0.0); }
 // -0 + 0 is +0: a zero sum takes v.x's sign, in integer bits (a float select of v.x vs v.x + v.y lost it on WebGL)
 float f64_to_f32(vec2 v) {
     float s = v.x + v.y;
@@ -780,44 +768,39 @@ vec2 f64_new(float hi, float lo) { return vec2(hi, lo); }
 vec2 f64_neg(vec2 a) { return vec2(-a.x, -a.y); }
 
 // ============================================================================
-// Double-float arithmetic with ANGLE code-elimination workaround.
-// u_one = 1.0 at runtime but opaque to compiler, preventing simplification.
-// Based on the battle-tested luma.gl/deck.gl fp64 implementation.
+// Double-float arithmetic
 // ============================================================================
 
 // a = a_hi + a_lo, a_hi has the upper 12 bits. By the bits: Dekker's 4097 * a overflowed from 8.3e34 on, and every
 // product with such a factor was NaN.
 vec2 f64_split(float a) {
     float a_hi = uintBitsToFloat(floatBitsToUint(a) & 0xFFFFF000u);
-    return vec2(a_hi, a * u_one - a_hi);
+    return vec2(a_hi, _f64_keep(a - a_hi));
 }
 
 // Two-sum: s = a + b exactly as (sum, error) — Knuth's algorithm
 vec2 f64_two_sum(float a, float b) {
     float s = _f64_keep(a + b);
-    float v = _f64_keep((s * u_one - a) * u_one);
-    float err = _f64_keep(_f64_keep(a - _f64_keep(s - v) * u_one) * u_one * u_one * u_one + _f64_keep(b - v));
+    float v = _f64_keep(s - a);
+    float err = _f64_keep(_f64_keep(a - _f64_keep(s - v)) + _f64_keep(b - v));
     return vec2(s, err);
 }
 
 // Quick two-sum: assumes |a| >= |b|
 vec2 f64_quick_two_sum(float a, float b) {
-    float s = _f64_keep((a + b) * u_one);
-    float err = b - _f64_keep((s - a) * u_one);
+    float s = _f64_keep(a + b);
+    float err = _f64_keep(b - _f64_keep(s - a));
     return vec2(s, err);
 }
 
 // Two-product: p = a * b exactly as (product, error)
 vec2 f64_two_prod(float a, float b) {
-    // (a * b) * u_one: the product is ROUNDED on its own before any add sees it. ANGLE compiles
-    // without IEEE strictness, so D3D may fuse a bare a * b into a following add (mad); the
-    // two-sum error terms downstream then describe a sum that was never computed (Ozaki
-    // sqrt(x * x) came out 1 ULP low). Multiplying the rounded product by 1 cannot fuse wrongly.
-    float p = _f64_keep((a * b) * u_one);
+    // The product is ROUNDED on its own before any add sees it. D3D may fuse a bare a * b into a following add (mad);
+    // the two-sum error terms downstream then describe a sum that was never computed (Ozaki sqrt(x * x) came out 1 ULP low).
+    float p = _f64_keep(a * b);
     vec2 a_s = f64_split(a);
     vec2 b_s = f64_split(b);
-    float err = _f64_keep(_f64_keep(_f64_keep(_f64_keep(a_s.x * b_s.x - p) * u_one) + a_s.x * b_s.y * u_one * u_one)
-        + a_s.y * b_s.x) + a_s.y * b_s.y * u_one * u_one * u_one;
+    float err = _f64_keep(_f64_keep(_f64_keep(_f64_keep(a_s.x * b_s.x - p) + a_s.x * b_s.y) + a_s.y * b_s.x) + a_s.y * b_s.y);
     return vec2(p, err);
 }
 
@@ -854,7 +837,9 @@ vec2 f64_div(vec2 a, vec2 b) {
     // Non-finite quotient or divisor: the IEEE result (see f64_add).
     float _nf = a.x / b.x;
     float xn = 1.0 / b.x;
-    vec2 yn = a * xn;
+    // Rounded on their own: NVIDIA's D3D11 driver used the exact product in some of the sums below and the rounded one
+    // in others, and a quotient was right to about 25 bits (RTX 2060, 2026-12-25)
+    vec2 yn = vec2(_f64_keep(a.x * xn), _f64_keep(a.y * xn));
     float diff = (f64_sub(a, f64_mul(b, yn))).x;
     vec2 prod = f64_two_prod(xn, diff);
     vec2 q = f64_add(yn, prod);
@@ -1960,36 +1945,29 @@ emu_f64i f64_atan2(emu_f64i a, emu_f64i b) { return f64_from_f32(_f32_atan2(f64_
 
         /// <summary>
         /// GLSL ES 3.0 helper functions for Ozaki emu_f64 emulation.
-        /// Uses quad-double arithmetic (vec4 = 4x float) with u_one anti-optimization.
+        /// Uses quad-double arithmetic (vec4 = 4x float), every rounded step guarded (see <see cref="F64Functions"/>).
         /// Ported from WGSLEmulationLibrary.OzakiF64Functions.
         /// </summary>
         public const string OzakiF64Functions = @"
 // ============================================================================
 // emu_f64 Emulation Functions (Ozaki Scheme: vec4)
 // Implementing Quad-Double arithmetic based on Hida, Li, and Bailey's qd library.
-// Uses u_one anti-optimization barrier to prevent ANGLE/D3D11 from collapsing
-// error terms in double-float arithmetic.
 // ============================================================================
 
-// Anti-optimization barrier: u_one is set to 1.0 at runtime but is opaque to the
-// compiler, preventing it from simplifying expressions like (s * u_one - a).
-uniform highp float u_one;
-// _f64_keep: a rounded value kept as computed, an OR with a zero the compiler cannot see (gl_VertexID >> 31). u_one alone
-// did not stop Apple's Metal (through ANGLE) from regrouping l - (s * u_one - c) into (l + c) - s, which reuses s and
-// cancels to 0: a double lost its low half on load, store and every add (Apple M4 / M6, 2026-12-15). Every error-term
-// subtraction goes through it, as the WGSL library's _f32_opq does.
+// _f64_keep: a rounded value as it was computed, an OR with a zero the compiler cannot see (gl_VertexID >> 31). Every
+// rounded step of the exact sums and products goes through it.
 float _f64_keep(float x) { return uintBitsToFloat(floatBitsToUint(x) | uint(gl_VertexID >> 31)); }
 
 vec2 f32_two_sum(float a, float b) {
     float s = _f64_keep(a + b);
-    float v = _f64_keep((s * u_one - a) * u_one);
-    float e = _f64_keep(_f64_keep(a - _f64_keep(s - v) * u_one) * u_one * u_one * u_one + _f64_keep(b - v));
+    float v = _f64_keep(s - a);
+    float e = _f64_keep(_f64_keep(a - _f64_keep(s - v)) + _f64_keep(b - v));
     return vec2(s, e);
 }
 
 vec2 f32_quick_two_sum(float a, float b) {
-    float s = _f64_keep((a + b) * u_one);
-    float e = b - _f64_keep((s - a) * u_one);
+    float s = _f64_keep(a + b);
+    float e = _f64_keep(b - _f64_keep(s - a));
     return vec2(s, e);
 }
 
@@ -2068,15 +2046,15 @@ uvec2 f64_to_ieee754_bits(vec4 v) {
 }
 
 
-vec4 f64_from_f32(float v) { return vec4(v, 0.0, 0.0, 0.0); }
+vec4 f64_from_f32(float v) { return vec4(_f64_keep(v), 0.0, 0.0, 0.0); }
 // Nearest f32, ties to even: x + y rounded, and on an exact tie the bits below (z + w) decide. Left to right,
 // x + y + z + w tied to even on a double just past an f32 midpoint (wrong on 1 in 7 of the cases near one; 2026-11-15).
 // v.x alone when the rest is zero: -0 + 0 is +0.
 float f64_to_f32(vec4 v) {
     vec2 ts = f32_two_sum(v.x, v.y);
     float rest = v.z + v.w;
-    float away = _f64_keep((ts.x + 2.0 * ts.y) * u_one);
-    bool tie = ts.y != 0.0 && _f64_keep((away - ts.x) * u_one) == 2.0 * ts.y;
+    float away = _f64_keep(ts.x + 2.0 * ts.y);
+    bool tie = ts.y != 0.0 && _f64_keep(away - ts.x) == 2.0 * ts.y;
     bool push = (ts.y > 0.0 && rest > 0.0) || (ts.y < 0.0 && rest < 0.0);
     float r = (tie && push) ? away : ts.x;
     // a zero result takes v.x's sign, in integer bits (a float select lost -0 on WebGL)
@@ -2089,7 +2067,7 @@ vec4 f64_add(vec4 a, vec4 b) {
     // A non-finite sum returns the IEEE result (the error terms would compute Inf - Inf = NaN).
     // A select, not an early return: FXC compiles branches superlinearly.
     float _nf = a.x + b.x;
-    // Component-wise two-sums through f32_two_sum: its u_one barriers keep ANGLE/D3D from folding
+    // Component-wise two-sums through f32_two_sum: its guards keep ANGLE/D3D from folding
     // the error terms away. The inline form (v = s - a; u = s - v; ...) had none, and D3D reduced
     // it to zero error - 12345678.75 + 0.25 came out 12345678.75.
     vec2 c0 = f32_two_sum(a.x, b.x);
@@ -2117,19 +2095,16 @@ vec4 f64_sub(vec4 a, vec4 b) {
 
 vec2 f64_split_oz(float a) {
     float a_hi = uintBitsToFloat(floatBitsToUint(a) & 0xFFFFF000u);
-    return vec2(a_hi, a * u_one - a_hi);
+    return vec2(a_hi, _f64_keep(a - a_hi));
 }
 
 vec2 f64_two_prod_oz(float a, float b) {
-    // (a * b) * u_one: the product is ROUNDED on its own before any add sees it. ANGLE compiles
-    // without IEEE strictness, so D3D may fuse a bare a * b into a following add (mad); the
-    // two-sum error terms downstream then describe a sum that was never computed (Ozaki
-    // sqrt(x * x) came out 1 ULP low). Multiplying the rounded product by 1 cannot fuse wrongly.
-    float p = _f64_keep((a * b) * u_one);
+    // The product is ROUNDED on its own before any add sees it. D3D may fuse a bare a * b into a following add (mad);
+    // the two-sum error terms downstream then describe a sum that was never computed (Ozaki sqrt(x * x) came out 1 ULP low).
+    float p = _f64_keep(a * b);
     vec2 a_s = f64_split_oz(a);
     vec2 b_s = f64_split_oz(b);
-    float e = _f64_keep(_f64_keep(_f64_keep(_f64_keep(a_s.x * b_s.x - p) * u_one) + a_s.x * b_s.y * u_one * u_one)
-        + a_s.y * b_s.x) + a_s.y * b_s.y * u_one * u_one * u_one;
+    float e = _f64_keep(_f64_keep(_f64_keep(_f64_keep(a_s.x * b_s.x - p) + a_s.x * b_s.y) + a_s.y * b_s.x) + a_s.y * b_s.y);
     return vec2(p, e);
 }
 
@@ -2168,7 +2143,7 @@ vec4 _f64_mul_f32(vec4 a, float b) {
     vec2 t0 = f64_two_prod_oz(a.x, b);
     vec2 t1 = f64_two_prod_oz(a.y, b);
     vec2 t2 = f64_two_prod_oz(a.z, b);
-    float p3 = _f64_keep((a.w * b) * u_one); // rounded alone (see f64_two_prod_oz)
+    float p3 = _f64_keep(a.w * b); // rounded alone (see f64_two_prod_oz)
     vec2 ts = f32_two_sum(t0.y, t1.x);
     vec3 th = f32_three_sum(ts.y, t1.y, t2.x);
     vec2 u1 = f32_two_sum(th.y, t2.y);
@@ -2179,11 +2154,12 @@ vec4 _f64_mul_f32(vec4 a, float b) {
 vec4 f64_div(vec4 a, vec4 b) {
     // Non-finite quotient or divisor: the IEEE result (see f64_add).
     float _nf = a.x / b.x;
-    float q0_d = a.x / b.x;
+    // Each estimate rounded on its own (see the double-float f64_div)
+    float q0_d = _f64_keep(a.x / b.x);
     vec4 r = f64_sub(a, _f64_mul_f32(b, q0_d));
-    float q1_d = r.x / b.x;
+    float q1_d = _f64_keep(r.x / b.x);
     r = f64_sub(r, _f64_mul_f32(b, q1_d));
-    float q2_d = r.x / b.x;
+    float q2_d = _f64_keep(r.x / b.x);
     r = f64_sub(r, _f64_mul_f32(b, q2_d));
     float q3_d = r.x / b.x;
     vec4 qs1 = f64_add(f64_from_f32(q0_d), f64_from_f32(q1_d));
@@ -2314,10 +2290,10 @@ vec4 f64_sqrt(vec4 a) {
     uint hb = floatBitsToUint(hi);
     bool ok = hi > 0.0 && (hb & 0x7FFFFFFFu) != 0x7F800000u;
     vec4 x = ok ? a : vec4(1.0, 0.0, 0.0, 0.0);
-    float y0 = sqrt(x.x);
+    float y0 = _f64_keep(sqrt(x.x)); // a product in some drivers (see f64_div)
     vec2 p = f64_two_prod_oz(y0, y0);
     vec4 r0 = f64_sub(x, vec4(p.x, p.y, 0.0, 0.0));
-    vec4 y1 = f64_add(f64_from_f32(y0), f64_from_f32(_f64_keep((r0.x * (0.5 / y0)) * u_one))); // rounded alone (see f64_two_prod_oz)
+    vec4 y1 = f64_add(f64_from_f32(y0), f64_from_f32(_f64_keep(r0.x * (0.5 / y0)))); // rounded alone (see f64_two_prod_oz)
     vec4 y = f64_mul(f64_add(y1, f64_div(x, y1)), f64_from_f32(0.5));
     // Negative -> NaN; +-0, +Inf and NaN are their own roots.
     vec4 nan_v = f64_from_f32(uintBitsToFloat(0xFFC00000u | (hb & 0u)));

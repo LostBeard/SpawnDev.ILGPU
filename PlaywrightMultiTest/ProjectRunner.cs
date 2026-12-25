@@ -66,6 +66,14 @@ namespace PlaywrightMultiTest
                 args.Add("--enable-unsafe-swiftshader");
                 LogStatus("[PMT_SOFTWARE_GL] browser without GPU: --disable-gpu, WebGL on SwiftShader");
             }
+            // PMT_SOFTWARE_GL=d3d11: WebGL through ANGLE's Direct3D 11 path as on every Windows PC, on Windows' software
+            // renderer (WARP). SwiftShader never meets D3D's shader compiler (FXC), so what FXC makes of a shader showed only
+            // on a PC with a graphics card (a double lost its low half beside the logarithm helpers, gate of 5.4.99, 2026-12-25).
+            else if (Environment.GetEnvironmentVariable("PMT_SOFTWARE_GL") == "d3d11")
+            {
+                args.Add("--use-angle=d3d11-warp");
+                LogStatus("[PMT_SOFTWARE_GL] WebGL through Direct3D 11 on WARP: --use-angle=d3d11-warp");
+            }
             // Expose a TCP CDP endpoint so a run can be inspected WHILE it executes (live JS eval:
             // interop slot-table census, heap stats, console capture, screenshots).
             //
@@ -1619,9 +1627,10 @@ namespace PlaywrightMultiTest
             // IsBlazorErrorVisible after a Mono assertion). Above the 10-minute wait for the Run button so slow tests still finish.
             var hardTimeout = TimeSpan.FromSeconds(int.TryParse(Environment.GetEnvironmentVariable("PMT_BROWSER_TEST_TIMEOUT_SEC"), out var sec) && sec > 0 ? sec : 720);
             int done = 0;
+            double heap = 0;
             foreach (var t in tests)
             {
-                if (done++ % 200 == 0) await LogPageMemoryAsync(blazor, $"before test {done} of {tests.Count}, {t.Name}").ConfigureAwait(false);
+                if (done++ % 200 == 0) heap = await LogPageMemoryAsync(blazor, $"before test {done} of {tests.Count}, {t.Name}").ConfigureAwait(false);
                 // flat, not raised for a test that declares more of its own (TJ's rule, see ProjectTest.DeclaredTimeoutMs)
                 var testTimeout = hardTimeout;
                 var run = ExecuteAndCaptureAsync(t, blazor.Page);
@@ -1636,7 +1645,32 @@ namespace PlaywrightMultiTest
                 {
                     LogStatus($"{t.Name} left no result (page runtime dead) - recycling the page");
                     await RecyclePageAsync(blazor).ConfigureAwait(false);
+                    heap = 0;
                 }
+                else heap = await LogPageGrowthAsync(blazor, t.Name, heap).ConfigureAwait(false);
+            }
+        }
+
+        const string PageHeapScript = "() => globalThis.getDotnetRuntime?.(0)?.localHeapViewU8?.().byteLength ?? 0";
+
+        /// <summary>
+        /// Names the test that made the page's .NET heap grow, with what is still in use after a collection: a heap that grows
+        /// while little is in use is large arrays, one that grows with what is in use is memory somebody keeps. Returns the size.
+        /// </summary>
+        private static async Task<double> LogPageGrowthAsync(TestableBlazorWasm blazor, string test, double before)
+        {
+            try
+            {
+                var bytes = await blazor.Page.EvaluateAsync<double>(PageHeapScript).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                if (bytes <= before) return before;
+                var used = await blazor.Page.EvaluateAsync<double>("() => globalThis.pageMemoryInUse?.() ?? -1")
+                    .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                LogStatus($"Page memory: .NET heap {before / (1024 * 1024):0} -> {bytes / (1024 * 1024):0} MB in {test}, in use after a collection {used / (1024 * 1024):0} MB");
+                return bytes;
+            }
+            catch
+            {
+                return before; // the page is gone or busy: the test's own result says so
             }
         }
 
@@ -1644,17 +1678,18 @@ namespace PlaywrightMultiTest
         /// Logs how large the page's .NET heap has become. All tests of a lane share one page, and the heap only grows (up to
         /// 2 GB): a test that keeps memory makes a later, larger one fail with OutOfMemoryException.
         /// </summary>
-        private static async Task LogPageMemoryAsync(TestableBlazorWasm blazor, string when)
+        private static async Task<double> LogPageMemoryAsync(TestableBlazorWasm blazor, string when)
         {
             try
             {
-                var bytes = await blazor.Page.EvaluateAsync<double>("() => globalThis.getDotnetRuntime?.(0)?.localHeapViewU8?.().byteLength ?? 0")
-                    .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                var bytes = await blazor.Page.EvaluateAsync<double>(PageHeapScript).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                 LogStatus($"Page memory: .NET heap {bytes / (1024 * 1024):0} MB ({when})");
+                return bytes;
             }
             catch (Exception ex)
             {
                 LogStatus($"Page memory: not read, {ex.Message.Split('\n')[0]} ({when})");
+                return 0;
             }
         }
 
