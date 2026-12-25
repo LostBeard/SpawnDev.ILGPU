@@ -1,0 +1,173 @@
+using ILGPU;
+using ILGPU.Algorithms;
+using ILGPU.Algorithms.MatrixOperations;
+using ILGPU.Algorithms.Random;
+using ILGPU.Algorithms.RadixSortOperations;
+using ILGPU.Runtime;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
+{
+    // Part 2: functions called inside kernels, sparse matrices, and work on several streams.
+    public abstract partial class BackendTestBase
+    {
+        static void AlgorithmRangesKernel(Index1D index, ArrayView<int> ints, ArrayView<float> floats, ArrayView<long> longs, ArrayView<double> doubles)
+        {
+            var random = new XorShift128Plus((ulong)(index.X * 977 + 13), (ulong)(index.X * 31 + 7));
+            random.Next(); random.Next();
+            ints[index] = RandomExtensions.Next(ref random, -50, 70);
+            floats[index] = RandomExtensions.Next(ref random, -2f, 6f);
+            longs[index] = RandomExtensions.Next(ref random, 5L, 5L + (1L << 44));
+            doubles[index] = RandomExtensions.Next(ref random, 10.0, 11.0);
+        }
+
+        static void AlgorithmSmallRangesKernel(Index1D index, ArrayView<int> ints, ArrayView<long> longs)
+        {
+            var random = new XorShift64Star((ulong)(index.X * 977 + 13));
+            random.Next(); random.Next();
+            ints[index] = RandomExtensions.Next(ref random, 0, 1 << 20);
+            longs[index] = RandomExtensions.Next(ref random, -3L, 4L);
+        }
+
+        [TestMethod]
+        public async Task Algorithms_RandomRanges() => await RunTest(async accelerator =>
+        {
+            const int n = 20000;
+            using var ints = accelerator.Allocate1D<int>(n); using var floats = accelerator.Allocate1D<float>(n); using var longs = accelerator.Allocate1D<long>(n); using var doubles = accelerator.Allocate1D<double>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<float>, ArrayView<long>, ArrayView<double>>(AlgorithmRangesKernel)(n, ints.View, floats.View, longs.View, doubles.View);
+            void Even(string what, IEnumerable<int> places, int count)
+            {
+                var got = new int[count]; foreach (int p in places) got[p]++;
+                double expected = n / (double)count, allowed = 7 * Math.Sqrt(expected);
+                if (got.Any(c => Math.Abs(c - expected) > allowed)) throw new Exception($"{what}: not even, {got.Min()} to {got.Max()} instead of {expected}");
+            }
+            var i32 = await ReadAllAsync(ints.View.AsContiguous());
+            if (i32.Any(v => v < -50 || v >= 70)) throw new Exception($"ints from {i32.Min()} to {i32.Max()} instead of -50 to 69");
+            Even("ints", i32.Select(v => v + 50), 120);
+            var f32 = await ReadAllAsync(floats.View.AsContiguous());
+            if (f32.Any(v => !(v >= -2f && v <= 6f))) throw new Exception($"floats from {f32.Min()} to {f32.Max()} instead of -2 to 6");
+            Even("floats", f32.Select(v => Math.Min((int)((v + 2f) * 2f), 15)), 16);
+            var i64 = await ReadAllAsync(longs.View.AsContiguous());
+            if (i64.Any(v => v < 5 || v >= 5 + (1L << 44))) throw new Exception($"longs from {i64.Min()} to {i64.Max()}");
+            Even("longs", i64.Select(v => (int)((v - 5) >> 40)), 16);
+            // a float has 24 bits: a long that came from one has the same low bits every time
+            Even("the low bits of longs", i64.Select(v => (int)((v - 5) >> 4 & 63)), 64);
+            var f64 = await ReadAllAsync(doubles.View.AsContiguous());
+            if (f64.Any(v => !(v >= 10.0 && v <= 11.0))) throw new Exception($"doubles from {f64.Min()} to {f64.Max()} instead of 10 to 11");
+            Even("doubles", f64.Select(v => Math.Min((int)((v - 10) * 16), 15)), 16);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<long>>(AlgorithmSmallRangesKernel)(n, ints.View, longs.View);
+            Even("ints of a large range", (await ReadAllAsync(ints.View.AsContiguous())).Select(v => v >> 14), 64);
+            i64 = await ReadAllAsync(longs.View.AsContiguous());
+            if (i64.Any(v => v < -3 || v >= 4)) throw new Exception($"longs from {i64.Min()} to {i64.Max()} instead of -3 to 3");
+            Even("longs of a small range", i64.Select(v => (int)(v + 3)), 7);
+        });
+
+        static void AlgorithmGroupSortKernel(ArrayView<int> values, ArrayView<int> sorted)
+        {
+            var memory = SharedMemory.GetDynamic<byte>();
+            int i = Grid.GlobalIndex.X;
+            sorted[i] = GroupExtensions.RadixSort<int, AscendingInt32>(values[i], memory);
+        }
+
+        [TestMethod]
+        public async Task Algorithms_SortInsideAGroup() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            foreach (int groupSize in new[] { 1, 2, 16, 64, 256 }.Where(g => g <= accelerator.MaxNumThreadsPerGroup))
+            {
+                const int groups = 3;
+                var data = Enumerable.Range(0, groups * groupSize).Select(i => (int)(i * 2654435761L % 2003) - 1000).ToArray();
+                using var values = accelerator.Allocate1D(data); using var sorted = accelerator.Allocate1D<int>(data.Length);
+                int bytes = 4 * groupSize + 8 * Math.Max(accelerator.WarpSize, 1) + 8;
+                accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(AlgorithmGroupSortKernel)(new KernelConfig(groups, groupSize, SharedMemoryConfig.RequestDynamic<byte>(bytes)), values.View, sorted.View);
+                var got = await ReadAllAsync(sorted.View.AsContiguous());
+                for (int g = 0; g < groups; g++)
+                {
+                    var expected = data.Skip(g * groupSize).Take(groupSize).OrderBy(v => v).ToArray();
+                    SameElements($"group {g} of {groupSize} threads", got.Skip(g * groupSize).Take(groupSize).ToArray(), i => expected[i]);
+                }
+            }
+        });
+
+        static void AlgorithmWarpSortKernel(ArrayView<int> values, ArrayView<int> sorted, ArrayView<int> lanes, ArrayView<int> warps)
+        {
+            int i = Grid.GlobalIndex.X;
+            sorted[i] = WarpExtensions.RadixSort<int, AscendingInt32>(values[i]);
+            lanes[i] = Warp.LaneIdx; warps[i] = Warp.WarpIdx;
+        }
+
+        [TestMethod]
+        public async Task Algorithms_SortInsideAWarp() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            if (accelerator.AcceleratorType == AcceleratorType.OpenCL && !accelerator.SupportsWarpShuffle()) throw new UnsupportedTestException("the OpenCL device has no subgroup shuffle");
+            int groupSize = Math.Min(64, accelerator.MaxNumThreadsPerGroup);
+            var data = Enumerable.Range(0, 2 * groupSize).Select(i => (int)(i * 2654435761L % 2003) - 1000).ToArray();
+            using var values = accelerator.Allocate1D(data); using var sorted = accelerator.Allocate1D<int>(data.Length); using var lanes = accelerator.Allocate1D<int>(data.Length); using var warps = accelerator.Allocate1D<int>(data.Length);
+            accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>, ArrayView<int>, ArrayView<int>>(AlgorithmWarpSortKernel)(new KernelConfig(2, groupSize), values.View, sorted.View, lanes.View, warps.View);
+            var got = await ReadAllAsync(sorted.View.AsContiguous()); var lane = await ReadAllAsync(lanes.View.AsContiguous()); var warp = await ReadAllAsync(warps.View.AsContiguous());
+            foreach (var one in Enumerable.Range(0, data.Length).GroupBy(i => (i / groupSize, warp[i])))
+            {
+                var threads = one.OrderBy(i => lane[i]).ToArray(); var expected = threads.Select(i => data[i]).OrderBy(v => v).ToArray();
+                SameElements($"warp {one.Key} of {threads.Length} threads", threads.Select(i => got[i]).ToArray(), i => expected[i]);
+            }
+        });
+
+        [TestMethod]
+        public async Task Algorithms_SparseMatrix() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no atomics");
+            const int rows = 37, columns = 50, leftRows = 29;
+            var stream = accelerator.DefaultStream;
+            var matrix = new float[rows, columns]; var left = new float[leftRows, columns]; var mask = new int[leftRows, rows];
+            for (int r = 0; r < rows; r++) for (int c = 0; c < columns; c++) if ((r * 7 + c * 13) % 5 == 0 && r != 11) matrix[r, c] = (r + 2 * c) % 9 - 4;
+            for (int r = 0; r < leftRows; r++) for (int c = 0; c < columns; c++) left[r, c] = (3 * r + c) % 7 - 3;
+            for (int r = 0; r < leftRows; r++) for (int c = 0; c < rows; c++) mask[r, c] = (r * 3 + c) % 4 == 0 ? 0 : 1;
+            using var input = accelerator.Allocate2DDenseY(matrix); using var counts = accelerator.Allocate1D<int>(rows); using var temp = accelerator.Allocate1D<int>(1);
+            var entries = Enumerable.Range(0, rows).Select(r => Enumerable.Range(0, columns).Where(c => Math.Abs(matrix[r, c]) > 0.5f).ToArray()).ToArray();
+            int most = entries.Max(e => e.Length);
+            using var neighbors = accelerator.Allocate2DDenseY<int>(new LongIndex2D(rows, most)); using var weights = accelerator.Allocate2DDenseY<float>(new LongIndex2D(rows, most));
+            int asked = -1;
+            var shape = await accelerator.CreateSparseMatrixShapeConverterAsync<float, FloatEpsPredicate<Stride2D.DenseY>, Stride2D.DenseY>(temp.View.AsContiguous())(
+                stream, input.View, new FloatEpsPredicate<Stride2D.DenseY>(input.View, 0.5f), counts.View.AsContiguous(), max => { asked = max; return neighbors.View; });
+            if (asked != most) throw new Exception($"the longest row has {asked} entries, expected {most}");
+            SameElements("entries per row", await ReadAllAsync(counts.View.AsContiguous()), r => entries[r].Length);
+            var sparse = accelerator.ComputeSparseMatrixView(stream, input.View, shape, weights.View);
+            var places = await ReadAllAsync(neighbors.View.AsContiguous()); var values = await ReadAllAsync(weights.View.AsContiguous());
+            for (int r = 0; r < rows; r++)
+                for (int e = 0; e < entries[r].Length; e++)
+                    if (places[r * most + e] != entries[r][e] || values[r * most + e] != matrix[r, entries[r][e]])
+                        throw new Exception($"row {r}, entry {e}: column {places[r * most + e]} with {values[r * most + e]}, expected {entries[r][e]} with {matrix[r, entries[r][e]]}");
+            using var a = accelerator.Allocate2DDenseY(left); using var masks = accelerator.Allocate2DDenseY(mask); using var product = accelerator.Allocate2DDenseY<float>(new LongIndex2D(leftRows, rows));
+            accelerator.Initialize(stream, product.View.AsContiguous(), -1000f);
+            accelerator.MultiplySparseTransposedMatrixMasked(stream, new MaskPredicate<int, Stride2D.DenseY>(masks.View, 0), a.View, sparse, product.View);
+            SameElements("the product", await ReadAllAsync(product.View.AsContiguous()), i =>
+            {
+                int r = i / rows, c = i % rows; if (mask[r, c] == 0) return -1000f;
+                float sum = 0; foreach (int k in entries[c]) sum += left[r, k] * matrix[c, k]; return sum;
+            });
+        });
+
+        static void AlgorithmFillKernel(Index1D index, ArrayView<int> target, int value) => target[index] = value * 1000 + index.X;
+
+        [TestMethod]
+        public async Task Algorithms_ConcurrentStreams() => await RunTest(async accelerator =>
+        {
+            foreach (int streams in new[] { 1, 3 })
+            {
+                using var processor = new ConcurrentStreamProcessor(accelerator, streams);
+                if (processor.MaxNumConcurrentStreams != streams) throw new Exception($"{processor.MaxNumConcurrentStreams} streams instead of {streams}");
+                var buffers = Enumerable.Range(0, 7).Select(_ => accelerator.Allocate1D<int>(100)).ToArray();
+                try
+                {
+                    var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, int>(AlgorithmFillKernel);
+                    var used = new System.Collections.Concurrent.ConcurrentDictionary<AcceleratorStream, int>();
+                    await processor.ProcessConcurrentlyAsync(buffers.Length, (stream, i) => { used.TryAdd(stream, i); kernel(stream, 100, buffers[i].View.AsContiguous(), i + 1); });
+                    for (int b = 0; b < buffers.Length; b++) SameElements($"action {b} on {streams} streams", await ReadAllAsync(buffers[b].View.AsContiguous()), i => (b + 1) * 1000 + i);
+                    if (used.Count > streams) throw new Exception($"{used.Count} streams were used instead of {streams}");
+                }
+                finally { foreach (var buffer in buffers) buffer.Dispose(); }
+            }
+        });
+    }
+}
