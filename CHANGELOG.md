@@ -26,6 +26,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **A wrong sub-view, index or stride on the host throws an exception.** These checks were `Trace.Assert` calls, and .NET ends the whole process when one fails, in release builds, too: `view.SubView(9)` of 8 elements
   closed the program without a chance to catch it. Now they throw (`ArgumentOutOfRangeException`, `IndexOutOfRangeException`, `OverflowException` for the range of an int, `InvalidOperationException`). In a kernel they
   stay debug assertions. `HostCheck` is public for your own code that runs in both places. `view.SubView(view.Length)`, the empty rest, is allowed, as with a span. Test `HostChecks_ThrowInsteadOfEndingTheProgram`.
+- **A launch with a negative size, or one over the range of an int, is refused by every backend.** In the browser it was not: `kernel(-5000000)` on WebGPU became a launch of thousands of millions of threads, and one over 2^32 + 16
+  threads ran the first 16. `new KernelConfig(new Index2D(-2, -3), ..)` was taken as 6 groups. Test `ImpossibleLaunch_Throws`.
 
 ## 5.4.97 (forks 2.4.53) - unreleased
 

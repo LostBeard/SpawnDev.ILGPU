@@ -63,6 +63,36 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             await CheckEmptyLaunch(accelerator, "3D, nothing", 1000, (data, empty) => space(empty ? new Index3D(0, 0, 0) : new Index3D(4, 4, 4), data, 4, 4));
         });
 
+        // A negative size is a mistake and has to be told, not a launch of thousands of millions of threads (an unsigned number on WebGPU)
+        [TestMethod]
+        public async Task ImpossibleLaunch_Throws() => await RunTest(async accelerator =>
+        {
+            var wrong = new System.Text.StringBuilder(); using var data = accelerator.Allocate1D(new int[64]);
+            void Refused(string what, Action launch)
+            {
+                try { launch(); wrong.Append($" {what}: no exception;"); }
+                catch (ArgumentOutOfRangeException) { }
+                catch (OverflowException) { }
+                catch (Exception e) { wrong.Append($" {what}: {e.GetType().Name} {e.Message.Split('\n')[0]};"); }
+            }
+            var line = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, int>(EmptyLaunch1D);
+            Refused("1D, -5", () => line(-5, data.View, 1));
+            Refused("1D, -5000", () => line(-5000, data.View, 1));
+            var plane = accelerator.LoadAutoGroupedStreamKernel<Index2D, ArrayView<int>, int>(EmptyLaunch2D);
+            Refused("2D, -8 x -8", () => plane(new Index2D(-8, -8), data.View, 8));
+            Refused("2D, 8 x -1", () => plane(new Index2D(8, -1), data.View, 8));
+            var space = accelerator.LoadAutoGroupedStreamKernel<Index3D, ArrayView<int>, int, int>(EmptyLaunch3D);
+            Refused("3D, 4 x -4 x -4", () => space(new Index3D(4, -4, -4), data.View, 4, 4));
+            Refused("groups, -2 x -3", () => new KernelConfig(new Index2D(-2, -3), new Index2D(4, 4)));
+            Refused("groups of -2 x -2 threads", () => new KernelConfig(new Index2D(2, 2), new Index2D(-2, -2)));
+            Refused("1D, 2^32 + 16", () => accelerator.LoadAutoGroupedStreamKernel<LongIndex1D, ArrayView<int>, int>(ImpossibleLaunchLong)((1L << 32) + 16, data.View, 1));
+            await accelerator.SynchronizeAsync();
+            if ((await data.CopyToHostAsync<int>()).Any(x => x != 0)) wrong.Append(" a refused launch has run;");
+            if (wrong.Length > 0) throw new Exception(wrong.ToString());
+        });
+
+        private static void ImpossibleLaunchLong(LongIndex1D i, ArrayView<int> data, int add) => data[i] += add;
+
         // An index launch of a kernel loaded with its own group size: every element once, no matter how the size divides the extent. (WebGPU counted groups of 64, 8 x 8 and
         // 4 x 4 x 4 up to 5.4.96: with smaller groups only the first elements were reached.)
         [TestMethod]

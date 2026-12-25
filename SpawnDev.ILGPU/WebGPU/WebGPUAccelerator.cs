@@ -1890,6 +1890,7 @@ namespace SpawnDev.ILGPU.WebGPU
 
             if (webGpuAccel.IsDeviceLost)
                 throw new InvalidOperationException("WebGPU device has been lost — cannot dispatch kernel.");
+            LaunchExtent.Verify(dimension);    // an empty launch goes on, with 0 workgroups
 
             var webGpuKernel = (WebGPUKernel)kernel;
             var compiledKernel = webGpuKernel.CompiledKernel;

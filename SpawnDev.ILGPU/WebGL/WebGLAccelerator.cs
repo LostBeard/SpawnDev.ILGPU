@@ -744,6 +744,7 @@ namespace SpawnDev.ILGPU.WebGL
 
 
             // Determine dispatch size
+            LaunchExtent.Verify(dimension);
             int totalVertices = 1;
             int dimX = 1, dimY = 1, dimZ = 1;
 
@@ -777,6 +778,10 @@ namespace SpawnDev.ILGPU.WebGL
                 else if (dimension is LongIndex3D l3) { dimX = (int)l3.X; dimY = (int)l3.Y; dimZ = (int)l3.Z; totalVertices = dimX * dimY * dimZ; }
                 gridDimX = dimX; gridDimY = dimY; gridDimZ = dimZ;
             }
+
+            double threads = (double)gridDimX * gridDimY * gridDimZ * groupDimX * groupDimY * groupDimZ;
+            if (threads > int.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(dimension), $"WebGL runs at most {int.MaxValue} threads in a launch, not {threads}.");
 
             // Shared memory, Group.Barrier and Group.Broadcast are exact in a one-thread group (WebGLCompiledKernel.GroupFeatures)
             // and cannot run in a larger one: no thread of a WebGL dispatch sees another's writes. Until 2026-12-01 such a

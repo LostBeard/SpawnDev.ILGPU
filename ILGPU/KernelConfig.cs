@@ -149,9 +149,9 @@ namespace ILGPU
             Index3D groupDim,
             SharedMemoryConfig sharedMemoryConfig)
         {
-            if (gridDim.LongSize < 0)
+            if (Bitwise.Or(gridDim.X < 0, gridDim.Y < 0, gridDim.Z < 0))
                 throw new ArgumentOutOfRangeException(nameof(gridDim));
-            if (groupDim.LongSize < 0)
+            if (Bitwise.Or(groupDim.X < 0, groupDim.Y < 0, groupDim.Z < 0))
                 throw new ArgumentOutOfRangeException(nameof(groupDim));
 
             GridDim = gridDim;
