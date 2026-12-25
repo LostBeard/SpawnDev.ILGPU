@@ -1,0 +1,83 @@
+using System;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using ILGPU;
+using ILGPU.Runtime;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
+{
+    // Pointer arithmetic in kernels (unsafe code and System.Runtime.CompilerServices.Unsafe) as C# compiles it: byte offsets, structures of any size, backwards, and
+    // differences. `(byte*)p + 1` of an int pointer read byte 0: the offset was divided by the size of an int. Every kernel also runs as .NET code on arrays.
+    public abstract unsafe partial class BackendTestBase
+    {
+        public struct PointerFields { public int A; public short B; public byte C, D; public int E; }
+        const int PointerLength = 24;
+
+        static void PtrIndex(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) o[i] = p[i] + 3 * *(p + i + 1) + 5 * p[2]; }
+        static void PtrFromMiddle(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[4]) o[i] = p[i - 2] + 3 * p[-3]; }
+        static void PtrBack(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { var q = p + i + 3; o[i] = *(q - 1) + 3 * *(q - i) + 5 * *(q - 2); } }
+        static void PtrBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { var b = (byte*)p; o[i] = b[1] + 256 * *(b + 2) + 65536 * b[4 * i + 3]; } }
+        static void PtrByteOffsets(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int at = 4 * i; o[i] = *(int*)((byte*)p + at) + 3 * *(short*)((byte*)p + at + 2); } }
+        static void PtrStructures(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (PointerFields* p = &s[0]) o[i] = p[i].A + 3 * (p + i + 1)->B + 5 * p[i].C + 7 * (p + 2)->E; }
+        static void PtrStructureBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (PointerFields* p = &s[0]) { var b = (byte*)(p + i); o[i] = *(short*)(b + 4) + 3 * b[6] + 5 * *(int*)(b + 8); } }
+        static void PtrLocal(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            PointerFields x; x.A = v[i]; x.B = (short)(i - 5); x.C = (byte)(200 + i); x.D = 7; x.E = -i; var b = (byte*)&x;
+            o[i] = b[0] + 2 * b[1] + 3 * *(short*)(b + 4) + 5 * b[6] + 7 * b[7] + 11 * *(int*)(b + 8);
+        }
+        static void PtrLocalWrite(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { int x = 0; var b = (byte*)&x; b[1] = (byte)(i + 1); b[3] = 2; o[i] = x; }
+        static void PtrDifference(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int* q = p + 2 * i, r = p + 3; o[i] = (int)(q - r); } }
+        static void PtrLoop(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int sum = 0; int* q = p; for (int k = 0; k <= i; k++) sum += *q++ * (k + 1); o[i] = sum; } }
+        static void PtrUnsafeAdd(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) =>
+            o[i] = Unsafe.Add(ref v[0], i) + 3 * Unsafe.Add(ref v[5], -2) + 5 * Unsafe.Subtract(ref v[12], i) + 7 * Unsafe.Add(ref s[0], i).E + 11 * Unsafe.Add(ref v[0], (nint)i);
+        static void PtrUnsafeBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) => o[i] = Unsafe.AddByteOffset(ref v[0], (nint)(4 * i)) + 3 * Unsafe.AddByteOffset(ref v[1], (nint)4);
+
+        // What the kernels have to give, from the C# meaning of the expressions
+        static byte PtrByte(int[] v, int at) => (byte)(v[at / 4] >> (at % 4 * 8));
+
+        async Task PointerCase(Accelerator accelerator, string name, Action<Index1D, ArrayView<int>, ArrayView<PointerFields>, ArrayView<int>> kernel, Func<int, int[], PointerFields[], int> want, System.Text.StringBuilder report)
+        {
+            const int n = 10;
+            var v = Enumerable.Range(0, PointerLength).Select(k => unchecked((k + 1) * 0x01234567 + k * 77)).ToArray();
+            var s = Enumerable.Range(0, PointerLength).Select(k => new PointerFields { A = k * 1000 + 1, B = (short)(k * 100 - 300), C = (byte)(k * 9 + 1), D = (byte)(255 - k), E = -k * 70000 }).ToArray();
+            try
+            {
+                using var bv = accelerator.Allocate1D(v); using var bs = accelerator.Allocate1D(s); using var o = accelerator.Allocate1D<int>(n);
+                accelerator.LoadAutoGroupedStreamKernel(kernel)(n, bv.View, bs.View, o.View); await accelerator.SynchronizeAsync();
+                var got = await o.CopyToHostAsync<int>();
+                for (int i = 0; i < n; i++)
+                    if (got[i] != want(i, v, s)) { report.Append($" {name}: thread {i} has {got[i]}, expected {want(i, v, s)};"); break; }
+            }
+            catch (Exception ex)
+            {
+                var e = ex; while (e.InnerException != null) e = e.InnerException;
+                report.Append($" {name}: {e.GetType().Name} {e.Message.Split('\n')[0]};");
+            }
+        }
+
+        [TestMethod]
+        public async Task Pointers_LikeDotNet() => await RunTest(async accelerator =>
+        {
+            var r = new System.Text.StringBuilder();
+            unchecked
+            {
+                await PointerCase(accelerator, "elements", PtrIndex, (i, v, s) => v[i] + 3 * v[i + 1] + 5 * v[2], r);
+                await PointerCase(accelerator, "negative indices", PtrFromMiddle, (i, v, s) => v[i + 2] + 3 * v[1], r);
+                await PointerCase(accelerator, "backwards", PtrBack, (i, v, s) => v[i + 2] + 3 * v[3] + 5 * v[i + 1], r);
+                await PointerCase(accelerator, "bytes", PtrBytes, (i, v, s) => PtrByte(v, 1) + 256 * PtrByte(v, 2) + 65536 * PtrByte(v, 4 * i + 3), r);
+                await PointerCase(accelerator, "byte offsets", PtrByteOffsets, (i, v, s) => v[i] + 3 * (v[i] >> 16), r);
+                await PointerCase(accelerator, "structures", PtrStructures, (i, v, s) => s[i].A + 3 * s[i + 1].B + 5 * s[i].C + 7 * s[2].E, r);
+                await PointerCase(accelerator, "bytes of structures", PtrStructureBytes, (i, v, s) => s[i].B + 3 * s[i].C + 5 * s[i].E, r);
+                await PointerCase(accelerator, "a local structure", PtrLocal, (i, v, s) => (byte)v[i] + 2 * (byte)(v[i] >> 8) + 3 * (i - 5) + 5 * (200 + i) + 7 * 7 - 11 * i, r);
+                await PointerCase(accelerator, "bytes of a local int", PtrLocalWrite, (i, v, s) => (i + 1) << 8 | 2 << 24, r);
+                await PointerCase(accelerator, "differences", PtrDifference, (i, v, s) => 2 * i - 3, r);
+                await PointerCase(accelerator, "a walking pointer", PtrLoop, (i, v, s) => Enumerable.Range(0, i + 1).Aggregate(0, (sum, k) => sum + v[k] * (k + 1)), r);
+                await PointerCase(accelerator, "Unsafe.Add", PtrUnsafeAdd, (i, v, s) => v[i] + 3 * v[3] + 5 * v[12 - i] + 7 * s[i].E + 11 * v[i], r);
+                await PointerCase(accelerator, "Unsafe.AddByteOffset", PtrUnsafeBytes, (i, v, s) => v[i] + 3 * v[2], r);
+            }
+            if (r.Length > 0) throw new Exception(r.ToString());
+        });
+    }
+}
