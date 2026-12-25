@@ -21,6 +21,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var scan = accelerator.CreateScan<int, Stride1D.Dense, Stride1D.Dense, AddInt32>(ScanKind.Inclusive);
             var sort = accelerator.CreateRadixSort<int, Stride1D.Dense, AscendingInt32>();
             var sortPairs = accelerator.CreateRadixSortPairs<int, Stride1D.Dense, int, Stride1D.Dense, AscendingInt32>();
+            var unique = accelerator.AcceleratorType == AcceleratorType.WebGL ? null : accelerator.CreateUnique<int, global::ILGPU.Algorithms.ComparisonOperations.ComparisonInt32>();
             double slowest = 0;
             foreach (int n in new[] { 1 << 16, 1 << 20, 1 << 23 })
             {
@@ -48,9 +49,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 }
                 double tReduce = await Time(() => reduce(stream, source.View, one.View.AsContiguous()));
                 double tScan = await Time(() => scan(stream, source.View, values.View, temp.View.AsContiguous()));
+                double tUnique = 0;
+                if (unique != null)
+                {
+                    using var uniqueTemp = accelerator.Allocate1D<int>(accelerator.ComputeUniqueTempStorageSize<int>(n)); using var count = accelerator.Allocate1D<long>(1);
+                    tUnique = await Time(() => unique(stream, keys.View.AsContiguous(), count.View.AsContiguous(), uniqueTemp.View.AsContiguous()));
+                }
                 double tPairs = await Time(() => sortPairs(stream, keys.View, values.View, temp.View.AsContiguous()));
                 double tSort = await Time(() => sort(stream, keys.View, temp.View.AsContiguous()));
-                Console.WriteLine(FormattableString.Invariant($"[report] {accelerator.AcceleratorType} {accelerator.Name}, {n} ints: reduce {tReduce:F2} ms, scan {tScan:F2} ms, sort {tSort:F2} ms, sort of pairs {tPairs:F2} ms"));
+                Console.WriteLine(FormattableString.Invariant($"[report] {accelerator.AcceleratorType} {accelerator.Name}, {n} ints: reduce {tReduce:F2} ms, scan {tScan:F2} ms, sort {tSort:F2} ms, sort of pairs {tPairs:F2} ms, unique {tUnique:F2} ms"));
 
                 int sum = 0; foreach (int x in numbers) sum = unchecked(sum + x);
                 var gotSum = await one.CopyToHostAsync<int>(); var got = await keys.CopyToHostAsync<int>(); Array.Sort(numbers);

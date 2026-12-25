@@ -36,6 +36,46 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             longs[index] = RandomExtensions.Next(ref random, -3L, 4L);
         }
 
+        // Removes consecutive duplicates: random runs, one run, no duplicates; sizes around the 16 elements of a thread, a row of a group and a group
+        [TestMethod]
+        public async Task Algorithms_Unique() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            await UniqueCase<int, global::ILGPU.Algorithms.ComparisonOperations.ComparisonInt32>(accelerator, v => v * 7 - 100);
+            await UniqueCase<long, global::ILGPU.Algorithms.ComparisonOperations.ComparisonInt64>(accelerator, v => v * 0x1_0000_0001L);
+            await UniqueCase<float, global::ILGPU.Algorithms.ComparisonOperations.ComparisonFloat>(accelerator, v => v * 0.25f);
+            await UniqueCase<byte, global::ILGPU.Algorithms.ComparisonOperations.ComparisonUInt8>(accelerator, v => (byte)v);
+        });
+
+        static async Task UniqueCase<T, TComparison>(Accelerator accelerator, Func<int, T> make)
+            where T : unmanaged, IEquatable<T> where TComparison : struct, global::ILGPU.Algorithms.ComparisonOperations.IComparisonOperation<T>
+        {
+            var unique = accelerator.CreateUnique<T, TComparison>(); var random = new Random(31);
+            int largest = accelerator.AcceleratorType == AcceleratorType.CPU ? 5000 : typeof(T) == typeof(int) ? 300_000 : 20_000;
+            foreach (int n in new[] { 1, 2, 15, 16, 17, 33, 255, 4096, 4097, 5000, 20_000, 300_000 })
+            {
+                if (n > largest) break;
+                foreach (int longest in new[] { 1, 5, 40, int.MaxValue })
+                {
+                    var data = new T[n]; int value = 0;
+                    for (int i = 0, left = 0; i < n; i++)
+                    {
+                        if (left-- == 0) { value++; left = longest == int.MaxValue ? n : random.Next(longest); }
+                        data[i] = make(value);
+                    }
+                    var expected = new System.Collections.Generic.List<T>();
+                    for (int i = 0; i < n; i++) if (i == 0 || !data[i].Equals(data[i - 1])) expected.Add(data[i]);
+                    using var buffer = accelerator.Allocate1D(data); using var count = accelerator.Allocate1D<long>(1);
+                    using var temp = accelerator.Allocate1D<int>(accelerator.ComputeUniqueTempStorageSize<T>(n));
+                    unique(accelerator.DefaultStream, buffer.View.AsContiguous(), count.View.AsContiguous(), temp.View.AsContiguous());
+                    var gotCount = await ReadAllAsync(count.View.AsContiguous()); var got = await ReadAllAsync(buffer.View.AsContiguous());
+                    string what = $"{typeof(T).Name}, {n} elements in runs of up to {longest}";
+                    if (gotCount[0] != expected.Count) throw new Exception($"{what}: {gotCount[0]} are left, expected {expected.Count}");
+                    for (int i = 0; i < expected.Count; i++) if (!got[i].Equals(expected[i])) throw new Exception($"{what}: element {i} is {got[i]}, expected {expected[i]}");
+                }
+            }
+        }
+
         [TestMethod]
         public async Task Algorithms_RandomRanges() => await RunTest(async accelerator =>
         {
