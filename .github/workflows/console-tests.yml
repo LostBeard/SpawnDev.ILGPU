@@ -16,7 +16,7 @@ jobs:
       with: { dotnet-version: 10.0.x }
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
-        for t in CPUTests.WarpGroupOperations_WarpReduce VelocityTests.WarpGroupOperations_WarpReduce CPUTests.WarpGroupOperations_GroupReduce VelocityTests.WarpGroupOperations_GroupReduce CPUTests.WarpGroupOperations_WarpScan VelocityTests.WarpGroupOperations_WarpScan CPUTests.Tuples_AsParameters VelocityTests.Tuples_AsParameters CPUTests.LongBuffer_UnsignedIndex VelocityTests.LongBuffer_UnsignedIndex CPUTests.CountedLoops_LikeCSharp VelocityTests.CountedLoops_LikeCSharp; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
+        for t in CPUTests.WarpGroupOperations_WarpReduce VelocityTests.WarpGroupOperations_WarpReduce CPUTests.WarpGroupOperations_GroupReduce VelocityTests.WarpGroupOperations_GroupReduce CPUTests.WarpGroupOperations_WarpScan VelocityTests.WarpGroupOperations_WarpScan CPUTests.WarpGroupOperations_AllReduceInALoop VelocityTests.WarpGroupOperations_AllReduceInALoop CPUTests.WarpGroupOperations_BroadcastInALoop VelocityTests.WarpGroupOperations_BroadcastInALoop CPUTests.WarpGroupOperations_InclusiveScanInALoop VelocityTests.WarpGroupOperations_InclusiveScanInALoop CPUTests.WarpGroupOperations_ExclusiveScanInALoop VelocityTests.WarpGroupOperations_ExclusiveScanInALoop CPUTests.Tuples_AsParameters VelocityTests.Tuples_AsParameters CPUTests.LongBuffer_UnsignedIndex VelocityTests.LongBuffer_UnsignedIndex CPUTests.CountedLoops_LikeCSharp VelocityTests.CountedLoops_LikeCSharp; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
   red:
     name: indices as before
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
@@ -27,7 +27,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-dotnet@v4
       with: { dotnet-version: 10.0.x }
-    - run: git fetch --depth 1 origin f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c && git checkout f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c -- ILGPU/IR/Construction/Memory.cs \&\& git status --short
+    - run: git fetch --depth 1 origin f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c && git checkout f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c -- ILGPU/IR/Construction/Memory.cs && git status --short
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
         for t in CPUTests.LongBuffer_UnsignedIndex VelocityTests.LongBuffer_UnsignedIndex; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
