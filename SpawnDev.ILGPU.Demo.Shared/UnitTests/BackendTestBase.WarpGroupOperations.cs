@@ -136,6 +136,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             };
             bool usesWarp = op is WgOp.Shuffle or WgOp.WarpBroadcast or WgOp.WarpReduce or WgOp.WarpScan;
             var shapes = new List<Index3D> { new(32, 1, 1), new(64, 1, 1), new(128, 1, 1), new(256, 1, 1), new(8, 8, 1) };
+            // the last warp of these groups is not full. How a browser's or OpenCL's subgroups divide such a group is not defined.
+            if (op is WgOp.GroupReduce or WgOp.GroupScan or WgOp.GroupBroadcast ||
+                op is WgOp.WarpReduce or WgOp.WarpScan && accelerator.AcceleratorType is AcceleratorType.Cuda or AcceleratorType.CPU or AcceleratorType.Velocity)
+                shapes.AddRange(new Index3D[] { new(100, 1, 1), new(20, 1, 1), new(7, 3, 1), new(3, 1, 1) });
             // on Velocity MaxNumThreadsPerGroup is the size it prefers, not its limit
             int limit = accelerator.AcceleratorType == AcceleratorType.Velocity ? accelerator.MaxGroupSize.X : accelerator.MaxNumThreadsPerGroup;
             foreach (var shape in shapes)
@@ -164,8 +168,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         for (int t = 0; usesWarp && t < size; t++)
                         {
                             int i = (group * size + t) * 3;
-                            if (at[i + 2] < 2 || size % at[i + 2] != 0) throw new Exception($"the warp has {at[i + 2]} threads");
-                            if (!warps.TryGetValue(at[i], out var warp)) warps.Add(at[i], warp = new T[at[i + 2]]);
+                            int lanes = Math.Min(at[i + 2], size - at[i] * at[i + 2]);
+                            if (at[i + 2] < 2 || lanes < 1 || at[i + 1] >= lanes) throw new Exception($"warp {at[i]} of {at[i + 2]} threads has a lane {at[i + 1]}");
+                            if (!warps.TryGetValue(at[i], out var warp)) warps.Add(at[i], warp = new T[lanes]);
                             warp[at[i + 1]] = members[t];
                         }
                         for (int o = 0; o < outputs.Length; o++)

@@ -16,9 +16,9 @@ jobs:
       with: { dotnet-version: 10.0.x }
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
-        for t in FixedPointTests.FixedPoint_TextInBothDirections CPUTests.CountedLoops_LikeCSharp VelocityTests.CountedLoops_LikeCSharp CPUTests.MultiplicativeLoops_TripCount_MatchHost VelocityTests.MultiplicativeLoops_TripCount_MatchHost CPUTests.Structures_WithASizeOrPacking VelocityTests.Structures_WithASizeOrPacking CPUTests.Tuples_NestedInBuffers VelocityTests.Tuples_NestedInBuffers CPUTests.Tuples_SortedInBuffers VelocityTests.Tuples_SortedInBuffers CPUTests.Tuples_InStructuresInBuffers VelocityTests.Tuples_InStructuresInBuffers CPUTests.LocalArrays_SwappedInALoop VelocityTests.LocalArrays_SwappedInALoop CPUTests.Vectors_EqualityInKernels VelocityTests.Vectors_EqualityInKernels CPUTests.StaticReadonly_SmallTypes VelocityTests.StaticReadonly_SmallTypes CPUTests.IfConversion_LoopInsideABranch VelocityTests.IfConversion_LoopInsideABranch CPUTests.Expressions_Integers_LikeDotNet VelocityTests.Expressions_Integers_LikeDotNet CPUTests.Expressions_Floats_LikeDotNet VelocityTests.Expressions_Floats_LikeDotNet; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
+        for t in FixedPointTests.FixedPoint_TextInBothDirections CPUTests.CountedLoops_LikeCSharp VelocityTests.CountedLoops_LikeCSharp CPUTests.MultiplicativeLoops_TripCount_MatchHost VelocityTests.MultiplicativeLoops_TripCount_MatchHost CPUTests.Expressions_Integers_LikeDotNet VelocityTests.Expressions_Integers_LikeDotNet CPUTests.Expressions_Floats_LikeDotNet VelocityTests.Expressions_Floats_LikeDotNet CPUTests.Atomic_Interlocked32_LikeTheHost VelocityTests.Atomic_Interlocked32_LikeTheHost CPUTests.Atomic_Interlocked64_LikeTheHost VelocityTests.Atomic_Interlocked64_LikeTheHost CPUTests.WarpGroupOperations_WarpReduce VelocityTests.WarpGroupOperations_WarpReduce CPUTests.WarpGroupOperations_GroupReduce VelocityTests.WarpGroupOperations_GroupReduce CPUTests.WarpGroupOperations_WarpScan VelocityTests.WarpGroupOperations_WarpScan CPUTests.WarpGroupOperations_GroupScan VelocityTests.WarpGroupOperations_GroupScan CPUTests.WarpGroupOperations_GroupBroadcast VelocityTests.WarpGroupOperations_GroupBroadcast CPUTests.WarpGroupOperations_Shuffle VelocityTests.WarpGroupOperations_Shuffle CPUTests.WarpGroupOperations_WarpBroadcast VelocityTests.WarpGroupOperations_WarpBroadcast; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
   red:
-    name: loops counted as before
+    name: loops and warps as before
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -27,25 +27,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-dotnet@v4
       with: { dotnet-version: 10.0.x }
-    - run: git fetch --depth 1 origin f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c && git checkout f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c -- ILGPU/IR/Analyses/LoopInfo.cs ILGPU/IR/Transformations/LoopUnrolling.cs && git status --short
+    - run: git fetch --depth 1 origin f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c && git checkout f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c -- ILGPU/IR/Analyses/LoopInfo.cs ILGPU/IR/Transformations/LoopUnrolling.cs ILGPU.Algorithms/PTX/PTXWarpExtensions.cs ILGPU.Algorithms/PTX/PTXGroupExtensions.cs && git status --short
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
-        for t in VelocityTests.CountedLoops_LikeCSharp VelocityTests.MultiplicativeLoops_TripCount_MatchHost; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
-  barriers:
-    name: barriers under load on Windows
-    if: "!contains(github.event.head_commit.message, '[skip ci]')"
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults: { run: { shell: bash } }
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-dotnet@v4
-      with: { dotnet-version: 10.0.x }
-    - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
-    - run: |
-        D=SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole.exe
-        for l in quiet load; do
-          if [ $l = load ]; then for i in 1 2 3 4 5 6 7 8; do (while :; do :; done) & done; fi
-          for r in 1 2 3; do for t in Barrier_CountsTheThreadsThatAreLeft Barrier_SharedMemoryAfterAnEarlyReturn WarpBarrier_LanesThatReturnAreNotWaitedFor; do echo "== $l $t $r"; timeout 120 $D CPUTests.CPU_$t 2>&1 | grep -E '^\[report\]|^TEST:' || echo "no result"; done; done
-        done
-        kill $(jobs -p) || true
+        for t in CPUTests.CountedLoops_LikeCSharp VelocityTests.CountedLoops_LikeCSharp CPUTests.WarpGroupOperations_WarpReduce VelocityTests.WarpGroupOperations_WarpReduce CPUTests.WarpGroupOperations_GroupReduce VelocityTests.WarpGroupOperations_GroupReduce CPUTests.WarpGroupOperations_WarpScan VelocityTests.WarpGroupOperations_WarpScan CPUTests.WarpGroupOperations_GroupScan VelocityTests.WarpGroupOperations_GroupScan; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done

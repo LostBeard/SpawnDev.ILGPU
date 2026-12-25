@@ -57,6 +57,13 @@ System.Numerics.BitOperations.Log2((ulong)(long)b)
 System.Numerics.BitOperations.RoundUpToPowerOf2((uint)a)
 (long)System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)(long)a)
 System.Runtime.CompilerServices.Unsafe.BitCast<int, uint>(a) >> 3
+System.Runtime.CompilerServices.Unsafe.SizeOf<long>() * b
+a + 1 > a ? 5 : 6
+a - b < a ? 5 : 6
+a * 2 / 2
+-a < 0 ? 5 : 6
+Math.Min((sbyte)a, (sbyte)50)
+Math.Max((short)a, (short)-300)
 System.Numerics.BitOperations.RotateLeft((uint)a, b & 31)
 unchecked((byte)(sbyte)a + (sbyte)(byte)b)
 ~(ushort)a
@@ -81,6 +88,9 @@ Math.Abs((short)(a | 1))
 Math.Min((byte)a, (byte)b)
 Math.Max((ushort)a, (ushort)b) / 3
 int.Log2(a & int.MaxValue | 1)
+long.Log2((long)a * b & long.MaxValue | 1)
+short.Log2((short)(a & 0x7FFF | 1))
+sbyte.Log2((sbyte)(a & 0x7F | 1))
 int.IsPow2(a) ? 5 : 6
 int.LeadingZeroCount(a)
 int.PopCount(a)

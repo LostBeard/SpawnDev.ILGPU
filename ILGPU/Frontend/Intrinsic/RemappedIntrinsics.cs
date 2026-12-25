@@ -488,7 +488,8 @@ namespace ILGPU.Frontend.Intrinsic
         /// <summary>
         /// Implementations of functions that the JIT compiler of .NET replaces by an
         /// instruction. Their own code calls itself (ReciprocalEstimate), or asks for the
-        /// processor of the host (Log2, RoundUpToPowerOf2).
+        /// processor of the host (Log2, RoundUpToPowerOf2). Log2 of the signed types
+        /// throws for negative numbers, which have no result here.
         /// </summary>
         static class JitFunctions
         {
@@ -505,6 +506,14 @@ namespace ILGPU.Frontend.Intrinsic
 
             public static int Log2(ulong value) =>
                 63 - System.Numerics.BitOperations.LeadingZeroCount(value | 1);
+
+            public static sbyte Log2(sbyte value) => (sbyte)Log2((uint)value);
+
+            public static short Log2(short value) => (short)Log2((uint)value);
+
+            public static int Log2(int value) => Log2((uint)value);
+
+            public static long Log2(long value) => Log2((ulong)value);
 
             public static uint RoundUpToPowerOf2(uint value)
             {
@@ -595,6 +604,10 @@ namespace ILGPU.Frontend.Intrinsic
                 AddRemapping(sourceType, typeof(JitFunctions), name, typeof(uint));
                 AddRemapping(sourceType, typeof(JitFunctions), name, typeof(ulong));
             }
+            AddRemapping(typeof(sbyte), typeof(JitFunctions), "Log2", typeof(sbyte));
+            AddRemapping(typeof(short), typeof(JitFunctions), "Log2", typeof(short));
+            AddRemapping(typeof(int), typeof(JitFunctions), "Log2", typeof(int));
+            AddRemapping(typeof(long), typeof(JitFunctions), "Log2", typeof(long));
 
             AddRemapping(
                 sourceType,

@@ -327,7 +327,13 @@ namespace ILGPU.Frontend.Intrinsic
             switch (context.Method.Name)
             {
                 case nameof(Unsafe.As):
+                case nameof(Unsafe.AsRef):
                     return ConvertUnsafeAs(ref context);
+                case nameof(Unsafe.SizeOf):
+                    return context.Builder.CreateSizeOf(
+                        context.Location,
+                        context.Builder.CreateType(
+                            context.Method.GetGenericArguments()[0]));
                 case nameof(Unsafe.AsPointer):
                     return ConvertUnsafeAsPointer(ref context);
                 case nameof(Unsafe.BitCast):

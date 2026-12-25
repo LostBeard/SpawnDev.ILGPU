@@ -691,8 +691,10 @@ namespace ILGPU.IR.Transformations
             var header = loopInfo.Header;
             if (variable.BreakBranch.BasicBlock != header)
                 return false;
+            // The only block of a do-while loop: the copies replace it, so that no loop can
+            // stay around them
             if (loopInfo.Body == header)
-                return true;
+                return !keepsHeader;
             foreach (Value value in header)
             {
                 if (value is PhiValue ||

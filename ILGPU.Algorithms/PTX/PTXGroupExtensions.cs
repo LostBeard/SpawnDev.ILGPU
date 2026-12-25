@@ -58,7 +58,7 @@ namespace ILGPU.Algorithms.PTX
                 sharedMemory[warpIdx] = value;
             Group.Barrier();
 
-            // First warp aggregates all warp results via XOR butterfly.
+            // The first lane of the first warp aggregates all warp results.
             // This works because MaxWarps (32) == Warp.WarpSize for CUDA.
             int numWarps = IntrinsicMath.DivRoundUp(
                 Group.Dimension.Size,
@@ -66,7 +66,7 @@ namespace ILGPU.Algorithms.PTX
             if (warpIdx == 0)
             {
                 var myVal = laneIdx < numWarps ? sharedMemory[laneIdx] : reduction.Identity;
-                myVal = PTXWarpExtensions.AllReduce<T, TReduction>(myVal);
+                myVal = PTXWarpExtensions.Reduce<T, TReduction>(myVal);
                 if (laneIdx == 0)
                     sharedMemory[0] = myVal;
             }
@@ -208,7 +208,7 @@ namespace ILGPU.Algorithms.PTX
 
             TScanImplementation scanImplementation = default;
             var scannedValue = scanImplementation.Scan(value);
-            if (Warp.IsLastLane)
+            if (Warp.LaneIdx == PTXWarpExtensions.NumLanes - 1)
                 sharedMemory[warpIdx] = scanImplementation.ScanRightBoundary(
                     scannedValue,
                     value);
@@ -272,7 +272,7 @@ namespace ILGPU.Algorithms.PTX
                 out var sharedMemory);
             boundaries = new ScanBoundaries<T>(
                 sharedMemory[0],
-                sharedMemory[Warp.WarpSize - 1]);
+                sharedMemory[(Group.Dimension.Size - 1) / Warp.WarpSize]);
             Group.Barrier();
             return result;
         }

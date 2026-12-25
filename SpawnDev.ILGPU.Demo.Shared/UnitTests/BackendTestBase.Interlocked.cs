@@ -28,9 +28,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             int k = i * InterlockedCells; long v = (i - 20) * 10000000000L;
             r[k] = Interlocked.Add(ref a[k], v); r[k + 1] = Interlocked.Increment(ref a[k + 1]); r[k + 2] = Interlocked.Decrement(ref a[k + 2]); r[k + 3] = Interlocked.Exchange(ref a[k + 3], v);
-            r[k + 4] = Interlocked.CompareExchange(ref a[k + 4], v, k + 4L); r[k + 5] = Interlocked.CompareExchange(ref a[k + 5], v, -7L);
+            r[k + 4] = Interlocked.CompareExchange(ref a[k + 4], v, k + 4L); r[k + 5] = Interlocked.CompareExchange(ref a[k + 5], v, -7L); r[k + 6] = Interlocked.Read(ref a[k + 6]);
             ru[k] = Interlocked.Add(ref u[k], (ulong)v); ru[k + 1] = Interlocked.Increment(ref u[k + 1]); ru[k + 2] = Interlocked.Decrement(ref u[k + 2]);
-            ru[k + 4] = Interlocked.CompareExchange(ref u[k + 4], (ulong)v, (ulong)k + 4UL);
+            ru[k + 4] = Interlocked.CompareExchange(ref u[k + 4], (ulong)v, (ulong)k + 4UL); ru[k + 6] = Interlocked.Read(ref u[k + 6]);
         }
 
         static void InterlockedTicketsKernel(Index1D i, ArrayView<int> next, ArrayView<int> tickets) => tickets[i] = Interlocked.Increment(ref next[0]);
@@ -78,9 +78,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             {
                 int k = i * InterlockedCells; long v = (i - 20) * 10000000000L;
                 r[k] = Interlocked.Add(ref a[k], v); r[k + 1] = Interlocked.Increment(ref a[k + 1]); r[k + 2] = Interlocked.Decrement(ref a[k + 2]); r[k + 3] = Interlocked.Exchange(ref a[k + 3], v);
-                r[k + 4] = Interlocked.CompareExchange(ref a[k + 4], v, k + 4L); r[k + 5] = Interlocked.CompareExchange(ref a[k + 5], v, -7L);
+                r[k + 4] = Interlocked.CompareExchange(ref a[k + 4], v, k + 4L); r[k + 5] = Interlocked.CompareExchange(ref a[k + 5], v, -7L); r[k + 6] = Interlocked.Read(ref a[k + 6]);
                 ru[k] = Interlocked.Add(ref u[k], (ulong)v); ru[k + 1] = Interlocked.Increment(ref u[k + 1]); ru[k + 2] = Interlocked.Decrement(ref u[k + 2]);
-                ru[k + 4] = Interlocked.CompareExchange(ref u[k + 4], (ulong)v, (ulong)k + 4UL);
+                ru[k + 4] = Interlocked.CompareExchange(ref u[k + 4], (ulong)v, (ulong)k + 4UL); ru[k + 6] = Interlocked.Read(ref u[k + 6]);
             }
             InterlockedSame("long, returned", await dr.CopyToHostAsync<long>(), r); InterlockedSame("long, stored", await da.CopyToHostAsync<long>(), a);
             InterlockedSame("ulong, returned", await dru.CopyToHostAsync<ulong>(), ru); InterlockedSame("ulong, stored", await du.CopyToHostAsync<ulong>(), u);

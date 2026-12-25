@@ -96,7 +96,8 @@ out += '''        [TestMethod]
             using var h = accelerator.Allocate1D(seeds); using var o = accelerator.Allocate1D<int>(seeds.Length * CountedLoopsPerKernel);
             async Task Check(int first, Action<Index1D, ArrayView<int>, ArrayView<int>> kernel, Func<int, int, int> host)
             {
-                accelerator.LoadAutoGroupedStreamKernel(kernel)((int)o.Length, h.View, o.View); await accelerator.SynchronizeAsync();
+                try { accelerator.LoadAutoGroupedStreamKernel(kernel)((int)o.Length, h.View, o.View); await accelerator.SynchronizeAsync(); }
+                catch (Exception e) { bad++; wrong += $" CountedLoopsKernel{first / CountedLoopsPerKernel}: {(e.InnerException ?? e).GetType().Name} {(e.InnerException ?? e).Message};"; return; }
                 var got = await o.CopyToHostAsync<int>();
                 for (int which = 0; which < CountedLoopsPerKernel; which++)
                     for (int s = 0; s < seeds.Length; s++)

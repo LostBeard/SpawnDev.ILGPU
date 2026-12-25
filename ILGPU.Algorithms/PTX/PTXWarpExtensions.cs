@@ -19,6 +19,23 @@ namespace ILGPU.Algorithms.PTX
     /// </summary>
     static class PTXWarpExtensions
     {
+        #region Lanes
+
+        /// <summary>
+        /// The number of threads in this warp. The last warp of a group has fewer than
+        /// <see cref="Warp.WarpSize"/> if the size of the group is not a multiple of it. A
+        /// shuffle from a lane without a thread has no defined result.
+        /// </summary>
+        public static int NumLanes
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => IntrinsicMath.Min(
+                Warp.WarpSize,
+                Group.Dimension.Size - Warp.WarpIdx * Warp.WarpSize);
+        }
+
+        #endregion
+
         #region Reduce
 
         /// <summary cref="WarpExtensions.Reduce{T, TReduction}"/>
@@ -28,10 +45,13 @@ namespace ILGPU.Algorithms.PTX
             where TReduction : struct, IScanReduceOperation<T>
         {
             TReduction reduction = default;
+            int laneIdx = Warp.LaneIdx;
+            int numLanes = NumLanes;
             for (int laneOffset = Warp.WarpSize / 2; laneOffset > 0; laneOffset >>= 1)
             {
                 var shuffled = Warp.ShuffleDown(value, laneOffset);
-                value = reduction.Apply(value, shuffled);
+                if (laneIdx + laneOffset < numLanes)
+                    value = reduction.Apply(value, shuffled);
             }
             return value;
         }
@@ -42,6 +62,11 @@ namespace ILGPU.Algorithms.PTX
             where T : unmanaged
             where TReduction : struct, IScanReduceOperation<T>
         {
+            // In a warp that is not full some partners of the butterfly are missing, and
+            // with them the values they would have collected
+            if (NumLanes < Warp.WarpSize)
+                return Warp.Broadcast(Reduce<T, TReduction>(value), 0);
+
             TReduction reduction = default;
             for (int laneMask = Warp.WarpSize / 2; laneMask > 0; laneMask >>= 1)
             {
