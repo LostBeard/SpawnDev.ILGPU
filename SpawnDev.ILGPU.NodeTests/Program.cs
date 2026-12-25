@@ -55,12 +55,16 @@ runner.TestStatusChanged += Drain;
 // --skip=<name>[,<name>...]: leave out tests whose name contains one of these (e.g. one a binding cannot compile). An
 // argument, not an environment variable: a .NET WebAssembly app does not see the Node process environment.
 var skipList = (args.FirstOrDefault(a => a.StartsWith("--skip=")) is { } skipArg ? skipArg["--skip=".Length..] : "").Split(',', StringSplitOptions.RemoveEmptyEntries);
-if (filter != null || skipList.Length > 0)
+// The filter as in PlaywrightMultiTest: a term with ! in front leaves tests out, "!_Report" is everything but the measurements
+var terms = (filter ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+var wanted = terms.Where(term => term[0] != '!').ToArray();
+skipList = skipList.Concat(terms.Where(term => term[0] == '!' && term.Length > 1).Select(term => term[1..])).ToArray();
+if (wanted.Length > 0 || skipList.Length > 0)
 {
-    foreach (var t in runner.Tests.Where(t => (filter == null || filter.Split(',', StringSplitOptions.RemoveEmptyEntries).Any(f => t.TestName.Contains(f, StringComparison.OrdinalIgnoreCase)))
+    foreach (var t in runner.Tests.Where(t => (wanted.Length == 0 || wanted.Any(f => t.TestName.Contains(f, StringComparison.OrdinalIgnoreCase)))
                                               && !skipList.Any(s => t.TestName.Contains(s, StringComparison.OrdinalIgnoreCase))).ToList())
         await runner.RunTest(t);
-    if (skipList.Length > 0) Console.WriteLine($"SKIPPED BY --skip: {string.Join(", ", skipList)}");
+    if (skipList.Length > 0) Console.WriteLine($"LEFT OUT: {string.Join(", ", skipList)}");
 }
 else await runner.RunTests();
 Drain();   // catch any final transitions the event missed

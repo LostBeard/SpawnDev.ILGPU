@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       filter:
-        description: run tests whose name contains one of these, separated by commas (empty for all)
+        description: run tests whose name contains one of these, separated by commas (empty for all; ! in front of a name leaves its tests out)
         default: ''
 
 jobs:

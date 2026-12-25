@@ -24,6 +24,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **`Exp`, `Sinh`, `Cosh`, `Asin` and `Acos` (for the most part) without a division, `Tanh` with one at most**, on WebGPU and on CUDA without libdevice (which has another `Exp`), and no less exact. Largest errors in ulp, before and now: `Exp` 0.90 and 0.88, `Sinh` 1.80 and
   0.88, `Cosh` 1.33 and 0.99, `Tanh` 2.16 and 1.31, `Asin` 2.96 and 1.10, `Acos` 0.90 and 0.88. ns a call on the same Mac with WebGPU, 5.4.98 and now: `Exp` 0.066 and 0.007, `Sinh` 0.121 and 0.007, `Cosh` 0.106 and 0.007, `Tanh` 0.121 and 0.020,
   `Asin` 0.115 and 0.010, `Acos` 0.102 and 0.015, and, by the new division alone, `Atan` 0.052 and 0.030, `Atan2` 0.086 and 0.056 (`MathCost_Report`).
+- **WebGPU: `Group.Barrier()` makes a group wait once, not twice.** WGSL has one barrier for shared memory and one for buffers, and each `Group.Barrier()` was written as both. The compiler now looks at the memory used before and after a barrier and writes the one
+  that is needed, both, or none. A group scan has 5 barriers instead of 8. On the Mac our sorts and scans gained less than the runs differ among themselves; other GPUs are not measured yet. Test `Barrier_OnlyTheMemoryThatNeedsIt`.
 - **Fixed: `Unique` gave wrong results on WebGPU, and none for large views.** Its groups waited for each other, which WebGPU does not promise to work: on a Mac 1,568 of 20,000 different numbers were left. One thread of a group collected the elements in shared
   memory, too many for a million ints: WebGPU refused the shader, and OpenCL on a CPU ran out of resources. `Unique` is two launches now in which every thread works. On that Mac 65,536 ints take 0.29 ms instead of 9.1, and 8,388,608 take 1.3 ms. The working
   memory holds the elements: take its size from `ComputeUniqueTempStorageSize` as before. Tests `Algorithms_Unique`, `Algorithms_WithoutElements`.
@@ -98,7 +100,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Shader schema version 12** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
 
-## 5.4.98 (forks 2.4.54) - unreleased
+## 5.4.98 (forks 2.4.54) - not published on its own, part of 5.4.99
 
 - **Velocity: a kernel that its vector code runs much slower than the processor's own code is found out inside its first wide launch, not after it.** Velocity measures both ways for wide
   launches and keeps the faster one, but each measured launch ran to its end on one way: a step of the LZ4 compressor of SpawnDev.Codecs (256 threads of very different length in one loop) took 15.3 s
