@@ -3259,8 +3259,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Emit spinlock companion buffers for i64/f64 Min/Max/Exchange atomics.
             // One lock buffer per (ParamIdx, FieldIdx) pair. One atomic<u32> per emulated-64 element.
             // Emission order must match runtime's OrderBy in WebGPUAccelerator.
-            if (_i64SpinlockParams.Count > 0)
-                builder.AppendLine($"var<workgroup> {LockTurnsName} : array<atomic<u32>, {NumLockTurns}>;");
             foreach (var key in _i64SpinlockParams.OrderBy(x => x.ParamIdx).ThenBy(x => x.FieldIdx))
             {
                 var lockName = key.FieldIdx >= 0
@@ -6976,14 +6974,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private const int NumLocksPerParameter = 64;
 
         /// <summary>
-        /// The memory of a group in which its threads take turns for the locks of 64-bit elements: one thread of a group
-        /// at a time waits for a lock (one for each of these). Thousands of threads that wait at one memory cell hold up
-        /// the one that has the lock: a launch of 12,000 threads took seconds on a Mac.
+        /// So many threads of a group with numbers in a row go for a lock one after the other: a GPU runs up to 64 threads in
+        /// step. When several of them wait in one loop, the one that got the lock can be made to wait behind the loop for the
+        /// others, with its work, and the others wait for the lock: a launch of 1,000 threads never came back on a Mac. One of
+        /// them alone in the loop cannot be held up. It is also the fastest way, as 64 times fewer threads want the lock at
+        /// once: 5 ms for 12,000 threads and six elements.
         /// </summary>
-        private const string LockTurnsName = "_lock_turns";
-
-        /// <summary>The length of <see cref="LockTurnsName"/>. WGSL sets the memory of a group to zero.</summary>
-        private const int NumLockTurns = 16;
+        private const int NumThreadsInStep = 64;
 
         /// <summary>
         /// Emits an atomic operation on a 64-bit element, which WGSL has no atomic for, under one of the locks of its
@@ -6992,8 +6989,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// could still load the halves from before the last holder's stores; on Apple's GPUs it does. So the halves are read
         /// and written by functions that read, change and write the memory at once and see its latest number, and the lock is
         /// released with a number computed from what those returned: they are done by then. An even number is a free lock.
-        /// The whole work stands inside of the loops: threads that run in step would otherwise wait for each other forever.
-        /// The loops wait with functions that change the memory, too: a load could give an old number again and again.
+        /// The loop waits with a function that changes the memory, too: a load could give an old number again and again.
         /// </summary>
         private void GenerateLocked64BitAtomic(
             global::ILGPU.IR.Values.GenericAtomic value,
@@ -7035,11 +7031,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 AppendLine($"if ({current} {(value.Kind == global::ILGPU.IR.Values.AtomicKind.Max ? "<=" : ">=")} {own}) {{");
                 PushIndent();
             }
-            AppendLine("loop {");
+            string turn = $"_sl_turn_{target}";
+            AppendLine($"for (var {turn} = 0u; {turn} < {NumThreadsInStep}u; {turn}++) {{");
+            PushIndent();
+            AppendLine($"if ({turn} == local_index % {NumThreadsInStep}u) {{");
             PushIndent();
             AppendLine($"let {lockVar} = (u32({baseIdxVar}) / 2u) % {NumLocksPerParameter}u;");
-            AppendLine($"if (atomicOr(&{LockTurnsName}[{lockVar} % {NumLockTurns}u], 1u) == 0u) {{");
-            PushIndent();
             AppendLine("loop {");
             PushIndent();
             AppendLine($"if ((atomicOr(&{lockName}[{lockVar}], 1u) & 1u) == 0u) {{");
@@ -7076,15 +7073,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
             AppendLine($"{target} = {old};");
             AppendLine($"atomicStore(&{lockName}[{lockVar}], {seen} << 1u);");
-            AppendLine($"atomicStore(&{LockTurnsName}[{lockVar} % {NumLockTurns}u], 0u);");
             AppendLine("break;");
-            for (int i = 0; i < 2; i++)
-            {
-                PopIndent();
-                AppendLine("}");
-            }
-            AppendLine("break;");
-            for (int i = 0; i < (looksFirst ? 3 : 2); i++)
+            for (int i = 0; i < (looksFirst ? 5 : 4); i++)
             {
                 PopIndent();
                 AppendLine("}");
