@@ -104,6 +104,17 @@ public class ProjectTest
                  cls: r.getAttribute('class') ?? '', errVisible: ev, errText: ev ? (errEl().innerText || '') : null };
     }";
 
+    /// <summary>
+    /// A line a browser test printed: into the run's log (and init_status.log) if PMT_CONSOLE_LOG asks for it, a text the line contains, or 1 or * for every line.
+    /// Off by default, as a full sweep prints a lot; without it a measurement in a browser passes and its numbers are gone.
+    /// </summary>
+    private void LogMatching(string? text)
+    {
+        var wanted = Environment.GetEnvironmentVariable("PMT_CONSOLE_LOG");
+        if (string.IsNullOrEmpty(wanted) || text == null) return;
+        if (wanted is "1" or "*" || text.Contains(wanted, StringComparison.OrdinalIgnoreCase)) ProjectRunner.LogStatus($"{Name}: {text}");
+    }
+
     public async Task RunTestSinglePass(IPage page)
     {
         try
@@ -120,6 +131,7 @@ public class ProjectTest
             {
                 if (msg.Type == "error") lock (consoleErrors) consoleErrors.Add(msg.Text);
                 else if (msg.Type == "warning") lock (consoleWarnings) consoleWarnings.Add(msg.Text);
+                else LogMatching(msg.Text);
             }
             page.Console += OnConsole;
             var doneTimeoutMs = int.TryParse(Environment.GetEnvironmentVariable("PMT_BROWSER_DONE_TIMEOUT_SEC"), out var doneSec) && doneSec > 0
@@ -284,29 +296,14 @@ public class ProjectTest
             var consoleErrors = new List<string>();
             var consoleWarnings = new List<string>();
 
-            // ⚠️ WITHOUT THIS, A BROWSER TEST'S OWN Console.WriteLine IS THROWN AWAY. Only errors and
-            // warnings were kept, so a benchmark or diagnostic line printed by a WebGPU/WebGL/Wasm test
-            // appeared NOWHERE - the test passed and its numbers vanished, which reads as "the test
-            // printed nothing" rather than "the harness dropped it". Hit 2026-09-15 by
-            // BindGroupCost_WhereDoesCreateBindGroupGo, whose entire purpose is the line it prints.
-            // Off by default because a full sweep's log volume is enormous.
-            //   PMT_CONSOLE_LOG=<substring>   keep only matching lines
-            //   PMT_CONSOLE_LOG=1 (or *)      keep everything, for one scoped run
-            // Ported from SpawnDev.ILGPU.ML, which has had it since 2026-09-03.
-            var logFilter = Environment.GetEnvironmentVariable("PMT_CONSOLE_LOG");
-            var wantAllLogs = logFilter is "1" or "*";
-            var captureLogs = !string.IsNullOrEmpty(logFilter);
-            var consoleLogs = new List<string>();
-
             void OnConsole(object? sender, IConsoleMessage msg)
             {
                 if (msg.Type == "error")
                     lock (consoleErrors) consoleErrors.Add(msg.Text);
                 else if (msg.Type == "warning")
                     consoleWarnings.Add(msg.Text);
-                else if (captureLogs && msg.Text != null
-                         && (wantAllLogs || msg.Text.Contains(logFilter!, StringComparison.OrdinalIgnoreCase)))
-                    consoleLogs.Add(msg.Text);
+                else
+                    LogMatching(msg.Text);
             }
             page.Console += OnConsole;
 
@@ -400,16 +397,13 @@ public class ProjectTest
             var succeeded = await row.EvaluateAsync<bool>("el => el.classList.contains('test-success')");
 
             // Log console errors/warnings/matched logs to stderr for diagnostics
-            if (consoleErrors.Count > 0 || consoleWarnings.Count > 0 || consoleLogs.Count > 0)
+            if (consoleErrors.Count > 0 || consoleWarnings.Count > 0)
             {
-                Console.Error.WriteLine($"[{Name}] Console: {consoleErrors.Count} error(s), {consoleWarnings.Count} warning(s)"
-                                        + (consoleLogs.Count > 0 ? $", {consoleLogs.Count} matched log(s)" : ""));
+                Console.Error.WriteLine($"[{Name}] Console: {consoleErrors.Count} error(s), {consoleWarnings.Count} warning(s)");
                 foreach (var err in consoleErrors)
                     Console.Error.WriteLine($"  ERROR: {err}");
                 foreach (var warn in consoleWarnings)
                     Console.Error.WriteLine($"  WARN: {warn}");
-                foreach (var log in consoleLogs)
-                    Console.Error.WriteLine($"  LOG: {log}");
             }
 
             ResultMessage = stateMessage;

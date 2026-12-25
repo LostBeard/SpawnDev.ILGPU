@@ -199,7 +199,7 @@ namespace PlaywrightMultiTest
         // Status file for diagnosing startup hangs
         private static readonly string StatusFile = Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "init_status.log");
-        private static void LogStatus(string msg)
+        internal static void LogStatus(string msg)
         {
             var tid = Environment.CurrentManagedThreadId;
             var isPool = Thread.CurrentThread.IsThreadPoolThread;
