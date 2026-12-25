@@ -156,12 +156,8 @@ namespace ILGPU.Algorithms
                 ReorderTransformWrapper<TSource, TTarget, TTransformer>>();
             return (stream, source, target, reorderView, transformer) =>
             {
-                if (!source.IsValid)
-                    throw new ArgumentNullException(nameof(source));
-                if (source.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(source));
-                if (!reorderView.IsValid)
-                    throw new ArgumentNullException(nameof(reorderView));
+                bool isEmpty = source.IsEmpty(nameof(source));
+                reorderView.IsEmpty(nameof(reorderView));
                 if (reorderView.Length < source.Length)
                     throw new ArgumentOutOfRangeException(nameof(reorderView));
                 if (source.Length > int.MaxValue)
@@ -169,6 +165,8 @@ namespace ILGPU.Algorithms
                     throw new NotSupportedException(
                         ErrorMessages.NotSupportedArrayView64);
                 }
+                if (isEmpty)
+                    return;
                 baseTransformer(stream, reorderView, target,
                     new ReorderTransformWrapper<TSource, TTarget, TTransformer>(
                         source,

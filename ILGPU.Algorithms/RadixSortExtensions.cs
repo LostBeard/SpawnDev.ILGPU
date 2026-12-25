@@ -1077,12 +1077,12 @@ namespace ILGPU.Algorithms
                 RadixSortPairsOperation<TKey, TValue, TRadixSortOperation>>(accelerator);
             return (stream, keys, values, sequencer, tempView) =>
             {
-                if (!keys.IsValid)
-                    throw new ArgumentNullException(nameof(keys));
-                if (!values.IsValid)
-                    throw new ArgumentNullException(nameof(values));
+                bool isEmpty = keys.IsEmpty(nameof(keys));
+                values.IsEmpty(nameof(values));
                 if (keys.Length != values.Length)
                     throw new ArgumentOutOfRangeException(nameof(values));
+                if (isEmpty)
+                    return;
 
                 // Allocate temp memory
                 var viewManager = new TempViewManager(tempView, nameof(tempView));
@@ -1334,6 +1334,8 @@ namespace ILGPU.Algorithms
 
                 return (stream, input, tempView) =>
                 {
+                    if (input.IsEmpty(nameof(input)))
+                        return;
                     if (input.Length > int.MaxValue)
                     {
                         throw new NotSupportedException(
@@ -1426,6 +1428,8 @@ namespace ILGPU.Algorithms
 
                 return (stream, input, tempView) =>
                 {
+                    if (input.IsEmpty(nameof(input)))
+                        return;
                     var (gridDim, groupDim) = accelerator.ComputeGridStrideLoopExtent(
                         input.IntLength,
                         out int numIterationsPerGroup);

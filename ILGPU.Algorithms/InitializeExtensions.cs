@@ -121,10 +121,8 @@ namespace ILGPU.Algorithms
             var rawInitializer = accelerator.CreateRawInitializer<T, TStride>();
             return (stream, view, value) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
+                if (view.IsEmpty(nameof(view)))
+                    return;
 
                 rawInitializer(
                     stream,

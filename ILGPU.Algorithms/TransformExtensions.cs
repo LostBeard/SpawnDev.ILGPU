@@ -313,12 +313,8 @@ namespace ILGPU.Algorithms
                 TTransformer>();
             return (stream, source, target, transformer) =>
             {
-                if (!source.IsValid)
-                    throw new ArgumentNullException(nameof(source));
-                if (source.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(source));
-                if (!target.IsValid)
-                    throw new ArgumentNullException(nameof(source));
+                bool isEmpty = source.IsEmpty(nameof(source));
+                target.IsEmpty(nameof(target));
                 if (target.Length < source.Length)
                 {
                     throw new ArgumentOutOfRangeException(
@@ -328,6 +324,8 @@ namespace ILGPU.Algorithms
                             nameof(source),
                             nameof(target)));
                 }
+                if (isEmpty)
+                    return;
                 rawTransformer(
                     stream,
                     source.Length,

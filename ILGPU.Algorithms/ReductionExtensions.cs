@@ -152,10 +152,7 @@ namespace ILGPU.Algorithms
                 ReductionImplementation<T, TStride, TReduction>>();
             return (stream, input, output) =>
             {
-                if (!input.IsValid)
-                    throw new ArgumentNullException(nameof(input));
-                if (input.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(input));
+                bool isEmpty = input.IsEmpty(nameof(input));
                 if (!output.IsValid)
                     throw new ArgumentNullException(nameof(output));
                 if (output.Length < 1)
@@ -166,6 +163,9 @@ namespace ILGPU.Algorithms
 
                 TReduction reduction = default;
                 initializer(stream, output, reduction.Identity);
+                // nothing to reduce: the identity stays
+                if (isEmpty)
+                    return;
                 reductionKernel(
                     stream,
                     input.Length,
@@ -204,6 +204,15 @@ namespace ILGPU.Algorithms
             where T : unmanaged =>
             dst[index.X] = src[index.X];
 
+        // The value of a reduction of nothing.
+        private static void WebGLIdentity<T, TReduction>(Index1D index, ArrayView<T> dst)
+            where T : unmanaged
+            where TReduction : struct, IScanReduceOperation<T>
+        {
+            TReduction reduction = default;
+            dst[index.X] = reduction.Identity;
+        }
+
         // Passes 2..n: dense -> dense ping-pong.
         private static void WebGLReducePair<T, TReduction>(
             Index1D index,
@@ -238,15 +247,18 @@ namespace ILGPU.Algorithms
 
             return (stream, input, output) =>
             {
-                if (!input.IsValid)
-                    throw new ArgumentNullException(nameof(input));
-                if (input.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(input));
+                bool isEmpty = input.IsEmpty(nameof(input));
                 if (!output.IsValid)
                     throw new ArgumentNullException(nameof(output));
                 if (output.Length < 1)
                     throw new ArgumentOutOfRangeException(nameof(output));
                 output = output.SubView(0, 1);
+                if (isEmpty)
+                {
+                    accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<T>>(
+                        WebGLIdentity<T, TReduction>)(stream, 1, output);
+                    return;
+                }
 
                 int n = (int)input.Length;
                 int firstOut = (n + 1) / 2; // >= 1

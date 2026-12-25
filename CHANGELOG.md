@@ -1,6 +1,12 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.99 (forks 2.4.55) - unreleased
+
+- **The algorithms take views without elements.** Sorting, scanning, transforming or filling nothing does nothing, as `Array.Sort` does; a reduction of nothing is the identity of its operation (0 for a sum), and `Unique`
+  finds 0 elements. Most of them threw an `ArgumentNullException`, and on WebGL some did not. A view without a buffer, such as that of a disposed buffer, still throws. Test `Algorithms_WithoutElements`.
+- Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
+
 ## 5.4.98 (forks 2.4.54) - unreleased
 
 - **Velocity: a kernel that its vector code runs much slower than the processor's own code is found out inside its first wide launch, not after it.** Velocity measures both ways for wide

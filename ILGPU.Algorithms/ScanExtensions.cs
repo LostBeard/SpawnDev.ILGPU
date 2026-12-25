@@ -521,12 +521,12 @@ namespace ILGPU.Algorithms
             }
             return (stream, input, output, temp) =>
             {
-                if (!input.IsValid)
-                    throw new ArgumentNullException(nameof(input));
-                if (!output.IsValid)
-                    throw new ArgumentNullException(nameof(output));
+                bool isEmpty = input.IsEmpty(nameof(input));
+                output.IsEmpty(nameof(output));
                 if (output.Length < input.Length)
                     throw new ArgumentOutOfRangeException(nameof(output));
+                if (isEmpty)
+                    return;
                 if (input.Length > int.MaxValue)
                 {
                     throw new NotSupportedException(
@@ -707,12 +707,12 @@ namespace ILGPU.Algorithms
 
             return (stream, input, output, temp) =>
             {
-                if (!input.IsValid)
-                    throw new ArgumentNullException(nameof(input));
-                if (!output.IsValid)
-                    throw new ArgumentNullException(nameof(output));
+                bool isEmpty = input.IsEmpty(nameof(input));
+                output.IsEmpty(nameof(output));
                 if (output.Length < input.Length)
                     throw new ArgumentOutOfRangeException(nameof(output));
+                if (isEmpty)
+                    return;
                 if (input.Length > int.MaxValue)
                 {
                     throw new NotSupportedException(
@@ -910,12 +910,12 @@ namespace ILGPU.Algorithms
 
             return (stream, input, output, temp) =>
             {
-                if (!input.IsValid)
-                    throw new ArgumentNullException(nameof(input));
-                if (!output.IsValid)
-                    throw new ArgumentNullException(nameof(output));
+                bool isEmpty = input.IsEmpty(nameof(input));
+                output.IsEmpty(nameof(output));
                 if (output.Length < input.Length)
                     throw new ArgumentOutOfRangeException(nameof(output));
+                if (isEmpty)
+                    return;
                 if (input.Length > int.MaxValue)
                 {
                     throw new NotSupportedException(
@@ -1185,12 +1185,12 @@ namespace ILGPU.Algorithms
 
             return (stream, input, output, temp) =>
             {
-                if (!input.IsValid)
-                    throw new ArgumentNullException(nameof(input));
-                if (!output.IsValid)
-                    throw new ArgumentNullException(nameof(output));
+                bool isEmpty = input.IsEmpty(nameof(input));
+                output.IsEmpty(nameof(output));
                 if (output.Length < input.Length)
                     throw new ArgumentOutOfRangeException(nameof(output));
+                if (isEmpty)
+                    return;
                 if (input.Length > int.MaxValue)
                 {
                     throw new NotSupportedException(
@@ -1441,11 +1441,9 @@ namespace ILGPU.Algorithms
 
             return (stream, input, output, temp) =>
             {
-                if (!input.IsValid)
-                    throw new ArgumentNullException(nameof(input));
-                int n = (int)input.Length;
-                if (n < 1)
+                if (input.IsEmpty(nameof(input)))
                     return;
+                int n = (int)input.Length;
 
                 // Two dense ping-pong buffers replace shared memory.
                 using var bufA = accelerator.Allocate1D<T>(n);

@@ -170,8 +170,7 @@ namespace ILGPU.Algorithms
 
             return (stream, input, output, temp) =>
             {
-                if (!input.IsValid)
-                    throw new ArgumentNullException(nameof(input));
+                bool isEmpty = input.IsEmpty(nameof(input));
                 if (!output.IsValid)
                     throw new ArgumentNullException(nameof(output));
                 if (!temp.IsValid)
@@ -187,6 +186,12 @@ namespace ILGPU.Algorithms
                 {
                     throw new NotSupportedException(
                         ErrorMessages.NotSupportedArrayView64);
+                }
+
+                if (isEmpty)
+                {
+                    output.SubView(0, 1).MemSetToZero(stream);
+                    return;
                 }
 
                 var viewManager = new TempViewManager(temp, nameof(temp));

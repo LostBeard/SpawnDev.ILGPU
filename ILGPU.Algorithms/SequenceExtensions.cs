@@ -250,10 +250,8 @@ namespace ILGPU.Algorithms
                 TSequencer>();
             return (stream, view, sequencer) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
+                if (view.IsEmpty(nameof(view)))
+                    return;
                 rawSequencer(
                     stream,
                     view.Length,
@@ -286,12 +284,10 @@ namespace ILGPU.Algorithms
             var rawSequencer = accelerator.CreateRawSequencer<T, TStride, TSequencer>();
             return (stream, view, sequenceBatchLength, sequencer) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
                 if (sequenceBatchLength < 1)
                     throw new ArgumentOutOfRangeException(nameof(sequenceBatchLength));
+                if (view.IsEmpty(nameof(view)))
+                    return;
                 rawSequencer(
                     stream,
                     view.Length,
@@ -324,12 +320,10 @@ namespace ILGPU.Algorithms
             var rawSequencer = accelerator.CreateRawSequencer<T, TStride, TSequencer>();
             return (stream, view, sequenceLength, sequencer) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
                 if (sequenceLength < 1)
                     throw new ArgumentOutOfRangeException(nameof(sequenceLength));
+                if (view.IsEmpty(nameof(view)))
+                    return;
                 rawSequencer(
                     stream,
                     view.Length,
@@ -360,14 +354,12 @@ namespace ILGPU.Algorithms
             var rawSequencer = accelerator.CreateRawSequencer<T, TStride, TSequencer>();
             return (stream, view, sequenceLength, sequenceBatchLength, sequencer) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
                 if (sequenceLength < 1)
                     throw new ArgumentOutOfRangeException(nameof(sequenceLength));
                 if (sequenceBatchLength < 1)
                     throw new ArgumentOutOfRangeException(nameof(sequenceBatchLength));
+                if (view.IsEmpty(nameof(view)))
+                    return;
                 rawSequencer(
                     stream,
                     view.Length,

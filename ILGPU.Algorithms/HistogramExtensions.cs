@@ -325,10 +325,7 @@ namespace ILGPU.Algorithms
 
             return (stream, view, histogram, histogramOverflow) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
+                bool isEmpty = view.IsEmpty(nameof(view));
                 if (!histogram.IsValid)
                     throw new ArgumentNullException(nameof(histogram));
                 if (histogram.Length < 1)
@@ -342,6 +339,8 @@ namespace ILGPU.Algorithms
                     throw new NotSupportedException(
                         ErrorMessages.NotSupportedArrayView64);
                 }
+                if (isEmpty)
+                    return;
                 int numElements = view.IntExtent;
                 var (gridDim, groupDim) = accelerator.ComputeGridStrideLoopExtent(
                        numElements,
@@ -408,10 +407,7 @@ namespace ILGPU.Algorithms
 
             return (stream, view, histogram) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
+                bool isEmpty = view.IsEmpty(nameof(view));
                 if (!histogram.IsValid)
                     throw new ArgumentNullException(nameof(histogram));
                 if (histogram.Length < 1)
@@ -421,6 +417,8 @@ namespace ILGPU.Algorithms
                     throw new NotSupportedException(
                         ErrorMessages.NotSupportedArrayView64);
                 }
+                if (isEmpty)
+                    return;
                 int numElements = view.IntExtent;
                 var (gridDim, groupDim) = accelerator.ComputeGridStrideLoopExtent(
                        numElements,

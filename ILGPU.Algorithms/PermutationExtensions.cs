@@ -342,6 +342,8 @@ namespace ILGPU.Algorithms
 
             return (stream, input, tempView, random) =>
             {
+                if (input.IsEmpty(nameof(input)))
+                    return;
                 var groupSize = accelerator.MaxNumThreadsPerGroup;
                 var groups = XMath.DivRoundUp(input.IntLength, groupSize);
                 var warpsPerGroup = groupSize / accelerator.WarpSize;
