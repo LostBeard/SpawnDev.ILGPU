@@ -28,6 +28,14 @@ jobs:
     - uses: actions/setup-dotnet@v4
       with: { dotnet-version: 10.0.x }
     - run: git fetch --depth 1 origin f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c && git checkout f7ce9de5ecc8c1af1be5895d0427dd16e0884a0c -- ILGPU/IR/Construction/Memory.cs && git status --short
+    - run: |
+        python3 - <<'PY'
+        import re
+        def put(p, a, b):
+            s = open(p, encoding='utf-8-sig', newline='').read().replace('\r\n', '\n'); assert s.count(a) == 1, (p, s.count(a)); open(p, 'w', encoding='utf-8').write(s.replace(a, b))
+        put('ILGPU/IR/Construction/Memory.cs', '                elementIndex = convertValue.Value;\n', '                System.Console.WriteLine($"FOLDED unsigned={convertValue.IsSourceUnsigned} {convertValue} <- {convertValue.Value}");\n                elementIndex = convertValue.Value;\n')
+        put('ILGPU/Backends/Velocity/VelocityCodeGenerator.Views.cs', '            // Load the raw element offset to multiply\n', '            System.Console.WriteLine($"LEA size={sourceType.ElementType.Size} is32={value.Is32BitAccess} offset={value.Offset.Resolve()}");\n')
+        PY
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
         for t in CPUTests.LongBuffer_UnsignedIndex VelocityTests.LongBuffer_UnsignedIndex; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done

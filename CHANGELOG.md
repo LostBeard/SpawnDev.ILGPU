@@ -105,6 +105,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   exchanged. A kernel that was written around this has to be changed. Tests `Atomic_Interlocked32_LikeTheHost`, `Atomic_Interlocked64_LikeTheHost`.
 - **FIX (CUDA, Velocity, CPU): `AllReduce` and `Reduce` in a group whose size is not a multiple of the warp size** (100, 20 or 3 threads on CUDA) also added what a shuffle returns from threads that do not exist. `WarpExtensions` had the same fault, and on CUDA
   the right boundary of `InclusiveScanWithBoundaries` left out the last warp. The library itself uses full warps only. Tests `WarpGroupOperations_*` have such groups now.
+- **FIX (CUDA, Velocity): tuples as kernel parameters** (`(int, float)`, or a structure with one inside) ended in "cannot be marshaled as an unmanaged structure". Test `Tuples_AsParameters`.
 - **FIX (CUDA, Wasm): group operations in a loop.** `Group.Broadcast` (CUDA) and `GroupExtensions.AllReduce` (both) read the result while a faster thread could already write its value of the next round to the same place. On CUDA `AllReduce` needs two barriers
   instead of three now. Tests `WarpGroupOperations_*InALoop`.
 - **FIX (CUDA, OpenCL, Velocity): `view[(long)u]` with a `uint` from 2^31 on** was the element at the negative `int` with the same bits: outside of the buffer. Test `LongBuffer_UnsignedIndex`.
