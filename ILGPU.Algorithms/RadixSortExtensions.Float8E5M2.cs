@@ -71,7 +71,7 @@ namespace ILGPU.Algorithms
 
             return (stream, view, temp) =>
             {
-                int n = (int)view.Length;
+                int n = view.IntExtent.X;
                 if (n <= 1)
                     return;
 
@@ -139,7 +139,7 @@ namespace ILGPU.Algorithms
 
             return (stream, keys, values, tempView) =>
             {
-                int n = (int)keys.Length;
+                int n = keys.IntExtent.X;
                 if (n <= 1)
                     return;
 

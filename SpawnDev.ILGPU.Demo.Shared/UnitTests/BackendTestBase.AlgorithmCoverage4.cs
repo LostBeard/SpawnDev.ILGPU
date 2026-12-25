@@ -1,5 +1,6 @@
 using ILGPU;
 using ILGPU.Algorithms;
+using ILGPU.Algorithms.RadixSortOperations;
 using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.Algorithms.Sequencers;
 using ILGPU.Runtime;
@@ -44,6 +45,20 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 SameElements($"the inclusive scan of {n}", await ReadAllAsync(dense.View.AsContiguous()), i => Enumerable.Range(0, i + 1).Sum(Value));
                 Clear(); accelerator.CreateScan<int, Stride1D.General, Stride1D.General, AddInt32>(ScanKind.Exclusive)(stream, source.View, target.View, temp.View.AsContiguous());
                 await Written("the exclusive scan", i => Enumerable.Range(0, i).Sum(Value));
+
+                // sorts: the elements between are neither sorted nor overwritten
+                static int Key(int i) => (i * 7919 + 13) % 1009 - 500;
+                var keys = Enumerable.Range(0, (int)all.Length).Select(i => i % 3 == 0 ? Key(i / 3) : gap).ToArray();
+                var sorted = Enumerable.Range(0, n).OrderBy(Key).ToArray();   // stable, as a radix sort
+                all.CopyFromCPU(keys);
+                using var sortTemp = accelerator.Allocate1D<int>(accelerator.ComputeRadixSortTempStorageSize<int, AscendingInt32>(n));
+                accelerator.CreateRadixSort<int, Stride1D.General, AscendingInt32>()(stream, target.View, sortTemp.View.AsContiguous());
+                await Written("the sort", i => Key(sorted[i]));
+                all.CopyFromCPU(keys); accelerator.Sequence(stream, dense.View, new Int32Sequencer());
+                using var pairTemp = accelerator.Allocate1D<int>(accelerator.ComputeRadixSortPairsTempStorageSize<int, int, AscendingInt32>(n));
+                accelerator.CreateRadixSortPairs<int, Stride1D.General, int, Stride1D.Dense, AscendingInt32>()(stream, target.View, dense.View, pairTemp.View.AsContiguous());
+                await Written("the sort of pairs", i => Key(sorted[i]));
+                SameElements($"the values of the sort of pairs of {n}", await ReadAllAsync(dense.View.AsContiguous()), i => sorted[i]);
             }
         });
 

@@ -247,7 +247,7 @@ namespace ILGPU.Algorithms
             {
                 if (input.IsEmpty(nameof(input)))
                     return;
-                int length = input.IntLength;
+                int length = input.IntExtent.X;
 
                 var viewManager = new TempViewManager(tempView, nameof(tempView));
                 var elements = viewManager.Allocate<T>(length);

@@ -3,6 +3,10 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.99 (forks 2.4.55) - unreleased
 
+- **Radix sort: one scan of the group per step instead of four, on all backends but the CPU debug backend and WebGL**, which sort in other ways. The counters of the four kinds of elements share one number (two in groups of more than
+  1,024 threads), and the shared memory shrinks from four numbers per thread to four per group.
+- **WebGPU: reductions and scans of a group take about 32 steps instead of 255 in a group of 256 threads.** One thread combined all values while the others waited. Now blocks of 16 threads combine theirs at the same time, and one
+  thread the results of the blocks. `Reduce`, all scans and the radix sort use them. Sums of floats can differ in their last bits from before, because they are added in another order. Test `WarpGroupOperations_GroupsOfManySizes`.
 - **The algorithms take views without elements.** Sorting, scanning, transforming or filling nothing does nothing, as `Array.Sort` does; a reduction of nothing is the identity of its operation (0 for a sum), and `Unique`
   finds 0 elements. Most of them threw an `ArgumentNullException`, and on WebGL some did not. A view without a buffer, such as that of a disposed buffer, still throws. Test `Algorithms_WithoutElements`.
 - **`CreatePermutation` works.** The working memory the library computed for it was too small for itself, so it threw on every backend; behind that, lengths that are not a multiple of the group size reached past the end
@@ -13,7 +17,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Random integers from large ranges reach every value.** `RandomExtensions.Next` took a `float` (24 bits) for `long` and `ulong` ranges beyond 2^23 and a `double` for the small ones, the wrong way round; `int` ranges beyond
   2^23 had the same gaps, and a range wider than the type's positive half overflowed. 64-bit ranges use no `double` any more. Ranges up to 2^23 give the numbers they gave before. Test `Algorithms_RandomRanges`.
 - `ComputeRadixSortPairsTempStorageSize` is right for more than 268 million pairs (an `int` overflowed), and the sizes of working memory for nothing are answered instead of refused.
-- **Views with a stride in the algorithms.** `Initialize`, `Sequence`, `Transform`, `Reduce` and the scans took the length of the memory behind a view with a stride for its number of elements: with every third element in the view
+- **Views with a stride in the algorithms.** `Initialize`, `Sequence`, `Transform`, `Reduce`, the scans, the radix sorts and `CreatePermutation` took the length of the memory behind a view with a stride for its number of elements: with every third element in the view
   they read and wrote two thirds past its end, and a scan refused a dense target that was long enough. Test `Algorithms_ViewsWithAStride`.
 - **One shared value: `ref var x = ref SharedMemory.Allocate<T>();`** made an invalid shader on WebGPU. It is an array of length 1 for every backend now. Test `GroupModel_OneSharedValue`.
 - **Sparse matrices:** `CreateSparseMatrixShapeConverter` gave a longest row of 0 or never ended when the number of rows was no multiple of the group size, because the threads without a row left before a barrier.
@@ -43,6 +47,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   did not compile, or loaded a value too many. An error of the original ILGPU, too.
 - **WebGPU, fixed: functions with shared memory of their own** (reductions, scans, your own helpers) took a field of one of their parameters for a field of the kernel's parameter with the same number: a shader the browser refuses
   (`Optimizer`), or a wrong value. And an early `return` out of nested loops in such a function ran the code behind the loops. They are inlined like all other functions now, with one array for all calls as before.
+- **OpenCL, fixed: memory written as one type and read as another one** (`view.Cast<int, short>()`, pointers, `MemoryMarshal.Cast`) could give the old value: C compilers assume that two types never share memory. All pointers of a kernel say now
+  that they may. An error of the original ILGPU, too. Tests `Pointers_PartsOfABuffer`, `Spans_Casts`.
+- **OpenCL, fixed: dynamic shared memory of structures.** A kernel that read its length did not compile (`CL_BUILD_PROGRAM_FAILURE`), also in the original ILGPU. Test `Algorithms_Optimizer`.
 - **OpenCL, fixed: wrong values from kernels with dynamic shared memory, or with shared memory in a function that is not inlined, on CPU devices.** The pointer to that memory was one variable for all groups, so groups that ran at the
   same time could use each other's memory (Intel's driver: 23 of 120 launches wrong). And `SharedMemory.Allocate<T>()` without a length did not compile in such a function.
 - **WebGPU:** the message about a shader the browser refuses shows the lines around the error.
