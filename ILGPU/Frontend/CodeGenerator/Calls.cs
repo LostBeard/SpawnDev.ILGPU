@@ -261,6 +261,8 @@ namespace ILGPU.Frontend
         /// There are no objects in kernels. The default comparer calls Equals, GetHashCode
         /// or CompareTo of the values, so the kernel does this directly.
         /// </remarks>
+        [UnconditionalSuppressMessage("Trimming", "IL2065",
+            Justification = TrimmingAnnotations.UnconstrainedGeneric)]
         [UnconditionalSuppressMessage("Trimming", "IL2070",
             Justification = TrimmingAnnotations.UnconstrainedGeneric)]
         [UnconditionalSuppressMessage("Trimming", "IL2075",
