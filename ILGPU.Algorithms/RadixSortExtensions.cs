@@ -623,7 +623,7 @@ namespace ILGPU.Algorithms
         /// <summary>
         /// The number of bits that a pass sorts by (not on the CPU accelerator).
         /// </summary>
-        private const int BitsPerPass = 4;
+        private const int BitsPerPass = 8;
 
         /// <summary>
         /// The number of kinds of elements that a pass tells apart.
@@ -655,25 +655,38 @@ namespace ILGPU.Algorithms
             Math.Min(accelerator.MaxNumThreadsPerGroup, MaxThreadsPerGroup);
 
         /// <summary>
+        /// The largest number of blocks a group sorts one after the other with one set of
+        /// counters. There are 256 counters, so one set for each block of 1,024 elements
+        /// would be a quarter of the elements' memory traffic again.
+        /// </summary>
+        private const int MaxBlocksPerGroup = 4;
+
+        /// <summary>
         /// Divides the elements among groups.
         /// </summary>
         /// <param name="accelerator">The accelerator.</param>
         /// <param name="length">The number of elements to sort.</param>
         /// <returns>
-        /// The number of groups to launch, the number of threads in each, and the number of
-        /// virtual groups: the launched ones work on several portions, one after the other.
+        /// The number of groups to launch, the number of threads in each, the number of
+        /// virtual groups (the launched ones work on several portions, one after the other),
+        /// and the number of blocks in the portion of a virtual group.
         /// </returns>
-        private static (int GridDim, int GroupDim, int NumGroups) GetSortExtent(
-            Accelerator accelerator,
-            int length)
+        private static (int GridDim, int GroupDim, int NumGroups, int NumBlocks)
+            GetSortExtent(Accelerator accelerator, int length)
         {
             int groupDim = GetSortGroupDim(accelerator);
-            int numGroups = XMath.DivRoundUp(length, groupDim * ElementsPerThread);
+            int maxGridDim = Math.Max(accelerator.MaxNumThreads / groupDim, 1);
+            int blockLength = groupDim * ElementsPerThread;
+            // Several blocks for a group only when there is work for all groups anyway
+            int numBlocks = Math.Clamp(
+                XMath.DivRoundUp(length, blockLength) / maxGridDim,
+                1,
+                Math.Max(MaxBlocksPerGroup, MaxBlocksPerGroup * MaxThreadsPerGroup / groupDim));
+            int numGroups = XMath.DivRoundUp(length, blockLength * numBlocks);
             // The indices of the last group have to fit
             IndexTypeExtensions.AssertIntIndexRange(
-                (long)numGroups * groupDim * ElementsPerThread);
-            int maxGridDim = Math.Max(accelerator.MaxNumThreads / groupDim, 1);
-            return (Math.Min(numGroups, maxGridDim), groupDim, numGroups);
+                (long)numGroups * blockLength * numBlocks);
+            return (Math.Min(numGroups, maxGridDim), groupDim, numGroups, numBlocks);
         }
 
         /// <summary>
@@ -688,21 +701,24 @@ namespace ILGPU.Algorithms
         /// then those of the second one.
         /// </param>
         /// <param name="numGroups">The number of virtually launched groups.</param>
+        /// <param name="numBlocks">The number of blocks of a virtual group.</param>
         /// <param name="shift">The first bit of the pass.</param>
-        /// <param name="bitMask">The bits of the pass.</param>
+        /// <param name="numBits">The number of bits of the pass.</param>
         internal static void RadixSortCountKernel<T, TStride, TOperation>(
             ArrayView1D<T, TStride> input,
             ArrayView<int> counter,
             int numGroups,
+            int numBlocks,
             int shift,
-            int bitMask)
+            int numBits)
             where T : unmanaged
             where TStride : struct, IStride1D
             where TOperation : struct, IRadixSortOperation<T>
         {
             var counts = SharedMemory.Allocate<int>(NumKinds);
 
-            int groupLength = Group.DimX * ElementsPerThread;
+            int blockLength = Group.DimX * ElementsPerThread;
+            int bitMask = (1 << numBits) - 1;
             for (
                 int gridIdx = Grid.IdxX;
                 gridIdx < numGroups;
@@ -712,14 +728,19 @@ namespace ILGPU.Algorithms
                     counts[j] = 0;
                 Group.Barrier();
 
-                int first = gridIdx * groupLength + Group.IdxX * ElementsPerThread;
-                for (int i = first; i < first + ElementsPerThread; ++i)
+                for (int block = 0; block < numBlocks; ++block)
                 {
-                    if (i < input.IntExtent.X)
+                    int first = (gridIdx * numBlocks + block) * blockLength +
+                        Group.IdxX * ElementsPerThread;
+                    for (int i = first; i < first + ElementsPerThread; ++i)
                     {
-                        TOperation operation = default;
-                        int kind = operation.ExtractRadixBits(input[i], shift, bitMask);
-                        Atomic.Add(ref counts[kind], 1);
+                        if (i < input.IntExtent.X)
+                        {
+                            TOperation operation = default;
+                            int kind =
+                                operation.ExtractRadixBits(input[i], shift, bitMask);
+                            Atomic.Add(ref counts[kind], 1);
+                        }
                     }
                 }
                 Group.Barrier();
@@ -731,9 +752,9 @@ namespace ILGPU.Algorithms
         }
 
         /// <summary>
-        /// Moves all elements to their places. Each group sorts its elements by the bits of
-        /// the pass first: elements of a kind then lie next to each other in the group and
-        /// in the output.
+        /// Moves all elements to their places. Each group sorts a block of its elements by
+        /// the bits of the pass first: elements of a kind then lie next to each other in
+        /// the block and in the output.
         /// </summary>
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TInputStride">The stride of the input view.</typeparam>
@@ -742,10 +763,11 @@ namespace ILGPU.Algorithms
         /// <param name="input">The elements to sort.</param>
         /// <param name="output">The output view to use.</param>
         /// <param name="counter">The inclusive scan of the counters.</param>
-        /// <param name="groupLength">The number of elements a group sorts.</param>
+        /// <param name="blockLength">The number of elements a group sorts at a time.</param>
         /// <param name="numGroups">The number of virtually launched groups.</param>
+        /// <param name="numBlocks">The number of blocks of a virtual group.</param>
         /// <param name="shift">The first bit of the pass.</param>
-        /// <param name="bitMask">The bits of the pass.</param>
+        /// <param name="numBits">The number of bits of the pass.</param>
         internal static void RadixSortScatterKernel<
             T,
             TInputStride,
@@ -754,10 +776,11 @@ namespace ILGPU.Algorithms
             ArrayView1D<T, TInputStride> input,
             ArrayView1D<T, TOutputStride> output,
             ArrayView<int> counter,
-            SpecializedValue<int> groupLength,
+            SpecializedValue<int> blockLength,
             int numGroups,
+            int numBlocks,
             int shift,
-            int bitMask)
+            int numBits)
             where T : unmanaged
             where TInputStride : struct, IStride1D
             where TOutputStride : struct, IStride1D
@@ -765,49 +788,84 @@ namespace ILGPU.Algorithms
         {
             // Only the kinds and the first places of the elements are sorted in the group,
             // so that elements of any size fit
-            var sorted = SharedMemory.Allocate<int>(groupLength);
+            var sorted = SharedMemory.Allocate<int>(blockLength);
+            var places = SharedMemory.Allocate<int>(4);
             var starts = SharedMemory.Allocate<int>(NumKinds);
-
+            var moves = SharedMemory.Allocate<int>(NumKinds);
             int place = Group.IdxX * ElementsPerThread;
+            int bitMask = (1 << numBits) - 1;
+
             for (
                 int gridIdx = Grid.IdxX;
                 gridIdx < numGroups;
                 gridIdx += Grid.DimX)
             {
-                Entries entries;
-                entries.First = GetEntry<T, TInputStride, TOperation>(
-                    input, gridIdx * groupLength, place, shift, bitMask);
-                entries.Second = GetEntry<T, TInputStride, TOperation>(
-                    input, gridIdx * groupLength, place + 1, shift, bitMask);
-                entries.Third = GetEntry<T, TInputStride, TOperation>(
-                    input, gridIdx * groupLength, place + 2, shift, bitMask);
-                entries.Fourth = GetEntry<T, TInputStride, TOperation>(
-                    input, gridIdx * groupLength, place + 3, shift, bitMask);
-                entries = SortByTwoBits(sorted, starts, entries, 0);
-                entries = SortByTwoBits(sorted, starts, entries, 2);
+                // Where the next element of each kind goes
+                for (int j = Group.IdxX; j < NumKinds; j += Group.DimX)
+                    starts[j] = GetExclusiveCount(j * numGroups + gridIdx, counter);
 
-                // Where do the elements of each kind go? The first element of a kind looks it
-                // up for the group, less its own place
-                int kind = place < 1
-                    ? -1
-                    : sorted[IntrinsicMath.Max(place - 1, 0)] & (NumKinds - 1);
-                SetStart(starts, counter, entries.First, kind, place, numGroups, gridIdx);
-                SetStart(
-                    starts, counter, entries.Second, entries.First & (NumKinds - 1),
-                    place + 1, numGroups, gridIdx);
-                SetStart(
-                    starts, counter, entries.Third, entries.Second & (NumKinds - 1),
-                    place + 2, numGroups, gridIdx);
-                SetStart(
-                    starts, counter, entries.Fourth, entries.Third & (NumKinds - 1),
-                    place + 3, numGroups, gridIdx);
-                Group.Barrier();
+                for (int block = 0; block < numBlocks; ++block)
+                {
+                    int offset = (gridIdx * numBlocks + block) * blockLength;
+                    Entries entries;
+                    entries.First = GetEntry<T, TInputStride, TOperation>(
+                        input, offset, place, shift, bitMask);
+                    entries.Second = GetEntry<T, TInputStride, TOperation>(
+                        input, offset, place + 1, shift, bitMask);
+                    entries.Third = GetEntry<T, TInputStride, TOperation>(
+                        input, offset, place + 2, shift, bitMask);
+                    entries.Fourth = GetEntry<T, TInputStride, TOperation>(
+                        input, offset, place + 3, shift, bitMask);
 
-                Move(input, output, starts, entries.First, place, gridIdx * groupLength);
-                Move(input, output, starts, entries.Second, place + 1, gridIdx * groupLength);
-                Move(input, output, starts, entries.Third, place + 2, gridIdx * groupLength);
-                Move(input, output, starts, entries.Fourth, place + 3, gridIdx * groupLength);
-                Group.Barrier();
+                    // Once at least: a pass without bits copies, and needs the entries, too
+                    int sortedBits = 0;
+                    do
+                    {
+                        entries = SortByTwoBits(sorted, places, entries, sortedBits);
+                        sortedBits += 2;
+                    }
+                    while (sortedBits < numBits);
+
+                    int first = entries.First & (NumKinds - 1);
+                    int second = entries.Second & (NumKinds - 1);
+                    int third = entries.Third & (NumKinds - 1);
+                    int fourth = entries.Fourth & (NumKinds - 1);
+                    int previous = place < 1
+                        ? -1
+                        : sorted[IntrinsicMath.Max(place - 1, 0)] & (NumKinds - 1);
+                    int next = place + ElementsPerThread >= blockLength
+                        ? -1
+                        : sorted[IntrinsicMath.Min(
+                            place + ElementsPerThread,
+                            blockLength - 1)] & (NumKinds - 1);
+
+                    // The first element of a kind notes for the group how far they all move
+                    if (first != previous)
+                        moves[first] = starts[first] - place;
+                    if (second != first)
+                        moves[second] = starts[second] - (place + 1);
+                    if (third != second)
+                        moves[third] = starts[third] - (place + 2);
+                    if (fourth != third)
+                        moves[fourth] = starts[fourth] - (place + 3);
+                    Group.Barrier();
+
+                    Move(input, output, moves[first], entries.First, place, offset);
+                    Move(input, output, moves[second], entries.Second, place + 1, offset);
+                    Move(input, output, moves[third], entries.Third, place + 2, offset);
+                    Move(input, output, moves[fourth], entries.Fourth, place + 3, offset);
+
+                    // The last one notes where those of the next block go
+                    if (first != second)
+                        starts[first] = moves[first] + place + 1;
+                    if (second != third)
+                        starts[second] = moves[second] + place + 2;
+                    if (third != fourth)
+                        starts[third] = moves[third] + place + 3;
+                    if (fourth != next)
+                        starts[fourth] = moves[fourth] + place + 4;
+                    Group.Barrier();
+                }
             }
         }
 
@@ -827,8 +885,8 @@ namespace ILGPU.Algorithms
         /// Returns the entry of an element.
         /// </summary>
         /// <param name="input">The elements to sort.</param>
-        /// <param name="offset">The index of the first element of the group.</param>
-        /// <param name="place">The place of the element in the group.</param>
+        /// <param name="offset">The index of the first element of the block.</param>
+        /// <param name="place">The place of the element in the block.</param>
         /// <param name="shift">The first bit of the pass.</param>
         /// <param name="bitMask">The bits of the pass.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -853,49 +911,19 @@ namespace ILGPU.Algorithms
         }
 
         /// <summary>
-        /// Notes where the elements of a kind go, if this is the first one in the group.
-        /// </summary>
-        /// <param name="starts">
-        /// Receives the place in the output, less the one in the group (shared memory).
-        /// </param>
-        /// <param name="counter">The inclusive scan of the counters.</param>
-        /// <param name="entry">The entry at this place.</param>
-        /// <param name="previousKind">The kind of the element before it.</param>
-        /// <param name="place">The place in the group.</param>
-        /// <param name="numGroups">The number of virtually launched groups.</param>
-        /// <param name="gridIdx">The index of the virtual group.</param>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void SetStart(
-            ArrayView<int> starts,
-            ArrayView<int> counter,
-            int entry,
-            int previousKind,
-            int place,
-            int numGroups,
-            int gridIdx)
-        {
-            int kind = entry & (NumKinds - 1);
-            if (kind != previousKind)
-            {
-                starts[kind] =
-                    GetExclusiveCount(kind * numGroups + gridIdx, counter) - place;
-            }
-        }
-
-        /// <summary>
         /// Moves an element to its place in the output.
         /// </summary>
         /// <param name="input">The elements to sort.</param>
         /// <param name="output">The output view.</param>
-        /// <param name="starts">The places of the kinds (shared memory).</param>
+        /// <param name="distance">How far the elements of its kind move.</param>
         /// <param name="entry">The entry at this place.</param>
         /// <param name="place">The place in the group.</param>
-        /// <param name="offset">The index of the first element of the group.</param>
+        /// <param name="offset">The index of the first element of the block.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void Move<T, TInputStride, TOutputStride>(
             ArrayView1D<T, TInputStride> input,
             ArrayView1D<T, TOutputStride> output,
-            ArrayView<int> starts,
+            int distance,
             int entry,
             int place,
             int offset)
@@ -905,10 +933,7 @@ namespace ILGPU.Algorithms
         {
             // There are as many elements in the first places as before
             if (offset + place < input.IntExtent.X)
-            {
-                output[starts[entry & (NumKinds - 1)] + place] =
-                    input[offset + (entry >> BitsPerPass)];
-            }
+                output[distance + place] = input[offset + (entry >> BitsPerPass)];
         }
 
         /// <summary>
@@ -1572,21 +1597,21 @@ namespace ILGPU.Algorithms
 
                 // Load specialized versions for dense and strided views
                 var countKernel = accelerator.LoadKernel<
-                    ArrayView1D<T, TStride>, ArrayView<int>, int, int, int>(
+                    ArrayView1D<T, TStride>, ArrayView<int>, int, int, int, int>(
                     RadixSortCountKernel<T, TStride, TRadixSortOperation>,
                     radixSpec);
                 var countDenseKernel = accelerator.LoadKernel<
-                    ArrayView1D<T, Stride1D.Dense>, ArrayView<int>, int, int, int>(
+                    ArrayView1D<T, Stride1D.Dense>, ArrayView<int>, int, int, int, int>(
                     RadixSortCountKernel<T, Stride1D.Dense, TRadixSortOperation>,
                     radixSpec);
                 var scatterKernel = accelerator.LoadKernel<
                     ArrayView1D<T, TStride>, ArrayView1D<T, Stride1D.Dense>,
-                    ArrayView<int>, SpecializedValue<int>, int, int, int>(
+                    ArrayView<int>, SpecializedValue<int>, int, int, int, int>(
                     RadixSortScatterKernel<T, TStride, Stride1D.Dense, TRadixSortOperation>,
                     radixSpec);
                 var scatterDenseKernel = accelerator.LoadKernel<
                     ArrayView1D<T, Stride1D.Dense>, ArrayView1D<T, TStride>,
-                    ArrayView<int>, SpecializedValue<int>, int, int, int>(
+                    ArrayView<int>, SpecializedValue<int>, int, int, int, int>(
                     RadixSortScatterKernel<T, Stride1D.Dense, TStride, TRadixSortOperation>,
                     radixSpec);
 
@@ -1595,9 +1620,9 @@ namespace ILGPU.Algorithms
                     if (input.IsEmpty(nameof(input)))
                         return;
                     int length = input.IntExtent.X;
-                    var (gridDim, groupDim, numGroups) =
+                    var (gridDim, groupDim, numGroups, numBlocks) =
                         GetSortExtent(accelerator, length);
-                    var groupLength =
+                    var blockLength =
                         SpecializedValue.New(groupDim * ElementsPerThread);
                     VerifyArguments<T, TStride, TRadixSortOperation>(
                         accelerator,
@@ -1623,17 +1648,10 @@ namespace ILGPU.Algorithms
                     {
                         bool isFromInput = (pass & 1) == 0;
                         int bitIdx = pass * BitsPerPass;
-                        int bitMask = 0;
-                        if (bitIdx < numBits)
-                        {
-                            int numBitsOfPass =
-                                IntrinsicMath.Min(numBits - bitIdx, BitsPerPass);
-                            bitMask = (1 << numBitsOfPass) - 1;
-                        }
-                        else
-                        {
+                        int numBitsOfPass =
+                            Math.Clamp(numBits - bitIdx, 0, BitsPerPass);
+                        if (numBitsOfPass < 1)
                             bitIdx = 0;
-                        }
 
                         if (isFromInput)
                         {
@@ -1643,8 +1661,9 @@ namespace ILGPU.Algorithms
                                 input,
                                 counterView,
                                 numGroups,
+                                numBlocks,
                                 bitIdx,
-                                bitMask);
+                                numBitsOfPass);
                         }
                         else
                         {
@@ -1654,8 +1673,9 @@ namespace ILGPU.Algorithms
                                 tempOutput,
                                 counterView,
                                 numGroups,
+                                numBlocks,
                                 bitIdx,
-                                bitMask);
+                                numBitsOfPass);
                         }
 
                         inclusiveScan(
@@ -1672,10 +1692,11 @@ namespace ILGPU.Algorithms
                                 input,
                                 tempOutput,
                                 counterView2,
-                                groupLength,
+                                blockLength,
                                 numGroups,
+                                numBlocks,
                                 bitIdx,
-                                bitMask);
+                                numBitsOfPass);
                         }
                         else
                         {
@@ -1685,10 +1706,11 @@ namespace ILGPU.Algorithms
                                 tempOutput,
                                 input,
                                 counterView2,
-                                groupLength,
+                                blockLength,
                                 numGroups,
+                                numBlocks,
                                 bitIdx,
-                                bitMask);
+                                numBitsOfPass);
                         }
 
                         // A long sort must not become one long command buffer: Windows
