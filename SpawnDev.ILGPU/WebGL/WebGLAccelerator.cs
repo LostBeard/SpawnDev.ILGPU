@@ -798,6 +798,8 @@ namespace SpawnDev.ILGPU.WebGL
                         "consumers can declare RequiresSharedMemory / RequiresBarriers = true on AcceleratorRequirements to " +
                         "filter WebGL at selection time.");
 
+            if (totalVertices == 0)
+                return;
             if (VerboseLogging) Log($"[WebGL-Debug] Dispatch: {totalVertices} vertices (dim={dimX}x{dimY}x{dimZ})");
 
             // Marshal arguments — now returns buffer_ref params, no ArrayBuffer transfers
