@@ -714,9 +714,7 @@ namespace ILGPU
             private const float AtanAT4 = 0.06168760731816292f;    // 0x3d7cac25
             private const float PiOver2Hi = 1.570796251296997f;    // 0x3fc90fda
             private const float PiOver2Lo = 7.549789415861596e-08f; // 0x33a22168
-            private const float PiOver4Hi = 0.7853981852531433f;   // 0x3f490fdb
             private const float PiF = 3.1415927410125732f;         // 0x40490fdb
-            private const float PiLoF = -8.742277657347586e-08f;   // 0xb3bbbd2e
 
             /// <summary>
             /// The arc tangent of <paramref name="x"/> (musl atanf). From 7/16 on it is that of 0.5, 1, 1.5 or infinity
@@ -786,9 +784,17 @@ namespace ILGPU
                 return sign ? -r : r;
             }
 
+            /// <summary>A number below 2^-63 times 2^64, from its bits: many GPUs take subnormal numbers for 0.</summary>
+            private static float ScaleUp(uint bits) =>
+                bits < 0x00800000u
+                    ? bits * 2.5849394142282115e-26f               // 2^(64 - 149)
+                    : Interop.IntAsFloat(bits + (64u << 23));
+
             /// <summary>
-            /// The angle of the point (<paramref name="x"/>, <paramref name="y"/>) (musl
-            /// atan2f), with the IEEE results for zeros and infinities.
+            /// The angle of the point (<paramref name="x"/>, <paramref name="y"/>), at most 1.51 ulp off, with the IEEE
+            /// results for zeros and infinities. One division: the smaller coordinate a and the larger one b give an angle
+            /// up to pi/4, which is that of a / b, or from 7/16 on that of 1/2 or of 1 plus that of a small quotient.
+            /// The other angles are pi/2 or pi, more or less it, and all of it is added up in one step.
             /// </summary>
             public static float Atan2(float y, float x)
             {
@@ -796,57 +802,69 @@ namespace ILGPU
                     return x + y;
                 uint ix = Interop.FloatAsInt(x);
                 uint iy = Interop.FloatAsInt(y);
-                if (ix == 0x3f800000u)
-                    return Atan(y);                            // x = 1
-                uint m = ((iy >> 31) & 1u) | ((ix >> 30) & 2u);  // 2 sign(x) + sign(y)
+                bool isLeft = (ix >> 31) != 0, isBelow = (iy >> 31) != 0;
                 ix &= 0x7fffffffu;
                 iy &= 0x7fffffffu;
-                if (iy == 0)
+                bool isSteep = iy > ix;                            // |y| > |x|
+                uint ia = isSteep ? ix : iy, ib = isSteep ? iy : ix;
+                float a = Interop.IntAsFloat(ia), b = Interop.IntAsFloat(ib);
+                if (ib < 0x20000000u)
                 {
-                    return m switch
-                    {
-                        0 or 1 => y,                           // atan(+-0, +anything) = +-0
-                        2 => PiF,                              // atan(+0, -anything) = pi
-                        _ => -PiF,                             // atan(-0, -anything) = -pi
-                    };
+                    a = ScaleUp(ia);                               // both below 2^-63
+                    b = ScaleUp(ib);
                 }
-                if (ix == 0)
-                    return (m & 1u) != 0 ? -PiOver2Hi - PiOver2Lo : PiOver2Hi + PiOver2Lo;
-                if (ix == 0x7f800000u)
+                float numerator = a, denominator = b;
+                float high = 0.0f, low = 0.0f;                     // the arc tangent of 0, 0.5 or 1
+                if (ia == ib)
                 {
-                    if (iy == 0x7f800000u)
+                    numerator = 0.0f;                              // also for two zeros and two infinities
+                    denominator = 1.0f;
+                    if (ib != 0)
                     {
-                        return m switch
-                        {
-                            0 => PiOver4Hi,
-                            1 => -PiOver4Hi,
-                            2 => 3.0f * PiOver4Hi,
-                            _ => -3.0f * PiOver4Hi,
-                        };
+                        high = 0.7853981256484985f;                // 0x3f490fda
+                        low = 3.774894707930798e-08f;              // 0x33222168
                     }
-                    return m switch
-                    {
-                        0 => 0.0f,
-                        1 => -0.0f,
-                        2 => PiF,
-                        _ => -PiF,
-                    };
                 }
-                // |y / x| > 2^26
-                if (ix + (26u << 23) < iy || iy == 0x7f800000u)
-                    return (m & 1u) != 0 ? -PiOver2Hi - PiOver2Lo : PiOver2Hi + PiOver2Lo;
-                float z;
-                if ((m & 2u) != 0 && iy + (26u << 23) < ix)
-                    z = 0.0f;                                  // |y / x| < 2^-26, x < 0
-                else
-                    z = Atan(Math.Abs(y / x));
-                return m switch
+                else if (a >= 0.6875f * b)
                 {
-                    0 => z,
-                    1 => -z,
-                    2 => PiF - (z - PiLoF),
-                    _ => (z - PiLoF) - PiF,
-                };
+                    numerator = 0.5f * a - 0.5f * b;               // the halves: a + b can be too large for a float
+                    denominator = 0.5f * a + 0.5f * b;
+                    high = 0.7853981256484985f;
+                    low = 3.774894707930798e-08f;
+                }
+                else if (a >= 0.4375f * b)
+                {
+                    numerator = 0.5f * a - 0.25f * b;
+                    denominator = 0.5f * b + 0.25f * a;
+                    high = 0.46364760398864746f;                   // 0x3eed6338
+                    low = 5.01215824399992e-09f;                   // 0x31ac3769
+                }
+                float t = numerator / denominator;
+                if (isSteep | isLeft)
+                {
+                    // pi/2 - angle (steep, right), pi/2 + angle (steep, left), pi - angle (left)
+                    float turn = isSteep ? PiOver2Hi : 3.141592502593994f;             // 0x40490fda
+                    float turnLow = isSteep ? PiOver2Lo : 1.50995799e-07f;             // 0x34222168
+                    if (isSteep != isLeft)
+                    {
+                        high = -high;
+                        low = -low;
+                        t = -t;
+                    }
+                    float sum = Keep(turn + high);
+                    low = (Keep(turn - sum) + high) + (turnLow + low);
+                    high = sum;
+                }
+                else if (high == 0.0f && t < 0.000244140625f)
+                {
+                    return isBelow ? -t : t;                       // below 2^-12 the quotient is the angle, also a subnormal one
+                }
+                float z = t * t;
+                float w = z * z;
+                float s1 = z * (AtanAT0 + w * (AtanAT2 + w * AtanAT4));
+                float s2 = w * (AtanAT1 + w * AtanAT3);
+                float r = high - ((t * (s1 + s2) - low) - t);
+                return isBelow ? -r : r;
             }
 
             /// <summary>asin(s) / s - 1 for t = s^2 &lt;= 0.25.</summary>
@@ -969,66 +987,77 @@ namespace ILGPU
             }
 
             /// <summary>
-            /// The angle of the point (<paramref name="x"/>, <paramref name="y"/>) (musl atan2).
+            /// The angle of the point (<paramref name="x"/>, <paramref name="y"/>), at most 1.5 ulp off, with one division
+            /// like that of <see cref="float"/>.
             /// </summary>
             public static double Atan2(double y, double x)
             {
                 if (double.IsNaN(x) || double.IsNaN(y))
                     return x + y;
-                ulong ux = Interop.FloatAsInt(x);
-                ulong uy = Interop.FloatAsInt(y);
-                if (ux == 0x3ff0000000000000UL)
-                    return Atan(y);                            // x = 1
-                uint ix = (uint)(ux >> 32), iy = (uint)(uy >> 32);
-                uint lx = (uint)ux, ly = (uint)uy;
-                uint m = ((iy >> 31) & 1u) | ((ix >> 30) & 2u);
-                ix &= 0x7fffffffu;
-                iy &= 0x7fffffffu;
-                if ((iy | ly) == 0)
+                bool isLeft = (Interop.FloatAsInt(x) >> 63) != 0, isBelow = (Interop.FloatAsInt(y) >> 63) != 0;
+                x = Math.Abs(x);
+                y = Math.Abs(y);
+                bool isSteep = y > x;
+                double a = isSteep ? x : y, b = isSteep ? y : x;
+                if (b < 1e-280)
                 {
-                    return m switch
-                    {
-                        0 or 1 => y,
-                        2 => PiD,
-                        _ => -PiD,
-                    };
+                    a *= 3.402823669209385e+38;                    // 2^128: the products below stay exact
+                    b *= 3.402823669209385e+38;
                 }
-                if ((ix | lx) == 0)
-                    return (m & 1u) != 0 ? -PiOver2HiD : PiOver2HiD;
-                if (ix == 0x7ff00000u)
+                double numerator = a, denominator = b;
+                double high = 0.0, low = 0.0;                      // the arc tangent of 0, 0.5 or 1
+                if (a == b)
                 {
-                    if (iy == 0x7ff00000u)
+                    numerator = 0.0;                               // also for two zeros and two infinities
+                    denominator = 1.0;
+                    if (b != 0.0)
                     {
-                        return m switch
-                        {
-                            0 => PiD / 4,
-                            1 => -PiD / 4,
-                            2 => 3 * PiD / 4,
-                            _ => -3 * PiD / 4,
-                        };
+                        high = 7.85398163397448278999e-01;
+                        low = 3.06161699786838301793e-17;
                     }
-                    return m switch
-                    {
-                        0 => 0.0,
-                        1 => -0.0,
-                        2 => PiD,
-                        _ => -PiD,
-                    };
                 }
-                if (ix + (64u << 20) < iy || iy == 0x7ff00000u)
-                    return (m & 1u) != 0 ? -PiOver2HiD : PiOver2HiD;
-                double z;
-                if ((m & 2u) != 0 && iy + (64u << 20) < ix)
-                    z = 0.0;
-                else
-                    z = Atan(Math.Abs(y / x));
-                return m switch
+                else if (a >= 0.6875 * b)
                 {
-                    0 => z,
-                    1 => -z,
-                    2 => PiD - (z - PiLoD),
-                    _ => (z - PiLoD) - PiD,
-                };
+                    numerator = 0.5 * a - 0.5 * b;                 // the halves: a + b can be too large for a double
+                    denominator = 0.5 * a + 0.5 * b;
+                    high = 7.85398163397448278999e-01;
+                    low = 3.06161699786838301793e-17;
+                }
+                else if (a >= 0.4375 * b)
+                {
+                    numerator = 0.5 * a - 0.25 * b;
+                    denominator = 0.5 * b + 0.25 * a;
+                    high = 4.63647609000806093515e-01;
+                    low = 2.26987774529616870924e-17;
+                }
+                double t = numerator / denominator;
+                if (isSteep | isLeft)
+                {
+                    // pi/2 - angle (steep, right), pi/2 + angle (steep, left), pi - angle (left)
+                    double turn = isSteep ? PiOver2HiD : PiD;
+                    double turnLow = isSteep ? PiOver2LoD : PiLoD;
+                    if (isSteep != isLeft)
+                    {
+                        high = -high;
+                        low = -low;
+                        t = -t;
+                    }
+                    double sum = turn + high;
+                    low = ((turn - sum) + high) + (turnLow + low);
+                    high = sum;
+                }
+                else if (high == 0.0 && t < 7.450580596923828e-09)
+                {
+                    return isBelow ? -t : t;                       // below 2^-27 the quotient is the angle
+                }
+                double z = t * t;
+                double w = z * z;
+                double s1 = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02
+                    + w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))));
+                double s2 = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02
+                    + w * (-5.83357013379057348645e-02 + w * -3.65315727442169155270e-02))));
+                double r = high - ((t * (s1 + s2) - low) - t);
+                return isBelow ? -r : r;
             }
 
             /// <summary>The rational approximation shared by asin and acos (double).</summary>

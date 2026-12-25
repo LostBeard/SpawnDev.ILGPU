@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using ILGPU;
 using ILGPU.Runtime;
@@ -45,6 +46,54 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 uint wantBits = BitConverter.SingleToUInt32Bits(ys[i]);
                 if (!ok || bits[i] != wantBits)
                     bad.Add($"atan2({ys[i]:R}, {xs[i]:R}) = {got[i]:R}, expected {want:R}{(bits[i] != wantBits ? $" (the kernel loaded y as 0x{bits[i]:X8}, uploaded 0x{wantBits:X8})" : "")}");
+            }
+            if (bad.Count > 0) throw new Exception($"{accelerator.AcceleratorType}: {string.Join("; ", bad)}");
+        });
+
+        static void Atan2PairsKernel(Index1D i, ArrayView<float> v, ArrayView<float> result, int n) => result[i] = MathF.Atan2(v[i.X / n], v[i.X % n]);
+
+        static void Atan2PairsDoubleKernel(Index1D i, ArrayView<double> v, ArrayView<double> result, int n) => result[i] = Math.Atan2(v[i.X / n], v[i.X % n]);
+
+        /// <summary>
+        /// Atan2 of all pairs of zeros, infinities, NaN, subnormal, very large and very small numbers, and of the pairs around the
+        /// places where its formula changes (7/16, 11/16, 1), in all four quadrants. It compares, scales and adds the
+        /// coordinates before it divides, which must not overflow or lose a subnormal number.
+        /// </summary>
+        [TestMethod]
+        public async Task Atan2_PairsOfSpecialNumbers_MatchHost() => await RunTest(async accelerator =>
+        {
+            var numbers = new List<float> { 0f, float.PositiveInfinity, float.NaN, float.Epsilon, 3e-45f, 5e-41f, 1e-40f, 1.1754944e-38f, 2e-38f, 1.0842022e-19f, 1.0842021e-19f, 1e-30f, 1e30f, 1.7e38f, 2.4e38f, float.MaxValue };
+            foreach (float edge in new[] { 0.000244140625f, 0.4375f, 0.6875f, 1f, 1.4545455f, 2.2857144f, 4096f }) { numbers.Add(MathF.BitDecrement(edge)); numbers.Add(edge); numbers.Add(MathF.BitIncrement(edge)); }
+            float[] vs = numbers.Concat(numbers.Where(v => !float.IsNaN(v)).Select(v => -v)).ToArray();
+            int n = vs.Length; var bad = new List<string>();
+            using (var v = accelerator.Allocate1D(vs)) using (var r = accelerator.Allocate1D<float>(n * n))
+            {
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>, int>(Atan2PairsKernel)(n * n, v.View, r.View, n);
+                await accelerator.SynchronizeAsync();
+                var got = await r.CopyToHostAsync();
+                for (int i = 0; i < n * n; i++)
+                {
+                    float y = vs[i / n], x = vs[i % n]; double want = Math.Atan2(y, x), size = Math.Abs(want), ulp = MathF.BitIncrement((float)size) - (float)size;
+                    // a GPU may take a subnormal result for 0
+                    bool ok = double.IsNaN(want) ? float.IsNaN(got[i]) : Math.Abs(got[i] - want) <= 2 * ulp || (size < 1.1754944e-38 && got[i] == 0);
+                    if (!ok && bad.Count < 12) bad.Add($"atan2({y:R}, {x:R}) = {got[i]:R}, expected {(float)want:R}");
+                }
+            }
+            // the browsers' GPU backends emulate double with a function of their own
+            if (accelerator.AcceleratorType is not (AcceleratorType.WebGPU or AcceleratorType.WebGL) && accelerator.Capabilities is not global::ILGPU.Runtime.OpenCL.CLCapabilityContext { Float64: false })
+            {
+                double[] ds = vs.Select(v => (double)v).Concat(new[] { double.Epsilon, -double.Epsilon, 1e-310, -3e-310, 2.2250738585072014E-308, 1e-280, -1.1e-280, 1e300, 1.7e308, -double.MaxValue, 7.450580596923828e-09, 7.450580596923827e-09 }).ToArray();
+                int m = ds.Length;
+                using var v = accelerator.Allocate1D(ds); using var r = accelerator.Allocate1D<double>(m * m);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<double>, ArrayView<double>, int>(Atan2PairsDoubleKernel)(m * m, v.View, r.View, m);
+                await accelerator.SynchronizeAsync();
+                var got = await r.CopyToHostAsync();
+                for (int i = 0; i < m * m; i++)
+                {
+                    double y = ds[i / m], x = ds[i % m], want = Math.Atan2(y, x), size = Math.Abs(want);
+                    bool ok = double.IsNaN(want) ? double.IsNaN(got[i]) : Math.Abs(got[i] - want) <= 3 * (Math.BitIncrement(size) - size);
+                    if (!ok && bad.Count < 24) bad.Add($"double atan2({y:R}, {x:R}) = {got[i]:R}, expected {want:R}");
+                }
             }
             if (bad.Count > 0) throw new Exception($"{accelerator.AcceleratorType}: {string.Join("; ", bad)}");
         });

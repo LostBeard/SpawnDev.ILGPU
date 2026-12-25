@@ -44,6 +44,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         // Neighbours with different arguments, as real data has them: the threads that a GPU runs in step take all branches that one of them needs
         public static void MathCostAtanMixedKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Atan(((k + i) & 7) * 0.45f + 1e-3f * v); io[i] = v; }
+        // every quadrant, flat and steep
+        public static void MathCostAtan2MixedKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Atan2(1.3f - ((k + i) & 7) * 0.4f, ((k + 3 * i) & 7) * 0.5f - 1.7f + 1e-3f * v); io[i] = v; }
+        public static void MathCostAtan2DoubleMixedKernel(Index1D i, ArrayView<float> io, int n) { double v = io[i]; for (int k = 0; k < n; k++) v = Math.Atan2(1.3 - ((k + i) & 7) * 0.4, ((k + 3 * i) & 7) * 0.5 - 1.7 + 1e-3 * v); io[i] = (float)v; }
         public static void MathCostTanhMixedKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Tanh(-2f + ((k + i) & 7) * 0.5f + 1e-3f * v); io[i] = v; }
         public static void MathCostAtanDoubleMixedKernel(Index1D i, ArrayView<float> io, int n) { double v = io[i]; for (int k = 0; k < n; k++) v = Math.Atan(((k + i) & 7) * 0.45 + 1e-3 * v); io[i] = (float)v; }
         public static void MathCostTanhDoubleMixedKernel(Index1D i, ArrayView<float> io, int n) { double v = io[i]; for (int k = 0; k < n; k++) v = Math.Tanh(((k + i) & 7) * 0.12 + 1e-3 * v); io[i] = (float)v; }
@@ -54,7 +57,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             ("exp", MathCostExpKernel), ("tanh", MathCostTanhKernel), ("sinh", MathCostSinhKernel), ("cosh", MathCostCoshKernel),
             ("asin", MathCostAsinKernel), ("acos", MathCostAcosKernel), ("atan", MathCostAtanKernel), ("atan2", MathCostAtan2Kernel),
             ("pow", MathCostPowKernel), ("pow, variable exponent", MathCostPowVariableKernel), ("sin", MathCostSinKernel), ("cos", MathCostCosKernel), ("log", MathCostLogKernel), ("log2", MathCostLog2Kernel),
-            ("atan, mixed", MathCostAtanMixedKernel), ("tanh, mixed", MathCostTanhMixedKernel), ("double atan, mixed", MathCostAtanDoubleMixedKernel), ("double tanh, mixed", MathCostTanhDoubleMixedKernel), ("double sinh, mixed", MathCostSinhDoubleMixedKernel),
+            ("atan, mixed", MathCostAtanMixedKernel), ("tanh, mixed", MathCostTanhMixedKernel), ("double atan, mixed", MathCostAtanDoubleMixedKernel), ("atan2, mixed", MathCostAtan2MixedKernel), ("double atan2, mixed", MathCostAtan2DoubleMixedKernel), ("double tanh, mixed", MathCostTanhDoubleMixedKernel), ("double sinh, mixed", MathCostSinhDoubleMixedKernel),
         };
 
         /// <summary>
