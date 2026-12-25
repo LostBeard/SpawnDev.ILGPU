@@ -73,6 +73,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 try { launch(); wrong.Append($" {what}: no exception;"); }
                 catch (ArgumentOutOfRangeException) { }
                 catch (OverflowException) { }
+                catch (NotSupportedException) { }     // a 64-bit index, when the kernel is loaded
+                catch (Exception e) when (e.InnerException is NotSupportedException) { }
                 catch (Exception e) { wrong.Append($" {what}: {e.GetType().Name} {e.Message.Split('\n')[0]};"); }
             }
             var line = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, int>(EmptyLaunch1D);
