@@ -1661,9 +1661,7 @@ namespace PlaywrightMultiTest
             {
                 var bytes = await blazor.Page.EvaluateAsync<double>(PageHeapScript).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                 if (bytes <= before) return before;
-                var used = await blazor.Page.EvaluateAsync<double>("() => globalThis.pageMemoryInUse?.() ?? -1")
-                    .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                LogStatus($"Page memory: .NET heap {before / (1024 * 1024):0} -> {bytes / (1024 * 1024):0} MB in {test}, in use after a collection {used / (1024 * 1024):0} MB");
+                LogStatus($"Page memory: .NET heap {before / (1024 * 1024):0} -> {bytes / (1024 * 1024):0} MB in {test}, in use after a collection {await PageMemoryInUseAsync(blazor).ConfigureAwait(false):0} MB");
                 return bytes;
             }
             catch
@@ -1671,6 +1669,10 @@ namespace PlaywrightMultiTest
                 return before; // the page is gone or busy: the test's own result says so
             }
         }
+
+        private static async Task<double> PageMemoryInUseAsync(TestableBlazorWasm blazor) =>
+            await blazor.Page.EvaluateAsync<double>("() => (globalThis.pageMemoryInUse?.() ?? -1) / (1024 * 1024)")
+                .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
         /// <summary>
         /// Logs how large the page's .NET heap has become. All tests of a lane share one page, and the heap only grows (up to
@@ -1681,7 +1683,7 @@ namespace PlaywrightMultiTest
             try
             {
                 var bytes = await blazor.Page.EvaluateAsync<double>(PageHeapScript).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                LogStatus($"Page memory: .NET heap {bytes / (1024 * 1024):0} MB ({when})");
+                LogStatus($"Page memory: .NET heap {bytes / (1024 * 1024):0} MB, in use after a collection {await PageMemoryInUseAsync(blazor).ConfigureAwait(false):0} MB ({when})");
                 return bytes;
             }
             catch (Exception ex)
