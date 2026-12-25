@@ -1,0 +1,95 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using ILGPU;
+using ILGPU.Runtime;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
+{
+    // The runtime chooses the layout of value tuples: it sorts the fields and aligns nested tuples to 8 bytes, (11, (12, 13)) is 11, a gap, 12, 13. A kernel has to read and write the same places.
+    public abstract partial class BackendTestBase
+    {
+        struct TupleHolder { public int A; public (int X, int Y) T; public short S; public (byte B, int I) U; }
+
+        static (int, (int, int)) TupleNested(int i) => (i + 11, (i + 12, i + 13));
+        static (byte, int, short) TupleSorted(int i) => ((byte)(i + 200), i + 100000, (short)(i - 300));
+        static TupleHolder TupleHeld(int i) => new() { A = i + 1, T = (i + 2, i + 3), S = (short)(i - 4), U = ((byte)(i + 210), i + 5) };
+
+        static void TupleNestedKernel(Index1D i, ArrayView<(int, (int, int))> t, ArrayView<int> o)
+        {
+            var x = t[i]; o[i] = x.Item1 + 1000 * x.Item2.Item1 + 1000000 * x.Item2.Item2; t[i] = (x.Item1 + 1, (x.Item2.Item1 + 2, x.Item2.Item2 + 3));
+        }
+
+        static void TupleSortedKernel(Index1D i, ArrayView<(byte, int, short)> t, ArrayView<int> o)
+        {
+            var x = t[i]; o[i] = x.Item1 + 1000 * x.Item2 + 7 * x.Item3; t[i] = ((byte)(x.Item1 + 1), x.Item2 + 2, (short)(x.Item3 + 3));
+        }
+
+        static void TupleHolderKernel(Index1D i, ArrayView<TupleHolder> t, ArrayView<int> o)
+        {
+            var x = t[i]; o[i] = x.A + 10 * x.T.X + 100 * x.T.Y + 1000 * x.S + 10000 * x.U.B + 100000 * x.U.I; x.T.Y += 7; x.U.I += 8; t[i] = x;
+        }
+
+        static async Task TupleCheck<T>(Accelerator accelerator, string name, T[] values, Action<Index1D, ArrayView<T>, ArrayView<int>> kernel) where T : unmanaged
+        {
+            using var t = accelerator.Allocate1D(values); using var o = accelerator.Allocate1D<int>(values.Length);
+            accelerator.LoadAutoGroupedStreamKernel(kernel)(values.Length, t.View, o.View); await accelerator.SynchronizeAsync();
+            var got = await t.CopyToHostAsync<T>(); var sums = await o.CopyToHostAsync<int>();
+            var wantValues = (T[])values.Clone(); var wantSums = new int[values.Length];
+            for (int i = 0; i < values.Length; i++) TupleHost(i, wantValues, wantSums);
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (sums[i] != wantSums[i]) throw new Exception($"{name}: item {i} read {sums[i]}, expected {wantSums[i]}");
+                if (!got[i].Equals(wantValues[i])) throw new Exception($"{name}: item {i} wrote {got[i]}, expected {wantValues[i]}");
+            }
+        }
+
+        static void TupleHost<T>(int i, T[] values, int[] sums)
+        {
+            if (values is (int, (int, int))[] a) { var x = a[i]; sums[i] = x.Item1 + 1000 * x.Item2.Item1 + 1000000 * x.Item2.Item2; a[i] = (x.Item1 + 1, (x.Item2.Item1 + 2, x.Item2.Item2 + 3)); }
+            else if (values is (byte, int, short)[] b) { var x = b[i]; sums[i] = x.Item1 + 1000 * x.Item2 + 7 * x.Item3; b[i] = ((byte)(x.Item1 + 1), x.Item2 + 2, (short)(x.Item3 + 3)); }
+            else if (values is TupleHolder[] c) { var x = c[i]; sums[i] = x.A + 10 * x.T.X + 100 * x.T.Y + 1000 * x.S + 10000 * x.U.B + 100000 * x.U.I; x.T.Y += 7; x.U.I += 8; c[i] = x; }
+            else throw new Exception("no such type");
+        }
+
+        [TestMethod]
+        public async Task Tuples_NestedInBuffers() => await RunTest(async accelerator => await TupleCheck(accelerator, "(int, (int, int))", Enumerable.Range(0, 30).Select(TupleNested).ToArray(), TupleNestedKernel));
+
+        [TestMethod]
+        public async Task Tuples_SortedInBuffers() => await RunTest(async accelerator => await TupleCheck(accelerator, "(byte, int, short)", Enumerable.Range(0, 30).Select(TupleSorted).ToArray(), TupleSortedKernel));
+
+        [TestMethod]
+        public async Task Tuples_InStructuresInBuffers() => await RunTest(async accelerator => await TupleCheck(accelerator, "a structure with tuples", Enumerable.Range(0, 30).Select(TupleHeld).ToArray(), TupleHolderKernel));
+
+        struct SwapPair { public int A; public float B; }
+
+        // two local arrays that change places in a loop: the arrays of the next round are chosen by a phi
+        static void SwapLocalArraysKernel(Index1D i, ArrayView<int> o)
+        {
+            var a = new SwapPair[4]; var b = new SwapPair[4];
+            for (int k = 0; k < 4; k++) { a[k] = new SwapPair { A = i + k, B = k }; b[k] = default; }
+            for (int round = 0; round < 5; round++)
+            {
+                for (int k = 0; k < 4; k++) b[k] = new SwapPair { A = a[(k + 1) & 3].A * 3 + round, B = a[k].B + 1f };
+                var t = a; a = b; b = t;
+            }
+            o[i] = a[0].A + 7 * a[1].A + 49 * a[2].A + 343 * a[3].A + (int)a[2].B;
+        }
+
+        [TestMethod]
+        public async Task LocalArrays_SwappedInALoop() => await RunTest(async accelerator =>
+        {
+            const int n = 20; using var o = accelerator.Allocate1D<int>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(SwapLocalArraysKernel)(n, o.View); await accelerator.SynchronizeAsync();
+            var got = await o.CopyToHostAsync<int>();
+            for (int i = 0; i < n; i++)
+            {
+                var a = new int[4]; var b = new int[4]; for (int k = 0; k < 4; k++) a[k] = i + k;
+                for (int round = 0; round < 5; round++) { for (int k = 0; k < 4; k++) b[k] = a[(k + 1) & 3] * 3 + round; (a, b) = (b, a); }
+                int want = a[0] + 7 * a[1] + 49 * a[2] + 343 * a[3] + 7;
+                if (got[i] != want) throw new Exception($"item {i}: {got[i]}, expected {want}");
+            }
+        });
+    }
+}

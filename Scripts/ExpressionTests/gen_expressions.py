@@ -63,6 +63,15 @@ unchecked((byte)(sbyte)a + (sbyte)(byte)b)
 (AlwaysTrue ? 1 : 0) == (a & 3) ? 5 : 6
 short.CopySign((short)a == short.MinValue ? (short)1 : (short)a, (short)b)
 int.Sign(a)
+(sbyte)(ushort)a / 3
+(sbyte)(byte)a / 3
+(long)(uint)(sbyte)(ushort)a
+(long)(int)(uint)(long)a
+(AlwaysTrue ? 1 : 0) < (b > 5 ? 1 : 0) ? 5 : 6
+(AlwaysTrue ? 1 : 0) > (a & 1) ? 5 : 6
+Math.Abs((short)(a | 1))
+Math.Min((byte)a, (byte)b)
+Math.Max((ushort)a, (ushort)b) / 3
 int.Log2(a & int.MaxValue | 1)
 int.IsPow2(a) ? 5 : 6
 int.LeadingZeroCount(a)
@@ -131,6 +140,11 @@ MathF.BitDecrement(x)
 MathF.MaxMagnitude(x, y)
 MathF.ScaleB(x, 3)
 MathF.Sqrt(x)
+MathF.Round(x * 1000f, 2)
+float.IsNaN(MathF.Log(x, 1f)) ? 5 : 6
+float.IsNaN(MathF.Log(x, 0f)) ? 5 : 6
+MathF.Abs(MathF.ReciprocalEstimate(x) * x - 1f) < 0.01f ? 5 : 6
+MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) < 0.01f ? 5 : 6
 x > y ? x : y
 x < y ? x : y
 '''.strip().splitlines()]
