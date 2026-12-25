@@ -11,7 +11,6 @@
 
 using ILGPU.Runtime;
 using System;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU.Algorithms
@@ -206,7 +205,7 @@ namespace ILGPU.Algorithms
             TBody body)
             where TBody : struct, IGridStrideKernelBody
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 paddedNumDataElements % Warp.WarpSize == 0L,
                 "Invalidly padded number of elements");
 

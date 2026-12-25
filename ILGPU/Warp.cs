@@ -12,7 +12,6 @@
 using ILGPU.Frontend.Intrinsic;
 using ILGPU.Runtime.CPU;
 using ILGPU.Util;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using static ILGPU.Runtime.CPU.CPURuntimeWarpContext;
 
@@ -112,7 +111,7 @@ namespace ILGPU
             int sourceLane,
             int width)
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 width > 0 && width <= WarpSize && Utilities.IsPowerOf2(width),
                 "Invalid warp shuffle width");
             int lane = sourceLane % width;

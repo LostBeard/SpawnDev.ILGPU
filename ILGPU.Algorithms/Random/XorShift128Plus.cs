@@ -10,7 +10,6 @@
 // ---------------------------------------------------------------------------------------
 
 using System;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using static ILGPU.Algorithms.Random.RandomExtensions;
 
@@ -53,7 +52,7 @@ namespace ILGPU.Algorithms.Random
         /// <param name="state1">The initial state value 1.</param>
         public XorShift128Plus(ulong state0, ulong state1)
         {
-            Trace.Assert(state0 != 0 || state1 != 0, "State must not be zero");
+            HostCheck.Assert(state0 != 0 || state1 != 0, "State must not be zero");
             State0 = state0;
             State1 = state1;
         }

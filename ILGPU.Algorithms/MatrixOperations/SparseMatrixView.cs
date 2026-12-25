@@ -10,7 +10,6 @@
 // ---------------------------------------------------------------------------------------
 
 using ILGPU.Runtime;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU.Algorithms.MatrixOperations
@@ -70,7 +69,7 @@ namespace ILGPU.Algorithms.MatrixOperations
             {
                 if (!ShapeView.TryFindColumn(row, column, out var idx))
                 {
-                    Trace.Assert(false, "Cannot store to non-sparse index");
+                    HostCheck.AssertOperation(false, "Cannot store to non-sparse index");
                     return;
                 }
                 DirectAccess(row, idx) = value;

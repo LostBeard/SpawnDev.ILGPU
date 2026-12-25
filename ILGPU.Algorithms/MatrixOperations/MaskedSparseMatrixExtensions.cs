@@ -13,7 +13,6 @@ using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.Runtime;
 using ILGPU.Util;
 using System;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU.Algorithms.MatrixOperations
@@ -226,7 +225,7 @@ namespace ILGPU.Algorithms.MatrixOperations
             where TProcessor : struct, IMaskedSparseMatrixProcessor<T>
         {
             var maskView = SharedMemory.GetDynamic<int>();
-            Trace.Assert(
+            HostCheck.AssertOperation(
                 Group.DimX <= maskView.IntLength,
                 "Invalid shared memory config");
 

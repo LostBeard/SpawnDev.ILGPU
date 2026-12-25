@@ -85,6 +85,7 @@ namespace ILGPU.Frontend.Intrinsic
                 { typeof(Activator), HandleActivator },
                 { typeof(Debug), HandleDebugAndTrace },
                 { typeof(Trace), HandleDebugAndTrace },
+                { typeof(HostCheck), HandleDebugAndTrace },
                 { typeof(RuntimeHelpers), HandleRuntimeHelper },
                 { typeof(Unsafe), HandleUnsafe }
             };
@@ -240,7 +241,9 @@ namespace ILGPU.Frontend.Intrinsic
                         location,
                         context[0],
                         builder.CreatePrimitiveValue(location, "Assert failed")),
-                nameof(Debug.Assert) when context.NumArguments == 2 =>
+                nameof(Debug.Assert) or nameof(HostCheck.AssertIndex) or
+                nameof(HostCheck.AssertRange) or nameof(HostCheck.AssertOperation)
+                    when context.NumArguments == 2 =>
                     builder.CreateDebugAssert(location, context[0], context[1]),
                 nameof(Debug.Fail) when context.NumArguments == 1 =>
                     builder.CreateDebugAssert(

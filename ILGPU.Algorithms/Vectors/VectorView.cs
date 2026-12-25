@@ -10,7 +10,6 @@
 // ---------------------------------------------------------------------------------------
 
 using ILGPU.Runtime;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 #pragma warning disable CA1043 // Use integral or string argument for indexers
@@ -102,7 +101,7 @@ namespace ILGPU.Algorithms.Vectors
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get
             {
-                Trace.Assert(
+                HostCheck.AssertIndex(
                     elementIndex < Dimension,
                     "Element index out of range");
                 return ref dataView[elementIndex * NumVectors + VectorIndex];

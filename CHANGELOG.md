@@ -23,6 +23,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   and `q - p` did not compile. In the browser (WebGPU and WebGL have no pointers) indices, fields and shifts take their place, also for the bytes of a number, a float read as an int, and a pointer chosen at run time or moved in a
   loop; what cannot be done there (writing a part of a number into a buffer) is refused with a clear message, where WebGL gave wrong numbers. Tests `Pointers_LikeDotNet`, `CudaAsm_GlobalAddress_FromAsPointer`.
 - **`stackalloc` in kernels**: an array like `new T[n]`, with a constant length.
+- **A wrong sub-view, index or stride on the host throws an exception.** These checks were `Trace.Assert` calls, and .NET ends the whole process when one fails, in release builds, too: `view.SubView(9)` of 8 elements
+  closed the program without a chance to catch it. Now they throw (`ArgumentOutOfRangeException`, `IndexOutOfRangeException`, `OverflowException` for the range of an int, `InvalidOperationException`). In a kernel they
+  stay debug assertions. `HostCheck` is public for your own code that runs in both places. `view.SubView(view.Length)`, the empty rest, is allowed, as with a span. Test `HostChecks_ThrowInsteadOfEndingTheProgram`.
 
 ## 5.4.97 (forks 2.4.53) - unreleased
 

@@ -18,7 +18,6 @@
 <#@ output extension=".cs" #>
 
 using ILGPU.Util;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU
@@ -128,7 +127,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public <#= indexName #> ReconstructFromElementIndex(int elementIndex)
             {
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     false,
                     "Reconstruction of general strides is not supported");
                 return <#= indexName #>.Invalid;
@@ -142,7 +141,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public <#= longIndexName #> ReconstructFromElementIndex(long elementIndex)
             {
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     false,
                     "Reconstruction of general strides is not supported");
                 return <#= longIndexName #>.Invalid;
@@ -350,7 +349,7 @@ namespace ILGPU
             public General(<#= indexName #> stride)
             {
 <#      for (int i = 0; i < def.Dimension; ++i) { #>
-                Trace.Assert(
+                HostCheck.Assert(
                     stride.<#= IndexDimensions[i] #> >= 0,
                     "stride out of range");
 <#      } #>
@@ -452,7 +451,7 @@ namespace ILGPU
                 bool prefer1st =
                     <#= IndexDimensions[0] #>Stride >
                     <#= IndexDimensions[2] #>Stride;
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     !prefer1st &
                     <#= IndexDimensions[2] #>Stride >
                     <#= IndexDimensions[1] #>Stride |
@@ -475,7 +474,7 @@ namespace ILGPU
                         .ReconstructFromElementIndex(elementIndex);
                 return index;
 <#      } else { #>
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     false,
                     "Reconstruction of general strides is not supported");
                 return <#= indexName #>.Invalid;
@@ -510,7 +509,7 @@ namespace ILGPU
                 bool prefer1st =
                     <#= IndexDimensions[0] #>Stride >
                     <#= IndexDimensions[2] #>Stride;
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     !prefer1st &
                     <#= IndexDimensions[2] #>Stride >
                     <#= IndexDimensions[1] #>Stride |
@@ -533,7 +532,7 @@ namespace ILGPU
                         .ReconstructFromElementIndex(elementIndex);
                 return index;
 <#      } else { #>
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     false,
                     "Reconstruction of general strides is not supported");
                 return <#= longIndexName #>.Invalid;
@@ -636,7 +635,7 @@ namespace ILGPU
         {
 <#      for (int i = 0; i < def.Dimension; ++i) { #>
 <#          var iName = IndexDimensions[i].PropertyName; #>
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.Or(
                     // Default bound checks
                     Bitwise.And(
@@ -666,7 +665,7 @@ namespace ILGPU
         {
 <#      for (int i = 0; i < def.Dimension; ++i) { #>
 <#          var iName = IndexDimensions[i].PropertyName; #>
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.<#= iName #> >= 0,
                     index.<#= iName #> < extent.<#= iName #>),

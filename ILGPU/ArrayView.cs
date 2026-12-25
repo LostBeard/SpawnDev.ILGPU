@@ -246,8 +246,8 @@ namespace ILGPU
         [NotInsideKernel]
         public ArrayView(MemoryBuffer source, long index, long length)
         {
-            Trace.Assert(index >= 0L, "Index out of range");
-            Trace.Assert(length >= 0L, "Length out of range");
+            HostCheck.Assert(index >= 0L, "Index out of range");
+            HostCheck.Assert(length >= 0L, "Length out of range");
 
             Buffer = source;
             Index = index;
@@ -325,7 +325,7 @@ namespace ILGPU
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private readonly void EnsureCPUBuffer() =>
-            Trace.Assert(
+            HostCheck.AssertOperation(
                 Buffer.AcceleratorType is AcceleratorType.CPU or AcceleratorType.Velocity,
                 "Cannot access a non-CPU buffer directly");
 
@@ -434,7 +434,7 @@ namespace ILGPU
             [ViewIntrinsic(ViewIntrinsicKind.GetViewElementAddress)]
             get
             {
-                Trace.Assert(index >= 0 && index < Length, "Index out of range");
+                HostCheck.AssertIndex(index >= 0 && index < Length, "Index out of range");
                 EnsureCPUBuffer();
                 // Packed sub-byte views (4-bit QInt4/QUInt4/Float4E2M1): the element lives in a
                 // nibble that cannot be addressed by a managed ref, so decode it by value into a
@@ -541,7 +541,7 @@ namespace ILGPU
         [ViewIntrinsic(ViewIntrinsicKind.AsAligned)]
         internal readonly ArrayView<T> AsAlignedInternal(int alignmentInBytes)
         {
-            Trace.Assert(
+            HostCheck.AssertOperation(
                 ComputeNumUnalignedElementsToSkip(alignmentInBytes) == 0,
                 RuntimeErrorMessages.InvalidlyAssumedPointerOrViewAlignment);
             return this;
@@ -615,9 +615,7 @@ namespace ILGPU
         [ViewIntrinsic(ViewIntrinsicKind.GetSubViewImplicitLength)]
         public readonly ArrayView<T> SubView(long index)
         {
-            Trace.Assert(
-                index >= 0 && index < Length || index == 0 && Length < 1,
-                "Offset out of bounds");
+            HostCheck.Assert(index >= 0 && index <= Length, "Offset out of bounds");
             return SubView(index, Length - index);
         }
 
@@ -642,10 +640,11 @@ namespace ILGPU
         [ViewIntrinsic(ViewIntrinsicKind.GetSubView)]
         public readonly ArrayView<T> SubView(long index, long subViewLength)
         {
-            Trace.Assert(
-                index >= 0 && index < Length || index == 0 && Length < 1,
-                "Index out of bounds");
-            Trace.Assert(index + subViewLength <= Length, "Sub view out of range");
+            // As with a span, the empty rest at the end is a sub view, too
+            HostCheck.Assert(index >= 0 && index <= Length, "Index out of bounds");
+            HostCheck.Assert(
+                subViewLength >= 0 && subViewLength <= Length - index,
+                "Sub view out of range");
             index += Index;
             // A device pointer cannot start in the middle of a byte, and every backend passes a view to a kernel as
             // a pointer to its first element, so a packed sub-byte view must start on a byte (an even 4-bit offset).

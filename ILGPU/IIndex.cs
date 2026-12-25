@@ -11,7 +11,6 @@
 
 using ILGPU.Util;
 using System;
-using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
@@ -110,7 +109,7 @@ namespace ILGPU
         /// <param name="index">The long value range.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void AssertIntIndex(long index) =>
-            Trace.Assert(
+            HostCheck.AssertRange(
                 Bitwise.And(index >= int.MinValue, index <= int.MaxValue),
                 "32-bit index expected");
 
@@ -120,7 +119,7 @@ namespace ILGPU
         /// <param name="range">The long value range.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void AssertIntIndexRange(long range) =>
-            Trace.Assert(
+            HostCheck.AssertRange(
                 Bitwise.And(range >= int.MinValue, range <= int.MaxValue),
                 "32-bit index out of range");
 

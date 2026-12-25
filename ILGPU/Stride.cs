@@ -13,7 +13,6 @@ using ILGPU.IR.Types;
 using ILGPU.Resources;
 using ILGPU.Util;
 using System;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU
@@ -371,7 +370,7 @@ namespace ILGPU
             /// <param name="yStride">The stride of the Y dimension.</param>
             public DenseX(int yStride)
             {
-                Trace.Assert(yStride >= 1, "yStride out of range");
+                HostCheck.Assert(yStride >= 1, "yStride out of range");
 
                 YStride = yStride;
             }
@@ -624,7 +623,7 @@ namespace ILGPU
             /// <param name="xStride">The stride of the X dimension.</param>
             public DenseY(int xStride)
             {
-                Trace.Assert(xStride >= 1, "xStride out of range");
+                HostCheck.Assert(xStride >= 1, "xStride out of range");
 
                 XStride = xStride;
             }
@@ -887,9 +886,9 @@ namespace ILGPU
             /// <param name="zStride">The stride of the Z dimension.</param>
             public DenseXY(int yStride, int zStride)
             {
-                Trace.Assert(yStride >= 1, "yStride out of range");
-                Trace.Assert(zStride >= 1, "zStride out of range");
-                Trace.Assert(zStride >= yStride, "zStride out of range");
+                HostCheck.Assert(yStride >= 1, "yStride out of range");
+                HostCheck.Assert(zStride >= 1, "zStride out of range");
+                HostCheck.Assert(zStride >= yStride, "zStride out of range");
 
                 YStride = yStride;
                 ZStride = zStride;
@@ -1163,9 +1162,9 @@ namespace ILGPU
             /// <param name="yStride">The stride of the Y dimension.</param>
             public DenseZY(int xStride, int yStride)
             {
-                Trace.Assert(xStride >= 1, "xStride out of range");
-                Trace.Assert(yStride >= 1, "yStride out of range");
-                Trace.Assert(xStride >= yStride, "xStride out of range");
+                HostCheck.Assert(xStride >= 1, "xStride out of range");
+                HostCheck.Assert(yStride >= 1, "yStride out of range");
+                HostCheck.Assert(xStride >= yStride, "xStride out of range");
 
                 XStride = xStride;
                 YStride = yStride;

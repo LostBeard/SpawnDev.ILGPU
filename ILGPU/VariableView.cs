@@ -9,7 +9,6 @@
 // Source License. See LICENSE.txt for details.
 // ---------------------------------------------------------------------------------------
 
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -41,7 +40,7 @@ namespace ILGPU
         /// <param name="baseView">The base view.</param>
         public VariableView(ArrayView<T> baseView)
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 baseView.IsValid && baseView.Length == 1L,
                 "Invalid base view");
             BaseView = baseView;
@@ -96,8 +95,8 @@ namespace ILGPU
         public VariableView<TOther> SubView<TOther>(int offsetInBytes)
             where TOther : unmanaged
         {
-            Trace.Assert(offsetInBytes >= 0, "Offset out of range");
-            Trace.Assert(
+            HostCheck.Assert(offsetInBytes >= 0, "Offset out of range");
+            HostCheck.Assert(
                 offsetInBytes + Interop.SizeOf<TOther>() <= VariableSize,
                 "OutOfBounds sub view");
 

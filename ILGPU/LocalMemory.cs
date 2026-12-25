@@ -11,7 +11,6 @@
 
 using ILGPU.Frontend.Intrinsic;
 using ILGPU.Runtime.CPU;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU
@@ -31,7 +30,7 @@ namespace ILGPU
         public static ArrayView<T> Allocate<T>(int extent)
             where T : unmanaged
         {
-            Trace.Assert(extent >= 0, "Invalid extent");
+            HostCheck.Assert(extent >= 0, "Invalid extent");
             return CPURuntimeGroupContext.Current.AllocateLocalMemory<T>(extent);
         }
     }
