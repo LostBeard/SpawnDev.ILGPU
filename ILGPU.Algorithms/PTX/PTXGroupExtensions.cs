@@ -324,6 +324,23 @@ namespace ILGPU.Algorithms.PTX
                     value,
                     out boundaries);
 
+        /// <summary cref="GroupExtensions.ExclusiveScanWithTotal{T, TScanOperation}(
+        /// T, out T)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            // The right boundary of this backend's exclusive scan is the total
+            T result = ExclusiveScanWithBoundaries<T, TScanOperation>(
+                value,
+                out var boundaries);
+            total = boundaries.RightBoundary;
+            return result;
+        }
+
         /// <summary>
         /// Prepares for the next iteration of a group-wide exclusive scan within the
         /// same kernel.

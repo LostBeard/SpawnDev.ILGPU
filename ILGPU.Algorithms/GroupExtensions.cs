@@ -125,6 +125,28 @@ namespace ILGPU.Algorithms
                 out boundaries);
 
         /// <summary>
+        /// Performs a group-wide exclusive scan that also gives the total of the group: one
+        /// call instead of a scan and a reduction (or a broadcast of the last value).
+        /// </summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <typeparam name="TScanOperation">The type of the warp scan logic.</typeparam>
+        /// <param name="value">The value to scan.</param>
+        /// <param name="total">
+        /// The combined values of all threads of the group, the same for all of them.
+        /// </param>
+        /// <returns>The resulting value for the current lane.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [IntrinsicImplementation]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T> =>
+            ILGroupExtensions.ExclusiveScanWithTotal<T, TScanOperation>(
+                value,
+                out total);
+
+        /// <summary>
         /// Prepares for the next iteration of a group-wide exclusive scan within the
         /// same kernel.
         /// </summary>
@@ -294,8 +316,9 @@ namespace ILGPU.Algorithms
                 int isZero = operation.ExtractRadixBits(element, bitIdx, 1) == 0 ? 1 : 0;
 
                 // Elements with a cleared bit come first, all of them in their order
-                int zerosBefore = ExclusiveScan<int, AddInt32>(isZero);
-                int numZeros = AllReduce<int, AddInt32>(isZero);
+                int zerosBefore = ExclusiveScanWithTotal<int, AddInt32>(
+                    isZero,
+                    out int numZeros);
                 int target = isZero != 0
                     ? zerosBefore
                     : numZeros + i - zerosBefore;

@@ -139,6 +139,23 @@ namespace ILGPU.Algorithms.IL
             return sharedMemory[Group.LinearIndex];
         }
 
+        /// <summary cref="GroupExtensions.ExclusiveScanWithTotal{T, TScanOperation}(
+        /// T, out T)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            var sharedMemory = InclusiveScanImplementation<T, TScanOperation>(
+                value);
+            total = sharedMemory[Group.Dimension.Size - 1];
+            return Group.IsFirstThread
+                ? default(TScanOperation).Identity
+                : sharedMemory[Group.LinearIndex - 1];
+        }
+
         /// <summary>
         /// Performs a group-wide inclusive scan.
         /// </summary>

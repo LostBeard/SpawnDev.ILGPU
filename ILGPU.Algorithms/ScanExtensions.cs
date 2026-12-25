@@ -406,34 +406,24 @@ namespace ILGPU.Algorithms
             TScanOperation scanOperation = default;
             TScanStep scanStep = default;
 
-            T value = scanOperation.Identity;
-            ScanBoundaries<T> boundaries = default;
-            int firstRow = Grid.IdxX * tileInfo.TileSize;
             for (
-                int row = firstRow;
+                int row = Grid.IdxX * tileInfo.TileSize;
                 row < tileInfo.MaxLength;
                 row += Group.DimX * ElementsPerThread)
             {
-                // Everything before this row
-                if (row > firstRow)
-                {
-                    leftBoundary = ExclusiveScanNextIteration<T, TScanOperation>(
-                        leftBoundary,
-                        boundaries.RightBoundary,
-                        value);
-                }
-
                 // Everything before the elements of this thread
                 int first = row + Group.IdxX * ElementsPerThread;
-                value = CombineElements<T, TStrideIn, TScanOperation>(
+                T value = CombineElements<T, TStrideIn, TScanOperation>(
                     input,
                     first,
                     tileInfo.MaxLength);
                 T scanned = scanOperation.Apply(
                     leftBoundary,
-                    ExclusiveScanWithBoundaries<T, TScanOperation>(
-                        value,
-                        out boundaries));
+                    ExclusiveScanWithTotal<T, TScanOperation>(value, out T total));
+
+                // Everything before the next row. No group function under a condition:
+                // PoCL 6 compiles the scan after it wrong.
+                leftBoundary = scanOperation.Apply(leftBoundary, total);
 
                 for (int i = first; i < first + ElementsPerThread; ++i)
                 {

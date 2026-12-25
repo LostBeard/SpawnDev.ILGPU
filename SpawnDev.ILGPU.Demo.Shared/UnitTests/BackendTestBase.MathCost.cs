@@ -49,7 +49,31 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             ("pow", MathCostPowKernel), ("pow, variable exponent", MathCostPowVariableKernel), ("sin", MathCostSinKernel), ("cos", MathCostCosKernel), ("log", MathCostLogKernel), ("log2", MathCostLog2Kernel),
         };
 
-        /// <summary>ns per call of each function (the loop's own cost subtracted; best of 3 after a warm-up).</summary>
+        /// <summary>
+        /// ns per iteration of a cost kernel: the best of three launches after two short ones (a 16th of the iterations), of which the first compiles. Where the second one takes more than
+        /// 20 ms (a processor, a software renderer), the loops get shorter, so that a launch takes about 0.3 s and not many seconds. Returns the iterations and the last result, too.
+        /// </summary>
+        static async Task<(double Ns, int Iterations, float[] Result)> LoopCostAsync(Accelerator acc, MemoryBuffer1D<float, Stride1D.Dense> io, float[] input, Action<Index1D, ArrayView<float>, int> method, int iterations)
+        {
+            var kernel = acc.LoadAutoGroupedStreamKernel(method);
+            async Task<double> Run(int count)
+            {
+                io.View.CopyFromCPU(input);
+                await acc.SynchronizeAsync();
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                kernel((Index1D)input.Length, io.View, count);
+                await acc.SynchronizeAsync();
+                return watch.Elapsed.TotalMilliseconds;
+            }
+            int few = iterations / 16;
+            await Run(few);
+            double time = await Run(few), best = double.MaxValue;
+            if (time > 20) iterations = Math.Max(few / 8, (int)(iterations * 20 / time) / 8) * 8;
+            for (int r = 0; r < 3; r++) best = Math.Min(best, await Run(iterations));
+            return (best * 1e6 / ((double)input.Length * iterations), iterations, await io.CopyToHostAsync<float>());
+        }
+
+        /// <summary>ns per call of each function (the loop's own cost subtracted).</summary>
         public static async Task<List<(string Name, double Ns)>> MathCostAsync(Accelerator acc)
         {
             var input = new float[MathCostThreads];
@@ -57,22 +81,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             for (int t = 0; t < input.Length; t++) input[t] = (float)rng.NextDouble();
             using var io = acc.Allocate1D<float>(MathCostThreads);
             int iterations = MathCostIterationsFor(acc);
-            async Task<double> Time(Action<Index1D, ArrayView<float>, int> method)
-            {
-                var k = acc.LoadAutoGroupedStreamKernel(method);
-                double best = double.MaxValue;
-                for (int r = 0; r < 4; r++)
-                {
-                    io.View.CopyFromCPU(input);
-                    await acc.SynchronizeAsync();
-                    var sw = System.Diagnostics.Stopwatch.StartNew();
-                    k((Index1D)MathCostThreads, io.View, iterations);
-                    await acc.SynchronizeAsync();
-                    sw.Stop();
-                    if (r > 0) best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
-                }
-                return best * 1e6 / ((double)MathCostThreads * iterations);
-            }
+            async Task<double> Time(Action<Index1D, ArrayView<float>, int> method) => (await LoopCostAsync(acc, io, input, method, iterations)).Ns;
             double loop = await Time(MathCostBaseKernel);
             var result = new List<(string, double)>();
             foreach (var (name, kernel) in MathCostKernels)
@@ -94,7 +103,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (accelerator.AcceleratorType == AcceleratorType.CPU)
                 throw new UnsupportedTestException("CPU accelerator: the debugging backend runs one OS thread per GPU thread; the probe is for the compiled backends");
             var costs = await MathCostAsync(accelerator);
-            Console.WriteLine($"[report] {accelerator.AcceleratorType} ({BackendName}) math cost, ns per call ({MathCostThreads} threads x {MathCostIterationsFor(accelerator)}): {MathCostLine(costs)}");
+            Console.WriteLine($"[report] {accelerator.AcceleratorType} ({BackendName}) math cost, ns per call ({MathCostThreads} threads x up to {MathCostIterationsFor(accelerator)}): {MathCostLine(costs)}");
         });
     }
 }

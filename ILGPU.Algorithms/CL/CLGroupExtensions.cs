@@ -138,6 +138,22 @@ namespace ILGPU.Algorithms.CL
             return scanned;
         }
 
+        /// <summary cref="GroupExtensions.ExclusiveScanWithTotal{T, TScanOperation}(
+        /// T, out T)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            var scanned = GroupExtensions.ExclusiveScan<T, TScanOperation>(value);
+            total = Group.Broadcast(
+                default(TScanOperation).Apply(scanned, value),
+                Group.Dimension.Size - 1);
+            return scanned;
+        }
+
         /// <summary>
         /// Prepares for the next iteration of a group-wide exclusive scan within the
         /// same kernel.

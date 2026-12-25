@@ -12,11 +12,18 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   0.6 ms (`AlgorithmCost_Report`). `Accelerator.NumMultiprocessors` is 64 and `MaxNumThreadsPerMultiprocessor` 1,024 now. `RNG` has more generators for it: the numbers of a seed are others than before on WebGPU.
 - **Scans take two launches and nothing else** on WebGPU, OpenCL and Velocity: between them they allocated a buffer, copied and submitted, for an order that launches of a stream have anyway. Each thread scans 16 consecutive elements between two
   barriers, before it was one (on all backends but WebGL).
-- **`MathF.Pow` with a third of the instructions and a smaller error**: at most 0.8 ulp off instead of 1.1, on WebGPU and on CUDA without NVIDIA's libdevice. On an RTX 40 about 105 machine instructions run for a call instead of about 330.
-- **WebGPU and WebGL: a correctly rounded `/` and `MathF.Sqrt` with a third of the instructions.** Both take the device's own result and correct it by its exact remainder. Before, a division was a long division in integers, and a
-  square root a loop over its 25 bits. Checked against .NET on 341 million values, subnormal ones included.
+- **New: `GroupExtensions.ExclusiveScanWithTotal`**, an exclusive scan over a group that also gives the group's total. It costs what the scan alone costs (on OpenCL one broadcast more); a scan and an `AllReduce` need twice the barriers. The
+  scans and `GroupExtensions.RadixSort` use it. Test `WarpGroupOperations_GroupsOfManySizes`.
+- **`MathF.Pow` with a third of the instructions and a smaller error**: at most 0.8 ulp off instead of 1.1, on WebGPU and on CUDA without NVIDIA's libdevice. On an RTX 40 about 105 machine instructions run for a call instead of about 330 (counted, not
+  timed). On the Mac with WebGPU a call takes 0.045 ns, before 0.263.
+- **WebGPU and WebGL: a correctly rounded `/` in less than half the time**, and `MathF.Sqrt` in the same way. Both take the device's own result and correct it by its exact remainder. Before, a division was a long division in integers, and a
+  square root a loop over its 25 bits. Checked against .NET on 341 million values, subnormal ones included. A division on a Mac with an Apple GPU, 5.4.98 and now: 0.056 and 0.025 ns on WebGPU, 0.073 and 0.019 ns on WebGL
+  (`DivisionCost_CorrectlyRounded_Report`).
+- **`Log`, `Log2` and `Log10` without a division** on WebGPU, WebGL and CUDA without libdevice: a polynomial in its place, and errors that are a little smaller (at most 0.83, 0.85 and 0.82 ulp). On the same Mac with WebGPU a `Log` took
+  0.057 ns and takes 0.006, a `Log2` 0.058 and 0.007.
 - **`Exp`, `Sinh`, `Cosh`, `Asin` and `Acos` (for the most part) without a division, `Tanh` with one at most**, on WebGPU and on CUDA without libdevice (which has another `Exp`), and no less exact. Largest errors in ulp, before and now: `Exp` 0.90 and 0.88, `Sinh` 1.80 and
-  0.88, `Cosh` 1.33 and 0.99, `Tanh` 2.16 and 1.31, `Asin` 2.96 and 1.10, `Acos` 0.90 and 0.88.
+  0.88, `Cosh` 1.33 and 0.99, `Tanh` 2.16 and 1.31, `Asin` 2.96 and 1.10, `Acos` 0.90 and 0.88. ns a call on the same Mac with WebGPU, 5.4.98 and now: `Exp` 0.066 and 0.007, `Sinh` 0.121 and 0.007, `Cosh` 0.106 and 0.007, `Tanh` 0.121 and 0.020,
+  `Asin` 0.115 and 0.010, `Acos` 0.102 and 0.015, and, by the new division alone, `Atan` 0.052 and 0.030, `Atan2` 0.086 and 0.056 (`MathCost_Report`).
 - **Fixed: `MathF.Asin` was up to 2 ulp too large between 0.5 and 0.975**, on CUDA without libdevice and since 5.4.98 on WebGPU: it mixed the constants of two versions of fdlibm. Test `MathFunctions_All_Float_MatchHost`.
 - **`Round` without a number of digits is one instruction on CUDA** (`cvt.rni`); it was a routine with branches. On all backends it multiplied and divided by 1 before.
 - **Fixed: an exclusive scan of several rounds in groups of one thread** (`ExclusiveScanWithBoundaries` and `ExclusiveScanNextIteration`) counted elements twice on the CPU and Velocity. Test `WarpGroupOperations_GroupsOfOneAndTwoThreads`.

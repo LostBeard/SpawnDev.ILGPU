@@ -74,6 +74,11 @@ namespace ILGPU.Algorithms.IL
                 manager,
                 AlgorithmContext.GroupExtensionsType,
                 CPUGroupExtensionsType,
+                "ExclusiveScanWithTotal");
+            RegisterIntrinsicMapping(
+                manager,
+                AlgorithmContext.GroupExtensionsType,
+                CPUGroupExtensionsType,
                 "ExclusiveScanNextIteration");
             RegisterIntrinsicMapping(
                 manager,

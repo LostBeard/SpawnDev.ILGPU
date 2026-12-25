@@ -63,7 +63,7 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
                     throw new UnsupportedTestException("No WebGPU devices found");
                 using var accelerator = await devices[0].CreateAcceleratorAsync(context, new WebGPUBackendOptions());
                 var costs = await MathCostAsync(accelerator);
-                Console.WriteLine($"[report] WebGPU math cost, MathMode.{mode}, ns per call ({MathCostThreads} threads x {MathCostIterationsFor(accelerator)}): {MathCostLine(costs)}");
+                Console.WriteLine($"[report] WebGPU math cost, MathMode.{mode}, ns per call ({MathCostThreads} threads x up to {MathCostIterationsFor(accelerator)}): {MathCostLine(costs)}");
             }
         }
 
@@ -87,7 +87,7 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
                     throw new UnsupportedTestException("No WebGPU devices found");
                 using var accelerator = await devices[0].CreateAcceleratorAsync(context, new WebGPUBackendOptions());
                 var (div, mul, root, bad) = await DivisionCostAsync(accelerator, checkExact: mode == MathMode.Default);
-                Console.WriteLine($"[report] WebGPU division cost, MathMode.{mode}, ns per op ({DivisionCostThreads} threads x {DivisionCostIterations}): divide {F(div)}, square root {F(root)}, multiply {F(mul)}");
+                Console.WriteLine($"[report] WebGPU division cost, MathMode.{mode}, ns per op ({DivisionCostThreads} threads x up to {DivisionCostIterations}): divide {F(div)}, square root {F(root)}, multiply {F(mul)}");
                 if (bad > 0)
                     throw new Exception($"WebGPU MathMode.Default: {bad} of {DivisionCostThreads} division chains differ from .NET");
             }

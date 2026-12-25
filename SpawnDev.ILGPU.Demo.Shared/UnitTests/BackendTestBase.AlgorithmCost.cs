@@ -35,8 +35,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 using var temp = accelerator.Allocate1D<int>(tempLength);
                 async Task<double> Time(Action launch)
                 {
-                    double best = double.MaxValue;
-                    for (int r = 0; r < 6; r++)
+                    double best = double.MaxValue; var all = System.Diagnostics.Stopwatch.StartNew();
+                    for (int r = 0; r < 2 || (r < 6 && all.ElapsedMilliseconds < 1000); r++)
                     {
                         source.View.CopyTo(stream, keys.View); await accelerator.SynchronizeAsync();
                         var watch = System.Diagnostics.Stopwatch.StartNew();

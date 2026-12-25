@@ -129,6 +129,11 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
                 manager,
                 GroupExtensionsType,
                 WebGPUGroupExtensionsType,
+                "ExclusiveScanWithTotal");
+            RegisterIntrinsicMapping(
+                manager,
+                GroupExtensionsType,
+                WebGPUGroupExtensionsType,
                 "ExclusiveScanNextIteration");
             RegisterIntrinsicMapping(
                 manager,

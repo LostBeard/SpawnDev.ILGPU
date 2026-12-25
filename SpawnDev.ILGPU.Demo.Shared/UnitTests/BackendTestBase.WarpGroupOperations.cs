@@ -357,9 +357,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         static int WgSizeValue(int group, int thread) => (group * 5 + thread * 7) % 11 - 3;
 
+        const int WgSizeResults = 13;
+
         static void WgSizesKernel(ArrayView<int> o)
         {
-            int t = Group.IdxX, at = Grid.GlobalIndex.X * 8, v = WgSizeValue(Grid.IdxX, t);
+            int t = Group.IdxX, at = Grid.GlobalIndex.X * WgSizeResults, v = WgSizeValue(Grid.IdxX, t);
             o[at] = GroupExtensions.InclusiveScanWithBoundaries<int, AddInt32>(v, out var inclusive);
             o[at + 1] = inclusive.LeftBoundary; o[at + 2] = inclusive.RightBoundary;
             o[at + 3] = GroupExtensions.ExclusiveScanWithBoundaries<int, AddInt32>(v, out var exclusive);
@@ -367,6 +369,17 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             o[at + 5] = GroupExtensions.AllReduce<int, AddInt32>(v);
             o[at + 6] = GroupExtensions.AllReduce<int, MinInt32>(v);
             o[at + 7] = GroupExtensions.InclusiveScan<int, MaxInt32>(v);
+            o[at + 8] = GroupExtensions.ExclusiveScanWithTotal<int, MaxInt32>(v, out int largest);
+            o[at + 9] = largest;
+            // Rounds that carry the total: each thread's value is another one in each round
+            int left = 1000, last = 0;
+            for (int round = 0; round < 3; round++)
+            {
+                last = left + GroupExtensions.ExclusiveScanWithTotal<int, AddInt32>(v * (round + 1) + round, out int total);
+                left += total;
+            }
+            o[at + 10] = last; o[at + 11] = left;
+            o[at + 12] = (int)(GroupExtensions.ExclusiveScanWithTotal<long, AddInt64>(v * 0x1_0000_0001L, out long wide) >> 32) + (int)(wide >> 32) * 1000;
         }
 
         // Groups smaller than a warp or a block of the shared memory algorithms, and with a last one that is not full
@@ -385,7 +398,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             foreach (int size in sizes)
             {
                 if (size > limit || size > accelerator.MaxNumThreadsPerGroup) continue;
-                using var o = accelerator.Allocate1D<int>(groups * size * 8);
+                using var o = accelerator.Allocate1D<int>(groups * size * WgSizeResults);
                 var kernel = accelerator.LoadStreamKernel<ArrayView<int>>(WgSizesKernel);
                 kernel(new KernelConfig(groups, size), o.View); await accelerator.SynchronizeAsync();
                 var got = await o.CopyToHostAsync<int>();
@@ -395,9 +408,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     for (int t = 0; t < size; t++)
                     {
                         int before = v.Take(t).Sum();
-                        var want = new[] { before + v[t], v[0], sum, before, 100 + sum, sum, v.Min(), v.Take(t + 1).Max() };
-                        for (int k = 0; k < 8; k++)
-                            if (got[(g * size + t) * 8 + k] != want[k]) throw new Exception($"group {g} of {size} threads, thread {t}, value {k}: {got[(g * size + t) * 8 + k]}, expected {want[k]}");
+                        long wide = before * 0x1_0000_0001L, all = sum * 0x1_0000_0001L;
+                        var want = new[] { before + v[t], v[0], sum, before, 100 + sum, sum, v.Min(), v.Take(t + 1).Max(), t == 0 ? int.MinValue : v.Take(t).Max(), v.Max(),
+                            1000 + sum * 3 + size + before * 3 + t * 2, 1000 + sum * 6 + size * 3, (int)(wide >> 32) + (int)(all >> 32) * 1000 };
+                        for (int k = 0; k < WgSizeResults; k++)
+                            if (got[(g * size + t) * WgSizeResults + k] != want[k]) throw new Exception($"group {g} of {size} threads, thread {t}, value {k}: {got[(g * size + t) * WgSizeResults + k]}, expected {want[k]}");
                     }
                 }
             }

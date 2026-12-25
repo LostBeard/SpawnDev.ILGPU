@@ -71,7 +71,7 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
                     throw NoWebGLDevice();
                 using var accelerator = devices[0].CreateAccelerator(context);
                 var costs = await MathCostAsync(accelerator);
-                Console.WriteLine($"[report] WebGL math cost, MathMode.{mode}, ns per call ({MathCostThreads} threads x {MathCostIterationsFor(accelerator)}): {MathCostLine(costs)}");
+                Console.WriteLine($"[report] WebGL math cost, MathMode.{mode}, ns per call ({MathCostThreads} threads x up to {MathCostIterationsFor(accelerator)}): {MathCostLine(costs)}");
             }
         }
 

@@ -141,6 +141,24 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
         }
 
         /// <summary>
+        /// Group-wide exclusive scan and the combined values of all threads.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            var sharedMemory = InclusiveScanImplementation<T, TScanOperation>(value);
+            total = GetScanned<T, TScanOperation>(sharedMemory, Group.Dimension.Size - 1);
+            T result = GetScanned<T, TScanOperation>(sharedMemory, Group.LinearIndex - 1);
+            // All threads have read before a following scan writes
+            Group.Barrier();
+            return result;
+        }
+
+        /// <summary>
         /// Performs a group-wide inclusive scan using shared memory: each place gets the scan within its block, the last place of a
         /// block the scan of all threads up to there. <see cref="GetScanned{T, TScanOperation}(ArrayView{T}, int)"/> combines them.
         /// </summary>

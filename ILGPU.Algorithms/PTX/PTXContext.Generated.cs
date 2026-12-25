@@ -315,6 +315,11 @@ namespace ILGPU.Algorithms.PTX
                 manager,
                 AlgorithmContext.GroupExtensionsType,
                 PTXGroupExtensionsType,
+                "ExclusiveScanWithTotal");
+            RegisterIntrinsicMapping(
+                manager,
+                AlgorithmContext.GroupExtensionsType,
+                PTXGroupExtensionsType,
                 "ExclusiveScanNextIteration");
             RegisterIntrinsicMapping(
                 manager,
