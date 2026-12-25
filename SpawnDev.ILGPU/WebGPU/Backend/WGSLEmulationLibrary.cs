@@ -520,7 +520,9 @@ fn _f64_bits_to_components(lo: u32, hi: u32) -> vec4<f32> {
     let c2 = lo & 0x1Fu;
     let s = select(1.0, -1.0, sign != 0u);
     let f0 = bitcast<f32>(sign | (fe << 23u) | (c0 & 0x7FFFFFu));
-    let normal = vec4<f32>(f0, s * _f64_scale(f32(c1), e - 47), s * _f64_scale(f32(c2), e - 52), 0.0);
+    // The exponents from fe, not e: they stay within f32's range where this arm is not the result, too. Metal's compiler works out
+    // ldexp(0.0, -535) for a constant 0.0 and leaves the register unwritten: on Macs the zero was what a web page had drawn before.
+    let normal = vec4<f32>(f0, s * _f64_scale(f32(c1), i32(fe) - 174), s * _f64_scale(f32(c2), i32(fe) - 179), 0.0);
     // Below the f32 range: the nearest f32 (a subnormal or zero). Above it: (FLT_MAX, 2^103), the smallest double that
     // rounds to f32 infinity, so the value stays finite (double.IsInfinity(double.MaxValue) is false) while (float)
     // gives infinity as .NET does. It loaded as 1.m * 2^-126 / 1.m * 2^127 whatever the exponent (1e300 as 2.5e38).
