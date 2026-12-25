@@ -30,7 +30,7 @@ namespace ILGPU.Algorithms
         /// </summary>
         /// <param name="accelerator">The parent accelerator.</param>
         /// <param name="maxNumConcurrentStreams">
-        /// The maximum number of concurrent streams to use (if any).
+        /// The maximum number of concurrent streams to use, or 0 for one per processor.
         /// </param>
         /// <param name="streamProvider">
         /// A custom stream provider function to construct specialized streams.
@@ -40,17 +40,13 @@ namespace ILGPU.Algorithms
             int maxNumConcurrentStreams = 0,
             Func<Accelerator, AcceleratorStream>? streamProvider = null)
         {
-            maxNumConcurrentStreams = Math.Max(
-                Math.Max(maxNumConcurrentStreams, 1),
-                Environment.ProcessorCount);
+            if (maxNumConcurrentStreams < 1)
+                maxNumConcurrentStreams = Environment.ProcessorCount;
 
             streams = new AcceleratorStream[maxNumConcurrentStreams];
-            if (maxNumConcurrentStreams > 1)
-            {
-                streamProvider ??= accel => accel.CreateStream();
-                for (int i = 0; i < streams.Length; ++i)
-                    streams[i] = streamProvider(accelerator);
-            }
+            streamProvider ??= accel => accel.CreateStream();
+            for (int i = 0; i < streams.Length; ++i)
+                streams[i] = streamProvider(accelerator);
         }
 
         #endregion

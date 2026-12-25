@@ -456,8 +456,8 @@ namespace ILGPU.Algorithms
                 IScanImplementation<T, TScanOperation>
         {
             var tileInfo = new TileInfo(
-                input.IntLength,
-                XMath.DivRoundUp(input.IntLength, Group.DimX));
+                input.IntExtent.X,
+                XMath.DivRoundUp(input.IntExtent.X, Group.DimX));
 
             TScanOperation scanOperation = default;
 
@@ -523,11 +523,11 @@ namespace ILGPU.Algorithms
             {
                 bool isEmpty = input.IsEmpty(nameof(input));
                 output.IsEmpty(nameof(output));
-                if (output.Length < input.Length)
+                if (output.Extent.X < input.Extent.X)
                     throw new ArgumentOutOfRangeException(nameof(output));
                 if (isEmpty)
                     return;
-                if (input.Length > int.MaxValue)
+                if (input.Extent.X > int.MaxValue)
                 {
                     throw new NotSupportedException(
                         ErrorMessages.NotSupportedArrayView64);
@@ -581,7 +581,7 @@ namespace ILGPU.Algorithms
                 struct,
                 IScanImplementation<T, TScanOperation>
         {
-            var tileInfo = new TileInfo(input.IntLength, numIterationsPerGroup);
+            var tileInfo = new TileInfo(input.IntExtent.X, numIterationsPerGroup);
 
             TScanOperation scanOperation = default;
 
@@ -709,11 +709,11 @@ namespace ILGPU.Algorithms
             {
                 bool isEmpty = input.IsEmpty(nameof(input));
                 output.IsEmpty(nameof(output));
-                if (output.Length < input.Length)
+                if (output.Extent.X < input.Extent.X)
                     throw new ArgumentOutOfRangeException(nameof(output));
                 if (isEmpty)
                     return;
-                if (input.Length > int.MaxValue)
+                if (input.Extent.X > int.MaxValue)
                 {
                     throw new NotSupportedException(
                         ErrorMessages.NotSupportedArrayView64);
@@ -726,7 +726,7 @@ namespace ILGPU.Algorithms
                 initializer(stream, temp.SubView(0, viewManager.NumInts), default);
 
                 var extent = accelerator.ComputeGridStrideLoopExtent(
-                    input.IntLength,
+                    input.IntExtent.X,
                     out int numIterationsPerGroup);
 
                 kernel(
@@ -774,7 +774,7 @@ namespace ILGPU.Algorithms
                 struct,
                 IScanImplementation<T, TScanOperation>
         {
-            var tileInfo = new TileInfo(input.IntLength, numIterationsPerGroup);
+            var tileInfo = new TileInfo(input.IntExtent.X, numIterationsPerGroup);
 
             T rightBoundary = ComputeTileRightBoundary<
                 T,
@@ -823,7 +823,7 @@ namespace ILGPU.Algorithms
                 struct,
                 IScanImplementation<T, TScanOperation>
         {
-            var tileInfo = new TileInfo(input.IntLength, numIterationsPerGroup);
+            var tileInfo = new TileInfo(input.IntExtent.X, numIterationsPerGroup);
 
             TScanOperation scanOperation = default;
             TGroupScanImplementation groupScan = default;
@@ -912,18 +912,18 @@ namespace ILGPU.Algorithms
             {
                 bool isEmpty = input.IsEmpty(nameof(input));
                 output.IsEmpty(nameof(output));
-                if (output.Length < input.Length)
+                if (output.Extent.X < input.Extent.X)
                     throw new ArgumentOutOfRangeException(nameof(output));
                 if (isEmpty)
                     return;
-                if (input.Length > int.MaxValue)
+                if (input.Extent.X > int.MaxValue)
                 {
                     throw new NotSupportedException(
                         ErrorMessages.NotSupportedArrayView64);
                 }
 
                 var (gridDim, groupDim) = accelerator.ComputeGridStrideLoopExtent(
-                    input.IntLength,
+                    input.IntExtent.X,
                     out int numIterationsPerGroup);
 
                 var viewManager = new TempViewManager(temp, nameof(temp));
@@ -1014,7 +1014,7 @@ namespace ILGPU.Algorithms
             int baseIdx = Grid.IdxX * tileSize + Group.IdxX;
 
             // First chunk
-            T value = baseIdx < input.IntLength
+            T value = baseIdx < input.IntExtent.X
                 ? input[baseIdx]
                 : op.Identity;
             T boundary = AllReduce<T, TScanOperation>(value);
@@ -1022,7 +1022,7 @@ namespace ILGPU.Algorithms
             // Additional chunks (grid-stride within tile)
             for (int i = baseIdx + Group.DimX; i < (Grid.IdxX + 1) * tileSize; i += Group.DimX)
             {
-                T v = i < input.IntLength ? input[i] : op.Identity;
+                T v = i < input.IntExtent.X ? input[i] : op.Identity;
                 T r = AllReduce<T, TScanOperation>(v);
                 boundary = op.Apply(boundary, r);
             }
@@ -1063,13 +1063,13 @@ namespace ILGPU.Algorithms
             int baseIdx = Grid.IdxX * tileSize + Group.IdxX;
 
             // First chunk
-            T inputVal = baseIdx < input.IntLength
+            T inputVal = baseIdx < input.IntExtent.X
                 ? input[baseIdx]
                 : op.Identity;
             T current = InclusiveScanWithBoundaries<T, TScanOperation>(
                 inputVal, out var bounds);
 
-            if (baseIdx < input.IntLength)
+            if (baseIdx < input.IntExtent.X)
                 output[baseIdx] = op.Apply(leftBoundary, current);
 
             // Additional chunks
@@ -1077,11 +1077,11 @@ namespace ILGPU.Algorithms
             {
                 leftBoundary = op.Apply(leftBoundary, bounds.RightBoundary);
 
-                inputVal = i < input.IntLength ? input[i] : op.Identity;
+                inputVal = i < input.IntExtent.X ? input[i] : op.Identity;
                 current = InclusiveScanWithBoundaries<T, TScanOperation>(
                     inputVal, out bounds);
 
-                if (i < input.IntLength)
+                if (i < input.IntExtent.X)
                     output[i] = op.Apply(leftBoundary, current);
             }
         }
@@ -1116,13 +1116,13 @@ namespace ILGPU.Algorithms
             // Step 2: Exclusive scan of each chunk
             int baseIdx = Grid.IdxX * tileSize + Group.IdxX;
 
-            T inputVal = baseIdx < input.IntLength
+            T inputVal = baseIdx < input.IntExtent.X
                 ? input[baseIdx]
                 : op.Identity;
             T current = ExclusiveScanWithBoundaries<T, TScanOperation>(
                 inputVal, out var bounds);
 
-            if (baseIdx < input.IntLength)
+            if (baseIdx < input.IntExtent.X)
                 output[baseIdx] = op.Apply(leftBoundary, current);
 
             for (int i = baseIdx + Group.DimX; i < (Grid.IdxX + 1) * tileSize; i += Group.DimX)
@@ -1132,11 +1132,11 @@ namespace ILGPU.Algorithms
                     nextBoundary,
                     Group.Broadcast(inputVal, Group.DimX - 1));
 
-                inputVal = i < input.IntLength ? input[i] : op.Identity;
+                inputVal = i < input.IntExtent.X ? input[i] : op.Identity;
                 current = ExclusiveScanWithBoundaries<T, TScanOperation>(
                     inputVal, out bounds);
 
-                if (i < input.IntLength)
+                if (i < input.IntExtent.X)
                     output[i] = op.Apply(leftBoundary, current);
             }
         }
@@ -1187,18 +1187,18 @@ namespace ILGPU.Algorithms
             {
                 bool isEmpty = input.IsEmpty(nameof(input));
                 output.IsEmpty(nameof(output));
-                if (output.Length < input.Length)
+                if (output.Extent.X < input.Extent.X)
                     throw new ArgumentOutOfRangeException(nameof(output));
                 if (isEmpty)
                     return;
-                if (input.Length > int.MaxValue)
+                if (input.Extent.X > int.MaxValue)
                 {
                     throw new NotSupportedException(
                         ErrorMessages.NotSupportedArrayView64);
                 }
 
                 var (gridDim, groupDim) = accelerator.ComputeGridStrideLoopExtent(
-                    input.IntLength,
+                    input.IntExtent.X,
                     out int numIterationsPerGroup);
 
                 var viewManager = new TempViewManager(temp, nameof(temp));
@@ -1284,7 +1284,7 @@ namespace ILGPU.Algorithms
 
             return (stream, input, output, temp) =>
             {
-                if (input.Length <= maxGroupSize)
+                if (input.Extent.X <= maxGroupSize)
                 {
                     singleGroupScan(stream, input, output, temp);
                 }
@@ -1443,7 +1443,7 @@ namespace ILGPU.Algorithms
             {
                 if (input.IsEmpty(nameof(input)))
                     return;
-                int n = (int)input.Length;
+                int n = input.IntExtent;
 
                 // Two dense ping-pong buffers replace shared memory.
                 using var bufA = accelerator.Allocate1D<T>(n);

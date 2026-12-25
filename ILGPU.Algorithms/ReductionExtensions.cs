@@ -103,7 +103,7 @@ namespace ILGPU.Algorithms
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public void Execute(LongIndex1D linearIndex)
             {
-                if (linearIndex >= Input.Length)
+                if (linearIndex >= Input.Extent.X)
                     return;
 
                 ReducedValue = GetReduction().Apply(ReducedValue, Input[linearIndex]);
@@ -168,7 +168,7 @@ namespace ILGPU.Algorithms
                     return;
                 reductionKernel(
                     stream,
-                    input.Length,
+                    input.Extent,
                     new ReductionImplementation<T, TStride, TReduction>(
                         input,
                         output));
@@ -260,7 +260,7 @@ namespace ILGPU.Algorithms
                     return;
                 }
 
-                int n = (int)input.Length;
+                int n = input.IntExtent;
                 int firstOut = (n + 1) / 2; // >= 1
                 // Two ping-pong buffers, each large enough for the largest intermediate (firstOut).
                 using var bufA = accelerator.Allocate1D<T>(firstOut);

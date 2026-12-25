@@ -75,7 +75,7 @@ namespace ILGPU.Algorithms
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public readonly void Execute(LongIndex1D linearIndex)
             {
-                if (linearIndex >= View.Length)
+                if (linearIndex >= View.Extent.X)
                     return;
 
                 View[linearIndex] = Value;
@@ -126,7 +126,7 @@ namespace ILGPU.Algorithms
 
                 rawInitializer(
                     stream,
-                    view.Length,
+                    view.Extent,
                     new InitializerImplementation<T, TStride>(
                         view,
                         value));

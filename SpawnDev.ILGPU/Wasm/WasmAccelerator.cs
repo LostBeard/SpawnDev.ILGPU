@@ -1483,10 +1483,6 @@ namespace SpawnDev.ILGPU.Wasm
                         if (arg is LongIndex1D li1) arg = li1.X;
                         // an explicit kernel's Index1D argument: its IR type is the int X
                         else if (arg is Index1D i1) arg = i1.X;
-                        else if (arg is LongIndex2D)
-                            throw new NotSupportedException("LongIndex2D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
-                        else if (arg is LongIndex3D)
-                            throw new NotSupportedException("LongIndex3D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
                         // a struct with one number is that number in the IR
                         else arg = SpawnDev.ILGPU.CodeGen.KernelArgumentFields.UnwrapNumber(arg);
                         wasmArgs.Add((false, null, 0, 0, 0, arg, null));
@@ -4589,14 +4585,12 @@ namespace SpawnDev.ILGPU.Wasm
         protected override AcceleratorStream CreateStreamInternal() =>
             new WasmStream(this);
 
-        /// <summary>Always throws; page locking is not supported on Wasm.</summary>
+        /// <summary>Pinned memory as it is: a browser has no page locks, and a copy to the device has read the memory when it returns.</summary>
         /// <typeparam name="T">The element type.</typeparam>
         /// <param name="ptr">The pinned host pointer.</param>
         /// <param name="numElements">The number of elements.</param>
-        /// <returns>Never returns.</returns>
-        /// <exception cref="NotSupportedException">Always.</exception>
-        protected override PageLockScope<T> CreatePageLockFromPinnedInternal<T>(IntPtr ptr, long numElements) =>
-            throw new NotSupportedException("Page locking is not supported in Wasm backend.");
+        /// <returns>A scope that locks nothing.</returns>
+        protected override PageLockScope<T> CreatePageLockFromPinnedInternal<T>(IntPtr ptr, long numElements) => new NullPageLockScope<T>(this, ptr, numElements);
 
         /// <summary>No-op; binding to the current thread needs no work on Wasm.</summary>
         protected override void OnBind() { }

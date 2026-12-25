@@ -106,9 +106,12 @@ namespace ILGPU.Algorithms.Random
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static uint ShiftState(uint state, int laneShift)
         {
-            HostCheck.Assert(laneShift >= 0 & laneShift < 128, "Invalid shift amount");
+            HostCheck.Assert(laneShift >= 0, "Invalid shift amount");
 
-            uint shiftVal = (uint)laneShift;
+            // Every block of 128 lanes gets a distant state of its own: with more bits of
+            // the lane in the last operation many lanes of a large warp had the same state
+            uint shiftVal = (uint)laneShift & 127;
+            state += (uint)(laneShift >> 7) * 0x9E3779B9U;
             return (state + (shiftVal << 7) + (shiftVal >> 3)) | shiftVal;
         }
 
@@ -118,9 +121,12 @@ namespace ILGPU.Algorithms.Random
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static ulong ShiftState(ulong state, int laneShift)
         {
-            HostCheck.Assert(laneShift >= 0 & laneShift < 128, "Invalid shift amount");
+            HostCheck.Assert(laneShift >= 0, "Invalid shift amount");
 
-            ulong shiftVal = (ulong)laneShift;
+            // Every block of 128 lanes gets a distant state of its own: with more bits of
+            // the lane in the last operation many lanes of a large warp had the same state
+            ulong shiftVal = (ulong)laneShift & 127;
+            state += (ulong)(laneShift >> 7) * 0x9E3779B97F4A7C15UL;
             return (state + (shiftVal << 7) + (shiftVal >> 3)) | shiftVal;
         }
 

@@ -11,10 +11,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     // Part 2: functions called inside kernels, sparse matrices, and work on several streams.
     public abstract partial class BackendTestBase
     {
+        // SplitMix64: the first numbers of a XorShift with a small seed are not even
+        static ulong AlgorithmSeed(int index)
+        {
+            ulong z = (ulong)(index + 1) * 0x9E3779B97F4A7C15UL;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+            return z ^ (z >> 31);
+        }
+
         static void AlgorithmRangesKernel(Index1D index, ArrayView<int> ints, ArrayView<float> floats, ArrayView<long> longs, ArrayView<double> doubles)
         {
-            var random = new XorShift128Plus((ulong)(index.X * 977 + 13), (ulong)(index.X * 31 + 7));
-            random.Next(); random.Next();
+            var random = new XorShift128Plus(AlgorithmSeed(2 * index.X), AlgorithmSeed(2 * index.X + 1));
             ints[index] = RandomExtensions.Next(ref random, -50, 70);
             floats[index] = RandomExtensions.Next(ref random, -2f, 6f);
             longs[index] = RandomExtensions.Next(ref random, 5L, 5L + (1L << 44));
@@ -23,8 +31,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         static void AlgorithmSmallRangesKernel(Index1D index, ArrayView<int> ints, ArrayView<long> longs)
         {
-            var random = new XorShift64Star((ulong)(index.X * 977 + 13));
-            random.Next(); random.Next();
+            var random = new XorShift64Star(AlgorithmSeed(index.X));
             ints[index] = RandomExtensions.Next(ref random, 0, 1 << 20);
             longs[index] = RandomExtensions.Next(ref random, -3L, 4L);
         }

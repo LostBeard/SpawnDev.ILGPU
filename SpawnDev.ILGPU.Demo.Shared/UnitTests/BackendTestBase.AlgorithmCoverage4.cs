@@ -1,0 +1,102 @@
+using ILGPU;
+using ILGPU.Algorithms;
+using ILGPU.Algorithms.ScanReduceOperations;
+using ILGPU.Algorithms.Sequencers;
+using ILGPU.Runtime;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
+{
+    // Part 4: views with a stride (the length of such a view is the length of the memory behind it), one shared value, page-locked arrays.
+    public abstract partial class BackendTestBase
+    {
+        [TestMethod]
+        public async Task Algorithms_ViewsWithAStride() => await RunTest(async accelerator =>
+        {
+            var stream = accelerator.DefaultStream; var stride = new Stride1D.General(3); const int gap = -77;
+            foreach (int n in new[] { 1, 2, 50, 1000 })
+            {
+                using var target = accelerator.Allocate1D<int, Stride1D.General>(n, stride); var all = target.View.BaseView;
+                using var source = accelerator.Allocate1D<int, Stride1D.General>(n, stride);
+                using var dense = accelerator.Allocate1D<int>(n);
+                static int Value(int i) => i % 7 - 3;
+                source.View.BaseView.CopyFromCPU(Enumerable.Range(0, (int)source.View.BaseView.Length).Select(i => i % 3 == 0 ? Value(i / 3) : 1000000).ToArray());
+                // every third element is written, and nothing between them
+                async Task Written(string what, Func<int, int> expected) => SameElements($"{what} of {n}", await ReadAllAsync(all), i => i % 3 == 0 ? expected(i / 3) : gap);
+                void Clear() => accelerator.Initialize(stream, all, gap);
+
+                Clear(); accelerator.Initialize(stream, target.View, 9);
+                await Written("Initialize", _ => 9);
+                Clear(); accelerator.Sequence(stream, target.View, new Int32Sequencer());
+                await Written("Sequence", i => i);
+                Clear(); accelerator.RepeatedSequence(stream, target.View, 7, new Int32Sequencer());
+                await Written("RepeatedSequence", i => i % 7);
+                Clear(); accelerator.BatchedSequence(stream, target.View, 5, new Int32Sequencer());
+                await Written("BatchedSequence", i => i / 5);
+                Clear(); accelerator.Transform<int, Stride1D.General, AlgorithmNegate>(stream, source.View, target.View, default);
+                await Written("Transform", i => ~Value(i));
+
+                int sum = Enumerable.Range(0, n).Sum(Value), found = await accelerator.ReduceAsync<int, Stride1D.General, AddInt32>(stream, source.View);
+                if (found != sum) throw new Exception($"Reduce of {n}: {found}, expected {sum}");
+                using var temp = accelerator.Allocate1D<int>(accelerator.ComputeScanTempStorageSize<int>(n));
+                accelerator.CreateScan<int, Stride1D.General, Stride1D.Dense, AddInt32>(ScanKind.Inclusive)(stream, source.View, dense.View, temp.View.AsContiguous());
+                SameElements($"the inclusive scan of {n}", await ReadAllAsync(dense.View.AsContiguous()), i => Enumerable.Range(0, i + 1).Sum(Value));
+                Clear(); accelerator.CreateScan<int, Stride1D.General, Stride1D.General, AddInt32>(ScanKind.Exclusive)(stream, source.View, target.View, temp.View.AsContiguous());
+                await Written("the exclusive scan", i => Enumerable.Range(0, i).Sum(Value));
+            }
+        });
+
+        public struct SharedPair { public int A; public float B; }
+
+        static void SharedValueKernel(ArrayView<int> ints, ArrayView<float> floats, ArrayView<long> longs)
+        {
+            ref int plain = ref SharedMemory.Allocate<int>();
+            ref int counter = ref SharedMemory.Allocate<int>();
+            ref float real = ref SharedMemory.Allocate<float>();
+            ref long wide = ref SharedMemory.Allocate<long>();
+            ref var pair = ref SharedMemory.Allocate<SharedPair>();
+            if (Group.IsFirstThread)
+            {
+                plain = Grid.IdxX * 100 + 5; counter = 7; real = Grid.IdxX + 0.25f; wide = (3L << 40) + Grid.IdxX;
+                pair.A = Grid.IdxX * 10; pair.B = 0.5f;
+            }
+            Group.Barrier();
+            int i = Grid.GlobalIndex.X;
+            Atomic.Add(ref counter, Group.IdxX);
+            Group.Barrier();
+            ints[i] = plain + 1000 * counter;
+            floats[i] = real + pair.A + pair.B;
+            longs[i] = wide;
+        }
+
+        // ref SharedMemory.Allocate<T>(), without a length
+        [TestMethod]
+        public async Task GroupModel_OneSharedValue() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            const int groups = 3, size = 16; int sum = 7 + size * (size - 1) / 2;
+            using var ints = accelerator.Allocate1D<int>(groups * size); using var floats = accelerator.Allocate1D<float>(groups * size); using var longs = accelerator.Allocate1D<long>(groups * size);
+            accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<float>, ArrayView<long>>(SharedValueKernel)(new KernelConfig(groups, size), ints.View, floats.View, longs.View);
+            SameElements("ints", await ReadAllAsync(ints.View.AsContiguous()), i => i / size * 100 + 5 + 1000 * sum);
+            SameElements("floats", await ReadAllAsync(floats.View.AsContiguous()), i => i / size + 0.25f + i / size * 10 + 0.5f);
+            SameElements("longs", await ReadAllAsync(longs.View.AsContiguous()), i => (3L << 40) + i / size);
+        });
+
+        // An array for uploads, which a GPU with drivers for it reads by itself; everywhere else it is ordinary memory
+        [TestMethod]
+        public async Task Memory_PageLockedArrays_ToTheDevice() => await RunTest(async accelerator =>
+        {
+            const int n = 1000; using var stream = accelerator.CreateStream();
+            using var line = accelerator.AllocatePageLocked1D<float>(n); using var plane = accelerator.AllocatePageLocked2D<int>(new LongIndex2D(20, 30)); using var none = accelerator.AllocatePageLocked1D<int>(0);
+            for (int i = 0; i < n; i++) line[i] = i * 0.5f;
+            for (int x = 0; x < 20; x++) for (int y = 0; y < 30; y++) plane[x, y] = x * 100 + y;
+            using var lines = accelerator.Allocate1D<float>(n + 2); using var planes = accelerator.Allocate1D<int>(600);
+            lines.MemSetToZero(stream);
+            lines.View.SubView(1, n).AsContiguous().CopyFrom(stream, line.ArrayView); planes.View.AsContiguous().CopyFrom(stream, plane.ArrayView);
+            await stream.SynchronizeAsync();
+            SameElements("the line", await ReadAllAsync(lines.View.AsContiguous()), i => i == 0 || i == n + 1 ? 0f : (i - 1) * 0.5f);
+            var rows = plane.Span.ToArray(); SameElements("the plane", await ReadAllAsync(planes.View.AsContiguous()), i => rows[i]);
+            if (none.Length != 0) throw new Exception($"an array without elements has {none.Length}");
+        });
+    }
+}

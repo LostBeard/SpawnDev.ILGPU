@@ -1471,13 +1471,12 @@ namespace SpawnDev.ILGPU.WebGL
         /// <param name="provider">The extension provider (unused).</param>
         /// <returns><c>default</c>.</returns>
         public override TExtension CreateExtension<TExtension, TExtensionProvider>(TExtensionProvider provider) => default;
-        /// <summary>Page-locked host memory is not supported on WebGL.</summary>
+        /// <summary>Pinned memory as it is: a browser has no page locks, and a copy to the device has read the memory when it returns.</summary>
         /// <typeparam name="T">The element type.</typeparam>
         /// <param name="ptr">The pinned host pointer.</param>
         /// <param name="numElements">The number of elements.</param>
-        /// <returns>Never returns.</returns>
-        /// <exception cref="NotSupportedException">Always.</exception>
-        protected override PageLockScope<T> CreatePageLockFromPinnedInternal<T>(IntPtr ptr, long numElements) => throw new NotSupportedException();
+        /// <returns>A scope that locks nothing.</returns>
+        protected override PageLockScope<T> CreatePageLockFromPinnedInternal<T>(IntPtr ptr, long numElements) => new NullPageLockScope<T>(this, ptr, numElements);
         /// <summary>Group size estimation is not meaningful on WebGL; reports a group size of 1 and returns 1.</summary>
         /// <param name="kernel">The kernel.</param>
         /// <param name="dynamicSharedMemorySize">Dynamic shared memory size in bytes (unused).</param>

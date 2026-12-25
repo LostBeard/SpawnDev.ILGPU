@@ -188,7 +188,7 @@ namespace ILGPU.Algorithms
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public readonly void Execute(LongIndex1D linearIndex)
             {
-                if (linearIndex >= View.Length)
+                if (linearIndex >= View.Extent.X)
                     return;
 
                 long sequenceIndex = (linearIndex / SequenceBatchLength)
@@ -254,9 +254,9 @@ namespace ILGPU.Algorithms
                     return;
                 rawSequencer(
                     stream,
-                    view.Length,
+                    view.Extent.X,
                     new SequenceImplementation<T, TStride, TSequencer>(
-                        view.Length,
+                        view.Extent.X,
                         1L,
                         view,
                         sequencer));
@@ -290,9 +290,9 @@ namespace ILGPU.Algorithms
                     return;
                 rawSequencer(
                     stream,
-                    view.Length,
+                    view.Extent.X,
                     new SequenceImplementation<T, TStride, TSequencer>(
-                        view.Length,
+                        view.Extent.X,
                         sequenceBatchLength,
                         view,
                         sequencer));
@@ -326,7 +326,7 @@ namespace ILGPU.Algorithms
                     return;
                 rawSequencer(
                     stream,
-                    view.Length,
+                    view.Extent.X,
                     new SequenceImplementation<T, TStride, TSequencer>(
                         sequenceLength,
                         1L,
@@ -362,7 +362,7 @@ namespace ILGPU.Algorithms
                     return;
                 rawSequencer(
                     stream,
-                    view.Length,
+                    view.Extent.X,
                     new SequenceImplementation<T, TStride, TSequencer>(
                         sequenceLength,
                         sequenceBatchLength,
