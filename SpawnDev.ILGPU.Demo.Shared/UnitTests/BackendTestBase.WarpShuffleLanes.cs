@@ -56,8 +56,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 }
             }
             Console.WriteLine($"[report] {accelerator.AcceleratorType} WarpSize {accelerator.WarpSize}: SupportsWarpShuffleLanes for {(claimed.Count == 0 ? "none" : string.Join(", ", claimed))}");
-            // a fixed warp that shuffles must at least promise its own width
-            if (accelerator.SupportsWarpShuffle() && accelerator.WarpSize <= 64 && !accelerator.SupportsWarpShuffleLanes(accelerator.WarpSize))
+            // a fixed warp that shuffles must at least promise its own width (Intel's OpenCL chooses a width for each kernel: its device has none)
+            if (accelerator.Device.WarpSize > 0 && accelerator.SupportsWarpShuffle() && accelerator.WarpSize <= 64 && !accelerator.SupportsWarpShuffleLanes(accelerator.WarpSize))
                 errors.Add($"SupportsWarpShuffle() but not SupportsWarpShuffleLanes({accelerator.WarpSize})");
             if (errors.Count > 0) throw new Exception(string.Join("; ", errors));
         });

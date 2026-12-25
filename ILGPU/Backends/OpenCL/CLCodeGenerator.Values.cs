@@ -247,9 +247,12 @@ namespace ILGPU.Backends.OpenCL
                 value.Kind != CompareKind.NotEqual)
             {
                 statement.AppendCommand("||");
+                // both in the compared type: isunordered(half, float) is ambiguous
                 statement.AppendCommand("isunordered(");
+                statement.AppendCast(value.CompareType);
                 statement.AppendArgument(left);
                 statement.AppendCommand(",");
+                statement.AppendCast(value.CompareType);
                 statement.AppendArgument(right);
                 statement.AppendCommand(")");
             }
@@ -1018,8 +1021,10 @@ namespace ILGPU.Backends.OpenCL
             var target = Allocate(value);
 
             using var statement = BeginStatement(target);
-            // an emulated Half is a float pointer here, its field a ushort
-            if (IsFloat16PointerEmulated(value.Type))
+            // an emulated Half is a float pointer here, its field a ushort; the fields of
+            // an inner structure lie directly in the outer one, so the address of the
+            // first one has another type (an error in Intel's compiler)
+            if (IsFloat16PointerEmulated(value.Type) || value.FieldSpan.HasSpan)
                 statement.AppendCast(value.Type);
             statement.AppendCommand(CLInstructions.AddressOfOperation);
             statement.AppendArgument(source);
