@@ -449,7 +449,8 @@ namespace ILGPU.IR.Transformations
             {
                 var value = worklist[worklist.Count - 1];
                 worklist.RemoveAt(worklist.Count - 1);
-                if (value.IsReplaced)
+                // A branch on a constant is not folded here, and has no place in its block
+                if (value.IsReplaced || value is TerminatorValue)
                     continue;
 
                 var blockBuilder = builder[value.BasicBlock];
