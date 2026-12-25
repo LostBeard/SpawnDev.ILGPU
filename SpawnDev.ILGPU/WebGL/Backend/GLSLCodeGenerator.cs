@@ -2518,6 +2518,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // -0: "-0.0" (the negation of 0.0) and even uintBitsToFloat(0x80000000u) came out +0 (folded by ANGLE / D3D;
             // Tuvok 2026-11-09) - OR in a value the compiler cannot prove zero, as OpaqueFloat does
             if (value == 0f && float.IsNegative(value)) return "uintBitsToFloat(0x80000000u | uint(gl_VertexID >> 31))";
+            // Nine digits of the largest float are more than it (3.40282347E+38), and ANGLE makes infinity of a literal above it
+            if (value is float.MaxValue or float.MinValue) return $"uintBitsToFloat(0x{BitConverter.SingleToUInt32Bits(value):X8}u)";
             var str = value.ToString("G9", System.Globalization.CultureInfo.InvariantCulture);
             if (!str.Contains('.') && !str.Contains('e') && !str.Contains('E'))
                 str += ".0";
