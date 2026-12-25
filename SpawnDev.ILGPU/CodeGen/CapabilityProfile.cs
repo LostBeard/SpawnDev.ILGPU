@@ -57,7 +57,8 @@ public sealed record CapabilityProfile
     /// 11 (5.4.98): <c>Asin</c>, <c>Acos</c> and <c>Atan</c> were WGSL's inaccurate ones; <c>Min</c>, <c>Max</c> and <c>Clamp</c> of <c>ulong</c> compared
     /// signed numbers in functions that are not inlined; literals of <c>bool[]</c> and moved pointers read wrong elements.
     /// 12 (5.4.99): fills, sequences, transforms, reductions and scans of views with a stride read and wrote past the end of the view.
-    /// 13 (5.4.99): 64-bit atomics with a lock lost updates on Apple's GPUs; <c>Pow</c> of a negative subnormal number.</remarks>
+    /// 13 (5.4.99): 64-bit atomics with a lock lost updates on Apple's GPUs; <c>Pow</c> of a negative subnormal number.
+    /// 14 (5.4.99): emulated doubles on WebGL could lose their low half, depending on the rest of the shader.</remarks>
     public const int CurrentSchemaVersion = 14;
 
     /// <summary>
