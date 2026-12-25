@@ -54,11 +54,13 @@ foreach (var device in context.Devices)
     Check(Enumerable.Range(0, input.Length).All(i => bytes[i] == ((0x04030201 + i) >> 8 & 255) + 100), device + ": a byte of an int, Asin");
 }
 var bundle = EmbeddedShaderBundles.Get(typeof(Kernels).Assembly);
-Check(bundle is { Entries.Count: 1 } && bundle.Entries[0].Source!.Contains("@compute"), "the library's embedded shader is found and unpacked");
+Check(bundle is { Entries.Count: 1 } && bundle.Entries[0].Source!.Contains("@compute"), "the library's embedded shader is found and unpacked: " + (bundle is null ? "no shaders" : string.Join(", ", bundle.Entries.Select(e => $"{e.Meta.KernelId} {e.Source?.Length}"))) + "; resources: " + string.Join(", ", typeof(Kernels).Assembly.GetManifestResourceNames()));
 Console.WriteLine($"RESULTS: Failed: {failed}");
 return failed;
 ''')
-print(run('dotnet', 'run', '--project', 'App', '-c', 'Release').strip())
+build = run('dotnet', 'build', 'App', '-c', 'Release', '-v:n')
+print('\n'.join('  ' + line.strip()[:300] for line in build.splitlines() if 'shader' in line.lower() or 'precompil' in line.lower()))
+print(run('dotnet', 'run', '--project', 'App', '-c', 'Release', '--no-build').strip())
 bundle = embedded_shaders.read(os.path.join(work, 'Kernels', 'bin', 'Release', 'net10.0', 'Kernels.dll'))
 with open(os.path.join(here, '..', '..', 'SpawnDev.ILGPU', 'CodeGen', 'CapabilityProfile.cs'), encoding='utf-8-sig') as f: schema = f.read().split('CurrentSchemaVersion = ')[1].split(';')[0]
 if not bundle or bundle['CodegenVersion'] != 'v' + schema or len(bundle['Entries']) != 1 or '@compute' not in bundle['Entries'][0]['Source']: sys.exit('embedded_shaders.py does not read the library\'s shader')
