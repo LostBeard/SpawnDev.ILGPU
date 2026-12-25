@@ -1353,10 +1353,16 @@ namespace PlaywrightMultiTest
         /// with "free device memory fell to 0 MiB", and the same test passed 3 of 3 alone. They run in Phase C: last, alone, after the browser has closed.
         /// Tests named <c>*_DeviceExclusive</c> run there too (MaxBufferLength_AtTheLimitAllocatesAndBinds_DeviceExclusive: one
         /// buffer of the backend's whole per-buffer limit, up to 2 GiB on WebGPU, which concurrent lanes on the card must not race).
+        /// Tests that measure (<c>*_Report</c>, <c>*Benchmark*</c>) as well: beside another lane on the same card their times mean nothing.
         /// </summary>
         private static bool IsDeviceExclusive(ProjectTest t) =>
             (t.TestMethodName ?? t.Name).StartsWith("Tests_MemoryPressure_", StringComparison.Ordinal)
-            || (t.TestMethodName ?? t.Name).EndsWith("_DeviceExclusive", StringComparison.Ordinal);
+            || (t.TestMethodName ?? t.Name).EndsWith("_DeviceExclusive", StringComparison.Ordinal)
+            || IsMeasurement(t);
+
+        private static bool IsMeasurement(ProjectTest t) =>
+            (t.TestMethodName ?? t.Name).EndsWith("_Report", StringComparison.Ordinal)
+            || (t.TestMethodName ?? t.Name).Contains("Benchmark", StringComparison.Ordinal);
 
         /// <summary>
         /// The radix sorts on the two-lane Velocity accelerator: 17 tests, 28 % of the CPU lane's process time in the 5.4.79 gate
@@ -1537,7 +1543,7 @@ namespace PlaywrightMultiTest
                 await RunLaneSequentialAsync(wasm, blazor).ConfigureAwait(false);
             }
 
-            // ── Phase C: tests that fill the GPU's memory, LAST and alone (see IsDeviceExclusive) ──
+            // ── Phase C: tests that fill the GPU's memory or measure times, LAST and alone (see IsDeviceExclusive) ──
             // Not between A and B: the browser's GPU process still held and released memory there, and the 5.4.64 gate failed
             // Tests_MemoryPressure_ReclaimsIdleMemoryBeforeAllocating in that slot too ("free device memory fell to 148 MiB"; 3 of 3 alone).
             // So any browser one runs while the page is up, then the browser CLOSES (Shutdown tolerates that), then the desktop ones run

@@ -669,6 +669,9 @@ namespace ILGPU.Algorithms
         {
             int groupDim = GetSortGroupDim(accelerator);
             int numGroups = XMath.DivRoundUp(length, groupDim * ElementsPerThread);
+            // The indices of the last group have to fit
+            IndexTypeExtensions.AssertIntIndexRange(
+                (long)numGroups * groupDim * ElementsPerThread);
             int maxGridDim = Math.Max(accelerator.MaxNumThreads / groupDim, 1);
             return (Math.Min(numGroups, maxGridDim), groupDim, numGroups);
         }

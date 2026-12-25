@@ -198,8 +198,10 @@ namespace ILGPU.Algorithms
                 // Multi-pass scan: add padding for TempViewManager 256-byte alignment.
                 // CreateMultiPassScan makes 1 Allocate() call from TempViewManager,
                 // plus the internal scan chain may add 1 more.
+                // One boundary per group, and there are at most as many groups as threads
+                // in a group.
                 _ => Interop.ComputeRelativeSizeOf<int, T>(
-                    accelerator.MaxNumGroupsExtent.Item1 + 1)
+                    Math.Max(accelerator.MaxNumGroupsExtent.Item1, MaxThreadsPerGroup) + 1)
                     + 2 * 63, // 2 allocations × 63 ints max padding
             };
         }
@@ -209,98 +211,128 @@ namespace ILGPU.Algorithms
         #region Scan Primitives
 
         /// <summary>
-        /// An abstract scan implementation that implements required low-level scan
-        /// functionality.
+        /// The number of consecutive elements each thread scans at a time. A scan over the
+        /// threads of a group has barriers and costs the same for one element per thread and
+        /// for many.
+        /// </summary>
+        private const int ElementsPerThread = 16;
+
+        /// <summary>
+        /// The largest number of threads of a group in the multi-pass scan.
+        /// </summary>
+        private const int MaxThreadsPerGroup = 256;
+
+        /// <summary>
+        /// Divides the elements among groups.
+        /// </summary>
+        /// <param name="length">The number of elements to scan.</param>
+        /// <param name="groupDim">The number of threads per group.</param>
+        /// <param name="maxGridDim">The largest number of groups.</param>
+        /// <param name="numIterationsPerGroup">
+        /// The number of elements per thread: a multiple of
+        /// <see cref="ElementsPerThread"/>.
+        /// </param>
+        /// <returns>The number of groups.</returns>
+        private static int GetNumTiles(
+            int length,
+            int groupDim,
+            int maxGridDim,
+            out int numIterationsPerGroup)
+        {
+            int numRows = XMath.DivRoundUp(length, groupDim * ElementsPerThread);
+            int gridDim = Math.Min(numRows, Math.Max(maxGridDim, 1));
+            numIterationsPerGroup =
+                XMath.DivRoundUp(numRows, gridDim) * ElementsPerThread;
+            // The indices of the last row have to fit
+            IndexTypeExtensions.AssertIntIndexRange(
+                (long)gridDim * groupDim * numIterationsPerGroup);
+            return gridDim;
+        }
+
+        /// <summary>
+        /// The difference between an inclusive and an exclusive scan.
         /// </summary>
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TScanOperation">The scan operation.</typeparam>
-        internal interface IScanImplementation<T, TScanOperation>
-            : IGroupScan<T, TScanOperation>
+        internal interface IScanStep<T, TScanOperation>
             where T : unmanaged
             where TScanOperation : struct, IScanReduceOperation<T>
         {
             /// <summary>
-            /// Performs an all-reduction for all threads in the current group.
+            /// Returns the result for the next element.
             /// </summary>
-            /// <param name="value">The value from the current thread.</param>
-            /// <returns>The reduced value.</returns>
-            T AllReduce(T value);
-
-            /// <summary>
-            /// Prepares all threads in the current group for the next iteration
-            /// of a multi-iteration scan.
-            /// </summary>
-            T NextIteration(T lastBoundary, T currentBoundary, T currentValue);
+            /// <param name="scanned">
+            /// The scan of all elements before this one. Receives the one including it.
+            /// </param>
+            /// <param name="value">The element.</param>
+            T Next(ref T scanned, T value);
         }
 
         /// <summary>
-        /// An inclusive-scan implementation.
+        /// The step of an inclusive scan.
         /// </summary>
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TScanOperation">The scan operation.</typeparam>
-        readonly struct InclusiveScanImplementation<T, TScanOperation>
-            : IScanImplementation<T, TScanOperation>
+        readonly struct InclusiveScanStep<T, TScanOperation> : IScanStep<T, TScanOperation>
             where T : unmanaged
             where TScanOperation : struct, IScanReduceOperation<T>
         {
-            /// <summary cref="IGroupScan{T, TScanOperation}.Scan(T)"/>
+            /// <summary cref="IScanStep{T, TScanOperation}.Next(ref T, T)"/>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public T Scan(T value) => InclusiveScan<T, TScanOperation>(value);
-
-            /// <summary cref="IGroupScan{T, TScanOperation}.Scan(
-            /// T, out ScanBoundaries{T})"/>
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public T Scan(T value, out ScanBoundaries<T> boundaries) =>
-                InclusiveScanWithBoundaries<T, TScanOperation>(value, out boundaries);
-
-            /// <summary cref="IScanImplementation{T, TScanOperation}.AllReduce(T)"/>
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public T AllReduce(T value) =>
-                AllReduce<T, TScanOperation>(value);
-
-            /// <summary cref="IScanImplementation{T, TScanOperation}.
-            /// NextIteration(T, T, T)"/>
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public T NextIteration(T leftBoundary, T rightBoundary, T currentValue) =>
-                InclusiveScanNextIteration<T, TScanOperation>(
-                    leftBoundary,
-                    rightBoundary,
-                    currentValue);
+            public T Next(ref T scanned, T value)
+            {
+                TScanOperation scanOperation = default;
+                scanned = scanOperation.Apply(scanned, value);
+                return scanned;
+            }
         }
 
         /// <summary>
-        /// An exclusive-scan implementation.
+        /// The step of an exclusive scan.
         /// </summary>
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TScanOperation">The scan operation.</typeparam>
-        readonly struct ExclusiveScanImplementation<T, TScanOperation>
-            : IScanImplementation<T, TScanOperation>
+        readonly struct ExclusiveScanStep<T, TScanOperation> : IScanStep<T, TScanOperation>
             where T : unmanaged
             where TScanOperation : struct, IScanReduceOperation<T>
         {
-            /// <summary cref="IGroupScan{T, TScanOperation}.Scan(T)"/>
+            /// <summary cref="IScanStep{T, TScanOperation}.Next(ref T, T)"/>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public T Scan(T value) => ExclusiveScan<T, TScanOperation>(value);
+            public T Next(ref T scanned, T value)
+            {
+                TScanOperation scanOperation = default;
+                T result = scanned;
+                scanned = scanOperation.Apply(scanned, value);
+                return result;
+            }
+        }
 
-            /// <summary cref="IGroupScan{T, TScanOperation}.Scan(
-            /// T, out ScanBoundaries{T})"/>
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public T Scan(T value, out ScanBoundaries<T> boundaries) =>
-                ExclusiveScanWithBoundaries<T, TScanOperation>(value, out boundaries);
-
-            /// <summary cref="IScanImplementation{T, TScanOperation}.AllReduce(T)"/>
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public T AllReduce(T value) =>
-                AllReduce<T, TScanOperation>(value);
-
-            /// <summary cref="IScanImplementation{T, TScanOperation}.
-            /// NextIteration(T, T, T)"/>
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public T NextIteration(T leftBoundary, T rightBoundary, T currentValue) =>
-                ExclusiveScanNextIteration<T, TScanOperation>(
-                    leftBoundary,
-                    rightBoundary,
-                    currentValue);
+        /// <summary>
+        /// Combines the consecutive elements of this thread.
+        /// </summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <typeparam name="TStrideIn">The stride of the input view.</typeparam>
+        /// <typeparam name="TScanOperation">The scan-operation type.</typeparam>
+        /// <param name="input">The input view.</param>
+        /// <param name="first">The index of the first element of this thread.</param>
+        /// <param name="end">The end of the elements (exclusive).</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static T CombineElements<T, TStrideIn, TScanOperation>(
+            ArrayView1D<T, TStrideIn> input,
+            int first,
+            int end)
+            where T : unmanaged
+            where TStrideIn : struct, IStride1D
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            TScanOperation scanOperation = default;
+            T value = first < end ? input[first] : scanOperation.Identity;
+            for (int i = first + 1; i < first + ElementsPerThread; ++i)
+            {
+                if (i < end)
+                    value = scanOperation.Apply(value, input[i]);
+            }
+            return value;
         }
 
         /// <summary>
@@ -309,48 +341,33 @@ namespace ILGPU.Algorithms
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TStrideIn">The stride of the input view.</typeparam>
         /// <typeparam name="TScanOperation">The scan-operation type.</typeparam>
-        /// <typeparam name="TGroupScanImplementation">
-        /// The group-scan implementation type.
-        /// </typeparam>
         /// <param name="tileInfo">The current tile info.</param>
         /// <param name="input">The input view.</param>
         /// <returns>The resolved right boundary for all threads in the group.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static T ComputeTileRightBoundary<
-            T,
-            TStrideIn,
-            TScanOperation,
-            TGroupScanImplementation>(
+        private static T ComputeTileRightBoundary<T, TStrideIn, TScanOperation>(
             TileInfo tileInfo,
             ArrayView1D<T, TStrideIn> input)
             where T : unmanaged
             where TStrideIn : struct, IStride1D
             where TScanOperation : struct, IScanReduceOperation<T>
-            where TGroupScanImplementation
-                : struct, IScanImplementation<T, TScanOperation>
         {
             TScanOperation scanOperation = default;
-            TGroupScanImplementation groupScan = default;
-
-            T rightBoundary = tileInfo.StartIndex < tileInfo.MaxLength ?
-                input[tileInfo.StartIndex] :
-                scanOperation.Identity;
-
-            // Perform a scan of all items in this group
-            rightBoundary = groupScan.AllReduce(rightBoundary);
-
-            // Perform a linear scan over all elements in the current tile
+            T rightBoundary = scanOperation.Identity;
+            int firstRow = Grid.IdxX * tileInfo.TileSize;
             for (
-                int i = tileInfo.StartIndex + Group.DimX;
-                i < tileInfo.EndIndex;
-                i += Group.DimX)
+                int row = firstRow;
+                row < tileInfo.MaxLength;
+                row += Group.DimX * ElementsPerThread)
             {
-                var inputValue = i < tileInfo.MaxLength
-                    ? input[i]
-                    : scanOperation.Identity;
-
-                var reduced = groupScan.AllReduce(inputValue);
-                rightBoundary = scanOperation.Apply(rightBoundary, reduced);
+                T value = CombineElements<T, TStrideIn, TScanOperation>(
+                    input,
+                    row + Group.IdxX * ElementsPerThread,
+                    tileInfo.MaxLength);
+                T reduced = AllReduce<T, TScanOperation>(value);
+                rightBoundary = row > firstRow
+                    ? scanOperation.Apply(rightBoundary, reduced)
+                    : reduced;
             }
             return rightBoundary;
         }
@@ -362,9 +379,7 @@ namespace ILGPU.Algorithms
         /// <typeparam name="TStrideIn">The stride of the input view.</typeparam>
         /// <typeparam name="TStrideOut">The stride of the output view.</typeparam>
         /// <typeparam name="TScanOperation">The scan-operation type.</typeparam>
-        /// <typeparam name="TGroupScanImplementation">
-        /// The group-scan implementation type.
-        /// </typeparam>
+        /// <typeparam name="TScanStep">Inclusive or exclusive.</typeparam>
         /// <param name="tileInfo">The current tile info.</param>
         /// <param name="input">The input view.</param>
         /// <param name="output">The output view.</param>
@@ -377,7 +392,7 @@ namespace ILGPU.Algorithms
             TStrideIn,
             TStrideOut,
             TScanOperation,
-            TGroupScanImplementation>(
+            TScanStep>(
             TileInfo tileInfo,
             ArrayView1D<T, TStrideIn> input,
             ArrayView1D<T, TStrideOut> output,
@@ -386,39 +401,45 @@ namespace ILGPU.Algorithms
             where TStrideIn : struct, IStride1D
             where TStrideOut : struct, IStride1D
             where TScanOperation : struct, IScanReduceOperation<T>
-            where TGroupScanImplementation :
-            struct, IScanImplementation<T, TScanOperation>
+            where TScanStep : struct, IScanStep<T, TScanOperation>
         {
             TScanOperation scanOperation = default;
-            TGroupScanImplementation groupScan = default;
+            TScanStep scanStep = default;
 
-            // Fetch initial current value
-            T inputValue = tileInfo.StartIndex < tileInfo.MaxLength ?
-                input[tileInfo.StartIndex] :
-                scanOperation.Identity;
-
-            // Perform a scan of all items in this group
-            var current = groupScan.Scan(inputValue, out var localBoundaries);
-
-            if (tileInfo.StartIndex < tileInfo.MaxLength)
-                output[tileInfo.StartIndex] = scanOperation.Apply(leftBoundary, current);
-
-            // Adjust all scan results according to the previously computed result
+            T value = scanOperation.Identity;
+            ScanBoundaries<T> boundaries = default;
+            int firstRow = Grid.IdxX * tileInfo.TileSize;
             for (
-                int i = tileInfo.StartIndex + Group.DimX;
-                i < tileInfo.EndIndex;
-                i += Group.DimX)
+                int row = firstRow;
+                row < tileInfo.MaxLength;
+                row += Group.DimX * ElementsPerThread)
             {
-                leftBoundary = groupScan.NextIteration(
+                // Everything before this row
+                if (row > firstRow)
+                {
+                    leftBoundary = ExclusiveScanNextIteration<T, TScanOperation>(
+                        leftBoundary,
+                        boundaries.RightBoundary,
+                        value);
+                }
+
+                // Everything before the elements of this thread
+                int first = row + Group.IdxX * ElementsPerThread;
+                value = CombineElements<T, TStrideIn, TScanOperation>(
+                    input,
+                    first,
+                    tileInfo.MaxLength);
+                T scanned = scanOperation.Apply(
                     leftBoundary,
-                    localBoundaries.RightBoundary,
-                    inputValue);
+                    ExclusiveScanWithBoundaries<T, TScanOperation>(
+                        value,
+                        out boundaries));
 
-                inputValue = i < tileInfo.MaxLength ? input[i] : scanOperation.Identity;
-
-                current = groupScan.Scan(inputValue, out localBoundaries);
-                if (i < tileInfo.MaxLength)
-                    output[i] = scanOperation.Apply(leftBoundary, current);
+                for (int i = first; i < first + ElementsPerThread; ++i)
+                {
+                    if (i < tileInfo.MaxLength)
+                        output[i] = scanStep.Next(ref scanned, input[i]);
+                }
             }
         }
 
@@ -433,10 +454,7 @@ namespace ILGPU.Algorithms
         /// <typeparam name="TStrideIn">The stride of the input view.</typeparam>
         /// <typeparam name="TStrideOut">The stride of the output view.</typeparam>
         /// <typeparam name="TScanOperation">The scan operation.</typeparam>
-        /// <typeparam name="TGroupScanImplementation">
-        /// The actual group-scan implementation that provides the required group-level
-        /// functionality.
-        /// </typeparam>
+        /// <typeparam name="TScanStep">Inclusive or exclusive.</typeparam>
         /// <param name="input">The input elements to scan.</param>
         /// <param name="output">The output view to store the scanned values.</param>
         internal static void SingleGroupScanKernel<
@@ -444,16 +462,14 @@ namespace ILGPU.Algorithms
             TStrideIn,
             TStrideOut,
             TScanOperation,
-            TGroupScanImplementation>(
+            TScanStep>(
             ArrayView1D<T, TStrideIn> input,
             ArrayView1D<T, TStrideOut> output)
             where T : unmanaged
             where TStrideIn : struct, IStride1D
             where TStrideOut : struct, IStride1D
             where TScanOperation : struct, IScanReduceOperation<T>
-            where TGroupScanImplementation :
-                struct,
-                IScanImplementation<T, TScanOperation>
+            where TScanStep : struct, IScanStep<T, TScanOperation>
         {
             var tileInfo = new TileInfo(
                 input.IntExtent.X,
@@ -466,7 +482,7 @@ namespace ILGPU.Algorithms
                 TStrideIn,
                 TStrideOut,
                 TScanOperation,
-                TGroupScanImplementation>(
+                TScanStep>(
                 tileInfo,
                 input,
                 output,
@@ -506,7 +522,7 @@ namespace ILGPU.Algorithms
                         TStrideIn,
                         TStrideOut,
                         TScanOperation,
-                        InclusiveScanImplementation<T, TScanOperation>>);
+                        InclusiveScanStep<T, TScanOperation>>);
             }
             else
             {
@@ -517,7 +533,7 @@ namespace ILGPU.Algorithms
                         TStrideIn,
                         TStrideOut,
                         TScanOperation,
-                        ExclusiveScanImplementation<T, TScanOperation>>);
+                        ExclusiveScanStep<T, TScanOperation>>);
             }
             return (stream, input, output, temp) =>
             {
@@ -547,10 +563,7 @@ namespace ILGPU.Algorithms
         /// <typeparam name="TStrideIn">The stride of the input view.</typeparam>
         /// <typeparam name="TStrideOut">The stride of the output view.</typeparam>
         /// <typeparam name="TScanOperation">The scan operation.</typeparam>
-        /// <typeparam name="TGroupScanImplementation">
-        /// The actual group-scan implementation that provides the required group-level
-        /// functionality.
-        /// </typeparam>
+        /// <typeparam name="TScanStep">Inclusive or exclusive.</typeparam>
         /// <param name="input">The input elements to scan.</param>
         /// <param name="output">The output view to store the scanned values.</param>
         /// <param name="sequentialGroupExecutor">
@@ -567,7 +580,7 @@ namespace ILGPU.Algorithms
             TStrideIn,
             TStrideOut,
             TScanOperation,
-            TGroupScanImplementation>(
+            TScanStep>(
             ArrayView1D<T, TStrideIn> input,
             ArrayView1D<T, TStrideOut> output,
             SequentialGroupExecutor sequentialGroupExecutor,
@@ -577,9 +590,7 @@ namespace ILGPU.Algorithms
             where TStrideIn : struct, IStride1D
             where TStrideOut : struct, IStride1D
             where TScanOperation : struct, IScanReduceOperation<T>
-            where TGroupScanImplementation :
-                struct,
-                IScanImplementation<T, TScanOperation>
+            where TScanStep : struct, IScanStep<T, TScanOperation>
         {
             var tileInfo = new TileInfo(input.IntExtent.X, numIterationsPerGroup);
 
@@ -591,8 +602,7 @@ namespace ILGPU.Algorithms
             T rightBoundary = ComputeTileRightBoundary<
                 T,
                 TStrideIn,
-                TScanOperation,
-                TGroupScanImplementation>(
+                TScanOperation>(
                 tileInfo,
                 input);
 
@@ -624,7 +634,7 @@ namespace ILGPU.Algorithms
                 TStrideIn,
                 TStrideOut,
                 TScanOperation,
-                TGroupScanImplementation>(
+                TScanStep>(
                 tileInfo,
                 input,
                 output,
@@ -682,7 +692,7 @@ namespace ILGPU.Algorithms
                         TStrideIn,
                         TStrideOut,
                         TScanOperation,
-                        InclusiveScanImplementation<T,
+                        InclusiveScanStep<T,
                         TScanOperation>>);
             }
             else
@@ -698,7 +708,7 @@ namespace ILGPU.Algorithms
                         TStrideIn,
                         TStrideOut,
                         TScanOperation,
-                        ExclusiveScanImplementation<T,
+                        ExclusiveScanStep<T,
                         TScanOperation>>);
             }
 
@@ -725,13 +735,16 @@ namespace ILGPU.Algorithms
 
                 initializer(stream, temp.SubView(0, viewManager.NumInts), default);
 
-                var extent = accelerator.ComputeGridStrideLoopExtent(
+                var (maxGridDim, groupDim) = accelerator.MaxNumGroupsExtent;
+                int gridDim = GetNumTiles(
                     input.IntExtent.X,
+                    groupDim,
+                    maxGridDim,
                     out int numIterationsPerGroup);
 
                 kernel(
                     stream,
-                    extent,
+                    (gridDim, groupDim),
                     input,
                     output,
                     new SequentialGroupExecutor(executorView),
@@ -750,10 +763,6 @@ namespace ILGPU.Algorithms
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TStrideIn">The stride of the input view.</typeparam>
         /// <typeparam name="TScanOperation">The scan operation.</typeparam>
-        /// <typeparam name="TGroupScanImplementation">
-        /// The actual group-scan implementation that provides the required group-level
-        /// functionality.
-        /// </typeparam>
         /// <param name="input">The input elements to scan.</param>
         /// <param name="rightBoundaries">The right boundaries to store.</param>
         /// <param name="numIterationsPerGroup">
@@ -762,25 +771,20 @@ namespace ILGPU.Algorithms
         internal static void MultiPassScanKernel1<
             T,
             TStrideIn,
-            TScanOperation,
-            TGroupScanImplementation>(
+            TScanOperation>(
             ArrayView1D<T, TStrideIn> input,
             ArrayView<T> rightBoundaries,
             Index1D numIterationsPerGroup)
             where T : unmanaged
             where TStrideIn : struct, IStride1D
             where TScanOperation : struct, IScanReduceOperation<T>
-            where TGroupScanImplementation :
-                struct,
-                IScanImplementation<T, TScanOperation>
         {
             var tileInfo = new TileInfo(input.IntExtent.X, numIterationsPerGroup);
 
             T rightBoundary = ComputeTileRightBoundary<
                 T,
                 TStrideIn,
-                TScanOperation,
-                TGroupScanImplementation>(
+                TScanOperation>(
                 tileInfo,
                 input);
 
@@ -795,10 +799,7 @@ namespace ILGPU.Algorithms
         /// <typeparam name="TStrideIn">The stride of the input view.</typeparam>
         /// <typeparam name="TStrideOut">The stride of the output view.</typeparam>
         /// <typeparam name="TScanOperation">The scan operation.</typeparam>
-        /// <typeparam name="TGroupScanImplementation">
-        /// The actual group-scan implementation that provides the required group-level
-        /// functionality.
-        /// </typeparam>
+        /// <typeparam name="TScanStep">Inclusive or exclusive.</typeparam>
         /// <param name="input">The input elements to scan.</param>
         /// <param name="rightBoundaries">The right boundaries to use.</param>
         /// <param name="output">The scanned values.</param>
@@ -810,7 +811,7 @@ namespace ILGPU.Algorithms
             TStrideIn,
             TStrideOut,
             TScanOperation,
-            TGroupScanImplementation>(
+            TScanStep>(
             ArrayView1D<T, TStrideIn> input,
             ArrayView<T> rightBoundaries,
             ArrayView1D<T, TStrideOut> output,
@@ -819,9 +820,7 @@ namespace ILGPU.Algorithms
             where TStrideIn : struct, IStride1D
             where TStrideOut : struct, IStride1D
             where TScanOperation : struct, IScanReduceOperation<T>
-            where TGroupScanImplementation :
-                struct,
-                IScanImplementation<T, TScanOperation>
+            where TScanStep : struct, IScanStep<T, TScanOperation>
         {
             var tileInfo = new TileInfo(input.IntExtent.X, numIterationsPerGroup);
 
@@ -841,7 +840,7 @@ namespace ILGPU.Algorithms
                 TStrideIn,
                 TStrideOut,
                 TScanOperation,
-                TGroupScanImplementation>(
+                TScanStep>(
                 tileInfo,
                 input,
                 output,
@@ -870,43 +869,25 @@ namespace ILGPU.Algorithms
             where TStrideOut : struct, IStride1D
             where TScanOperation : struct, IScanReduceOperation<T>
         {
-            // Pass the workgroup size as a kernel specialization so that backends
-            // with compile-time workgroup sizes (WebGPU/WGSL) can bake the correct
-            // @workgroup_size into the shader.  ComputeGridStrideLoopExtent always
-            // returns MaxNumThreadsPerGroup as groupDim, so this is safe.
-            var scanSpec = new KernelSpecialization(
-                accelerator.MaxNumThreadsPerGroup, null);
+            // Backends with workgroup sizes known at compile time (WebGPU) need the size here
+            int groupDim = Math.Min(accelerator.MaxNumThreadsPerGroup, MaxThreadsPerGroup);
+            var scanSpec = new KernelSpecialization(groupDim, null);
 
-            Action<AcceleratorStream, KernelConfig, ArrayView1D<T, TStrideIn>,
-                ArrayView<T>, Index1D> pass1Kernel;
-            Action<AcceleratorStream, KernelConfig, ArrayView1D<T, TStrideIn>,
-                ArrayView<T>, ArrayView1D<T, TStrideOut>, Index1D> pass2Kernel;
-            if (kind == ScanKind.Inclusive)
-            {
-                pass1Kernel = accelerator.LoadKernel<
-                    ArrayView1D<T, TStrideIn>, ArrayView<T>, Index1D>(
-                    MultiPassScanKernel1<T, TStrideIn, TScanOperation,
-                        InclusiveScanImplementation<T, TScanOperation>>,
-                    scanSpec);
-                pass2Kernel = accelerator.LoadKernel<ArrayView1D<T, TStrideIn>,
+            var pass1Kernel = accelerator.LoadKernel<
+                ArrayView1D<T, TStrideIn>, ArrayView<T>, Index1D>(
+                MultiPassScanKernel1<T, TStrideIn, TScanOperation>,
+                scanSpec);
+            var pass2Kernel = kind == ScanKind.Inclusive
+                ? accelerator.LoadKernel<ArrayView1D<T, TStrideIn>,
                     ArrayView<T>, ArrayView1D<T, TStrideOut>, Index1D>(
                     MultiPassScanKernel2<T, TStrideIn, TStrideOut, TScanOperation,
-                        InclusiveScanImplementation<T, TScanOperation>>,
-                    scanSpec);
-            }
-            else
-            {
-                pass1Kernel = accelerator.LoadKernel<
-                    ArrayView1D<T, TStrideIn>, ArrayView<T>, Index1D>(
-                    MultiPassScanKernel1<T, TStrideIn, TScanOperation,
-                        ExclusiveScanImplementation<T, TScanOperation>>,
-                    scanSpec);
-                pass2Kernel = accelerator.LoadKernel<ArrayView1D<T, TStrideIn>,
+                        InclusiveScanStep<T, TScanOperation>>,
+                    scanSpec)
+                : accelerator.LoadKernel<ArrayView1D<T, TStrideIn>,
                     ArrayView<T>, ArrayView1D<T, TStrideOut>, Index1D>(
                     MultiPassScanKernel2<T, TStrideIn, TStrideOut, TScanOperation,
-                        ExclusiveScanImplementation<T, TScanOperation>>,
+                        ExclusiveScanStep<T, TScanOperation>>,
                     scanSpec);
-            }
 
             return (stream, input, output, temp) =>
             {
@@ -922,18 +903,13 @@ namespace ILGPU.Algorithms
                         ErrorMessages.NotSupportedArrayView64);
                 }
 
-                int numElements = input.IntExtent.X;
-                var (gridDim, groupDim) = accelerator.ComputeGridStrideLoopExtent(
-                    numElements,
-                    out int numIterationsPerGroup);
                 // The second pass scans the boundaries of all groups in each group, so
-                // there cannot be more groups than threads in a group.
-                if (gridDim > groupDim)
-                {
-                    gridDim = groupDim;
-                    numIterationsPerGroup =
-                        XMath.DivRoundUp(numElements, gridDim * groupDim);
-                }
+                // there cannot be more groups than threads in a group
+                int gridDim = GetNumTiles(
+                    input.IntExtent.X,
+                    groupDim,
+                    Math.Min(accelerator.MaxNumThreads / groupDim, groupDim),
+                    out int numIterationsPerGroup);
 
                 var viewManager = new TempViewManager(temp, nameof(temp));
                 var boundaries = viewManager.Allocate<T>(gridDim);
