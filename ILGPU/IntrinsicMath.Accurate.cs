@@ -1723,7 +1723,7 @@ namespace ILGPU
                     if (p <= 128.0f && (n < 128 || e < 1.0f))
                         result = Scale(e, n);
                 }
-                if (x < 0)
+                if (float.IsNegative(x))                       // x < 0 is false for a subnormal x on some GPUs
                 {
                     if (MathF.Truncate(y) != y)
                         return float.NaN;

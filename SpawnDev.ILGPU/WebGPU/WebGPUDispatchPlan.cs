@@ -491,7 +491,7 @@ public sealed class WebGPUDispatchPlan : IDisposable
     /// row per pass in plan order with its workgroup counts (5.4.53; which shape of a kernel is slow, e.g. a GEMM whose late
     /// small layers launch few workgroups; <c>ms</c> null for a pass without a valid duration, and the last pass has no row
     /// when the pass count is a multiple of 4096), or <c>{"supported":false,"reason":...}</c> when the device
-    /// lacks the feature. Runs the SAME dispatches as <see cref="ReplayAsync"/> (same validity
+    /// lacks the feature (the plan runs all the same). Runs the SAME dispatches as <see cref="ReplayAsync"/> (same validity
     /// contract) and waits for GPU completion internally - no separate SynchronizeAsync needed.
     /// Diagnostic path: per-pass timestampWrites add overhead; do not use it for frame timing.
     /// NOTE: Chrome quantizes GPU timestamps to 100us unless launched with
@@ -507,7 +507,14 @@ public sealed class WebGPUDispatchPlan : IDisposable
         var device = _accelerator.NativeAccelerator.NativeDevice
             ?? throw new InvalidOperationException("WebGPU device unavailable (lost or disposed).");
         _accelerator.FlushPendingCommands();   // same stale-input ordering contract as ReplayAsync
-        return await SpawnJSRuntime.Instance.CallAsync<GPUDevice, SpawnDev.SpawnJS.JSObjects.Array, string>("ilgpuWebGPUPlan.replayTimed", device, _plan);
+        var times = await SpawnJSRuntime.Instance.CallAsync<GPUDevice, SpawnDev.SpawnJS.JSObjects.Array, string>("ilgpuWebGPUPlan.replayTimed", device, _plan);
+        if (times.StartsWith("{\"supported\":false", StringComparison.Ordinal))
+        {
+            // nothing to measure with, nothing was launched: the results are due all the same
+            await ReplayAsync();
+            await _accelerator.SynchronizeAsync();
+        }
+        return times;
     }
 
     /// <summary>

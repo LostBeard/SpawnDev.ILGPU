@@ -6913,233 +6913,134 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
                  string valWgslType = TypeGenerator[value.Value.Type];
                  
-                 string prefix = valWgslType switch
-                 {
-                     "emu_f64" => "f64",
-                     "emu_u64" => "u64",
-                     "emu_i64" => value.IsUnsigned ? "u64" : "i64",
-                     _ => value.IsUnsigned ? "u64" : "i64"
-                 };
-
-                 string emuOp = value.Kind switch
-                 {
-                     global::ILGPU.IR.Values.AtomicKind.Max => $"{prefix}_max",
-                     global::ILGPU.IR.Values.AtomicKind.Min => $"{prefix}_min",
-                     global::ILGPU.IR.Values.AtomicKind.Add => $"{prefix}_add",
-                     global::ILGPU.IR.Values.AtomicKind.Exchange => null,
-                     _ => $"{prefix}_add"
-                 };
-
                  string baseIdxVar = $"{ptrStr}_base_idx";
-
-                 if (emuOp != null)
+                 if (_lockBufferNames.TryGetValue((emulInfo.ParamIndex, emulInfo.FieldIdx), out var lockName))
                  {
-                     string oldVar = $"_emu64_old_{target.Name}";
-                     if (valWgslType == "emu_f64")
-                     {
-                         // f64 atomics: stored as two u32 words (IEEE-754 bits).
-                         // Min/Max/Exchange/Add all need spinlock (both words must be consistent).
-                         bool needsF64Lock = value.Kind == global::ILGPU.IR.Values.AtomicKind.Min
-                             || value.Kind == global::ILGPU.IR.Values.AtomicKind.Max
-                             || value.Kind == global::ILGPU.IR.Values.AtomicKind.Exchange
-                             || value.Kind == global::ILGPU.IR.Values.AtomicKind.Add;
-                         if (needsF64Lock)
-                         {
-                             var lockKeyF64 = (emulInfo.ParamIndex, emulInfo.FieldIdx);
-                             if (!_lockBufferNames.TryGetValue(lockKeyF64, out var lockNameF64))
-                                 throw new System.InvalidOperationException($"No lock buffer for param{emulInfo.ParamIndex} field{emulInfo.FieldIdx} - ScanForAtomicUsage should have detected f64 {value.Kind}");
-                             string lockIdxF64 = $"u32({baseIdxVar}) / 2u";
-                             string oldLoF64 = $"_sl_old_lo_{target.Name}";
-                             string oldHiF64 = $"_sl_old_hi_{target.Name}";
-
-                             AppendLine($"// f64 {value.Kind}: spinlock on {lockNameF64}");
-                             AppendLine($"loop {{");
-                             PushIndent();
-                             AppendLine($"let _sl_cas_{target.Name} = atomicCompareExchangeWeak(&{lockNameF64}[{lockIdxF64}], 0u, 1u);");
-                             AppendLine($"if (_sl_cas_{target.Name}.exchanged) {{");
-                             PushIndent();
-                             // Critical section: read raw bits, convert to f64, compare, write if needed
-                             AppendLine($"let {oldLoF64} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar})]);");
-                             AppendLine($"let {oldHiF64} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar}) + 1u]);");
-                             AppendLine($"let _sl_old_f64_{target.Name} = f64_from_ieee754_bits({oldLoF64}, {oldHiF64});");
-                             if (value.Kind == global::ILGPU.IR.Values.AtomicKind.Exchange)
-                             {
-                                 string ieeeBitsExch = $"_sl_ieee_{target.Name}";
-                                 AppendLine($"let {ieeeBitsExch} = f64_to_ieee754_bits({val});");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {ieeeBitsExch}.x);");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {ieeeBitsExch}.y);");
-                             }
-                             else if (value.Kind == global::ILGPU.IR.Values.AtomicKind.Add)
-                             {
-                                 // Add: compute new = f64_add(old, val), store unconditionally
-                                 string ieeeBitsNew = $"_sl_ieee_{target.Name}";
-                                 AppendLine($"let _sl_new_f64_{target.Name} = f64_add(_sl_old_f64_{target.Name}, {val});");
-                                 AppendLine($"let {ieeeBitsNew} = f64_to_ieee754_bits(_sl_new_f64_{target.Name});");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {ieeeBitsNew}.x);");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {ieeeBitsNew}.y);");
-                             }
-                             else
-                             {
-                                 // Min/Max: compare using f64 emulation, conditionally write
-                                 string cmpFnF64 = value.Kind == global::ILGPU.IR.Values.AtomicKind.Max ? "f64_gt" : "f64_lt";
-                                 AppendLine($"if ({cmpFnF64}({val}, _sl_old_f64_{target.Name})) {{");
-                                 PushIndent();
-                                 string ieeeBitsNew = $"_sl_ieee_{target.Name}";
-                                 AppendLine($"let {ieeeBitsNew} = f64_to_ieee754_bits({val});");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {ieeeBitsNew}.x);");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {ieeeBitsNew}.y);");
-                                 PopIndent();
-                                 AppendLine($"}}");
-                             }
-                             AppendLine($"{target} = _sl_old_f64_{target.Name};");
-                             AppendLine($"atomicStore(&{lockNameF64}[{lockIdxF64}], 0u);");
-                             AppendLine($"break;");
-                             PopIndent();
-                             AppendLine($"}}");
-                             PopIndent();
-                             AppendLine($"}}");
-                         }
-                     }
-                     else
-                     {
-                         // emu_i64 / emu_u64
-                         // Check if this is a bitwise op (And/Or/Xor) - these can use
-                         // independent i32 atomics on lo/hi halves (no carry between halves)
-                         bool isBitwiseOp = value.Kind == global::ILGPU.IR.Values.AtomicKind.And
-                             || value.Kind == global::ILGPU.IR.Values.AtomicKind.Or
-                             || value.Kind == global::ILGPU.IR.Values.AtomicKind.Xor;
-
-                         if (isBitwiseOp)
-                         {
-                             // Bitwise atomics on emulated i64: two independent i32 atomics
-                             // No carry between halves - each bit is independent
-                             string atomicOp = value.Kind switch
-                             {
-                                 global::ILGPU.IR.Values.AtomicKind.And => "atomicAnd",
-                                 global::ILGPU.IR.Values.AtomicKind.Or => "atomicOr",
-                                 global::ILGPU.IR.Values.AtomicKind.Xor => "atomicXor",
-                                 _ => "atomicAnd" // unreachable
-                             };
-                             string oldLoVar = $"_emu64_old_lo_{target.Name}";
-                             string oldHiVar = $"_emu64_old_hi_{target.Name}";
-                             AppendLine($"let {oldLoVar} = {atomicOp}(&(*{ptrStr})[u32({baseIdxVar})], {val}.x);");
-                             AppendLine($"let {oldHiVar} = {atomicOp}(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y);");
-                             AppendLine($"{target} = {valWgslType}({oldLoVar}, {oldHiVar});");
-                         }
-                         else if (value.Kind == global::ILGPU.IR.Values.AtomicKind.Add)
-                         {
-                             // i64 atomicAdd: lock-free CAS loop on lo half + atomicAdd on hi half.
-                             // CAS on lo serializes low-half updates. atomicAdd on hi is commutative,
-                             // so concurrent carries produce the correct result regardless of order.
-                             string oldLoVar = $"_emu64_old_lo_{target.Name}";
-                             string newLoVar = $"_emu64_new_lo_{target.Name}";
-                             string carryVar = $"_emu64_carry_{target.Name}";
-                             string casResVar = $"_emu64_cas_{target.Name}";
-                             AppendLine($"// i64 atomicAdd: CAS-lo + atomicAdd-hi (lock-free)");
-                             AppendLine($"var {oldLoVar} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar})]);");
-                             AppendLine($"loop {{");
-                             PushIndent();
-                             AppendLine($"let {newLoVar} = {oldLoVar} + {val}.x;");
-                             AppendLine($"let {carryVar} = select(0u, 1u, {newLoVar} < {oldLoVar});");
-                             AppendLine($"let {casResVar} = atomicCompareExchangeWeak(&(*{ptrStr})[u32({baseIdxVar})], {oldLoVar}, {newLoVar});");
-                             AppendLine($"if ({casResVar}.exchanged) {{");
-                             PushIndent();
-                             AppendLine($"let _old_hi_{target.Name} = atomicAdd(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y + {carryVar});");
-                             AppendLine($"{target} = {valWgslType}({oldLoVar}, _old_hi_{target.Name});");
-                             AppendLine($"break;");
-                             PopIndent();
-                             AppendLine($"}}");
-                             AppendLine($"{oldLoVar} = {casResVar}.old_value;");
-                             PopIndent();
-                             AppendLine($"}}");
-                         }
-                         else
-                         {
-                             // i64 Min/Max/Exchange: spinlock on companion lock buffer.
-                             // Both halves must be read/written atomically. A per-element
-                             // spinlock serializes access to the i64 value.
-                             var lockKey = (emulInfo.ParamIndex, emulInfo.FieldIdx);
-                             if (!_lockBufferNames.TryGetValue(lockKey, out var lockName))
-                                 throw new System.InvalidOperationException($"No lock buffer for param{emulInfo.ParamIndex} field{emulInfo.FieldIdx} - ScanForAtomicUsage should have detected i64 {value.Kind}");
-                             string lockIdx = $"u32({baseIdxVar}) / 2u"; // one lock per i64 element (2 u32s)
-                             string oldLoVar2 = $"_sl_old_lo_{target.Name}";
-                             string oldHiVar2 = $"_sl_old_hi_{target.Name}";
-                             string prefix2 = valWgslType == "emu_u64" || value.IsUnsigned ? "u64" : "i64";
-
-                             AppendLine($"// i64 {value.Kind}: spinlock on {lockName}");
-                             AppendLine($"loop {{");
-                             PushIndent();
-                             AppendLine($"let _sl_cas_{target.Name} = atomicCompareExchangeWeak(&{lockName}[{lockIdx}], 0u, 1u);");
-                             AppendLine($"if (_sl_cas_{target.Name}.exchanged) {{");
-                             PushIndent();
-                             // Critical section: read both halves, compute, write if needed
-                             AppendLine($"let {oldLoVar2} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar})]);");
-                             AppendLine($"let {oldHiVar2} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar}) + 1u]);");
-                             AppendLine($"let _sl_old_{target.Name} = {valWgslType}({oldLoVar2}, {oldHiVar2});");
-                             if (value.Kind == global::ILGPU.IR.Values.AtomicKind.Exchange)
-                             {
-                                 // Exchange: unconditionally write new value
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {val}.x);");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y);");
-                             }
-                             else
-                             {
-                                 // Min/Max: compare and conditionally write
-                                 string cmpFn = value.Kind == global::ILGPU.IR.Values.AtomicKind.Max
-                                     ? $"{prefix2}_gt" : $"{prefix2}_lt";
-                                 AppendLine($"if ({cmpFn}({val}, _sl_old_{target.Name})) {{");
-                                 PushIndent();
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {val}.x);");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y);");
-                                 PopIndent();
-                                 AppendLine($"}}");
-                             }
-                             AppendLine($"{target} = _sl_old_{target.Name};");
-                             // Release lock
-                             AppendLine($"atomicStore(&{lockName}[{lockIdx}], 0u);");
-                             AppendLine($"break;");
-                             PopIndent();
-                             AppendLine($"}}");
-                             PopIndent();
-                             AppendLine($"}}");
-                         }
-                     }
+                     GenerateLocked64BitAtomic(value, target.ToString(), val.ToString(), valWgslType, ptrStr, baseIdxVar, lockName);
                  }
-                 else
+                 else if (value.Kind is global::ILGPU.IR.Values.AtomicKind.And or global::ILGPU.IR.Values.AtomicKind.Or or global::ILGPU.IR.Values.AtomicKind.Xor)
                  {
-                     // Exchange on i64/f64: uses the same spinlock pattern
-                     var lockKey2 = (emulInfo.ParamIndex, emulInfo.FieldIdx);
-                     if (!_lockBufferNames.TryGetValue(lockKey2, out var lockName2))
-                         throw new System.InvalidOperationException($"No lock buffer for param{emulInfo.ParamIndex} field{emulInfo.FieldIdx} - ScanForAtomicUsage should have detected i64 Exchange");
-                     string lockIdx2 = $"u32({baseIdxVar}) / 2u";
-                     string oldLoVar3 = $"_sl_old_lo_{target.Name}";
-                     string oldHiVar3 = $"_sl_old_hi_{target.Name}";
-
-                     AppendLine($"// i64 Exchange: spinlock on {lockName2}");
+                     // Bitwise atomics on emulated i64: two independent 32-bit atomics, there is no carry between the halves
+                     string atomicOp = value.Kind switch
+                     {
+                         global::ILGPU.IR.Values.AtomicKind.And => "atomicAnd",
+                         global::ILGPU.IR.Values.AtomicKind.Or => "atomicOr",
+                         _ => "atomicXor",
+                     };
+                     string oldLoVar = $"_emu64_old_lo_{target.Name}";
+                     string oldHiVar = $"_emu64_old_hi_{target.Name}";
+                     AppendLine($"let {oldLoVar} = {atomicOp}(&(*{ptrStr})[u32({baseIdxVar})], {val}.x);");
+                     AppendLine($"let {oldHiVar} = {atomicOp}(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y);");
+                     AppendLine($"{target} = {valWgslType}({oldLoVar}, {oldHiVar});");
+                 }
+                 else if (value.Kind == global::ILGPU.IR.Values.AtomicKind.Add && valWgslType != "emu_f64")
+                 {
+                     // i64 atomicAdd: lock-free CAS loop on lo half + atomicAdd on hi half.
+                     // CAS on lo serializes low-half updates. atomicAdd on hi is commutative,
+                     // so concurrent carries produce the correct result regardless of order.
+                     string oldLoVar = $"_emu64_old_lo_{target.Name}";
+                     string newLoVar = $"_emu64_new_lo_{target.Name}";
+                     string carryVar = $"_emu64_carry_{target.Name}";
+                     string casResVar = $"_emu64_cas_{target.Name}";
+                     AppendLine($"// i64 atomicAdd: CAS-lo + atomicAdd-hi (lock-free)");
+                     AppendLine($"var {oldLoVar} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar})]);");
                      AppendLine($"loop {{");
                      PushIndent();
-                     AppendLine($"let _sl_cas_{target.Name} = atomicCompareExchangeWeak(&{lockName2}[{lockIdx2}], 0u, 1u);");
-                     AppendLine($"if (_sl_cas_{target.Name}.exchanged) {{");
+                     AppendLine($"let {newLoVar} = {oldLoVar} + {val}.x;");
+                     AppendLine($"let {carryVar} = select(0u, 1u, {newLoVar} < {oldLoVar});");
+                     AppendLine($"let {casResVar} = atomicCompareExchangeWeak(&(*{ptrStr})[u32({baseIdxVar})], {oldLoVar}, {newLoVar});");
+                     AppendLine($"if ({casResVar}.exchanged) {{");
                      PushIndent();
-                     AppendLine($"let {oldLoVar3} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar})]);");
-                     AppendLine($"let {oldHiVar3} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar}) + 1u]);");
-                     AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {val}.x);");
-                     AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y);");
-                     AppendLine($"{target} = {valWgslType}({oldLoVar3}, {oldHiVar3});");
-                     AppendLine($"atomicStore(&{lockName2}[{lockIdx2}], 0u);");
+                     AppendLine($"let _old_hi_{target.Name} = atomicAdd(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y + {carryVar});");
+                     AppendLine($"{target} = {valWgslType}({oldLoVar}, _old_hi_{target.Name});");
                      AppendLine($"break;");
                      PopIndent();
                      AppendLine($"}}");
+                     AppendLine($"{oldLoVar} = {casResVar}.old_value;");
                      PopIndent();
                      AppendLine($"}}");
                  }
+                 else
+                     throw new System.InvalidOperationException($"No lock buffer for param{emulInfo.ParamIndex} field{emulInfo.FieldIdx} - ScanForAtomicUsage should have detected 64-bit {value.Kind}");
                  return;
             }
             
             base.GenerateCode(value);
         }
 
+        /// <summary>
+        /// The number of locks for the 64-bit elements of one parameter: the runtime binds 256 bytes.
+        /// </summary>
+        private const int NumLocksPerParameter = 64;
 
+        /// <summary>
+        /// Emits an atomic operation on a 64-bit element, which WGSL has no atomic for, under one of the locks of its
+        /// parameter. All atomic functions of WGSL are relaxed: they put nothing in order between different memory cells
+        /// (the only functions that do are control barriers, which need uniform control flow). A thread that gets the lock
+        /// could still load the halves from before the last holder's stores; on Apple's GPUs it does. So the halves are read
+        /// and written by functions that read, change and write the memory at once and see its latest number, and the lock is
+        /// released with a number computed from what those returned: they are done by then. An even number is a free lock.
+        /// The whole work stands inside of the loop: threads that run in step would otherwise wait for each other forever.
+        /// </summary>
+        private void GenerateLocked64BitAtomic(
+            global::ILGPU.IR.Values.GenericAtomic value,
+            string target,
+            string operand,
+            string valWgslType,
+            string memory,
+            string baseIdxVar,
+            string lockName)
+        {
+            bool isDouble = valWgslType == "emu_f64";
+            string prefix = isDouble ? "f64" : valWgslType == "emu_u64" || value.IsUnsigned ? "u64" : "i64";
+            string lockVar = $"_sl_lock_{target}", lo = $"_sl_old_lo_{target}", hi = $"_sl_old_hi_{target}";
+            string old = $"_sl_old_{target}", seen = $"_sl_seen_{target}", stored = $"_sl_new_{target}";
+            string low = $"&(*{memory})[u32({baseIdxVar})]", high = $"&(*{memory})[u32({baseIdxVar}) + 1u]";
+
+            AppendLine($"// 64-bit {value.Kind}: under a lock of {lockName}");
+            AppendLine("loop {");
+            PushIndent();
+            AppendLine($"let {lockVar} = (u32({baseIdxVar}) / 2u) % {NumLocksPerParameter}u;");
+            AppendLine($"if ((atomicOr(&{lockName}[{lockVar}], 1u) & 1u) == 0u) {{");
+            PushIndent();
+            AppendLine($"let {lo} = atomicCompareExchangeWeak({low}, 0u, 0u).old_value;");
+            AppendLine($"let {hi} = atomicCompareExchangeWeak({high}, 0u, 0u).old_value;");
+            AppendLine($"let {old} = {(isDouble ? $"f64_from_ieee754_bits({lo}, {hi})" : $"{valWgslType}({lo}, {hi})")};");
+            AppendLine($"var {seen} = {lo} ^ {hi};");
+            string? condition = value.Kind switch
+            {
+                global::ILGPU.IR.Values.AtomicKind.Max => $"{prefix}_gt({operand}, {old})",
+                global::ILGPU.IR.Values.AtomicKind.Min => $"{prefix}_lt({operand}, {old})",
+                _ => null,
+            };
+            string result = value.Kind switch
+            {
+                global::ILGPU.IR.Values.AtomicKind.Add => $"{prefix}_add({old}, {operand})",
+                global::ILGPU.IR.Values.AtomicKind.And => $"({old} & {operand})",
+                global::ILGPU.IR.Values.AtomicKind.Or => $"({old} | {operand})",
+                global::ILGPU.IR.Values.AtomicKind.Xor => $"({old} ^ {operand})",
+                _ => operand,
+            };
+            if (condition != null)
+            {
+                AppendLine($"if ({condition}) {{");
+                PushIndent();
+            }
+            AppendLine($"let {stored} = {(isDouble ? $"f64_to_ieee754_bits({result})" : result)};");
+            AppendLine($"{seen} = atomicExchange({low}, {stored}.x) ^ atomicExchange({high}, {stored}.y);");
+            if (condition != null)
+            {
+                PopIndent();
+                AppendLine("}");
+            }
+            AppendLine($"{target} = {old};");
+            AppendLine($"atomicStore(&{lockName}[{lockVar}], {seen} << 1u);");
+            AppendLine("break;");
+            PopIndent();
+            AppendLine("}");
+            PopIndent();
+            AppendLine("}");
+        }
 
         public override void GenerateCode(BinaryArithmeticValue value)
         {

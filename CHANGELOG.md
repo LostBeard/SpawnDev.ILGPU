@@ -107,7 +107,13 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   while a dispatch still referenced it") or the host read a buffer before its launch. Test `Streams_WorkOfAnotherStreamIsSubmittedInTime`.
 - **WebGPU: working memory of a group taken as bytes and cast to one type** (`SharedMemory.AllocateDynamic<byte>()`, `Cast<T>()`), as `GroupExtensions.RadixSort` does it, compiles: it is declared as an array of that type. Several
   types in one memory stay refused. Test `Algorithms_SortInsideAGroup`.
-- **Shader schema version 12** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
+- **WebGPU: `Atomic.Min`, `Max` and `Exchange` of `long`, `ulong` and `double`, and `Add` of `double`, lost updates on Apple's GPUs** when several threads worked on one element. WebGPU has no 64-bit atomics, so they work under a lock, and WGSL's
+  atomics order nothing between different memory cells: a thread with the lock could load the halves from before the last one's stores. They now go through functions that see the memory's latest number, and the lock is released when they are done.
+  Elements behind the 64th took a lock outside of the lock buffer, which only browsers that limit an index by themselves turned into one that is there. `Add`, `And`, `Or` and `Xor` of a parameter that has a lock take it, too. Found by the whole
+  WebGPU suite on GitHub's Macs. Test `Atomic_64Bit_ManyThreadsOnAFewElements`, docs `atomic-operations.md`.
+- **`MathF.Pow` of a negative subnormal number** is NaN (or has its sign, with an integer exponent) also on GPUs that compare such numbers as 0.
+- **WebGPU: `WebGPUDispatchPlan.ReplayTimedAsync` runs the plan on devices without timestamps, too.** It said that it cannot measure and launched nothing, so the results were those of the replay before.
+- **Shader schema version 13** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
 - Depends on SpawnDev.SpawnJS 3.0.22 (was 3.0.14). The demo runs on ASP.NET Core 10.0.16 and SpawnDev.WebTorrent 4.2.27, which have security fixes.
 
