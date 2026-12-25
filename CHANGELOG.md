@@ -12,6 +12,13 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `using var measurement = accelerator.MeasureLaunches(); ... Console.WriteLine(await measurement.TakeAsync());` gives every launch, the totals of each kernel and the longest launch. On a graphics card that also drives the screen one launch must
   not take longer than two seconds on Windows, and nothing told which one it was. While nobody measures, a launch costs one comparison more. See [Finding the Launch That Takes Too Long](Docs/kernels.md#finding-the-launch-that-takes-too-long).
   Tests `LaunchMeasurement_*`.
+- **`try` with `finally` in kernels, and with it `using` and `foreach` over a struct enumerator that has `Dispose`.** All of it was refused as an unknown IL instruction. No exception runs through a kernel, so a `finally` block is code on the way out of
+  its `try` block, and each `return`, `break` or `continue` that leaves the block gets a copy of it (new `FinallyBlocks` in the frontend, all backends). A `catch` block is still refused, now with a message that says so. Tests `FinallyBlocks_*`; see
+  [Exceptions in Kernels](Docs/kernels.md#exceptions-in-kernels-5498).
+- **Kernels with a `DelegateSpecialization` parameter can have long loops, be generic, and pass the delegate on.** Such a kernel is written anew for each delegate. The new code kept the short branches of the C# compiler, although in browsers
+  other instructions got longer there (.NET's code generator for WebAssembly writes six bytes for a parameter), so a kernel with a longer loop ended in "KeyNotFoundException: Arg_KeyNotFoundWithKey, -97", a branch target cut to one byte. A generic kernel ended
+  in "BadImageFormatException", in browsers it stopped .NET for the whole page. The rewriter now follows the delegate through the evaluation stack and the locals, so it can also be kept in a local, passed to static methods (as
+  `DelegateSpecialization<T>` or as the delegate itself) and called in a `switch` or a `finally` block. A delegate that is chosen at run time is refused with a message. Tests `DelegateKernels_*`.
 - **Radix sort: less than a third of the time for long arrays on a Mac** (GitHub's M1, WebGPU): 8,388,608 ints in 20 ms instead of 66, pairs of ints in 41 instead of 77; 1,048,576 ints in 4.2 instead of 9.2. When the elements are moved, the threads of a
   group say in a table of bits which kind of element they have, and each counts the like ones before it: two barriers an element and thread, where a group sorted blocks of four elements per thread by two bits at a time before. The order of
   equal elements stays as it was. The working memory has the same size.

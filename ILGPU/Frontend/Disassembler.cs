@@ -213,6 +213,11 @@ namespace ILGPU.Frontend
                 }
             }
 
+            FinallyBlocks.Replace(
+                this,
+                instructions,
+                MethodBody.ExceptionHandlingClauses,
+                il.Length);
             DeadCode.Remove(instructions);
 
             return new DisassembledMethod(

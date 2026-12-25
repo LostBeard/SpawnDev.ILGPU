@@ -116,6 +116,16 @@ namespace ILGPU.Frontend
         Ret,
 
         ///
+        /// <summary>Leave</summary>
+        ///
+        Leave,
+
+        ///
+        /// <summary>Endfinally</summary>
+        ///
+        Endfinally,
+
+        ///
         /// <summary>Br</summary>
         ///
         Br,
@@ -741,6 +751,7 @@ namespace ILGPU.Frontend
             InstructionType == ILInstructionType.Jmp ||
             InstructionType == ILInstructionType.Ret ||
             InstructionType == ILInstructionType.Throw ||
+            InstructionType == ILInstructionType.Endfinally ||
             Argument is ILInstructionBranchTargets;
 
         /// <summary>

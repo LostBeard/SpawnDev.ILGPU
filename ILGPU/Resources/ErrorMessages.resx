@@ -153,6 +153,12 @@
   <data name="NotSupportedCompareOrArithmeticValue" xml:space="preserve">
     <value>Not supported compare or arithmetic value of type '{0}'</value>
   </data>
+  <data name="NotSupportedCatchBlock" xml:space="preserve">
+    <value>Kernels cannot catch exceptions: use try with finally, or using, without catch</value>
+  </data>
+  <data name="NotSupportedDelegateUse" xml:space="preserve">
+    <value>The delegate of a DelegateSpecialization can be called and passed to static methods. The method '{0}' uses it in another way: {1}</value>
+  </data>
   <data name="NotSupportedILInstruction" xml:space="preserve">
     <value>Not supported IL instruction of type '{0}'</value>
   </data>

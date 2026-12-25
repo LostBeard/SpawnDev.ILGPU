@@ -170,6 +170,11 @@ namespace ILGPU.Frontend
                 case ILInstructionType.Br:
                     MakeBranch();
                     return true;
+                case ILInstructionType.Leave:
+                    // Leaves nothing on the evaluation stack
+                    Block.StackCounter = 0;
+                    MakeBranch();
+                    return true;
 
                 case ILInstructionType.Brfalse:
                     MakeBranchFalse();

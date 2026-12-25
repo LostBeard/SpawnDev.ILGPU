@@ -39,7 +39,8 @@ var results = await buffer.CopyToHostAsync<float>();
 ## Exceptions in Kernels
 
 A `throw` does not refuse a kernel any more (5.4.98+), but no exception leaves one: **the method with the `throw` ends there, and returns the default value of its type.** What it did before the `throw` has
-happened. See [Writing Kernels](kernels.md#exceptions-in-kernels-5498). `try`, `catch` and `finally` are not supported, nor `using` and `foreach` over an `IDisposable` enumerator, which C# compiles to them.
+happened. See [Writing Kernels](kernels.md#exceptions-in-kernels-5498). `catch` is not supported. `try` with `finally` works from
+5.4.100 on, and so do `using` and `foreach` over a struct enumerator with `Dispose`, which C# compiles to it.
 
 The checks inside the functions of .NET follow the same rule: a function that throws for a wrong argument returns zero for it. The functions of `Math`, `MathF` and `XMath` are not affected: they are replaced by ILGPU's own versions on
 every backend, and `Math.Clamp(x, 5, 1)` is `Max(Min(x, 1), 5)`. Older versions refuse a kernel with a `throw`, also in a function it calls.

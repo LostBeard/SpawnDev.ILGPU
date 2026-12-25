@@ -94,7 +94,8 @@ kernel(length, aView, bView, prdView, new DelegateSpecialization<Func<float, flo
 
 - **Target method must be `static`.** Instance methods cannot be specialized.
 - **No captured locals.** A lambda that captures variables (`(x) => x + capturedScalar`) won't work — `DelegateSpecialization` resolves the target method by reflection and bakes that method's body in. There's no closure to carry the captured value. If you need a captured scalar, pass it as an explicit kernel parameter alongside the delegate.
-- **Target body follows kernel rules.** No `try`, no `ref`/`out` on the delegate's signature itself, value types only. Helper methods called from the target body still follow `[MethodImpl(NoInlining)]` rules described above.
+- **Target body follows kernel rules.** No `catch`, no `ref`/`out` on the delegate's signature itself, value types only. Helper methods called from the target body still follow `[MethodImpl(NoInlining)]` rules described above.
+- **One delegate, as the last parameter.** The kernel may keep it in a local variable and pass it on to its own static helper methods (5.4.100+). Which delegate is called must be known at compile time: one chosen by a condition inside the kernel is refused with an error.
 
 ## Kernel Rules
 
@@ -106,7 +107,7 @@ These rules apply to all kernel code — they come from ILGPU's design and the c
 | Must return `void` | Kernels don't return values — use output buffers |
 | First parameter is the index | `Index1D`, `Index2D`, or `Index3D` |
 | Value types only | No classes, no `string`, no reference types. `System.Numerics` vectors and matrices are fine (5.4.98+) |
-| No `try`, `catch`, `finally` | No backend supports exception handling in kernels. A `throw` ends the method: [see below](#exceptions-in-kernels-5498) |
+| No `catch` | Kernels cannot catch exceptions. A `throw` ends the method: [see below](#exceptions-in-kernels-5498). `try` with `finally`, `using` and `foreach` over an enumerator with `Dispose` work (5.4.100+) |
 | No recursion | GPU hardware doesn't support call stacks |
 | No heap allocation | No `new` of classes or strings inside kernels. Structs are fine, and so is a device-local array with a compile-time-constant length (`var acc = new float[16];`, `new float[3, 5]`), indexed by constants or runtime values, on all 6 backends (4.16.0+; several dimensions, `Length` and arrays created in a loop: 5.4.96+). It starts at zero every time it is created |
 
@@ -795,6 +796,19 @@ static int Checked(int v)
 So code shared with the host keeps its checks, and has to handle such a value where it can occur in a kernel. `ArgumentOutOfRangeException.ThrowIfNegative(v)` and the other `ThrowIf...` methods do nothing in a kernel. The CPU backend (`AcceleratorType.CPU`)
 is the exception: it runs a kernel as .NET code, and the exception arrives where you launch it or wait for it, which helps while debugging. While you look for a fault, create the context
 with `Context.Builder.Assertions()`: a `throw` is then a failed assertion with the name of the exception and the method, on the backends that have assertions.
+
+**`try` with `finally` works (5.4.100+)**, and so do `using` with a struct and `foreach` over a struct enumerator that has `Dispose`, which C# compiles to it. The `finally` block runs on every way out of the `try` block: at its end,
+and at a `return`, `break`, `continue` or `goto` inside. Each of these ways gets a copy of the block, so keep it short when there are many. A `throw` is not such a way: it ends the method at once. A kernel with a `catch` block is refused with a
+`NotSupportedException`, because the block would never run.
+
+```csharp
+foreach (var cell in new NeighbourCells(position))   // struct enumerator with Dispose
+{
+    using var scope = new CounterScope(ref visited);   // Dispose runs at continue, break and return, too
+    if (cell.IsEmpty) continue;
+    sum += cell.Weight;
+}
+```
 
 ## Checks That Run on the Host and in Kernels
 

@@ -201,6 +201,16 @@ namespace ILGPU.Frontend
                     AppendInstruction(ILInstructionType.Throw, 1, 0);
                     return true;
 
+                case ILOpCode.Leave_S:
+                    AppendInstruction(ILInstructionType.Leave, 0, 0, new ILInstructionBranchTargets(ReadShortBranchTarget()));
+                    return true;
+                case ILOpCode.Leave:
+                    AppendInstruction(ILInstructionType.Leave, 0, 0, new ILInstructionBranchTargets(ReadBranchTarget()));
+                    return true;
+                case ILOpCode.Endfinally:
+                    AppendInstruction(ILInstructionType.Endfinally, 0, 0);
+                    return true;
+
                     // Branch
                 case ILOpCode.Br_S:
                     AppendInstruction(ILInstructionType.Br, 0, 0, new ILInstructionBranchTargets(ReadShortBranchTarget()));

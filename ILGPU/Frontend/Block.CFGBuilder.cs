@@ -245,6 +245,8 @@ namespace ILGPU.Frontend
                     {
                         // Update the current block
                         stackCounter += instruction.PushCount - instruction.PopCount;
+                        if (instruction.InstructionType == ILInstructionType.Leave)
+                            stackCounter = 0;
                         current.InstructionCount += 1;
 
                         if (instruction.IsTerminator)

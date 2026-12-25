@@ -61,8 +61,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         };
 
         /// <summary>
-        /// ns per iteration of a cost kernel: the best of three launches after two short ones (a 16th of the iterations), of which the first compiles. Where the second one takes more than
-        /// 20 ms (a processor, a software renderer), the loops get shorter, so that a launch takes about 0.3 s and not many seconds. Returns the iterations and the last result, too.
+        /// ns per iteration of a cost kernel: the best of three launches after two of 8 iterations, of which the first compiles, and one of a 16th of the iterations. Where 8 take more than 20 ms
+        /// (a processor, a software renderer) or that 16th does, the loops get shorter, so that a launch takes about 0.3 s and not many seconds. Returns the iterations and the last result, too.
         /// </summary>
         static async Task<(double Ns, int Iterations, float[] Result)> LoopCostAsync(Accelerator acc, MemoryBuffer1D<float, Stride1D.Dense> io, float[] input, Action<Index1D, ArrayView<float>, int> method, int iterations)
         {
@@ -76,10 +76,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await acc.SynchronizeAsync();
                 return watch.Elapsed.TotalMilliseconds;
             }
-            int few = iterations / 16;
+            const double longest = 320;
+            int few = 8;
             await Run(few);
             double time = await Run(few), best = double.MaxValue;
-            if (time > 20) iterations = Math.Max(few / 8, (int)(iterations * 20 / time) / 8) * 8;
+            if (time <= 20) time = await Run(few = iterations / 16);
+            if (time > 20) iterations = Math.Clamp((int)(few * longest / time) / 8 * 8, 8, iterations);
             for (int r = 0; r < 3; r++) best = Math.Min(best, await Run(iterations));
             return (best * 1e6 / ((double)input.Length * iterations), iterations, await io.CopyToHostAsync<float>());
         }

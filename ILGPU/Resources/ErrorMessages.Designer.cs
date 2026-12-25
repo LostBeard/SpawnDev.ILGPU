@@ -457,6 +457,24 @@ namespace ILGPU.Resources {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Kernels cannot catch exceptions: use try with finally, or using, without catch.
+        /// </summary>
+        internal static string NotSupportedCatchBlock {
+            get {
+                return ResourceManager.GetString("NotSupportedCatchBlock", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The delegate of a DelegateSpecialization can be called and passed to static methods. The method &apos;{0}&apos; uses it in another way: {1}.
+        /// </summary>
+        internal static string NotSupportedDelegateUse {
+            get {
+                return ResourceManager.GetString("NotSupportedDelegateUse", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Not supported IL instruction of type &apos;{0}&apos;.
         /// </summary>
         internal static string NotSupportedILInstruction {
