@@ -66,6 +66,14 @@ namespace PlaywrightMultiTest
                 args.Add("--enable-unsafe-swiftshader");
                 LogStatus("[PMT_SOFTWARE_GL] browser without GPU: --disable-gpu, WebGL on SwiftShader");
             }
+            // PMT_SOFTWARE_GL=d3d11: WebGL through ANGLE's Direct3D 11 path as on every Windows PC, on Windows' software
+            // renderer (WARP). SwiftShader never meets D3D's shader compiler (FXC), so what FXC makes of a shader showed only
+            // on a PC with a graphics card (a double lost its low half beside the logarithm helpers, gate of 5.4.99, 2026-12-25).
+            else if (Environment.GetEnvironmentVariable("PMT_SOFTWARE_GL") == "d3d11")
+            {
+                args.Add("--use-angle=d3d11-warp");
+                LogStatus("[PMT_SOFTWARE_GL] WebGL through Direct3D 11 on WARP: --use-angle=d3d11-warp");
+            }
             // Expose a TCP CDP endpoint so a run can be inspected WHILE it executes (live JS eval:
             // interop slot-table census, heap stats, console capture, screenshots).
             //

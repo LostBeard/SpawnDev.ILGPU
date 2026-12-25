@@ -1,6 +1,7 @@
 name: Wasm and WebGL tests in Chrome
-# PlaywrightMultiTest's Wasm and WebGL lanes on GitHub's Windows machines, which have Chrome and no GPU: WebGL runs on SwiftShader.
-# Shows before a release gate what fails in these lanes; it does not replace them in the gate (real GPU, D3D11 through ANGLE).
+# PlaywrightMultiTest's Wasm and WebGL lanes on GitHub's Windows machines, which have Chrome and no GPU: WebGL runs on SwiftShader,
+# and in the lane D3D11 through ANGLE's Direct3D 11 path on WARP, with the shader compiler (FXC) that WebGL has on every Windows PC.
+# Shows before a release gate what fails in these lanes; it does not replace them in the gate (real GPU).
 on:
   workflow_dispatch:
     inputs:
@@ -13,7 +14,7 @@ permissions:
   contents: read
 jobs:
   lane:
-    strategy: { fail-fast: false, matrix: { lane: [Wasm, WebGL] } }
+    strategy: { fail-fast: false, matrix: { lane: [Wasm, WebGL, D3D11] } }
     name: ${{ matrix.lane }}
     runs-on: windows-latest
     timeout-minutes: 180
@@ -38,11 +39,11 @@ jobs:
           dotnet build PlaywrightMultiTest -c Release --nologo -v q -clp:ErrorsOnly
       - name: Tests
         env:
-          PMT_LANES: ${{ matrix.lane }}Tests
+          PMT_LANES: ${{ matrix.lane == 'Wasm' && 'WasmTests' || 'WebGLTests' }}
           # Left out in the WebGL lane: the measurements, which say nothing without a GPU (two take 10 minutes each), and SubWordConversionChains, which fails on
           # Chrome's software renderer only: SwiftShader rounds twice when it converts uint to float (0xFFFFE88B gives 0xFFFFE800, not 0xFFFFE900). Every real GPU runs it in the gate.
-          PMT_FILTER: ${{ inputs.filter || matrix.lane == 'WebGL' && '!_Report,!SubWordConversionChains' || '' }}
-          PMT_SOFTWARE_GL: ${{ matrix.lane == 'WebGL' && '1' || '' }}
+          PMT_FILTER: ${{ inputs.filter || matrix.lane == 'WebGL' && '!_Report,!SubWordConversionChains' || matrix.lane == 'D3D11' && '!_Report' || '' }}
+          PMT_SOFTWARE_GL: ${{ matrix.lane == 'WebGL' && '1' || matrix.lane == 'D3D11' && 'd3d11' || '' }}
           PYTHONUTF8: 1   # an error text may have any character
           PMT_LIVE_FILE: ${{ github.workspace }}/pmt-live.jsonl
           PMT_DURATIONS_FILE: ${{ github.workspace }}/pmt-durations.json
