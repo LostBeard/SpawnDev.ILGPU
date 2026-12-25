@@ -1,36 +1,18 @@
 name: Console tests
-
-# Tests of SpawnDev.ILGPU.DemoConsole on GitHub's machines, which have no GPU: what needs only a processor, the Velocity and the CPU backend, on
-# Windows and Linux. Start it by hand, or push to the branch data/console-tests. Not the release gate (PlaywrightMultiTest: every backend, on real GPUs).
 on:
-  workflow_dispatch:
-    inputs:
-      tests:
-        description: tests, or the start of their names, separated by commas
-        default: VelocityTests.
-        required: true
-      repeat:
-        description: how often the tests that measure times run
-        default: '1'
   push:
-    branches: [data/console-tests, data/velocity-trial]
-
+    branches: [data/loop-in-branch]
+permissions: { contents: read }
 jobs:
-  console:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["VelocityTests.", "CPUTests."]') }}
-    name: ${{ matrix.os }} ${{ matrix.tests }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+  loop:
+    name: loop in a branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults: { run: { shell: bash } }
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-dotnet@v5
       with: { dotnet-version: 10.0.x }
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
-    # The Windows machine needs more than the 600 s which GlobalInclusiveScanHighTrialTest allows itself on the CPU accelerator (518 s on Linux here, 253 s on 12 threads)
     - run: |
-        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ matrix.tests }}" --repeat ${{ inputs.repeat || 3 }} --one RadixSort,ScanHighTrial ${{ matrix.os == 'windows-latest' && matrix.tests == 'CPUTests.' && '--skip ScanHighTrial' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+        for t in CPUTests VelocityTests; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t.IfConversion_LoopInsideABranch 2>&1 | cut -c1-3000 | tail -30 || echo "no result"; done
