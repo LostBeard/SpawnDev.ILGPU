@@ -395,6 +395,7 @@ Scripts/*
 !Scripts/ConsoleTests/
 !Scripts/BranchCost/
 !Scripts/ControlFlowTests/
+!Scripts/ExpressionTests/
 Research/
 _research/
 CLAUDE.md

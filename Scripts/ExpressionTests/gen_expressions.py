@@ -1,0 +1,204 @@
+# writes BackendTestBase.ExpressionsLikeDotNet.cs: small expressions, each a kernel of its own, compared with .NET
+ints=[l.strip() for l in r'''
+(sbyte)(ushort)a / 3
+(sbyte)(byte)a
+(short)(ushort)a * 2
+(long)(uint)(sbyte)a
+(long)(int)(uint)(long)a
+(long)(ulong)(ushort)(short)a
+(int)(char)(sbyte)a
+ReturnsByte(a)
+ReturnsSByte(a)
+ReturnsUShort(a)
+ReturnsChar(a)
+(long)ReturnsUInt(a)
+((a > b ? 1 : 0) < 2) ? 5 : 6
+((a > b ? 1 : 0) <= (b > 0 ? 1 : 0)) ? 5 : 6
+((a > b ? 1 : 0) + 1 > (b & 1)) ? 5 : 6
+((AlwaysTrue ? 1 : 0) < 1) ? 5 : 6
+((AlwaysTrue ? 1 : 0) >= (a & 1)) ? 5 : 6
+((a < 0) == (b < 0)) ? 5 : 6
+((a < 0) ^ AlwaysTrue) ? 5 : 6
+Math.Min((byte)a, (byte)b)
+Math.Max((ushort)a, (ushort)b)
+Math.Clamp((byte)a, (byte)3, (byte)200)
+(sbyte)Math.Min((byte)a, (byte)b)
+(short)Math.Max((ushort)a, (ushort)b)
+Math.Min((sbyte)a, (sbyte)b)
+Math.Max((uint)a, (uint)b)
+Math.Min((ulong)(uint)a, (ulong)(long)b) > 7UL ? 5 : 6
+int.Clamp(a, -5, 100)
+int.CopySign(a == int.MinValue ? 1 : a, b)
+long.CopySign(a, b)
+a != int.MinValue ? a / -1 : 0
+a != int.MinValue ? a % -1 : 1
+b != 0 && a != int.MinValue ? a / b : 7
+b != 0 && a != int.MinValue ? a % b : 7
+b != 0 ? (uint)a / (uint)b : 7
+(uint)a / 3u
+(long)((uint)a >> 1)
+(uint)a >> (b & 31)
+a >> (b & 31)
+(sbyte)a >> 1
+(byte)a >>> 1
+(byte)(a + b) == (byte)a ? 5 : 6
+(ushort)(a * b) > (ushort)a ? 5 : 6
+((long)a * b) >> 32
+(ulong)(uint)a < (ulong)(long)b ? 5 : 6
+(uint)a < b ? 5 : 6
+a == int.MinValue ? 0 : Math.Abs(a)
+(sbyte)a == sbyte.MinValue ? 0 : Math.Abs((sbyte)a)
+Math.Sign(a)
+System.Numerics.BitOperations.LeadingZeroCount((uint)a)
+System.Numerics.BitOperations.TrailingZeroCount((uint)a)
+System.Numerics.BitOperations.PopCount((uint)a)
+System.Numerics.BitOperations.RotateLeft((uint)a, b & 31)
+unchecked((byte)(sbyte)a + (sbyte)(byte)b)
+~(ushort)a
+-(byte)a
+'''.strip().splitlines()]
+floats=[l.strip() for l in r'''
+1f < x ? 5 : 6
+!(1f >= x) ? 5 : 6
+!(x < y) ? 5 : 6
+x != y ? 5 : 6
+x + 0f
+x - 0f
+0f - x
+x + -0f
+x - -0f
+-x
+x * 1f
+x * 0f
+x / 1f
+x / -1f
+(x * 3f) * 7f
+(x + 3f) + 7f
+(x - 3f) + 7f
+MathF.Max(x, y)
+MathF.Min(x, y)
+Math.Max(x, y)
+float.Min(x, y)
+float.Clamp(x, y, y + 1f)
+Math.Clamp(x, y, y + 1f)
+float.Clamp(x, -1f, 2f)
+MathF.Abs(x)
+MathF.CopySign(x, y)
+MathF.Truncate(x)
+float.Truncate(x)
+MathF.Floor(x)
+MathF.Ceiling(x)
+MathF.Round(x)
+MathF.Round(x, MidpointRounding.AwayFromZero)
+MathF.Round(x, MidpointRounding.ToZero)
+MathF.Round(x, MidpointRounding.ToPositiveInfinity)
+MathF.Round(x, 2)
+MathF.IEEERemainder(x, y)
+x % y
+float.IsNaN(x) ? 5 : 6
+float.IsInfinity(x) ? 5 : 6
+float.IsNaN(x) ? 0 : MathF.Sign(x)
+float.IsNaN(MathF.Log(x, 1f)) ? 5 : 6
+x > y ? x : y
+x < y ? x : y
+'''.strip().splitlines()]
+q=lambda s:'"'+s.replace('"','\\"')+'"'
+o=['''// Written by Scripts/ExpressionTests/gen_expressions.py: change the script, not this file.
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using ILGPU;
+using ILGPU.Runtime;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
+{
+    // Small expressions that a compiler likes to simplify: conversions of conversions, comparisons of bools as numbers, divisions behind a check, signed zeros and NaN. Each is a kernel of its own
+    // and must give what the same C# gives in .NET, bit for bit (every NaN counts as the same).
+    public abstract partial class BackendTestBase
+    {
+        interface IIntExpression { long Get(int a, int b); }
+        interface IFloatExpression { float Get(float x, float y); }
+
+        static readonly bool AlwaysTrue = true;
+        [MethodImpl(MethodImplOptions.NoInlining)] static byte ReturnsByte(int a) => (byte)a;
+        [MethodImpl(MethodImplOptions.NoInlining)] static sbyte ReturnsSByte(int a) => (sbyte)a;
+        [MethodImpl(MethodImplOptions.NoInlining)] static ushort ReturnsUShort(int a) => (ushort)a;
+        [MethodImpl(MethodImplOptions.NoInlining)] static char ReturnsChar(int a) => (char)a;
+        [MethodImpl(MethodImplOptions.NoInlining)] static uint ReturnsUInt(int a) => (uint)a;
+''']
+for i,e in enumerate(ints): o.append(f'        struct IntExpression{i} : IIntExpression {{ public long Get(int a, int b) => (long)({e}); }}')
+for i,e in enumerate(floats): o.append(f'        struct FloatExpression{i} : IFloatExpression {{ public float Get(float x, float y) => {e}; }}')
+o.append('''
+        static void IntExpressionKernel<T>(Index1D i, ArrayView<int> values, ArrayView<long> result) where T : struct, IIntExpression =>
+            result[i] = default(T).Get(values[i / (int)values.Length], values[i % (int)values.Length]);
+
+        static void FloatExpressionKernel<T>(Index1D i, ArrayView<float> values, ArrayView<float> result) where T : struct, IFloatExpression =>
+            result[i] = default(T).Get(values[i / (int)values.Length], values[i % (int)values.Length]);
+
+        static readonly int[] IntOperands = { 0, 1, -1, 2, 3, 5, 100, 127, 128, 193, 200, 255, 256, -128, -129, 32767, 32768, 65535, 65536, -32768, 123456789, int.MaxValue, int.MinValue, int.MinValue + 1 };
+        static readonly float[] FloatOperands = { 0f, -0f, 1f, -1f, 2f, 0.5f, -0.5f, 1.5f, 2.5f, -2.5f, 0.125f, -0.001f, 0.3f, -7.7f, 1234.565f, 8388607.5f, 1e7f + 1f, 12345678f, 3e9f, -1e20f, float.PositiveInfinity, float.NegativeInfinity, float.NaN };
+
+        static async Task<string> IntExpressionCheck<T>(Accelerator accelerator, string text) where T : struct, IIntExpression
+        {
+            int n = IntOperands.Length;
+            try
+            {
+                using var values = accelerator.Allocate1D(IntOperands);
+                using var result = accelerator.Allocate1D<long>(n * n);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<long>>(IntExpressionKernel<T>)(n * n, values.View, result.View);
+                await accelerator.SynchronizeAsync();
+                var got = await result.CopyToHostAsync<long>();
+                int wrong = 0; string first = "";
+                for (int i = 0; i < got.Length; i++)
+                {
+                    int a = IntOperands[i / n], b = IntOperands[i % n]; long want = default(T).Get(a, b);
+                    if (got[i] != want && wrong++ == 0) first = $"a = {a}, b = {b} gives {got[i]}, .NET {want}";
+                }
+                return wrong == 0 ? "" : $"[{text}]: {wrong} of {got.Length} wrong, {first}\\n";
+            }
+            catch (Exception e) when (e is not UnsupportedTestException) { return $"[{text}]: {e.GetType().Name} {(e.InnerException ?? e).Message}\\n"; }
+        }
+
+        static async Task<string> FloatExpressionCheck<T>(Accelerator accelerator, string text) where T : struct, IFloatExpression
+        {
+            int n = FloatOperands.Length;
+            try
+            {
+                using var values = accelerator.Allocate1D(FloatOperands);
+                using var result = accelerator.Allocate1D<float>(n * n);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>>(FloatExpressionKernel<T>)(n * n, values.View, result.View);
+                await accelerator.SynchronizeAsync();
+                var got = await result.CopyToHostAsync<float>();
+                int wrong = 0; string first = "";
+                for (int i = 0; i < got.Length; i++)
+                {
+                    float x = FloatOperands[i / n], y = FloatOperands[i % n], want = default(T).Get(x, y);
+                    bool same = float.IsNaN(want) ? float.IsNaN(got[i]) : BitConverter.SingleToInt32Bits(got[i]) == BitConverter.SingleToInt32Bits(want);
+                    if (!same && wrong++ == 0) first = $"x = {x:R}, y = {y:R} gives {got[i]:R}, .NET {want:R}";
+                }
+                return wrong == 0 ? "" : $"[{text}]: {wrong} of {got.Length} wrong, {first}\\n";
+            }
+            catch (Exception e) when (e is not UnsupportedTestException) { return $"[{text}]: {e.GetType().Name} {(e.InnerException ?? e).Message}\\n"; }
+        }
+
+        [TestMethod]
+        public async Task Expressions_Integers_LikeDotNet() => await RunTest(async accelerator =>
+        {
+            string wrong = "";''')
+for i,e in enumerate(ints): o.append(f'            wrong += await IntExpressionCheck<IntExpression{i}>(accelerator, {q(e)});')
+o.append('''            if (wrong != "") throw new Exception("\\n" + wrong);
+        });
+
+        [TestMethod]
+        public async Task Expressions_Floats_LikeDotNet() => await RunTest(async accelerator =>
+        {
+            string wrong = "";''')
+for i,e in enumerate(floats): o.append(f'            wrong += await FloatExpressionCheck<FloatExpression{i}>(accelerator, {q(e)});')
+o.append('''            if (wrong != "") throw new Exception("\\n" + wrong);
+        });
+    }
+}
+''')
+import sys; open(sys.argv[1],'w',encoding='utf-8',newline='\n').write('\n'.join(o)); print(len(ints),len(floats))
