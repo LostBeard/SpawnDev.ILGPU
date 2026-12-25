@@ -647,6 +647,13 @@ namespace ILGPU.Algorithms
         private const int MaxThreadsPerGroup = 256;
 
         /// <summary>
+        /// The number of 32-bit integers that have a bit for each thread of a group. Always
+        /// that of the largest group: a constant, so that the kernels can be compiled ahead
+        /// of time and stored.
+        /// </summary>
+        private const int NumRows = MaxThreadsPerGroup / 32;
+
+        /// <summary>
         /// Returns the number of threads per group of the sort's kernels.
         /// </summary>
         private static int GetSortGroupDim(Accelerator accelerator) =>
@@ -751,8 +758,8 @@ namespace ILGPU.Algorithms
 
         /// <summary>
         /// Moves all elements to their places. A group takes one element per thread at a
-        /// time: each thread sets its bit in the row of bits of its element's kind, and the
-        /// bits of the threads before it tell how many elements of this kind go first.
+        /// time: each thread sets its bit among those of its element's kind, and the bits
+        /// from its own on tell how far before the next start of this kind its place is.
         /// </summary>
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TInputStride">The stride of the input view.</typeparam>
@@ -761,9 +768,6 @@ namespace ILGPU.Algorithms
         /// <param name="input">The elements to sort.</param>
         /// <param name="output">The output view to use.</param>
         /// <param name="counter">The inclusive scan of the counters.</param>
-        /// <param name="numRows">
-        /// The number of 32-bit integers that have a bit for each thread of the group.
-        /// </param>
         /// <param name="numGroups">The number of virtually launched groups.</param>
         /// <param name="numBlocks">The number of blocks of a virtual group.</param>
         /// <param name="shift">The first bit of the pass.</param>
@@ -776,7 +780,6 @@ namespace ILGPU.Algorithms
             ArrayView1D<T, TInputStride> input,
             ArrayView1D<T, TOutputStride> output,
             ArrayView<int> counter,
-            SpecializedValue<int> numRows,
             int numGroups,
             int numBlocks,
             int shift,
@@ -787,13 +790,13 @@ namespace ILGPU.Algorithms
             where TOperation : struct, IRadixSortOperation<T>
         {
             // The threads with an element of each kind, and where the next one goes
-            var threads = SharedMemory.Allocate<int>(numRows * NumKinds);
+            var threads = SharedMemory.Allocate<int>(NumRows * NumKinds);
             var starts = SharedMemory.Allocate<int>(NumKinds);
             int row = Group.IdxX >> 5;
             int bit = 1 << (Group.IdxX & 31);
             int bitMask = (1 << numBits) - 1;
 
-            for (int j = Group.IdxX; j < numRows * NumKinds; j += Group.DimX)
+            for (int j = Group.IdxX; j < NumRows * NumKinds; j += Group.DimX)
                 threads[j] = 0;
 
             for (
@@ -822,23 +825,24 @@ namespace ILGPU.Algorithms
                     Atomic.Or(ref threads[row * NumKinds + kind], bit);
                     Group.Barrier();
 
-                    int numBefore = 0;
+                    // The elements of this kind from this one on, and those before it
                     int count = 0;
-                    for (int j = 0; j < numRows; ++j)
+                    int before = 0;
+                    for (int j = 0; j < NumRows; ++j)
                     {
                         int bits = threads[j * NumKinds + kind];
-                        int before = Utilities.Select(j < row, -1, 0);
-                        before = Utilities.Select(j == row, bit - 1, before);
-                        numBefore += XMath.PopCount(bits & before);
-                        count += XMath.PopCount(bits);
+                        int mask = Utilities.Select(j < row, 0, -1);
+                        mask = Utilities.Select(j == row, -bit, mask);
+                        count += XMath.PopCount(bits & mask);
+                        before |= bits & ~mask;
                     }
                     // The first thread of a kind moves the start for all of them
-                    if (numBefore < 1)
+                    if (before == 0)
                         starts[kind] += count;
                     Group.Barrier();
 
                     if (isElement)
-                        output[starts[kind] - count + numBefore] = element;
+                        output[starts[kind] - count] = element;
                     Atomic.Xor(ref threads[row * NumKinds + kind], bit);
                 }
             }
@@ -1403,9 +1407,7 @@ namespace ILGPU.Algorithms
             }
             else
             {
-                // WebGPU/Wasm need explicit KernelSpecialization to bake the correct
-                // workgroup size into compiled code, enabling static SharedMemory
-                // allocations (SpecializedValue<int> becomes a compile-time constant).
+                // WebGPU and Wasm need the number of threads per group when they compile
                 var radixSpec = (accelerator.AcceleratorType == AcceleratorType.WebGPU
                     || accelerator.AcceleratorType == AcceleratorType.Wasm)
                     ? new KernelSpecialization(GetSortGroupDim(accelerator), null)
@@ -1422,12 +1424,12 @@ namespace ILGPU.Algorithms
                     radixSpec);
                 var scatterKernel = accelerator.LoadKernel<
                     ArrayView1D<T, TStride>, ArrayView1D<T, Stride1D.Dense>,
-                    ArrayView<int>, SpecializedValue<int>, int, int, int, int>(
+                    ArrayView<int>, int, int, int, int>(
                     RadixSortScatterKernel<T, TStride, Stride1D.Dense, TRadixSortOperation>,
                     radixSpec);
                 var scatterDenseKernel = accelerator.LoadKernel<
                     ArrayView1D<T, Stride1D.Dense>, ArrayView1D<T, TStride>,
-                    ArrayView<int>, SpecializedValue<int>, int, int, int, int>(
+                    ArrayView<int>, int, int, int, int>(
                     RadixSortScatterKernel<T, Stride1D.Dense, TStride, TRadixSortOperation>,
                     radixSpec);
 
@@ -1438,8 +1440,6 @@ namespace ILGPU.Algorithms
                     int length = input.IntExtent.X;
                     var (gridDim, groupDim, numGroups, numBlocks) =
                         GetSortExtent(accelerator, length);
-                    var numRows =
-                        SpecializedValue.New(XMath.DivRoundUp(groupDim, 32));
                     VerifyArguments<T, TStride, TRadixSortOperation>(
                         accelerator,
                         input,
@@ -1508,7 +1508,6 @@ namespace ILGPU.Algorithms
                                 input,
                                 tempOutput,
                                 counterView2,
-                                numRows,
                                 numGroups,
                                 numBlocks,
                                 bitIdx,
@@ -1522,7 +1521,6 @@ namespace ILGPU.Algorithms
                                 tempOutput,
                                 input,
                                 counterView2,
-                                numRows,
                                 numGroups,
                                 numBlocks,
                                 bitIdx,
