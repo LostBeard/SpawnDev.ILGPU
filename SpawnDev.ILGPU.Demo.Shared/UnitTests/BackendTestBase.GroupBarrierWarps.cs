@@ -58,6 +58,47 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             output[g] = shared[(t + 1) % active];
         }
 
+        // How many threads of group g go on to the barriers; the others return before them
+        static int ThreadsThatStay(int g, int size) => (g % 3) switch { 0 => size / 2, 1 => size, _ => size / 4 + 1 };
+
+        static void GroupSomeReturnEarlyKernel(ArrayView<int> input, ArrayView<int> output)
+        {
+            var shared = SharedMemory.Allocate<int>(64);
+            int t = Group.IdxX, i = Grid.GlobalIndex.X, stay = ThreadsThatStay(Grid.IdxX, Group.DimX);
+            if (t >= stay) return;
+            shared[t] = input[i];
+            Group.Barrier();
+            int next = shared[(t + 1) % stay];
+            Group.Barrier();
+            shared[t] = next * 2;
+            Group.Barrier();
+            output[i] = next + shared[(t + 2) % stay];
+        }
+
+        // Threads that return early in some groups and not in others: a barrier belongs to its group, so a thread that is done with one must not count in it any more, and what
+        // it does in the next group must not count for this one. Many groups in a row, as a processor of the CPU backend runs them.
+        [TestMethod]
+        public async Task GroupBarrier_ThreadsThatReturnInSomeGroupsOnly() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType is not (AcceleratorType.CPU or AcceleratorType.Cuda or AcceleratorType.Velocity)) throw new UnsupportedTestException("a barrier after a return is defined on CUDA, Velocity and the CPU backend only");
+            const int groups = 300, G = 16, n = groups * G;
+            var rng = new Random(11);
+            var input = new int[n]; for (int i = 0; i < n; i++) input[i] = rng.Next(1000);
+            using var ib = accelerator.Allocate1D(input); using var o = accelerator.Allocate1D<int>(n); o.MemSetToZero();
+            accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(GroupSomeReturnEarlyKernel)(new KernelConfig(groups, G), ib.View, o.View);
+            await accelerator.SynchronizeAsync();
+            var got = await o.CopyToHostAsync<int>();
+            for (int g = 0; g < groups; g++)
+            {
+                int stay = ThreadsThatStay(g, G);
+                for (int t = 0; t < G; t++)
+                {
+                    int expected = t >= stay ? 0 : input[g * G + (t + 1) % stay] + 2 * input[g * G + ((t + 2) % stay + 1) % stay];
+                    if (got[g * G + t] != expected) throw new Exception($"group {g}, thread {t} ({stay} of {G} stay): {got[g * G + t]}, expected {expected}");
+                }
+            }
+        });
+
         // Threads that return before a barrier: a GPU barrier waits only for the threads that have not exited (CUDA), and so does the Velocity backend's group barrier (a warp that has returned
         // leaves it). Not portable: WGSL (WebGPU) requires barriers in uniform control flow and rejects the kernel, OpenCL calls it undefined, so only the backends that define it run it.
         [TestMethod]
