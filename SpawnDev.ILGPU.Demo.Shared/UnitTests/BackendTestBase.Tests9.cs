@@ -686,6 +686,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         // ═══════════════════════════════════════════════════════════
 
         /// <summary>
+        /// WebGL without a graphics card (GitHub's machines). The largest sorts take 2.5 to 5 minutes there, depending on the machine, around these tests' limits; they run with fewer elements.
+        /// </summary>
+        static bool IsSoftwareWebGL(Accelerator accelerator) =>
+            accelerator.AcceleratorType == AcceleratorType.WebGL && accelerator.Name.Contains("SwiftShader", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
         /// Sorts 4,194,304 (4M) elements descending. This is the approximate scale
         /// where SpawnScene's Gaussian splat renderer shows holes and random splat
         /// movement when the camera moves. If this test fails, the radix sort has
@@ -695,7 +701,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod(Timeout = 240000)]
         public async Task RadixSortDescending4MTest() => await RunTest(async accelerator =>
         {
-            int n = 4_194_304; // 2^22
+            int n = 4_194_304 / (IsSoftwareWebGL(accelerator) ? 4 : 1); // 2^22
             var keys = new int[n];
             var values = new int[n];
             var rng = new Random(271);
@@ -879,7 +885,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod(Timeout = 300000)]
         public async Task RadixSortSpawnSceneSimulationTest() => await RunTest(async accelerator =>
         {
-            int n = 1_393_167;
+            int n = 1_393_167 / (IsSoftwareWebGL(accelerator) ? 3 : 1);
             var keys = new int[n];
             var values = new int[n];
 
