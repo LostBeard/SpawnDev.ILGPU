@@ -77,7 +77,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
         public struct NumericsPair { public Vector3 P, V; }
 
-        static readonly string[] NumericsNames4 = { "new, + and *", "- and /", "Dot, Length", "Normalize", "Lerp, Min, Max", "4x4 product", "Invert", "Transpose, determinant", "sums of 4x4", "LookAt", "quaternion product", "Slerp", "Lerp of quaternions", "Inverse, Divide", "yaw, pitch, roll", "rotation matrix and back", "axis and angle", "comparisons, index" };
+        static readonly string[] NumericsNames4 = { "new, + and *", "- and /", "Dot, Length", "Normalize", "Lerp, Min, Max", "4x4 product", "Invert", "Transpose, determinant", "sums of 4x4", "LookAt", "quaternion product", "Slerp", "Lerp of quaternions", "Inverse, Divide", "yaw, pitch, roll", "rotation matrix and back", "axis and angle", "conversions", "comparisons, index" };
         static Vector4 Numerics4(int op, Vector4 a, Vector4 b, float t, Quaternion q)
         {
             var p = Quaternion.Normalize(new Quaternion(b.X, b.Y, b.Z, b.W));
@@ -100,6 +100,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 case 14: return NumericsVector(Quaternion.CreateFromYawPitchRoll(a.X, t, b.Y));
                 case 15: return Vector4.Transform(a, Matrix4x4.CreateFromQuaternion(Quaternion.CreateFromRotationMatrix(Matrix4x4.CreateFromQuaternion(q))));
                 case 16: return NumericsVector(Quaternion.CreateFromAxisAngle(Vector3.UnitY, t)) + Vector4.Transform(a, Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, t) * Matrix4x4.CreateScale(2));
+                case 17: return a.AsVector3().AsVector4() + b.AsVector2().AsVector4() * 2 + new Plane(a.AsVector3(), t).AsVector4() + p.AsVector4() + b.AsQuaternion().AsVector4().WithElement(1, a.GetElement(3));
                 default: { var r = a; r[3] = t; return new Vector4(a == b ? 1 : 0, a != b ? 1 : 0, r[3], a[2]) + (q == Quaternion.Identity ? Vector4.One : Vector4.Zero); }
             }
         }

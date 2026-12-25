@@ -105,7 +105,7 @@ These rules apply to all kernel code — they come from ILGPU's design and the c
 | Must be `static` (or a lambda) | Instance methods are not supported (except capturing lambdas) |
 | Must return `void` | Kernels don't return values — use output buffers |
 | First parameter is the index | `Index1D`, `Index2D`, or `Index3D` |
-| Value types only | No classes, no `string`, no reference types |
+| Value types only | No classes, no `string`, no reference types. `System.Numerics` vectors and matrices are fine (5.4.98+) |
 | No `throw` | No backend supports exception handling in kernels |
 | No recursion | GPU hardware doesn't support call stacks |
 | No heap allocation | No `new` of classes or strings inside kernels. Structs are fine, and so is a device-local array with a compile-time-constant length (`var acc = new float[16];`, `new float[3, 5]`), indexed by constants or runtime values, on all 6 backends (4.16.0+; several dimensions, `Length` and arrays created in a loop: 5.4.96+). It starts at zero every time it is created |
@@ -390,6 +390,24 @@ static void PhysicsKernel(Index1D index, ArrayView<float> positions, SimParams p
 }
 ```
 
+### Vectors, Quaternions and Matrices of `System.Numerics` (5.4.98+)
+
+`Vector2`, `Vector3`, `Vector4`, `Quaternion`, `Plane`, `Matrix3x2` and `Matrix4x4` work in kernels as they do on the host, on all backends:
+
+```csharp
+static void MoveKernel(Index1D i, ArrayView<Vector3> positions, ArrayView<Vector3> velocities, Matrix4x4 world, float step)
+{
+    positions[i] += velocities[i] * step;
+    if (positions[i].Length() > 8)
+        positions[i] = Vector3.Normalize(positions[i]) * 8;
+    positions[i] = Vector3.Transform(positions[i], world);
+}
+```
+
+The code is the one you know: a matrix is applied from the right (`v * M`), and nothing has to be transposed. Included are the constructors, operators, properties, `Dot`, `Cross`, `Length`, `Distance`, `Normalize`, `Lerp`, `Reflect`, `Clamp`, `Min`, `Max`, the functions per component (`Abs`, `Sin`, `Exp`, ...), `Transform`, `Slerp`, `Invert`, `Transpose` and the usual ways to create a matrix or quaternion. Not included are the projection, billboard, shadow and viewport matrices and `Matrix4x4.Decompose`: create those on the host and pass them as a parameter.
+
+Results differ from .NET in the last digits only, and `Min` and `Max` treat NaN as `MathF.Min` and `MathF.Max` do on the device. A `Vector3` takes 12 bytes in a buffer, as on the host.
+
 ### GpuMatrix4x4 — GPU-Friendly 4×4 Matrix
 
 SpawnDev.ILGPU includes `GpuMatrix4x4`, a GPU-friendly 4×4 matrix struct that auto-transposes from .NET's row-major `System.Numerics.Matrix4x4` to GPU column-major order. Use it for 3D transformations inside kernels:
@@ -436,7 +454,7 @@ static void TransformKernel(
 | `GpuMatrix4x4.TransformPoint(m, x, y, z, out rx, ry, rz)` | Applies rotation + translation |
 | `GpuMatrix4x4.TransformDirection(m, x, y, z, out rx, ry, rz)` | Applies rotation only (no translation) |
 
-> **Why not `System.Numerics.Matrix4x4`?** .NET uses row-major layout with `v * M` convention, while GPUs use column-major with `M * v`. `GpuMatrix4x4` handles this transpose automatically so your transforms work correctly on all backends.
+> **Or `System.Numerics.Matrix4x4`?** Before 5.4.98 its functions did not work in kernels. Now both do. .NET uses row-major layout with `v * M`; `GpuMatrix4x4` is for code written the way of shaders, column-major with `M * v`.
 
 ### ArrayView Parameters
 

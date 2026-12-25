@@ -75,6 +75,8 @@ namespace ILGPU.Frontend.Intrinsic
                 return typeof(OfPlane);
             if (type == typeof(Matrix3x2))
                 return typeof(OfMatrix3x2);
+            if (type == typeof(Vector))
+                return typeof(OfVector);
             return type == typeof(Matrix4x4) ? typeof(OfMatrix4x4) : null;
         }
 
@@ -216,6 +218,115 @@ namespace ILGPU.Frontend.Intrinsic
                 Create(
                     OfQuaternion.Rotate(value.X, value.Y, value.Z, rotation),
                     value.W * OfQuaternion.Dot(rotation, rotation));
+        }
+
+        /// <summary>
+        /// What kernels run for the conversions of <see cref="Vector"/>: a component that is
+        /// not there becomes zero.
+        /// </summary>
+        internal static class OfVector
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector2 AsVector2(Vector3 value) =>
+                OfVector2.Create(value.X, value.Y);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector2 AsVector2(Vector4 value) =>
+                OfVector2.Create(value.X, value.Y);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector3 AsVector3(Vector2 value) =>
+                OfVector3.Create(value.X, value.Y, 0.0f);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector3 AsVector3(Vector4 value) =>
+                OfVector3.Create(value.X, value.Y, value.Z);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector4 AsVector4(Vector2 value) =>
+                OfVector4.Create(value.X, value.Y, 0.0f, 0.0f);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector4 AsVector4(Vector3 value) =>
+                OfVector4.Create(value.X, value.Y, value.Z, 0.0f);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector4 AsVector4(Quaternion value) =>
+                OfVector4.Create(value.X, value.Y, value.Z, value.W);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector4 AsVector4(Plane value) =>
+                OfVector4.Create(value.Normal, value.D);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float GetElement(Vector2 vector, int index) =>
+                OfVector2.get_Item(ref vector, index);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector2 WithElement(Vector2 vector, int index, float value)
+            {
+                OfVector2.set_Item(ref vector, index, value);
+                return vector;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float ToScalar(Vector2 vector) => vector.X;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float GetElement(Vector3 vector, int index) =>
+                OfVector3.get_Item(ref vector, index);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector3 WithElement(Vector3 vector, int index, float value)
+            {
+                OfVector3.set_Item(ref vector, index, value);
+                return vector;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float ToScalar(Vector3 vector) => vector.X;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float GetElement(Vector4 vector, int index) =>
+                OfVector4.get_Item(ref vector, index);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector4 WithElement(Vector4 vector, int index, float value)
+            {
+                OfVector4.set_Item(ref vector, index, value);
+                return vector;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float ToScalar(Vector4 vector) => vector.X;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector3 AsVector3Unsafe(Vector2 value) =>
+                AsVector3(value);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector4 AsVector4Unsafe(Vector2 value) =>
+                AsVector4(value);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Vector4 AsVector4Unsafe(Vector3 value) =>
+                AsVector4(value);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Quaternion AsQuaternion(Vector4 value)
+            {
+                Quaternion result = default;
+                OfQuaternion.Construct(ref result, value.X, value.Y, value.Z, value.W);
+                return result;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static Plane AsPlane(Vector4 value)
+            {
+                Plane result = default;
+                OfPlane.Construct(ref result, value);
+                return result;
+            }
         }
 
         #endregion
