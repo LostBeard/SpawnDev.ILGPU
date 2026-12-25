@@ -110,6 +110,10 @@ WGSL and GLSL natively support 32-bit floats (`f32` / `float`). Using `float` an
 - **Ozaki**: `vec4<f32>` — ~96 bits between operations, rounded to double only on stores (so register-resident chains differ from .NET), ~2x slower than Dekker
 - **Disabled**: `double` promoted to `float` — max performance, loses precision
 
+In the Dekker and Ozaki modes a `double` is a sum of two or four `float` numbers, so it has their **range**: results above 3.4e38 are infinite. Products and quotients keep all their digits
+as long as every number involved is above about 1e-22: below that the lower parts fall below 1.2e-38, which many GPUs (Apple's among them) treat as zero. A product with a factor below 1e-31
+can be down to three digits there. Scale very small quantities, or use the Ieee mode or a backend with native `double`: both have the whole range.
+
 Emulated doubles work well for many use cases (fractals, scientific compute) but have performance overhead. For rendering and visual applications, use `F64EmulationMode.Disabled`.
 
 > **Deep zoom limitation:** f32 precision limits useful Mandelbrot zoom to ~10⁶× magnification. Emulated f64 extends this significantly.

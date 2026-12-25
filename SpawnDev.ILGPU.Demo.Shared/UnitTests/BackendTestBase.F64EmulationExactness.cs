@@ -109,9 +109,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 var got = await o.CopyToHostAsync<double>();
                 for (int i = 0; i < n; i++)
                     foreach (var (k, what, want) in new[] { (0, "a * b", x[i] * y[i]), (1, "b * a", y[i] * x[i]), (2, "a / b", x[i] / y[i]), (3, "b / a", y[i] / x[i]), (4, "sqrt |a|", Math.Sqrt(Math.Abs(x[i]))) })
-                        // the emulated numbers have the range of a float, the last bits of a result below 1e-25 are below that range, and below 1.2e-38 a GPU may give zero
+                        // the emulated numbers have the range of a float: the lower half of a factor or quotient below 1e-30 is below that range and zero on
+                        // GPUs that flush such numbers (three digits are left on Apple's), and below 1.2e-38 the number itself
                         if (Math.Abs(want) is < 3.4e38 and > 1e-25 && !(Math.Abs(got[i * 5 + k] - want) <= Math.Abs(want) * 1e-13)) wrong += $"\n[{mode}] {what} of {x[i]:R} and {y[i]:R}: {got[i * 5 + k]:R}, expected {want:R}";
-                        else if (Math.Abs(want) is <= 1e-25 and > 1.2e-38 && !(Math.Abs(got[i * 5 + k] - want) <= Math.Abs(want) * 1e-5)) wrong += $"\n[{mode}] {what} of {x[i]:R} and {y[i]:R}: {got[i * 5 + k]:R}, expected about {want:R}";
+                        else if (Math.Abs(want) is <= 1e-25 and > 1.2e-38 && !(Math.Abs(got[i * 5 + k] - want) <= Math.Abs(want) * 1e-3)) wrong += $"\n[{mode}] {what} of {x[i]:R} and {y[i]:R}: {got[i * 5 + k]:R}, expected about {want:R}";
             });
             if (wrong != "") throw new Exception(wrong);
         });

@@ -89,7 +89,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var errors = new System.Collections.Generic.List<string>();
             for (int i = 0; i < input.Length; i++)
             {
-                if (BitConverter.DoubleToInt64Bits(got[i * 3]) != BitConverter.DoubleToInt64Bits(got[i * 3 + 1]) && !(double.IsNaN(got[i * 3]) && double.IsNaN(got[i * 3 + 1]))) errors.Add($"constant {input[i]:R}: {got[i * 3]:R}, the loaded one {got[i * 3 + 1]:R}");
+                // the last bits of a loaded number below 1e-22 are numbers below a float's range, zero on GPUs that flush those (Apple)
+                bool small = Math.Abs(input[i]) < 1e-22 && Math.Abs(got[i * 3] - got[i * 3 + 1]) <= Math.Abs(input[i]) * 1e-15;
+                if (BitConverter.DoubleToInt64Bits(got[i * 3]) != BitConverter.DoubleToInt64Bits(got[i * 3 + 1]) && !small && !(double.IsNaN(got[i * 3]) && double.IsNaN(got[i * 3 + 1]))) errors.Add($"constant {input[i]:R}: {got[i * 3]:R}, the loaded one {got[i * 3 + 1]:R}");
                 double want = input[i] * input[i % 3] + 1.0;
                 if (double.IsFinite(want) && Math.Abs(want) < 1e38 && !(Math.Abs(got[i * 3 + 2] - want) <= Math.Abs(want) * 1e-12)) errors.Add($"{input[i]:R} * {input[i % 3]:R} + 1: {got[i * 3 + 2]:R}, expected {want:R}");
             }
