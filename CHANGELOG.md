@@ -12,6 +12,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `using var measurement = accelerator.MeasureLaunches(); ... Console.WriteLine(await measurement.TakeAsync());` gives every launch, the totals of each kernel and the longest launch. On a graphics card that also drives the screen one launch must
   not take longer than two seconds on Windows, and nothing told which one it was. While nobody measures, a launch costs one comparison more. See [Finding the Launch That Takes Too Long](Docs/kernels.md#finding-the-launch-that-takes-too-long).
   Tests `LaunchMeasurement_*`.
+- **WebGPU: `Atomic.CompareExchange` and `Interlocked.CompareExchange` of `long`, `ulong` and `double`**, and with them operations of your own (`Atomic.MakeAtomic`) on 64-bit elements. They were refused, because WebGPU has 32-bit atomics only; now
+  they work under the locks that `Min`, `Max` and `Exchange` have. Tests `Atomic_64Bit_CompareExchangeByManyThreads`, `Atomic_Interlocked64_LikeTheHost`.
 - **WebGPU and WebGL: a launch without threads does nothing at all.** It went to the device with 0 workgroups or 0 vertices, with its arguments, its pipeline and its place in the batch.
 
 ## 5.4.99 (forks 2.4.55) - unreleased
@@ -122,8 +124,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   types in one memory stay refused. Test `Algorithms_SortInsideAGroup`.
 - **WebGPU: `Atomic.Min`, `Max` and `Exchange` of `long`, `ulong` and `double`, and `Add` of `double`, lost updates on Apple's GPUs** when several threads worked on one element. WebGPU has no 64-bit atomics, so they work under a lock, and WGSL's
   atomics order nothing between different memory cells: a thread with the lock could load the halves from before the last one's stores. They now go through functions that see the memory's latest number, and the lock is released when they are done.
-  Elements behind the 64th took a lock outside of the lock buffer, which only browsers that limit an index by themselves turned into one that is there. `Add`, `And`, `Or` and `Xor` of a parameter that has a lock take it, too. Found by the whole
-  WebGPU suite on GitHub's Macs. Test `Atomic_64Bit_ManyThreadsOnAFewElements`, docs `atomic-operations.md`.
+  Elements behind the 64th took a lock outside of the lock buffer, which only browsers that limit an index by themselves turned into one that is there. `Add`, `And`, `Or` and `Xor` of a parameter that has a lock take it, too. Only one
+  thread of a group at a time waits for a lock now, and `Min` and `Max` without a used result look first whether they change anything. Found by the whole WebGPU suite on GitHub's Macs. Tests `Atomic_64Bit_*`, docs `atomic-operations.md`.
 - **`MathF.Pow` of a negative subnormal number** is NaN (or has its sign, with an integer exponent) also on GPUs that compare such numbers as 0.
 - **WebGPU: `WebGPUDispatchPlan.ReplayTimedAsync` runs the plan on devices without timestamps, too.** It said that it cannot measure and launched nothing, so the results were those of the replay before.
 - **Shader schema version 13** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
