@@ -146,7 +146,9 @@ namespace ILGPU.Runtime
         protected abstract void Dispose(bool disposing);
     }
 
-    /// <summary>Measures with a profiling marker in front of each launch and one behind it.</summary>
+    /// <summary>
+    /// Measures with a profiling marker in front of each launch and one behind it, or with one that knows the launch's own time.
+    /// </summary>
     internal sealed class MarkerLaunchMeasurement : LaunchMeasurement
     {
         /// <summary>So many launches wait for their times at most: a marker is an object of the driver.</summary>
@@ -154,8 +156,8 @@ namespace ILGPU.Runtime
 
         private readonly Accelerator accelerator;
         private readonly object syncRoot = new object();
-        private readonly Queue<(string Kernel, Index3D Grid, Index3D Group, ProfilingMarker Start, ProfilingMarker End)> pending =
-            new Queue<(string, Index3D, Index3D, ProfilingMarker, ProfilingMarker)>();
+        private readonly Queue<(string Kernel, Index3D Grid, Index3D Group, ProfilingMarker? Start, ProfilingMarker End)> pending =
+            new Queue<(string, Index3D, Index3D, ProfilingMarker?, ProfilingMarker)>();
         private List<MeasuredLaunch> measured = new List<MeasuredLaunch>();
 
         public MarkerLaunchMeasurement(Accelerator accelerator)
@@ -167,9 +169,12 @@ namespace ILGPU.Runtime
         public ProfilingMarker Begin(AcceleratorStream stream) => stream.MarkLaunch();
 
         /// <summary>Called behind a launch.</summary>
-        public void End(AcceleratorStream stream, Kernel kernel, Index3D grid, Index3D group, ProfilingMarker start)
+        public void End(AcceleratorStream stream, Kernel kernel, Index3D grid, Index3D group, ProfilingMarker start) =>
+            Add(kernel, grid, group, stream.MarkLaunch(), start);
+
+        /// <summary>Called behind a launch with a marker that knows the launch's own time.</summary>
+        public void Add(Kernel kernel, Index3D grid, Index3D group, ProfilingMarker end, ProfilingMarker? start = null)
         {
-            var end = stream.MarkLaunch();
             lock (syncRoot)
             {
                 pending.Enqueue((kernel.CompiledKernel.SourceMethod.Name, grid, group, start, end));
@@ -185,7 +190,7 @@ namespace ILGPU.Runtime
                 var (kernel, grid, group, start, end) = pending.Dequeue();
                 using (start)
                 using (end)
-                    measured.Add(new MeasuredLaunch(kernel, grid, group, end - start));
+                    measured.Add(new MeasuredLaunch(kernel, grid, group, start is null ? end.MeasureLaunch() : end - start));
             }
         }
 
@@ -210,7 +215,7 @@ namespace ILGPU.Runtime
                 while (pending.Count > 0)
                 {
                     var (_, _, _, start, end) = pending.Dequeue();
-                    start.Dispose();
+                    start?.Dispose();
                     end.Dispose();
                 }
             }

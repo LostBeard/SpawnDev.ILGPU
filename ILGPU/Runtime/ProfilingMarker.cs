@@ -40,6 +40,12 @@ namespace ILGPU.Runtime
         public abstract TimeSpan MeasureFrom(ProfilingMarker marker);
 
         /// <summary>
+        /// Waits for the launch that this marker belongs to and returns the time the device took for it.
+        /// </summary>
+        internal virtual TimeSpan MeasureLaunch() =>
+            throw new NotSupportedException();
+
+        /// <summary>
         /// Returns the elapsed time between two profiling markers.
         /// </summary>
         /// <param name="end">The end profiing marker.</param>

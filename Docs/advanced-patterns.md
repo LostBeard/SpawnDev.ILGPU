@@ -211,6 +211,8 @@ radixSort(stream, keys.View, values.View, tempBuf.View);
 await accelerator.SynchronizeAsync();
 ```
 
+The sort keeps the order of elements with equal keys. It works through the key eight bits at a time, and each step moves all elements once: 4 steps for a 32-bit key, 8 for a 64-bit one (`NumBits` of the sort operation; one bit at a time on WebGL). So the time grows with the number of elements and not faster, and a key with fewer bits takes fewer steps. The working memory holds a second copy of the keys and some counters; for pairs, two copies of keys and values. Memory computed for more elements serves fewer, too. Measured with 5.4.100, 8,388,608 elements: `int` keys 20 ms and pairs of `int` 41 ms with WebGPU on an M1 Mac, 2.3 and 3.8 ms with CUDA on an RTX 4070.
+
 ### Reduce & Scan (all backends)
 
 Reduce and inclusive/exclusive scan run on every backend (on WebGL through host-level multi-pass emulation):

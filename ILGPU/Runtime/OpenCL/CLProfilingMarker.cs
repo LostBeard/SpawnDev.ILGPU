@@ -101,6 +101,26 @@ namespace ILGPU.Runtime.OpenCL
             return new TimeSpan(ticks);
         }
 
+        /// <summary>
+        /// The time of the launch this event belongs to: the driver keeps its start and its end.
+        /// </summary>
+        internal override TimeSpan MeasureLaunch()
+        {
+            using var binding = Accelerator.BindScoped();
+            Synchronize();
+            CLException.ThrowIfFailed(
+                CurrentAPI.GetEventProfilingInfo(
+                    EventPtr,
+                    CLProfilingInfo.CL_PROFILING_COMMAND_START,
+                    out var start));
+            CLException.ThrowIfFailed(
+                CurrentAPI.GetEventProfilingInfo(
+                    EventPtr,
+                    CLProfilingInfo.CL_PROFILING_COMMAND_END,
+                    out var end));
+            return new TimeSpan((long)(end - start) / 100);
+        }
+
         /// <inheritdoc/>
         protected override void DisposeAcceleratorObject(bool disposing)
         {

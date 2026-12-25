@@ -3,6 +3,8 @@ using System.Linq;
 using System.Threading.Tasks;
 using ILGPU;
 using ILGPU.Runtime;
+using ILGPU.Runtime.CPU;
+using ILGPU.Runtime.Cuda;
 using ILGPU.Runtime.OpenCL;
 using SpawnDev.UnitTesting;
 
@@ -97,6 +99,45 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             using var context = Context.Create(builder => builder.OpenCL(other => other.DeviceId == device.DeviceId).Profiling());
             using var profiled = context.GetCLDevices()[0].CreateCLAccelerator(context);
             await LaunchMeasurementRun(profiled);
+        });
+
+        // The time between two profiling marks of a stream: never negative, the parts add up to the whole, and not longer than the host waited
+        [TestMethod(Timeout = 120000)]
+        public async Task ProfilingMarkers_TimeBetweenTwoMarks() => await RunTest(accelerator =>
+        {
+            using var context = Context.Create(builder =>
+            {
+                builder.Profiling();
+                switch (accelerator.Device)
+                {
+                    case CLDevice cl: builder.OpenCL(other => other.DeviceId == cl.DeviceId); break;
+                    case CudaDevice cuda: builder.Cuda(other => other.DeviceId == cuda.DeviceId); break;
+                    case CPUDevice: builder.CPU(); break;
+                    default: throw new UnsupportedTestException("marks of streams: CUDA, OpenCL and the CPU backend");
+                }
+            });
+            using var profiled = context.Devices[0].CreateAccelerator(context);
+            const int n = 1 << 16;
+            using var data = profiled.Allocate1D(new float[n]);
+            var longer = profiled.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, int>(MeasuredLongKernel);
+            longer(n, data.View, 1);
+            profiled.Synchronize();
+            string wrong = "";
+            for (int round = 0; round < 20; round++)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                using var first = profiled.AddProfilingMarker();
+                longer(n, data.View, 200);
+                using var second = profiled.AddProfilingMarker();
+                longer(n, data.View, 2000);
+                using var third = profiled.AddProfilingMarker();
+                profiled.Synchronize();
+                TimeSpan one = second - first, two = third - second, all = third - first, back = first - third, host = clock.Elapsed;
+                if (one < TimeSpan.Zero || two <= TimeSpan.Zero || all != -back || (all - one - two).Duration() > TimeSpan.FromMilliseconds(0.01) || all > host + TimeSpan.FromMilliseconds(1))
+                    wrong += $"\nround {round}: {one.TotalMilliseconds:F4} + {two.TotalMilliseconds:F4} ms, whole {all.TotalMilliseconds:F4}, back {back.TotalMilliseconds:F4}, host {host.TotalMilliseconds:F4}";
+            }
+            if (wrong != "") throw new Exception(wrong);
+            return Task.CompletedTask;
         });
     }
 }
