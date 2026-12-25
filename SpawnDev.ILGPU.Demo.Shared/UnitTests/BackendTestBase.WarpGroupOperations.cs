@@ -300,6 +300,47 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (wrong != "") throw new Exception(wrong);
         }
 
+        // Each warp has another number of rounds, and every third warp none: the operations of a warp are its own business.
+        static void WgSomeWarpsKernel(ArrayView<int> wrong)
+        {
+            int g = Grid.IdxX * Group.Dimension.Size + Group.LinearIndex, lane = Warp.LaneIdx, bad = 0;
+            wrong[g] = -1;
+            if (Warp.WarpIdx % 3 == 1) return;
+            int lanes = WarpExtensions.AllReduce<int, AddInt32>(1);
+            for (int round = 0; round <= Warp.WarpIdx; round++)
+            {
+                if (WarpExtensions.AllReduce<int, AddInt32>(lane + round) != lanes * (lanes - 1) / 2 + lanes * round) bad += 1;
+                if (WarpExtensions.InclusiveScan<int, AddInt32>(lane + round) != lane * (lane + 1) / 2 + (lane + 1) * round) bad += 100;
+                if (WarpExtensions.ExclusiveScan<int, AddInt32>(lane + round) != lane * (lane - 1) / 2 + lane * round) bad += 10000;
+                int most = WarpExtensions.Reduce<int, MaxInt32>(lane * 3 + round);
+                if (lane == 0 && most != (lanes - 1) * 3 + round) bad += 1000000;
+            }
+            wrong[g] = bad;
+        }
+
+        /// <summary>Reductions and scans of a warp while other warps of the group do something else.</summary>
+        [TestMethod]
+        public async Task WarpGroupOperations_SomeWarpsOnly() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            if (accelerator is SpawnDev.ILGPU.WebGPU.WebGPUAccelerator { Backend.HasSubgroups: false }) throw new UnsupportedTestException("WebGPU without subgroups has barriers of the whole group only");
+            if (accelerator is global::ILGPU.Runtime.OpenCL.CLAccelerator { Capabilities.SubGroups: false }) throw new UnsupportedTestException("the OpenCL device has no sub-groups");
+            const int groups = 3; string wrong = "";
+            int limit = accelerator.AcceleratorType switch { AcceleratorType.CPU or AcceleratorType.Wasm => 32, _ => 256 };
+            foreach (int size in new[] { 32, 100, 256 })
+            {
+                if (size > limit || size > accelerator.MaxGroupSize.X) continue;
+                using var bad = accelerator.Allocate1D<int>(groups * size);
+                accelerator.LoadStreamKernel<ArrayView<int>>(WgSomeWarpsKernel)(new KernelConfig(groups, size), bad.View);
+                await accelerator.SynchronizeAsync();
+                var b = await bad.CopyToHostAsync<int>();
+                int at = System.Array.FindIndex(b, x => x > 0), idle = b.Count(x => x < 0);
+                if (at >= 0) wrong += $" group of {size}: thread {at} has {b[at]} (AllReduce + 100 InclusiveScan + 10000 ExclusiveScan + 1000000 Reduce);";
+                if (idle == b.Length || (idle == 0 && size > accelerator.WarpSize)) wrong += $" group of {size}: {idle} of {b.Length} threads were idle;";
+            }
+            if (wrong != "") throw new Exception(wrong);
+        });
+
         async Task WgRoundsTest(string name, int op) => await RunTest(async accelerator =>
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");

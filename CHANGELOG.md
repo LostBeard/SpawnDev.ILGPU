@@ -21,8 +21,11 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Random numbers in warps of more than 128 threads** (OpenCL on processors, where a whole group is one warp): a third of the threads had the state of another thread, and gave the same numbers. Smaller warps give the numbers they gave
   before. Test `Algorithms_RandomNumbers`.
 - **`ConcurrentStreamProcessor`** uses as many streams as it is told to: it took one per processor instead when that was more, and with one processor (as in a browser) it had none and threw. Test `Algorithms_ConcurrentStreams`.
-- **`AllocatePageLocked1D/2D/3D` and `CreatePageLockFromPinned` work in browsers**, as ordinary memory: a browser has no page locks. With them the particle swarm optimizer (`PSO`) runs there. Tests `Memory_PageLockedArrays_ToTheDevice`,
-  `Algorithms_Optimizer`.
+- **`AllocatePageLocked1D/2D/3D` and `CreatePageLockFromPinned` work in browsers**, as ordinary memory: a browser has no page locks. Test `Memory_PageLockedArrays_ToTheDevice`.
+- **The particle swarm optimizer (`PSO`) runs in browsers and on OpenCL.** It finds the best result of a group with shared memory and two barriers now, without operations of a warp. On WebGPU those made an invalid shader, and OpenCL has none for
+  a comparison of one's own. Test `Algorithms_Optimizer`.
+- **`WarpExtensions.Reduce`, `AllReduce` and the scans on WebGPU use shuffles between the threads of a subgroup** instead of shared memory and barriers of the whole group. Each warp can use them by itself now (`if (Warp.WarpIdx == 0)`), as on CUDA,
+  which was an invalid shader before; on Wasm, too, where it waited for ever for the other warps. WebGPU devices without subgroups still need all warps of the group. Test `WarpGroupOperations_SomeWarpsOnly`.
 - **Wasm: warps that take different numbers of steps.** A thread that had ended while another warp of its group went on never came back from its next call, so `RNG.FillUniform` and `CreatePermutation` hung until the
   dispatcher gave up after two minutes; and a warp with fewer `Warp.Barrier()` steps than the others passed the next `Group.Barrier()` without waiting for them. Test `GroupModel_WarpsWithDifferentSteps`.
 - **Tables of constants in kernels:** `ReadOnlySpan<int> table = [2, 3, 5];`, `"text"u8`, a property `static ReadOnlySpan<byte> Table => [...]`, `stackalloc int[] { 1, 2, 3 }`, and constants for a `params ReadOnlySpan<T>`, for all number types

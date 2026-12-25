@@ -89,7 +89,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task Algorithms_Optimizer() => await RunTest(async accelerator =>
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
-            if (accelerator.AcceleratorType == AcceleratorType.OpenCL) throw new UnsupportedTestException("a reduction with an operation of its own needs its OpenCL name");
             const int particles = 200, dimensions = 6, iterations = 60; const float target = 1.3f;
             using var swarm = new PSO<Float32x2, float, float, XorShift64Star>(accelerator, particles, dimensions);
             using var stream = accelerator.CreateStream();

@@ -59,8 +59,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                   mode)
         { }
 
+        /// <summary>True: for devices with subgroups only. False: for devices without them only. Null: for all.</summary>
+        public bool? Subgroups { get; init; }
+
         /// <summary cref="global::ILGPU.IR.Intrinsics.IntrinsicImplementation.CanHandleBackend(global::ILGPU.Backends.Backend)"/>
         protected override bool CanHandleBackend(global::ILGPU.Backends.Backend backend) =>
-            backend is WebGPUBackend;
+            backend is WebGPUBackend webGpu && (Subgroups is not { } subgroups || webGpu.HasSubgroups == subgroups);
     }
 }

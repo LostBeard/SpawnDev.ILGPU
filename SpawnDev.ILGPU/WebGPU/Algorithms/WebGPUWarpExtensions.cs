@@ -4,9 +4,8 @@
 //
 // File: WebGPUWarpExtensions.cs
 //
-// WebGPU-specific warp-level scan and reduce implementations.
-// Uses SharedMemory fallbacks since WGSL subgroup scan/reduce may not be
-// available on all platforms.
+// WebGPU-specific warp-level scan and reduce implementations: shuffles on
+// devices with subgroups, shared memory on devices without them.
 // ---------------------------------------------------------------------------------------
 
 using ILGPU;
@@ -17,8 +16,71 @@ using SpawnDev.ILGPU.WebGPU.Backend;
 namespace SpawnDev.ILGPU.WebGPU.Algorithms
 {
     /// <summary>
-    /// Custom WebGPU-specific warp-level implementations.
-    /// Implemented using shared memory fallbacks — no warp shuffle required.
+    /// The warp functions for devices with subgroups: shuffles between the threads of the warp, without shared memory or barriers. So a
+    /// warp may use them alone (<c>if (Warp.WarpIdx == 0)</c>), as on CUDA, and any number of times.
+    /// </summary>
+    static class WebGPUSubgroupWarpExtensions
+    {
+        /// <summary>The threads of this warp: the last warp of a group is not full if the size of the group is no multiple of the size of a warp.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int GetNumLanes() =>
+            System.Math.Min(Warp.WarpSize, Group.Dimension.Size - Warp.WarpIdx * Warp.WarpSize);
+
+        /// <summary cref="global::ILGPU.Algorithms.WarpExtensions.Reduce{T, TReduction}(T)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T Reduce<T, TReduction>(T value)
+            where T : unmanaged
+            where TReduction : struct, IScanReduceOperation<T>
+        {
+            TReduction reduction = default;
+            int lane = Warp.LaneIdx, numLanes = GetNumLanes();
+            for (int offset = Warp.WarpSize / 2; offset > 0; offset >>= 1)
+            {
+                var other = Warp.ShuffleDown(value, offset);
+                if (lane + offset < numLanes)
+                    value = reduction.Apply(value, other);
+            }
+            return value;
+        }
+
+        /// <summary cref="global::ILGPU.Algorithms.WarpExtensions.AllReduce{T, TReduction}(T)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T AllReduce<T, TReduction>(T value)
+            where T : unmanaged
+            where TReduction : struct, IScanReduceOperation<T> =>
+            Warp.Shuffle(Reduce<T, TReduction>(value), 0);
+
+        /// <summary cref="global::ILGPU.Algorithms.WarpExtensions.ExclusiveScan{T, TScan}(T)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T ExclusiveScan<T, TScanOperation>(T value)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            var before = Warp.ShuffleUp(InclusiveScan<T, TScanOperation>(value), 1);
+            return Warp.IsFirstLane ? default(TScanOperation).Identity : before;
+        }
+
+        /// <summary cref="global::ILGPU.Algorithms.WarpExtensions.InclusiveScan{T, TScan}(T)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T InclusiveScan<T, TScanOperation>(T value)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            TScanOperation operation = default;
+            int lane = Warp.LaneIdx;
+            for (int offset = 1; offset < Warp.WarpSize; offset <<= 1)
+            {
+                var other = Warp.ShuffleUp(value, offset);
+                if (lane >= offset)
+                    value = operation.Apply(other, value);
+            }
+            return value;
+        }
+    }
+
+    /// <summary>
+    /// The warp functions for devices without subgroups, through shared memory. WGSL's barriers are for the whole group, so all warps
+    /// of the group have to take part.
     /// </summary>
     static class WebGPUWarpExtensions
     {

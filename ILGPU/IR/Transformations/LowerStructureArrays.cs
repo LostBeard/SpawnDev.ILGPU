@@ -34,11 +34,12 @@ namespace ILGPU.IR.Transformations
         /// <summary>Fields of the structure that become an array.</summary>
         private sealed class Run
         {
-            public Run(TypeNode elementType, long start, int length)
+            public Run(TypeNode elementType, long start, int length, bool isExact)
             {
                 ElementType = elementType;
                 Start = start;
                 Length = length;
+                IsExact = isExact;
             }
 
             public TypeNode ElementType { get; }
@@ -49,6 +50,15 @@ namespace ILGPU.IR.Transformations
             /// <summary>The number of elements.</summary>
             public int Length { get; }
 
+            /// <summary>The offset behind the last element.</summary>
+            public long End => Start + (long)Length * SizeOf(ElementType);
+
+            /// <summary>
+            /// True if the bounds are those of a type. Otherwise the array may be shorter:
+            /// the fields behind it have the same type.
+            /// </summary>
+            public bool IsExact { get; }
+
             /// <summary>The array.</summary>
             public Value? Array { get; set; }
         }
@@ -56,11 +66,19 @@ namespace ILGPU.IR.Transformations
         /// <summary>An address inside the structure.</summary>
         private sealed class Address
         {
-            public Address(Form form, long anchor)
+            public Address(Form form, long anchor, Address? parent, int size)
             {
                 Form = form;
                 Anchor = anchor;
+                Parent = parent;
+                Size = size;
             }
+
+            /// <summary>The address this one was made of.</summary>
+            public Address? Parent { get; }
+
+            /// <summary>The size of the value at this address.</summary>
+            public int Size { get; }
 
             /// <summary>The bytes from the start of the structure.</summary>
             public Form Form { get; }
@@ -108,12 +126,14 @@ namespace ILGPU.IR.Transformations
             private readonly StructureType type;
             private readonly Dictionary<long, int> fieldAt = new Dictionary<long, int>();
             private readonly Run?[] runOf;
+            private readonly List<Run> requests = new List<Run>();
             private readonly List<Run> runs = new List<Run>();
             private readonly Dictionary<Value, Address> addresses =
                 new Dictionary<Value, Address>();
             private readonly List<Value> order = new List<Value>();
             private readonly List<Load> loads = new List<Load>();
             private readonly List<Store> stores = new List<Store>();
+            private readonly HashSet<Value> removed = new HashSet<Value>();
 
             public Splitter(Method.Builder builder, Alloca alloca)
             {
@@ -131,7 +151,7 @@ namespace ILGPU.IR.Transformations
             /// </summary>
             public bool Perform()
             {
-                if (!TryFindAddresses() || runs.Count < 1)
+                if (!TryFindAddresses() || requests.Count < 1 || !TryCreateRuns())
                     return false;
                 var replacements = new List<Value>();
                 foreach (var address in order)
@@ -167,6 +187,12 @@ namespace ILGPU.IR.Transformations
                     Lower(store);
                 foreach (var address in replacements)
                     Replace(address);
+                // The generators refuse addresses they cannot express, also unused ones
+                for (int i = order.Count - 1; i >= 0; --i)
+                {
+                    if (!order[i].IsReplaced && !HasUses(order[i]))
+                        Remove(order[i]);
+                }
                 return true;
             }
 
@@ -184,15 +210,19 @@ namespace ILGPU.IR.Transformations
             private bool TryFindAddresses()
             {
                 var work = new Queue<Value>();
-                void Add(Value address, Form form, long anchor)
+                void Add(Value address, Form form, long anchor, Address? parent)
                 {
-                    if (!addresses.TryAdd(address, new Address(form, anchor)))
+                    if (!addresses.TryAdd(
+                        address,
+                        new Address(form, anchor, parent, SizeOf(ElementTypeOf(address)))))
+                    {
                         return;
+                    }
                     order.Add(address);
                     work.Enqueue(address);
                 }
 
-                Add(alloca, new Form(new Root(alloca, type)), 0);
+                Add(alloca, new Form(new Root(alloca, type)), 0, null);
                 while (work.Count > 0)
                 {
                     var address = work.Dequeue();
@@ -203,17 +233,18 @@ namespace ILGPU.IR.Transformations
                         switch (user)
                         {
                             case AddressSpaceCast cast when cast.Type is PointerType:
-                                Add(cast, info.Form, info.Anchor);
+                                Add(cast, info.Form, info.Anchor, info);
                                 break;
                             case PointerCast cast:
-                                Add(cast, info.Form, info.Anchor);
+                                Add(cast, info.Form, info.Anchor, info);
                                 break;
                             case LoadFieldAddress field:
                                 Add(
                                     field,
                                     new Form(info.Form).Add(field.StructureType.GetOffset(
                                         field.FieldSpan.Access)),
-                                    info.Anchor);
+                                    info.Anchor,
+                                    info);
                                 break;
                             case LoadElementAddress element when
                                 element.Source.Resolve() == address:
@@ -222,19 +253,20 @@ namespace ILGPU.IR.Transformations
                                     element.Offset,
                                     SizeOf(elementType));
                                 if (!info.IsMoved && form.Terms.Count > 0 &&
-                                    !TryAddRun(info.Form.Constant, elementType))
+                                    !TryRequestRun(info, elementType))
                                 {
                                     return false;
                                 }
                                 Add(
                                     element,
                                     form,
-                                    info.IsMoved ? info.Anchor : info.Form.Constant);
+                                    info.IsMoved ? info.Anchor : info.Form.Constant,
+                                    info);
                                 break;
                             default:
                                 // An address in a loop can be moved there
                                 if (IsChosen(user) && !info.IsMoved &&
-                                    !TryAddRun(info.Form.Constant, ElementTypeOf(address)))
+                                    !TryRequestRun(info, ElementTypeOf(address)))
                                 {
                                     return false;
                                 }
@@ -250,41 +282,111 @@ namespace ILGPU.IR.Transformations
             }
 
             /// <summary>
-            /// Finds all elements of the given type one behind the other, around an offset.
+            /// Finds the array to which an address belongs that will be moved.
             /// </summary>
-            private bool TryAddRun(long offset, TypeNode elementType)
+            private bool TryRequestRun(Address address, TypeNode elementType)
             {
                 int size = SizeOf(elementType);
-                if (!IsElementAt(offset, elementType))
+                long start = address.Form.Constant;
+                if (!IsElementAt(start, elementType))
                     return false;
-                long start = offset;
-                while (IsElementAt(start - size, elementType))
-                    start -= size;
-                long end = offset + size;
-                while (IsElementAt(end, elementType))
-                    end += size;
 
-                var run = new Run(elementType, start, (int)((end - start) / size));
-                bool isNew = false;
-                for (long at = start; at < end; at += size)
+                // The part of the structure from which it was taken: an inline array. The
+                // type of a fixed buffer is lost when addresses of fields are folded, but
+                // not its first element
+                Address? part = address;
+                while (part is not null && part.Size <= size)
                 {
-                    int first = fieldAt[at];
-                    for (int i = 0, e = StructureType.GetNumFields(elementType); i < e; ++i)
+                    long first = part.Form.Constant;
+                    if (first < start && CountElements(first, elementType) > start - first)
+                        start = first;
+                    part = part.Parent;
+                }
+                if (part is not null && part.Size % size == 0 &&
+                    CountElements(part.Form.Constant, elementType) >= part.Size)
+                {
+                    requests.Add(new Run(
+                        elementType,
+                        part.Form.Constant,
+                        part.Size / size,
+                        isExact: true));
+                    return true;
+                }
+                requests.Add(new Run(
+                    elementType,
+                    start,
+                    (int)(CountElements(start, elementType) / size),
+                    isExact: false));
+                return true;
+            }
+
+            /// <summary>
+            /// Returns the size of all elements that are one behind the other at an offset.
+            /// </summary>
+            private long CountElements(long start, TypeNode elementType)
+            {
+                long end = start;
+                while (IsElementAt(end, elementType))
+                    end += SizeOf(elementType);
+                return end - start;
+            }
+
+            /// <summary>
+            /// Joins requests for the same elements. Two arrays cannot share elements of
+            /// different types.
+            /// </summary>
+            private bool TryCreateRuns()
+            {
+                requests.Sort((left, right) => right.IsExact.CompareTo(left.IsExact));
+                foreach (var request in requests)
+                {
+                    var run = request;
+                    int size = SizeOf(run.ElementType);
+                    for (int i = 0; i < runs.Count;)
                     {
-                        if (runOf[first + i] is not { } other)
+                        var other = runs[i];
+                        if (other.Start >= run.End || run.Start >= other.End)
                         {
-                            runOf[first + i] = run;
-                            isNew = true;
+                            ++i;
+                            continue;
                         }
-                        else if (other != run && (isNew || other.Start != start ||
-                            other.ElementType != elementType))
+                        if (other.ElementType == run.ElementType &&
+                            (other.Start - run.Start) % size == 0)
+                        {
+                            long start = System.Math.Min(run.Start, other.Start);
+                            long end = System.Math.Max(run.End, other.End);
+                            run = new Run(
+                                run.ElementType,
+                                start,
+                                (int)((end - start) / size),
+                                run.IsExact && other.IsExact);
+                            runs.RemoveAt(i);
+                            i = 0;
+                        }
+                        else if (!run.IsExact && other.IsExact && run.Start < other.Start)
+                        {
+                            // It ends where the other array begins
+                            run = new Run(
+                                run.ElementType,
+                                run.Start,
+                                (int)((other.Start - run.Start) / size),
+                                false);
+                        }
+                        else
                         {
                             return false;
                         }
                     }
-                }
-                if (isNew)
+                    if (run.Length < 1)
+                        return false;
                     runs.Add(run);
+                }
+                foreach (var run in runs)
+                {
+                    int count = run.Length * StructureType.GetNumFields(run.ElementType);
+                    for (int i = 0, first = fieldAt[run.Start]; i < count; ++i)
+                        runOf[first + i] = run;
+                }
                 return true;
             }
 
@@ -366,12 +468,8 @@ namespace ILGPU.IR.Transformations
                 Run? found = null;
                 foreach (var candidate in runs)
                 {
-                    if (candidate.Start <= anchor &&
-                        anchor < candidate.Start + (long)candidate.Length *
-                            SizeOf(candidate.ElementType))
-                    {
+                    if (candidate.Start <= anchor && anchor < candidate.End)
                         found = candidate;
-                    }
                 }
                 if (found is null)
                     return false;
@@ -430,6 +528,23 @@ namespace ILGPU.IR.Transformations
                 return block;
             }
 
+            private void Remove(Value value)
+            {
+                removed.Add(value);
+                builder[value.BasicBlock].Remove(value);
+            }
+
+            /// <summary>A removed value still counts as a use of its operands.</summary>
+            private bool HasUses(Value value)
+            {
+                foreach (var use in value.Uses)
+                {
+                    if (!removed.Contains(use.Resolve()))
+                        return true;
+                }
+                return false;
+            }
+
             private static Value CreateElementAddress(
                 IRBuilder block,
                 Location location,
@@ -485,7 +600,7 @@ namespace ILGPU.IR.Transformations
                             CreateFieldAddress(block, location, first + i)));
                 }
                 load.Replace(structure.Seal());
-                builder[load.BasicBlock].Remove(load);
+                Remove(load);
             }
 
             private void Lower(Store store)
@@ -503,7 +618,7 @@ namespace ILGPU.IR.Transformations
                         CreateFieldAddress(block, location, first + i),
                         block.CreateGetField(location, store.Value, new FieldAccess(i)));
                 }
-                builder[store.BasicBlock].Remove(store);
+                Remove(store);
             }
 
             private void Replace(Value address)
@@ -537,7 +652,7 @@ namespace ILGPU.IR.Transformations
                         pointerType.AddressSpace);
                 }
                 address.Replace(replacement);
-                builder[address.BasicBlock].Remove(address);
+                Remove(address);
             }
 
             #endregion

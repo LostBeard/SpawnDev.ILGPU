@@ -39,6 +39,13 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             typeof(WebGPUWarpExtensions);
 
         /// <summary>
+        /// The <see cref="WebGPUSubgroupWarpExtensions"/> type.
+        /// </summary>
+        [DynamicallyAccessedMembers(global::ILGPU.Util.TrimmingAnnotations.HandlerMethods)]
+        internal static readonly Type WebGPUSubgroupWarpExtensionsType =
+            typeof(WebGPUSubgroupWarpExtensions);
+
+        /// <summary>
         /// The <see cref="global::ILGPU.Algorithms.GroupExtensions"/> type.
         /// </summary>
         [DynamicallyAccessedMembers(global::ILGPU.Util.TrimmingAnnotations.PublicMethods)]
@@ -65,7 +72,8 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             IntrinsicImplementationManager manager,
             [DynamicallyAccessedMembers(global::ILGPU.Util.TrimmingAnnotations.PublicMethods)] Type sourceType,
             [DynamicallyAccessedMembers(global::ILGPU.Util.TrimmingAnnotations.HandlerMethods)] Type targetType,
-            string name)
+            string name,
+            bool? subgroups = null)
         {
             var sourceMethod = sourceType.GetMethod(
                 name,
@@ -76,7 +84,8 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
                 new WebGPUIntrinsic(
                     targetType,
                     name,
-                    IntrinsicImplementationMode.Redirect));
+                    IntrinsicImplementationMode.Redirect)
+                { Subgroups = subgroups });
         }
 
         /// <summary>
@@ -127,27 +136,55 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
                 WebGPUGroupExtensionsType,
                 "InclusiveScanNextIteration");
 
-            // Register warp intrinsics
+            // Register warp intrinsics: shuffles between the threads of a subgroup, or shared memory without subgroups
+            RegisterIntrinsicMapping(
+                manager,
+                WarpExtensionsType,
+                WebGPUSubgroupWarpExtensionsType,
+                "Reduce",
+                subgroups: true);
             RegisterIntrinsicMapping(
                 manager,
                 WarpExtensionsType,
                 WebGPUWarpExtensionsType,
-                "Reduce");
+                "Reduce",
+                subgroups: false);
+            RegisterIntrinsicMapping(
+                manager,
+                WarpExtensionsType,
+                WebGPUSubgroupWarpExtensionsType,
+                "AllReduce",
+                subgroups: true);
             RegisterIntrinsicMapping(
                 manager,
                 WarpExtensionsType,
                 WebGPUWarpExtensionsType,
-                "AllReduce");
+                "AllReduce",
+                subgroups: false);
+            RegisterIntrinsicMapping(
+                manager,
+                WarpExtensionsType,
+                WebGPUSubgroupWarpExtensionsType,
+                "ExclusiveScan",
+                subgroups: true);
             RegisterIntrinsicMapping(
                 manager,
                 WarpExtensionsType,
                 WebGPUWarpExtensionsType,
-                "ExclusiveScan");
+                "ExclusiveScan",
+                subgroups: false);
+            RegisterIntrinsicMapping(
+                manager,
+                WarpExtensionsType,
+                WebGPUSubgroupWarpExtensionsType,
+                "InclusiveScan",
+                subgroups: true);
             RegisterIntrinsicMapping(
                 manager,
                 WarpExtensionsType,
                 WebGPUWarpExtensionsType,
-                "InclusiveScan");
+                "InclusiveScan",
+                subgroups: false);
         }
     }
 }
