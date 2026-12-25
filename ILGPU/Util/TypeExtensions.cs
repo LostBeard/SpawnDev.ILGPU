@@ -238,6 +238,7 @@ namespace ILGPU.Util
             switch (Type.GetTypeCode(type))
             {
                 case TypeCode.Boolean:
+                case TypeCode.Char:
                 case TypeCode.Byte:
                 case TypeCode.UInt16:
                 case TypeCode.UInt32:

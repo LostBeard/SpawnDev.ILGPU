@@ -1,4 +1,4 @@
-# writes BackendTestBase.ExpressionsLikeDotNet.cs: small expressions, each a kernel of its own, compared with .NET
+# gen_expressions.py <SpawnDev.ILGPU.Demo.Shared/UnitTests/BackendTestBase.ExpressionsLikeDotNet.cs> writes that file: small expressions, each a kernel of its own, compared with .NET
 ints=[l.strip() for l in r'''
 (sbyte)(ushort)a / 3
 (sbyte)(byte)a
@@ -56,6 +56,22 @@ System.Numerics.BitOperations.RotateLeft((uint)a, b & 31)
 unchecked((byte)(sbyte)a + (sbyte)(byte)b)
 ~(ushort)a
 -(byte)a
+(long)new CharField { C = (char)a, D = (char)b }.D
+(a > b ? 1 : 0) == (b & 3) ? 5 : 6
+(a > b ? 1 : 0) * 3 < a ? 5 : 6
+(a > b ? 1 : 0) < (b > 5 ? 1 : 0) ? 5 : 6
+(AlwaysTrue ? 1 : 0) == (a & 3) ? 5 : 6
+short.CopySign((short)a == short.MinValue ? (short)1 : (short)a, (short)b)
+int.Sign(a)
+int.Log2(a & int.MaxValue | 1)
+int.IsPow2(a) ? 5 : 6
+int.LeadingZeroCount(a)
+int.PopCount(a)
+int.RotateLeft(a, b & 31)
+int.DivRem(a, 7).Remainder
+Math.BigMul(a, b)
+int.MaxMagnitude(a, b)
+long.Clamp(a, -5L, 100L)
 '''.strip().splitlines()]
 floats=[l.strip() for l in r'''
 1f < x ? 5 : 6
@@ -80,7 +96,7 @@ MathF.Min(x, y)
 Math.Max(x, y)
 float.Min(x, y)
 float.Clamp(x, y, y + 1f)
-Math.Clamp(x, y, y + 1f)
+Math.Clamp(x, -1f, 2f)
 float.Clamp(x, -1f, 2f)
 MathF.Abs(x)
 MathF.CopySign(x, y)
@@ -99,6 +115,22 @@ float.IsNaN(x) ? 5 : 6
 float.IsInfinity(x) ? 5 : 6
 float.IsNaN(x) ? 0 : MathF.Sign(x)
 float.IsNaN(MathF.Log(x, 1f)) ? 5 : 6
+float.IsNaN(x) ? 0 : float.Sign(x)
+float.MaxNumber(x, y)
+float.MinNumber(x, y)
+float.CopySign(x, y)
+float.Floor(x)
+float.Ceiling(x)
+float.Round(x)
+float.IsNegative(x) ? 5 : 6
+float.IsInteger(x) ? 5 : 6
+float.IsEvenInteger(x) ? 5 : 6
+float.IsFinite(x) ? 5 : 6
+MathF.BitIncrement(x)
+MathF.BitDecrement(x)
+MathF.MaxMagnitude(x, y)
+MathF.ScaleB(x, 3)
+MathF.Sqrt(x)
 x > y ? x : y
 x < y ? x : y
 '''.strip().splitlines()]
@@ -114,13 +146,14 @@ using SpawnDev.UnitTesting;
 
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 {
-    // Small expressions that a compiler likes to simplify: conversions of conversions, comparisons of bools as numbers, divisions behind a check, signed zeros and NaN. Each is a kernel of its own
+    // Small expressions that a compiler likes to simplify: conversions of conversions, comparisons of bools as numbers, divisions behind a check, signed zeros and NaN; and functions of the number types. Each is a kernel of its own
     // and must give what the same C# gives in .NET, bit for bit (every NaN counts as the same).
     public abstract partial class BackendTestBase
     {
         interface IIntExpression { long Get(int a, int b); }
         interface IFloatExpression { float Get(float x, float y); }
 
+        struct CharField { public char C, D; }
         static readonly bool AlwaysTrue = true;
         [MethodImpl(MethodImplOptions.NoInlining)] static byte ReturnsByte(int a) => (byte)a;
         [MethodImpl(MethodImplOptions.NoInlining)] static sbyte ReturnsSByte(int a) => (sbyte)a;

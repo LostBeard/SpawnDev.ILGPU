@@ -285,6 +285,74 @@ namespace ILGPU
 
         #endregion
 
+        #region Sign
+
+        /// <summary>
+        /// Computes the sign of a value.
+        /// </summary>
+        /// <param name="value">The value.</param>
+        /// <returns>-1, 0 or 1; 0 for NaN, for which Math.Sign throws an exception.</returns>
+        public static int Sign(double value) =>
+            Utilities.Select(value < 0.0, -1, Utilities.Select(value > 0.0, 1, 0));
+
+        /// <summary>
+        /// Computes the sign of a value.
+        /// </summary>
+        /// <param name="value">The value.</param>
+        /// <returns>-1, 0 or 1; 0 for NaN, for which Math.Sign throws an exception.</returns>
+        public static int Sign(float value) =>
+            Utilities.Select(value < 0.0f, -1, Utilities.Select(value > 0.0f, 1, 0));
+
+        /// <summary>
+        /// Returns a value with the magnitude of the first and the sign of the second one.
+        /// </summary>
+        /// <param name="value">The magnitude.</param>
+        /// <param name="sign">The sign.</param>
+        /// <returns>
+        /// The value; the smallest integer for itself and a positive sign, for which
+        /// sbyte.CopySign throws an exception.
+        /// </returns>
+        public static sbyte CopySign(sbyte value, sbyte sign) =>
+            (sbyte)Utilities.Select((value ^ sign) < 0, -value, value);
+
+        /// <summary>
+        /// Returns a value with the magnitude of the first and the sign of the second one.
+        /// </summary>
+        /// <param name="value">The magnitude.</param>
+        /// <param name="sign">The sign.</param>
+        /// <returns>
+        /// The value; the smallest integer for itself and a positive sign, for which
+        /// short.CopySign throws an exception.
+        /// </returns>
+        public static short CopySign(short value, short sign) =>
+            (short)Utilities.Select((value ^ sign) < 0, -value, value);
+
+        /// <summary>
+        /// Returns a value with the magnitude of the first and the sign of the second one.
+        /// </summary>
+        /// <param name="value">The magnitude.</param>
+        /// <param name="sign">The sign.</param>
+        /// <returns>
+        /// The value; the smallest integer for itself and a positive sign, for which
+        /// int.CopySign throws an exception.
+        /// </returns>
+        public static int CopySign(int value, int sign) =>
+            Utilities.Select((value ^ sign) < 0, -value, value);
+
+        /// <summary>
+        /// Returns a value with the magnitude of the first and the sign of the second one.
+        /// </summary>
+        /// <param name="value">The magnitude.</param>
+        /// <param name="sign">The sign.</param>
+        /// <returns>
+        /// The value; the smallest integer for itself and a positive sign, for which
+        /// long.CopySign throws an exception.
+        /// </returns>
+        public static long CopySign(long value, long sign) =>
+            Utilities.Select((value ^ sign) < 0, -value, value);
+
+        #endregion
+
         #region Clamp
 
         /// <summary>
@@ -293,6 +361,10 @@ namespace ILGPU
         /// <param name="value">The value to clamp.</param>
         /// <param name="min">The first argument.</param>
         /// <param name="max">The second argument.</param>
+        /// <remarks>
+        /// A bound that is not a number gives NaN, as float.Clamp does; Math.Clamp ignores
+        /// such a bound.
+        /// </remarks>
         /// <returns>The clamped value in the interval [min, max].</returns>
         public static double Clamp(double value, double min, double max) =>
             Max(Min(value, max), min);
@@ -303,6 +375,10 @@ namespace ILGPU
         /// <param name="value">The value to clamp.</param>
         /// <param name="min">The first argument.</param>
         /// <param name="max">The second argument.</param>
+        /// <remarks>
+        /// A bound that is not a number gives NaN, as float.Clamp does; Math.Clamp ignores
+        /// such a bound.
+        /// </remarks>
         /// <returns>The clamped value in the interval [min, max].</returns>
         public static float Clamp(float value, float min, float max) =>
             Max(Min(value, max), min);

@@ -75,6 +75,10 @@ namespace ILGPU.Frontend.Intrinsic
         [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(MathF))]
         [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(float))]
         [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(double))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(sbyte))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(short))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(int))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(long))]
         [DynamicDependency(
             DynamicallyAccessedMemberTypes.PublicMethods,
             typeof(System.BitConverter))]
@@ -91,6 +95,9 @@ namespace ILGPU.Frontend.Intrinsic
         [DynamicDependency(
             DynamicallyAccessedMemberTypes.PublicMethods,
             typeof(IntrinsicMath.CPUOnly))]
+        [DynamicDependency(
+            DynamicallyAccessedMemberTypes.PublicMethods,
+            typeof(FloatRemainder))]
         [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(Atomic))]
         [DynamicDependency(
             DynamicallyAccessedMemberTypes.PublicMethods,
@@ -135,6 +142,7 @@ namespace ILGPU.Frontend.Intrinsic
                 typeof(double));
 
             RegisterMathRemappings();
+            RegisterThrowingMathRemappings();
             RegisterTruncateRemappings();
             RegisterBitConverterRemappings();
             // BitOperations methods may not exist in all runtimes (e.g., Blazor WebAssembly)
@@ -423,6 +431,39 @@ namespace ILGPU.Frontend.Intrinsic
 
             public static double Truncate(double value) =>
                 value < 0.0 ? Math.Ceiling(value) : Math.Floor(value);
+        }
+
+        /// <summary>
+        /// Registers functions whose .NET version throws an exception for some arguments
+        /// (min > max, NaN, an overflow) or calls the runtime, so that it could not be
+        /// compiled.
+        /// </summary>
+        private static void RegisterThrowingMathRemappings()
+        {
+            AddRemapping(
+                typeof(float), MathType, "Clamp",
+                typeof(float), typeof(float), typeof(float));
+            AddRemapping(
+                typeof(double), MathType, "Clamp",
+                typeof(double), typeof(double), typeof(double));
+
+            AddRemapping(typeof(MathF), MathType, "Sign", typeof(float));
+            AddRemapping(typeof(Math), MathType, "Sign", typeof(float));
+            AddRemapping(typeof(Math), MathType, "Sign", typeof(double));
+
+            AddRemapping(
+                typeof(sbyte), MathType, "CopySign", typeof(sbyte), typeof(sbyte));
+            AddRemapping(
+                typeof(short), MathType, "CopySign", typeof(short), typeof(short));
+            AddRemapping(typeof(int), MathType, "CopySign", typeof(int), typeof(int));
+            AddRemapping(typeof(long), MathType, "CopySign", typeof(long), typeof(long));
+
+            AddRemapping(
+                typeof(MathF), typeof(FloatRemainder), "IEEERemainder",
+                typeof(float), typeof(float));
+            AddRemapping(
+                typeof(Math), typeof(FloatRemainder), "IEEERemainder",
+                typeof(double), typeof(double));
         }
 
         private static void RegisterTruncateRemappings()

@@ -29,8 +29,9 @@
                     {Flags})
             </Target>
         </Rewriter>
+        <!-- x - 0 -> x is true of a float +0 only (-0 - -0 = +0): no bit is set -->
         <Rewriter>
-            <Source>{Value1}.IsZero</Source>
+            <Source>{Value1}.IsZero &amp;&amp; {Value1}.RawValue == 0</Source>
             <Target>{Value0}</Target>
         </Rewriter>
         <Rewriter Mode="CombineNestedLeftConstant">

@@ -180,7 +180,7 @@ namespace ILGPU.Algorithms
                 {
                     return Utilities.Select(
                         (bits & FloatSignMask) != 0,
-                        0.0f,
+                        -0.0f, // keeps the sign, as Ceiling does
                         1.0f);
                 }
                 else if (exponent >= FloatNumMantissaBits)
@@ -239,7 +239,7 @@ namespace ILGPU.Algorithms
                 {
                     return Utilities.Select(
                         (bits & DoubleSignMask) != 0,
-                        0.0,
+                        -0.0, // keeps the sign, as Ceiling does
                         1.0);
                 }
                 else if (exponent >= DoubleNumMantissaBits)
@@ -627,7 +627,7 @@ namespace ILGPU.Algorithms
                 // Only need to do work if the supplied value is smaller than the minimum
                 // that we can round.
                 if (XMath.Abs(result) <
-                    1e7f)
+                    1e8f)
                 {
                     // Shift the input value by the number of digits requested.
                     // If digits < 0, fallback to 0 digits.

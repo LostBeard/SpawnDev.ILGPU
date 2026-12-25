@@ -109,7 +109,7 @@ namespace ILGPU.Algorithms
 <#      } else if (function.Name == "RoundToPositiveInfinity") { #>
                     return Utilities.Select(
                         (bits & <#= function.FloatTypeName #>SignMask) != 0,
-                        0.0<#= function.FloatValueSuffix #>,
+                        -0.0<#= function.FloatValueSuffix #>, // keeps the sign, as Ceiling does
                         1.0<#= function.FloatValueSuffix #>);
 <#      } else if (function.Name == "RoundAwayFromZero") { #>
                     // If the exponent is -1, it rounds to one.
@@ -283,8 +283,9 @@ namespace ILGPU.Algorithms
                 // Only need to do work if the supplied value is smaller than the minimum
                 // that we can round.
 <#      int maxDigits = function.FloatType == "float" ? 6 : 15; #>
+<#      int maxExponent = function.FloatType == "float" ? 8 : 16; // the limits of .NET #>
                 if (XMath.Abs(result) <
-                    1e<#= maxDigits + 1 #><#= function.FloatValueSuffix #>)
+                    1e<#= maxExponent #><#= function.FloatValueSuffix #>)
                 {
                     // Shift the input value by the number of digits requested.
                     // If digits < 0, fallback to 0 digits.

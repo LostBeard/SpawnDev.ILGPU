@@ -1387,7 +1387,7 @@ namespace ILGPU.IR.Construction
                         return left;
                     break;
                 case BinaryArithmeticKind.Sub:
-                    if (right.IsZero)
+                    if (right.IsZero && right.RawValue == 0)
                         return left;
                     break;
                 case BinaryArithmeticKind.Mul:
