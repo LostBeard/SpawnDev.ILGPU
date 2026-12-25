@@ -670,14 +670,11 @@ namespace ILGPU.IR.Transformations
                 return value;
 
             var location = value.Location;
-            // If this is a simple scalar value, try to convert it
-            if (type is AddressSpaceType addressSpaceType)
+            // If this is a simple scalar value, try to convert it. Shared memory, too: a
+            // value that stays shared under a generic type is read with a generic access
+            // later. InferLocalAddressSpaces removes the casts that nothing needs
+            if (type is AddressSpaceType)
             {
-                if (addressSpaceType.AddressSpace == MemoryAddressSpace.Shared &&
-                    targetAddressSpace != MemoryAddressSpace.Shared)
-                {
-                    return value;
-                }
                 return context.Builder.CreateAddressSpaceCast(
                     location,
                     value,

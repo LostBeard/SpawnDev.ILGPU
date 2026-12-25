@@ -2,7 +2,7 @@ name: Shader screen
 
 # The shaders the WebGPU and WebGL backends write for the test suite, SpawnDev.ILGPU.ML and SpawnDev.Codecs, this version against the
 # last release: which changed, does every kernel still give one, and do naga, Chrome (Tint), Microsoft's compiler (DXC) and ANGLE take
-# them (Scripts/WgslScreen). No GPU is needed: nothing runs, shaders are only compiled. For a release that changes how WGSL or GLSL is
+# them (Scripts/WgslScreen). The same kernels for CUDA, too: does each still give PTX (NVIDIA's compiler is not here to read it). No GPU is needed: nothing runs, shaders are only compiled. For a release that changes how WGSL or GLSL is
 # written; hours on one PC, here each library and kind of shader has its own machine.
 on:
   workflow_dispatch:
@@ -70,7 +70,7 @@ jobs:
       fail-fast: false
       matrix:
         library: [suite, ml, codecs]
-        kind: [wgsl, wgsl-subgroups, wgsl-grouped, wgsl-grouped-subgroups, glsl]
+        kind: [wgsl, wgsl-subgroups, wgsl-grouped, wgsl-grouped-subgroups, glsl, ptx, ptx-grouped]
     name: ${{ matrix.library }} ${{ matrix.kind }}
     runs-on: windows-latest
     timeout-minutes: 180
@@ -86,6 +86,7 @@ jobs:
         set +e
         case ${{ matrix.kind }} in
           wgsl) o=;; wgsl-subgroups) o=--subgroups;; wgsl-grouped) o=--grouped;; wgsl-grouped-subgroups) o="--grouped --subgroups";; glsl) o=--webgl;;
+          ptx) o=--ptx;; ptx-grouped) o="--ptx --grouped";;
         esac
         one() {
           case ${{ matrix.library }} in suite) a=s/$1/refs/SpawnDev.ILGPU.Demo.Shared.dll; t=BackendTestBase;; ml) a=s/consumer/SpawnDev.ILGPU.ML.dll; t=.;; codecs) a=s/consumer/SpawnDev.Codecs.dll; t=.;; esac
@@ -100,13 +101,13 @@ jobs:
       if: ${{ !cancelled() }}
       run: python Scripts/WgslScreen/compare_screens.py out/old out/new | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
     - name: naga
-      if: ${{ !cancelled() && matrix.kind != 'glsl' }}
+      if: ${{ !cancelled() && startsWith(matrix.kind, 'wgsl') }}
       run: |
         s/new/tool/Screen.exe naga out/new --naga s/tools/naga.exe | tail -1
         # naga does not know `enable subgroups;`, which says nothing about the shader (DXC gets it without that line)
         ! grep -P '\tinvalid\t' out/new/naga.tsv | grep -v 'enable-extension is not yet supported' | cut -c1-300
     - name: Chrome (Tint or ANGLE)
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && !startsWith(matrix.kind, 'ptx') }}
       run: |
         npm install --no-audit --no-fund --silent --prefix pw playwright-core
         check=glsl_chrome.js
@@ -117,7 +118,7 @@ jobs:
         set -- $check; script=$1; shift
         node Scripts/WgslScreen/$script "$(cygpath -m "$PWD/pw/node_modules/playwright-core")" out/new --than out/old "$@"
     - name: Microsoft's compiler, the changed ones
-      if: ${{ !cancelled() && matrix.kind != 'glsl' }}
+      if: ${{ !cancelled() && startsWith(matrix.kind, 'wgsl') }}
       run: |
         export NAGA_EXE="$(cygpath -m "$PWD/s/tools/naga.exe")"
         python Scripts/WgslScreen/dxc_chrome.py out/new --than out/old --timeout 900 --out out/dxc.tsv | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}

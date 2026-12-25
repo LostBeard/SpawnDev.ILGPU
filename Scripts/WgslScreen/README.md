@@ -26,8 +26,10 @@ a build with a WebGPU IR pass switched on against the same build with the pass s
   DXC refuses. Do this for the suite and every consumer after a change to how control flow is written. Needs the Windows SDK's `dxc.exe`.
 - **GLSL.** `--webgl` writes the WebGL shaders (`.glsl`) instead, and `node glsl_chrome.js <playwright package> <folder>...` compiles them in
   the installed Chrome (up to 1 MB each: larger ones take minutes and all of its memory). A kernel that needs what WebGL does not have (atomics, shared memory) is an EXCEPTION with the reason.
+- **PTX for CUDA.** `--ptx` compiles the kernels for an RTX 40 (`.ptx`), without a driver or a GPU: 1,470 test kernels in a minute and a half. Every EXCEPTION is a kernel that CUDA users could not load. NVIDIA's own compiler does not read
+  the text here. Built against a Debug build of ILGPU, the compiler's own checks run, too: they found views whose type said "generic" and whose value was shared (5.4.99).
 - **This version against the last release, on GitHub.** The workflow `shader-screen.yml` does all of the above for the suite, SpawnDev.ILGPU.ML and
-  SpawnDev.Codecs, with and without `--subgroups`, `--grouped` and `--webgl`, each on its own machine and without a GPU; `compare_screens.py` lists
+  SpawnDev.Codecs, with and without `--subgroups`, `--grouped`, `--webgl` and `--ptx`, each on its own machine and without a GPU; `compare_screens.py` lists
   the kernels that lost their shader and the shaders whose text changed. Start it by hand, or push to the branch `data/shader-screen`.
 - **The shaders a library already carries.** `python embedded_shaders.py <library.dll or .nupkg> [folder]` lists the shaders embedded in a DLL with the shader
   version that made them, and writes them into a folder for the checks above. It reads the packed format of 5.4.98 and the JSON before it; other scripts can call `embedded_shaders.read(path)`.

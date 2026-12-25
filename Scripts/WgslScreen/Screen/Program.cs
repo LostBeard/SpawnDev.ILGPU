@@ -1,5 +1,5 @@
 // Offline WGSL screen tool. No GPU, no browser, no network: only SpawnDev.ILGPU.ShaderCompiler.Generate.
-//   screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--webgl] [--grouped] [--verify]
+//   screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--webgl | --ptx] [--grouped] [--verify]
 //          [--switch-off <Type.FullName>.<StaticBoolMember>]... [--only <exactName>] [--skip-file <path>]
 //          [--batch N] [--timeout SECONDS]
 //   screen naga <folder> --naga <naga.exe> [--timeout SECONDS]
@@ -38,7 +38,7 @@ internal static class P
         public bool Generic;
     }
 
-    static bool Subgroups, Grouped, Verify, WebGL;
+    static bool Subgroups, Grouped, Verify, WebGL, Ptx;
 
     // Direct calls only: every call instruction's token, wherever its byte value occurs in the method's IL.
     static bool UsesGroups(MethodInfo m)
@@ -65,7 +65,7 @@ internal static class P
         if (args.Length >= 2 && args[0] == "naga") return Naga(args);
         if (args.Length < 5)
         {
-            Console.Error.WriteLine("usage: screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--webgl] [--grouped] [--switch-off Type.Member]... [--only <name>] [--skip-file <path>] [--batch N] [--timeout S]\n       screen naga <folder> --naga <naga.exe> [--timeout S]");
+            Console.Error.WriteLine("usage: screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--webgl | --ptx] [--grouped] [--switch-off Type.Member]... [--only <name>] [--skip-file <path>] [--batch N] [--timeout S]\n       screen naga <folder> --naga <naga.exe> [--timeout S]");
             return 2;
         }
         string asmPath = Path.GetFullPath(args[0]);
@@ -85,6 +85,7 @@ internal static class P
                 case "--grouped": Grouped = true; break;       // the explicitly grouped kernels instead: no index parameter, and they use Group, Grid or Warp
                 case "--verify": Verify = true; break;         // check the IR after every pass (EXCEPTION: the pass and the value)
                 case "--webgl": WebGL = true; break;           // GLSL (.glsl files) instead of WGSL
+                case "--ptx": Ptx = true; break;               // NVIDIA's PTX (.ptx files) for CUDA: no driver, no GPU, nothing reads the text here
                 case "--refs": refs = args[++i]; break;
                 case "--child": child = true; break;
                 case "--only": only = args[++i]; break;
@@ -288,11 +289,28 @@ internal static class P
     [MethodImpl(MethodImplOptions.NoInlining)]
     static string? Gen(MethodInfo m)
     {
+        if (Ptx) return GenPtx(m);
         var profile = WebGL ? SpawnDev.ILGPU.CapabilityProfiles.WebGL2Baseline
             : Subgroups ? SpawnDev.ILGPU.CapabilityProfiles.WebGPUSubgroups : SpawnDev.ILGPU.CapabilityProfiles.WebGPUBaseline;
         if (Verify) profile = profile with { EnabledFeatures = new HashSet<string>(profile.EnabledFeatures) { "ctx:verify" } };
         var g = SpawnDev.ILGPU.ShaderCompiler.Generate(m, profile, new ILGPU.Runtime.KernelSpecialization(64, null));
         return g.Source;
+    }
+
+    static ILGPU.Context? PtxContext;
+    static ILGPU.Backends.PTX.PTXBackend? PtxBackend;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string? GenPtx(MethodInfo m)
+    {
+        PtxContext ??= ILGPU.Context.Create(b => { ILGPU.AlgorithmContext.EnableAlgorithms(b); if (Verify) b.Verify(); });
+        // an RTX 40, without NVIDIA's libdevice
+        PtxBackend ??= new ILGPU.Backends.PTX.PTXBackend(PtxContext, ILGPU.Runtime.Cuda.CudaArchitecture.SM_89, ILGPU.Runtime.Cuda.CudaInstructionSet.ISA_78, null!);
+        var ps = m.GetParameters();
+        var entry = ps.Length > 0 && typeof(ILGPU.IIndex).IsAssignableFrom(ps[0].ParameterType)
+            ? ILGPU.Backends.EntryPoints.EntryPointDescription.FromImplicitlyGroupedKernel(m)
+            : ILGPU.Backends.EntryPoints.EntryPointDescription.FromExplicitlyGroupedKernel(m);
+        return ((ILGPU.Backends.PTX.PTXCompiledKernel)PtxBackend.Compile(entry, new ILGPU.Runtime.KernelSpecialization(64, null))).PTXAssembly;
     }
 
     static int RunChild(List<Cand> all, string outDir, List<string> switchesOff, string onlyList)
@@ -325,7 +343,7 @@ internal static class P
             }
             if (err == null && src != null)
             {
-                File.WriteAllText(Path.Combine(outDir, c.File + (WebGL ? ".glsl" : ".wgsl")), src, new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(outDir, c.File + (Ptx ? ".ptx" : WebGL ? ".glsl" : ".wgsl")), src, new UTF8Encoding(false));
                 int lines = src.Count(ch => ch == '\n') + (src.Length > 0 && src[^1] != '\n' ? 1 : 0);
                 int bytes = Encoding.UTF8.GetByteCount(src);
                 Append(tsv, c, "OK", lines.ToString(), bytes.ToString(), ms, "", "");
@@ -433,6 +451,7 @@ internal static class P
         if (Grouped) psi.ArgumentList.Add("--grouped");
         if (Verify) psi.ArgumentList.Add("--verify");
         if (WebGL) psi.ArgumentList.Add("--webgl");
+        if (Ptx) psi.ArgumentList.Add("--ptx");
         foreach (var s in switchesOff) { psi.ArgumentList.Add("--switch-off"); psi.ArgumentList.Add(s); }
 
         var errTail = new Queue<string>();
