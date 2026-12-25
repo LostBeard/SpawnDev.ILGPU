@@ -26,14 +26,16 @@ public class CPUTests : BackendTestBase
         foreach (var mode in new[] { CPUAcceleratorMode.Sequential, CPUAcceleratorMode.Parallel })
         {
             string at = "the start";
+            var time = System.Diagnostics.Stopwatch.StartNew();
             var run = Task.Factory.StartNew(() =>
             {
                 using var context = Context.Create(builder => builder.CPU(new CPUDevice(4, 4, 1)));   // 4 warps of 4 threads
                 using var accelerator = context.GetCPUDevice(0).CreateCPUAccelerator(context, mode);
                 work(accelerator, where => at = where);
             }, TaskCreationOptions.LongRunning);
-            if (await Task.WhenAny(run, Task.Delay(seconds * 1000)) != run) throw new Exception($"{mode}: the threads wait for each other forever, at {at}");
+            if (await Task.WhenAny(run, Task.Delay(seconds * 1000)) != run) throw new Exception($"{mode}: the threads still wait for each other after {seconds} s, at {at}");
             try { await run; } catch (Exception e) { throw new Exception($"{mode}, at {at}: {e.Message}", e); }
+            Console.WriteLine($"[report] {mode}: {time.Elapsed.TotalSeconds:F1} s");
         }
     }
 
@@ -50,7 +52,7 @@ public class CPUTests : BackendTestBase
     }
 
     [TestMethod]
-    public Task CPU_Barrier_SharedMemoryAfterAnEarlyReturn() => WithOneProcessor(30, (accelerator, at) =>
+    public Task CPU_Barrier_SharedMemoryAfterAnEarlyReturn() => WithOneProcessor(12, (accelerator, at) =>
     {
         const int groups = 100;
         foreach (int size in new[] { 16, 8, 6, 1 })
@@ -80,7 +82,7 @@ public class CPUTests : BackendTestBase
     }
 
     [TestMethod]
-    public Task CPU_Barrier_CountsTheThreadsThatAreLeft() => WithOneProcessor(30, (accelerator, at) =>
+    public Task CPU_Barrier_CountsTheThreadsThatAreLeft() => WithOneProcessor(12, (accelerator, at) =>
     {
         const int groups = 100, size = 16;
         using var o = accelerator.Allocate1D<int>(groups * size);
@@ -109,7 +111,7 @@ public class CPUTests : BackendTestBase
     }
 
     [TestMethod]
-    public Task CPU_WarpBarrier_LanesThatReturnAreNotWaitedFor() => WithOneProcessor(30, (accelerator, at) =>
+    public Task CPU_WarpBarrier_LanesThatReturnAreNotWaitedFor() => WithOneProcessor(12, (accelerator, at) =>
     {
         const int groups = 100, size = 16;
         var input = Enumerable.Range(0, groups * size).Select(i => i * 13 % 1000 + 1).ToArray();
@@ -152,7 +154,7 @@ public class CPUTests : BackendTestBase
                     kernel(new KernelConfig(groups, size), ib.View, o.View);
                     accelerator.Synchronize();
                 }
-                Console.WriteLine($"[report] {accelerator}: {launch} launches in {time.Elapsed.TotalSeconds:F0} s");
+                Console.WriteLine($"[report] {launch} launches in {time.Elapsed.TotalSeconds:F0} s");
             });
         }
         finally { stop.Cancel(); }

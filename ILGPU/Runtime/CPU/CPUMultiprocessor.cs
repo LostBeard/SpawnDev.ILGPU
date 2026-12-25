@@ -887,49 +887,98 @@ namespace ILGPU.Runtime.CPU
         /// </summary>
         private sealed class ParallelProcessor : CPUMultiprocessor
         {
-            #region Static
+            #region Nested Types
 
             /// <summary>
-            /// Initializes a given barrier to ensure that the barrier has a sufficient
-            /// number of participants.
+            /// A barrier that threads can leave.
             /// </summary>
-            /// <param name="barrier">The barrier to initialize.</param>
-            /// <param name="numParticipants">The number of desired participants.</param>
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private static void InitBarrier(Barrier barrier, int numParticipants)
+            /// <remarks>
+            /// Not <see cref="Barrier"/>: a thread that misses the event of its phase there looks again after 100 ms, and
+            /// then after longer and longer times, up to 10 s.
+            /// </remarks>
+            private sealed class ThreadBarrier
             {
-                int currentBarrierCount = barrier.ParticipantCount;
-                if (currentBarrierCount > numParticipants)
-                    barrier.RemoveParticipants(currentBarrierCount - numParticipants);
-                else if (currentBarrierCount < numParticipants)
-                    barrier.AddParticipants(numParticipants - currentBarrierCount);
-            }
+                private readonly object syncRoot = new object();
+                private readonly Action? beforeOpening;
+                private int participants;
+                private int waiting;
+                private int released;
+                private volatile int phase;
 
-            /// <summary>
-            /// Invokes <see cref="Barrier.SignalAndWait()"/> on the given barrier while
-            /// ensuring that all memory transactions have been committed. Furthermore,
-            /// it determines the number of participating threads.
-            /// </summary>
-            /// <param name="barrier">The barrier to use.</param>
-            /// <returns>The number of participating threads.</returns>
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private static int PerformBarrier(Barrier barrier)
-            {
-                // Issue a thread memory barrier first to ensure that no IO operations
-                // will be reorder across this barrier
-                Thread.MemoryBarrier();
+                /// <summary>
+                /// Creates a new barrier.
+                /// </summary>
+                /// <param name="beforeOpening">
+                /// What the last thread that arrives does while the others still wait.
+                /// </param>
+                public ThreadBarrier(Action? beforeOpening = null)
+                {
+                    this.beforeOpening = beforeOpening;
+                }
 
-                // Determine the number of participants, which can be smaller than the
-                // current thread dimension: threads that have returned from the kernel
-                // do not take part. One can still return while this thread waits here, but
-                // then it does not reach this barrier; an operation that needs the exact
-                // number (BarrierPopCount) queries it at a barrier right after another one.
-                int numParticipants = barrier.ParticipantCount;
+                /// <summary>
+                /// Sets the number of threads this barrier waits for. No thread waits at it.
+                /// </summary>
+                public void Init(int numParticipants)
+                {
+                    lock (syncRoot)
+                    {
+                        participants = numParticipants;
+                        waiting = 0;
+                    }
+                }
 
-                // Wait for all other participants
-                barrier.SignalAndWait();
+                /// <summary>
+                /// Waits until every participant has arrived or left.
+                /// </summary>
+                /// <returns>The number of participants when it opened.</returns>
+                public int SignalAndWait()
+                {
+                    int currentPhase;
+                    lock (syncRoot)
+                    {
+                        if (++waiting == participants)
+                        {
+                            Open();
+                            return released;
+                        }
+                        currentPhase = phase;
+                    }
 
-                return numParticipants;
+                    // The others are often close behind
+                    var spinner = new SpinWait();
+                    while (phase == currentPhase && !spinner.NextSpinWillYield)
+                        spinner.SpinOnce();
+
+                    // The next phase cannot end without this thread, so released stays what it is
+                    lock (syncRoot)
+                    {
+                        while (phase == currentPhase)
+                            Monitor.Wait(syncRoot);
+                        return released;
+                    }
+                }
+
+                /// <summary>
+                /// The current thread does not come to this barrier any more.
+                /// </summary>
+                public void Leave()
+                {
+                    lock (syncRoot)
+                    {
+                        if (--participants == waiting && waiting > 0)
+                            Open();
+                    }
+                }
+
+                private void Open()
+                {
+                    beforeOpening?.Invoke();
+                    released = participants;
+                    waiting = 0;
+                    ++phase;
+                    Monitor.PulseAll(syncRoot);
+                }
             }
 
             #endregion
@@ -937,19 +986,19 @@ namespace ILGPU.Runtime.CPU
             #region Instance
 
             /// <summary>
-            /// The general barrier.
+            /// The barrier of the current group.
             /// </summary>
-            private readonly Barrier barrier = new Barrier(0);
+            private readonly ThreadBarrier groupBarrier = new ThreadBarrier();
 
             /// <summary>
-            /// Warp barriers for each warp.
+            /// The barrier of each warp of the current group.
             /// </summary>
-            private readonly Barrier[] warpBarriers;
+            private readonly ThreadBarrier[] warpBarriers;
 
             /// <summary>
             /// Where the threads that have returned from the kernel wait for the rest of their group.
             /// </summary>
-            private readonly Barrier endOfGroup;
+            private readonly ThreadBarrier endOfGroup;
 
             /// <summary>
             /// Creates a new parallel processor.
@@ -957,13 +1006,12 @@ namespace ILGPU.Runtime.CPU
             public ParallelProcessor(CPUAccelerator accelerator, int processorIndex)
                 : base(accelerator, processorIndex)
             {
-                // Initialize all warp barriers
-                warpBarriers = new Barrier[NumWarpsPerMultiprocessor];
+                warpBarriers = new ThreadBarrier[NumWarpsPerMultiprocessor];
                 for (int i = 0, e = NumWarpsPerMultiprocessor; i < e; ++i)
-                    warpBarriers[i] = new Barrier(0);
+                    warpBarriers[i] = new ThreadBarrier();
 
-                // When all threads have returned, one of them prepares the next group while the others still wait
-                endOfGroup = new Barrier(0, _ =>
+                // The last thread that returns prepares the next group
+                endOfGroup = new ThreadBarrier(() =>
                 {
                     groupContext.FinishGroup();
                     BeginGroup();
@@ -980,21 +1028,17 @@ namespace ILGPU.Runtime.CPU
             private void BeginGroup()
             {
                 int groupSize = groupContext.GroupSize;
-                InitBarrier(barrier, groupSize);
+                groupBarrier.Init(groupSize);
                 for (int first = 0; first < groupSize; first += WarpSize)
-                {
-                    InitBarrier(
-                        warpBarriers[first / WarpSize],
-                        Math.Min(WarpSize, groupSize - first));
-                }
+                    warpBarriers[first / WarpSize].Init(Math.Min(WarpSize, groupSize - first));
             }
 
             /// <summary>
-            /// Ensures that the internal barriers are properly initialized.
+            /// Begins the first group.
             /// </summary>
             protected override void BeginLaunch(CPUAcceleratorTask task)
             {
-                InitBarrier(endOfGroup, groupContext.GroupSize);
+                endOfGroup.Init(groupContext.GroupSize);
                 BeginGroup();
             }
 
@@ -1008,44 +1052,23 @@ namespace ILGPU.Runtime.CPU
             /// </summary>
             protected override void EndThreadProcessing()
             {
-                Thread.MemoryBarrier();
-                int warpIndex = CPURuntimeThreadContext.Current.WarpIndex;
-                warpBarriers[warpIndex].RemoveParticipant();
-                barrier.RemoveParticipant();
+                warpBarriers[CPURuntimeThreadContext.Current.WarpIndex].Leave();
+                groupBarrier.Leave();
                 endOfGroup.SignalAndWait();
             }
 
             /// <summary>
             /// Waits for all threads of the current warp.
             /// </summary>
-            public override int WarpBarrier()
-            {
-                // Determine the actual warp and perform the barrier operation
-                int warpIndex = CPURuntimeThreadContext.Current.WarpIndex;
-                return PerformBarrier(warpBarriers[warpIndex]);
-            }
+            /// <returns>The number of participating threads.</returns>
+            public override int WarpBarrier() =>
+                warpBarriers[CPURuntimeThreadContext.Current.WarpIndex].SignalAndWait();
 
             /// <summary>
-            /// Waits for all threads using the underlying thread barrier.
+            /// Waits for all threads of the current group.
             /// </summary>
-            public override int GroupBarrier() => PerformBarrier(barrier);
-
-            #endregion
-
-            #region IDisposable
-
-            /// <inheritdoc/>
-            protected override void Dispose(bool disposing)
-            {
-                if (disposing)
-                {
-                    barrier.Dispose();
-                    endOfGroup.Dispose();
-                    foreach (var warpBarrier in warpBarriers)
-                        warpBarrier.Dispose();
-                }
-                base.Dispose(disposing);
-            }
+            /// <returns>The number of participating threads.</returns>
+            public override int GroupBarrier() => groupBarrier.SignalAndWait();
 
             #endregion
         }
