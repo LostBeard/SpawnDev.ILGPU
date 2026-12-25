@@ -46,8 +46,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `ComputeScanTempStorageSize` counted one element for each vertex a draw call may have; WebGL's own sort and scan never look at that memory. A few bytes now.
   Test `SortAndScan_WorkingMemoryOfAFewElements_IsSmall`.
 - **FIX (CPU): threads that return from a kernel while the others of their group go on to a barrier.** A thread that was done could get the turn once more and never take it, so a launch
-  hung now and then. With several groups in a row, such a thread began the next group while its own was still at work, and got the shared memory of another group. A group begins now when all threads
+  hung now and then, on a busy machine sooner or later. With several groups in a row, such a thread began the next group while its own was still at work, and got the shared memory of another group;
+  `Group.BarrierAnd` counted it, too. A group begins now when all threads
   of the one before have returned, in both modes of the CPU accelerator, and the shared memory of a group is freed with it, not at the end of the launch.
+  The mode `Parallel` has a barrier of its own, as fast as .NET's `Barrier`, whose threads can miss a wake-up and then sleep for up to 10 s.
   Tests `CPU_Barrier_*`, `CPU_WarpBarrier_*`, `GroupBarrier_ThreadsThatReturnInSomeGroupsOnly`. (An old fault of ILGPU itself)
 - **FIX (Velocity): `Accelerator.CurrentType` was `CPU` in a kernel whenever Velocity ran the launch as the kernel's own code on the processor,** which it does with small launches
   and with wide ones that are faster that way, since 5.4.92. It is `Velocity` in every launch now. Test `AcceleratorCurrentType_InKernel_IsTheBackendsType`.
