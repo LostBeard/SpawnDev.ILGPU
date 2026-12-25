@@ -108,6 +108,24 @@ long.Clamp(a, -5L, 100L)
 (a < 0 ? 1 : 0) ^ (b < 0 ? 1 : 0)
 (a < 0 ? 1 : 0) | (b > 3 ? 1 : 0)
 (a < 0 ? 1 : 0) & (b > 3 ? 1 : 0)
+(long)Math.Max((ulong)(long)a, (ulong)(long)b)
+(long)Math.Min((ulong)(long)a, (ulong)(uint)b)
+(long)Math.Clamp((ulong)(long)a, 3UL, 1UL << 63)
+(long)((ulong)(long)a / 7UL)
+(long)((ulong)(long)a % 7UL)
+(long)((ulong)(long)a * (ulong)(uint)b)
+(long)((ulong)(long)a >> (b & 63))
+(long)a >> (b & 63)
+(long)a << (b & 63)
+(ulong)(long)a >= (ulong)(long)b ? 5 : 6
+(long)a * 3 <= (long)b * 5 ? 5 : 6
+b != 0 ? (long)a * 1000003 / b : 7
+b != 0 ? (long)a * 1000003 % b : 7
+Math.Min((long)a, b) - Math.Max((long)a, b)
+((long)a ^ (long)b << 7) | ((long)b & ~(long)a)
+(double)a < b ? 5 : 6
+(long)((double)a * 3.0 - b)
+(int)Math.Max((double)a, (double)b)
 '''.strip().splitlines()]
 floats=[l.strip() for l in r'''
 1f < x ? 5 : 6
@@ -179,6 +197,18 @@ BitConverter.UInt32BitsToSingle(BitConverter.SingleToUInt32Bits(y) ^ 1u) > y ? 5
 x > 1e-10f && x < 1e10f && MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) > 0.01f ? 5 : 6
 x > y ? x : y
 x < y ? x : y
+(float)((double)x + y)
+(float)((double)x - y)
+(float)((double)x * y)
+y != 0f ? (float)((double)x / y) : 7f
+(double)x < y ? 5 : 6
+!((double)x >= y) ? 5 : 6
+(double)x == y ? 5 : 6
+(double)x != y ? 5 : 6
+(float)Math.Abs((double)x)
+(float)Math.Sqrt(Math.Abs((double)x))
+(float)-(double)x
+x > y ^ x > 1f ? 5 : 6
 '''.strip().splitlines()]
 q=lambda s:'"'+s.replace('"','\\"')+'"'
 o=['''// Written by Scripts/ExpressionTests/gen_expressions.py: change the script, not this file.

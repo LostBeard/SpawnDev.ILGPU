@@ -132,6 +132,24 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         struct IntExpression105 : IIntExpression { public long Get(int a, int b) => (long)((a < 0 ? 1 : 0) ^ (b < 0 ? 1 : 0)); }
         struct IntExpression106 : IIntExpression { public long Get(int a, int b) => (long)((a < 0 ? 1 : 0) | (b > 3 ? 1 : 0)); }
         struct IntExpression107 : IIntExpression { public long Get(int a, int b) => (long)((a < 0 ? 1 : 0) & (b > 3 ? 1 : 0)); }
+        struct IntExpression108 : IIntExpression { public long Get(int a, int b) => (long)((long)Math.Max((ulong)(long)a, (ulong)(long)b)); }
+        struct IntExpression109 : IIntExpression { public long Get(int a, int b) => (long)((long)Math.Min((ulong)(long)a, (ulong)(uint)b)); }
+        struct IntExpression110 : IIntExpression { public long Get(int a, int b) => (long)((long)Math.Clamp((ulong)(long)a, 3UL, 1UL << 63)); }
+        struct IntExpression111 : IIntExpression { public long Get(int a, int b) => (long)((long)((ulong)(long)a / 7UL)); }
+        struct IntExpression112 : IIntExpression { public long Get(int a, int b) => (long)((long)((ulong)(long)a % 7UL)); }
+        struct IntExpression113 : IIntExpression { public long Get(int a, int b) => (long)((long)((ulong)(long)a * (ulong)(uint)b)); }
+        struct IntExpression114 : IIntExpression { public long Get(int a, int b) => (long)((long)((ulong)(long)a >> (b & 63))); }
+        struct IntExpression115 : IIntExpression { public long Get(int a, int b) => (long)((long)a >> (b & 63)); }
+        struct IntExpression116 : IIntExpression { public long Get(int a, int b) => (long)((long)a << (b & 63)); }
+        struct IntExpression117 : IIntExpression { public long Get(int a, int b) => (long)((ulong)(long)a >= (ulong)(long)b ? 5 : 6); }
+        struct IntExpression118 : IIntExpression { public long Get(int a, int b) => (long)((long)a * 3 <= (long)b * 5 ? 5 : 6); }
+        struct IntExpression119 : IIntExpression { public long Get(int a, int b) => (long)(b != 0 ? (long)a * 1000003 / b : 7); }
+        struct IntExpression120 : IIntExpression { public long Get(int a, int b) => (long)(b != 0 ? (long)a * 1000003 % b : 7); }
+        struct IntExpression121 : IIntExpression { public long Get(int a, int b) => (long)(Math.Min((long)a, b) - Math.Max((long)a, b)); }
+        struct IntExpression122 : IIntExpression { public long Get(int a, int b) => (long)(((long)a ^ (long)b << 7) | ((long)b & ~(long)a)); }
+        struct IntExpression123 : IIntExpression { public long Get(int a, int b) => (long)((double)a < b ? 5 : 6); }
+        struct IntExpression124 : IIntExpression { public long Get(int a, int b) => (long)((long)((double)a * 3.0 - b)); }
+        struct IntExpression125 : IIntExpression { public long Get(int a, int b) => (long)((int)Math.Max((double)a, (double)b)); }
         struct FloatExpression0 : IFloatExpression { public float Get(float x, float y) => 1f < x ? 5 : 6; }
         struct FloatExpression1 : IFloatExpression { public float Get(float x, float y) => !(1f >= x) ? 5 : 6; }
         struct FloatExpression2 : IFloatExpression { public float Get(float x, float y) => !(x < y) ? 5 : 6; }
@@ -201,6 +219,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         struct FloatExpression66 : IFloatExpression { public float Get(float x, float y) => x > 1e-10f && x < 1e10f && MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) > 0.01f ? 5 : 6; }
         struct FloatExpression67 : IFloatExpression { public float Get(float x, float y) => x > y ? x : y; }
         struct FloatExpression68 : IFloatExpression { public float Get(float x, float y) => x < y ? x : y; }
+        struct FloatExpression69 : IFloatExpression { public float Get(float x, float y) => (float)((double)x + y); }
+        struct FloatExpression70 : IFloatExpression { public float Get(float x, float y) => (float)((double)x - y); }
+        struct FloatExpression71 : IFloatExpression { public float Get(float x, float y) => (float)((double)x * y); }
+        struct FloatExpression72 : IFloatExpression { public float Get(float x, float y) => y != 0f ? (float)((double)x / y) : 7f; }
+        struct FloatExpression73 : IFloatExpression { public float Get(float x, float y) => (double)x < y ? 5 : 6; }
+        struct FloatExpression74 : IFloatExpression { public float Get(float x, float y) => !((double)x >= y) ? 5 : 6; }
+        struct FloatExpression75 : IFloatExpression { public float Get(float x, float y) => (double)x == y ? 5 : 6; }
+        struct FloatExpression76 : IFloatExpression { public float Get(float x, float y) => (double)x != y ? 5 : 6; }
+        struct FloatExpression77 : IFloatExpression { public float Get(float x, float y) => (float)Math.Abs((double)x); }
+        struct FloatExpression78 : IFloatExpression { public float Get(float x, float y) => (float)Math.Sqrt(Math.Abs((double)x)); }
+        struct FloatExpression79 : IFloatExpression { public float Get(float x, float y) => (float)-(double)x; }
+        struct FloatExpression80 : IFloatExpression { public float Get(float x, float y) => x > y ^ x > 1f ? 5 : 6; }
 
         static void IntExpressionKernel<T>(Index1D i, ArrayView<int> values, ArrayView<long> result) where T : struct, IIntExpression =>
             result[i] = default(T).Get(values[i / (int)values.Length], values[i % (int)values.Length]);
@@ -383,6 +413,24 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             wrong += await IntExpressionCheck<IntExpression105>(accelerator, "(a < 0 ? 1 : 0) ^ (b < 0 ? 1 : 0)");
             wrong += await IntExpressionCheck<IntExpression106>(accelerator, "(a < 0 ? 1 : 0) | (b > 3 ? 1 : 0)");
             wrong += await IntExpressionCheck<IntExpression107>(accelerator, "(a < 0 ? 1 : 0) & (b > 3 ? 1 : 0)");
+            wrong += await IntExpressionCheck<IntExpression108>(accelerator, "(long)Math.Max((ulong)(long)a, (ulong)(long)b)");
+            wrong += await IntExpressionCheck<IntExpression109>(accelerator, "(long)Math.Min((ulong)(long)a, (ulong)(uint)b)");
+            wrong += await IntExpressionCheck<IntExpression110>(accelerator, "(long)Math.Clamp((ulong)(long)a, 3UL, 1UL << 63)");
+            wrong += await IntExpressionCheck<IntExpression111>(accelerator, "(long)((ulong)(long)a / 7UL)");
+            wrong += await IntExpressionCheck<IntExpression112>(accelerator, "(long)((ulong)(long)a % 7UL)");
+            wrong += await IntExpressionCheck<IntExpression113>(accelerator, "(long)((ulong)(long)a * (ulong)(uint)b)");
+            wrong += await IntExpressionCheck<IntExpression114>(accelerator, "(long)((ulong)(long)a >> (b & 63))");
+            wrong += await IntExpressionCheck<IntExpression115>(accelerator, "(long)a >> (b & 63)");
+            wrong += await IntExpressionCheck<IntExpression116>(accelerator, "(long)a << (b & 63)");
+            wrong += await IntExpressionCheck<IntExpression117>(accelerator, "(ulong)(long)a >= (ulong)(long)b ? 5 : 6");
+            wrong += await IntExpressionCheck<IntExpression118>(accelerator, "(long)a * 3 <= (long)b * 5 ? 5 : 6");
+            wrong += await IntExpressionCheck<IntExpression119>(accelerator, "b != 0 ? (long)a * 1000003 / b : 7");
+            wrong += await IntExpressionCheck<IntExpression120>(accelerator, "b != 0 ? (long)a * 1000003 % b : 7");
+            wrong += await IntExpressionCheck<IntExpression121>(accelerator, "Math.Min((long)a, b) - Math.Max((long)a, b)");
+            wrong += await IntExpressionCheck<IntExpression122>(accelerator, "((long)a ^ (long)b << 7) | ((long)b & ~(long)a)");
+            wrong += await IntExpressionCheck<IntExpression123>(accelerator, "(double)a < b ? 5 : 6");
+            wrong += await IntExpressionCheck<IntExpression124>(accelerator, "(long)((double)a * 3.0 - b)");
+            wrong += await IntExpressionCheck<IntExpression125>(accelerator, "(int)Math.Max((double)a, (double)b)");
             if (wrong != "") throw new Exception("\n" + wrong);
         });
 
@@ -498,6 +546,24 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             wrong += await IntExpressionCheck<IntExpression105>(accelerator, "(a < 0 ? 1 : 0) ^ (b < 0 ? 1 : 0)", true);
             wrong += await IntExpressionCheck<IntExpression106>(accelerator, "(a < 0 ? 1 : 0) | (b > 3 ? 1 : 0)", true);
             wrong += await IntExpressionCheck<IntExpression107>(accelerator, "(a < 0 ? 1 : 0) & (b > 3 ? 1 : 0)", true);
+            wrong += await IntExpressionCheck<IntExpression108>(accelerator, "(long)Math.Max((ulong)(long)a, (ulong)(long)b)", true);
+            wrong += await IntExpressionCheck<IntExpression109>(accelerator, "(long)Math.Min((ulong)(long)a, (ulong)(uint)b)", true);
+            wrong += await IntExpressionCheck<IntExpression110>(accelerator, "(long)Math.Clamp((ulong)(long)a, 3UL, 1UL << 63)", true);
+            wrong += await IntExpressionCheck<IntExpression111>(accelerator, "(long)((ulong)(long)a / 7UL)", true);
+            wrong += await IntExpressionCheck<IntExpression112>(accelerator, "(long)((ulong)(long)a % 7UL)", true);
+            wrong += await IntExpressionCheck<IntExpression113>(accelerator, "(long)((ulong)(long)a * (ulong)(uint)b)", true);
+            wrong += await IntExpressionCheck<IntExpression114>(accelerator, "(long)((ulong)(long)a >> (b & 63))", true);
+            wrong += await IntExpressionCheck<IntExpression115>(accelerator, "(long)a >> (b & 63)", true);
+            wrong += await IntExpressionCheck<IntExpression116>(accelerator, "(long)a << (b & 63)", true);
+            wrong += await IntExpressionCheck<IntExpression117>(accelerator, "(ulong)(long)a >= (ulong)(long)b ? 5 : 6", true);
+            wrong += await IntExpressionCheck<IntExpression118>(accelerator, "(long)a * 3 <= (long)b * 5 ? 5 : 6", true);
+            wrong += await IntExpressionCheck<IntExpression119>(accelerator, "b != 0 ? (long)a * 1000003 / b : 7", true);
+            wrong += await IntExpressionCheck<IntExpression120>(accelerator, "b != 0 ? (long)a * 1000003 % b : 7", true);
+            wrong += await IntExpressionCheck<IntExpression121>(accelerator, "Math.Min((long)a, b) - Math.Max((long)a, b)", true);
+            wrong += await IntExpressionCheck<IntExpression122>(accelerator, "((long)a ^ (long)b << 7) | ((long)b & ~(long)a)", true);
+            wrong += await IntExpressionCheck<IntExpression123>(accelerator, "(double)a < b ? 5 : 6", true);
+            wrong += await IntExpressionCheck<IntExpression124>(accelerator, "(long)((double)a * 3.0 - b)", true);
+            wrong += await IntExpressionCheck<IntExpression125>(accelerator, "(int)Math.Max((double)a, (double)b)", true);
             if (wrong != "") throw new Exception("\n" + wrong);
         });
 
@@ -574,6 +640,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             wrong += await FloatExpressionCheck<FloatExpression66>(accelerator, "x > 1e-10f && x < 1e10f && MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) > 0.01f ? 5 : 6");
             wrong += await FloatExpressionCheck<FloatExpression67>(accelerator, "x > y ? x : y");
             wrong += await FloatExpressionCheck<FloatExpression68>(accelerator, "x < y ? x : y");
+            wrong += await FloatExpressionCheck<FloatExpression69>(accelerator, "(float)((double)x + y)");
+            wrong += await FloatExpressionCheck<FloatExpression70>(accelerator, "(float)((double)x - y)");
+            wrong += await FloatExpressionCheck<FloatExpression71>(accelerator, "(float)((double)x * y)");
+            wrong += await FloatExpressionCheck<FloatExpression72>(accelerator, "y != 0f ? (float)((double)x / y) : 7f");
+            wrong += await FloatExpressionCheck<FloatExpression73>(accelerator, "(double)x < y ? 5 : 6");
+            wrong += await FloatExpressionCheck<FloatExpression74>(accelerator, "!((double)x >= y) ? 5 : 6");
+            wrong += await FloatExpressionCheck<FloatExpression75>(accelerator, "(double)x == y ? 5 : 6");
+            wrong += await FloatExpressionCheck<FloatExpression76>(accelerator, "(double)x != y ? 5 : 6");
+            wrong += await FloatExpressionCheck<FloatExpression77>(accelerator, "(float)Math.Abs((double)x)");
+            wrong += await FloatExpressionCheck<FloatExpression78>(accelerator, "(float)Math.Sqrt(Math.Abs((double)x))");
+            wrong += await FloatExpressionCheck<FloatExpression79>(accelerator, "(float)-(double)x");
+            wrong += await FloatExpressionCheck<FloatExpression80>(accelerator, "x > y ^ x > 1f ? 5 : 6");
             if (wrong != "") throw new Exception("\n" + wrong);
         });
 
@@ -650,6 +728,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             wrong += await FloatExpressionCheck<FloatExpression66>(accelerator, "x > 1e-10f && x < 1e10f && MathF.Abs(MathF.ReciprocalSqrtEstimate(x) * MathF.Sqrt(x) - 1f) > 0.01f ? 5 : 6", true);
             wrong += await FloatExpressionCheck<FloatExpression67>(accelerator, "x > y ? x : y", true);
             wrong += await FloatExpressionCheck<FloatExpression68>(accelerator, "x < y ? x : y", true);
+            wrong += await FloatExpressionCheck<FloatExpression69>(accelerator, "(float)((double)x + y)", true);
+            wrong += await FloatExpressionCheck<FloatExpression70>(accelerator, "(float)((double)x - y)", true);
+            wrong += await FloatExpressionCheck<FloatExpression71>(accelerator, "(float)((double)x * y)", true);
+            wrong += await FloatExpressionCheck<FloatExpression72>(accelerator, "y != 0f ? (float)((double)x / y) : 7f", true);
+            wrong += await FloatExpressionCheck<FloatExpression73>(accelerator, "(double)x < y ? 5 : 6", true);
+            wrong += await FloatExpressionCheck<FloatExpression74>(accelerator, "!((double)x >= y) ? 5 : 6", true);
+            wrong += await FloatExpressionCheck<FloatExpression75>(accelerator, "(double)x == y ? 5 : 6", true);
+            wrong += await FloatExpressionCheck<FloatExpression76>(accelerator, "(double)x != y ? 5 : 6", true);
+            wrong += await FloatExpressionCheck<FloatExpression77>(accelerator, "(float)Math.Abs((double)x)", true);
+            wrong += await FloatExpressionCheck<FloatExpression78>(accelerator, "(float)Math.Sqrt(Math.Abs((double)x))", true);
+            wrong += await FloatExpressionCheck<FloatExpression79>(accelerator, "(float)-(double)x", true);
+            wrong += await FloatExpressionCheck<FloatExpression80>(accelerator, "x > y ^ x > 1f ? 5 : 6", true);
             if (wrong != "") throw new Exception("\n" + wrong);
         });
     }

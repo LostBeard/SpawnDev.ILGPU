@@ -41,8 +41,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   type 'ArrayToViewCast'"), nor did `int[,] a = { { 1, 2 }, { 3, 4 } };`. Test `LocalArray_Literals_MatchDotNet`.
 - **FIX (WebGPU): `Asin`, `Acos` and `Atan` are accurate on every device.** They were WGSL's own functions, for which WGSL allows an error of up to 4096 ulp (`atan`) or 6.8e-5 (`asin`, `acos`): `MathF.Asin(0.5f)` was 0.52339 instead of 0.52360 on
   Mesa's software driver. They are ILGPU's own functions now, like `Exp`, `Tanh`, `Pow` and `Atan2` since 5.4.75; `MathMode.Fast` keeps WGSL's. Tests `MathFunctions_*`.
-- **FIX (WebGPU): exclusive or of two bools (`a ^ b`) in a helper that is not inlined** was written as WGSL's `^`, which knows no bools: the shader did not compile. Inside the kernel itself it was right. Tests `Expressions_*_InFunctions_LikeDotNet`,
-  the expressions of `Expressions_*` once more in functions of their own, and `RandomNested_*`, 64 random kernels with values that wait on the evaluation stack (`Scripts/ExpressionTests`).
+- **FIX (WebGPU): `Math.Min`, `Math.Max` and `Math.Clamp` of two `ulong` in a helper that is not inlined compared them as signed numbers**: `Math.Min(5UL, ulong.MaxValue)` was `ulong.MaxValue`. And the exclusive or of two bools (`a ^ b`) in such
+  a helper was written as WGSL's `^`, which knows no bools, so that the shader did not compile. In the kernel's own code both were right: ILGPU wrote arithmetic and comparisons in two places, which had to be mended separately. Both use the same code now.
+  Tests `Expressions_*_InFunctions_LikeDotNet`, the expressions of `Expressions_*` once more in functions of their own, and `RandomNested_*`, 64 random kernels with values that wait on the evaluation stack (`Scripts/ExpressionTests`).
 - **FIX (Velocity): `true` in memory was the byte 255, not 1**, seen through a pointer to a local `bool` (`*(byte*)&flag`). Test `Pointers_LikeDotNet`.
 - **FIX: `ReconstructFromElementIndex` of the general strides.** It ignored the stride in 1D, divided the wrong coordinate in 2D and multiplied the strides in 3D. Test `Strides_General_ElementBackToIndex`.
 
