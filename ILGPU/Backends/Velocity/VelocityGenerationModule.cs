@@ -426,6 +426,11 @@ namespace ILGPU.Backends.Velocity
         /// </summary>
         public bool UsesGroupSynchronization { get; set; }
 
+        /// <summary>
+        /// True if the kernel, or a function that it calls, throws an exception in .NET.
+        /// </summary>
+        public bool MayThrow { get; set; }
+
         #endregion
 
         #region Methods

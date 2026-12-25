@@ -9,6 +9,7 @@
 // Source License. See LICENSE.txt for details.
 // ---------------------------------------------------------------------------------------
 
+using ILGPU.IR;
 using ILGPU.IR.Values;
 using ILGPU.Resources;
 using ILGPU.Util;
@@ -68,6 +69,7 @@ namespace ILGPU.Frontend
         /// <param name="what">What is thrown.</param>
         private void MakeFailedAssertion(string what)
         {
+            MethodBuilder.Method.AddFlags(MethodFlags.MayThrow);
             if (!Context.Properties.EnableAssertions)
                 return;
             Builder.CreateDebugAssert(

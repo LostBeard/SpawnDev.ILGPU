@@ -85,7 +85,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             // With assertions a throw is one that fails
             if (accelerator.Context.Properties.EnableAssertions) throw new UnsupportedTestException("The context has assertions.");
+            if (accelerator.AcceleratorType == AcceleratorType.CPU)
+            {
+                // This backend runs the kernel as .NET code: its exception arrives here
+                try { await RecordsAgainstDotNet(accelerator, ThrowKernel, 60, 4, ThrowExpected, "throw at"); }
+                catch (Exception e) when (e is ArgumentException or InvalidOperationException or NotSupportedException or AggregateException) { return; }
+                throw new Exception("no exception on the CPU backend");
+            }
             await RecordsAgainstDotNet(accelerator, ThrowKernel, 60, 4, ThrowExpected, "throw at");
+            await RecordsAgainstDotNet(accelerator, ThrowKernel, 5000, 4, ThrowExpected, "throw at");
         });
 
         [TestMethod]

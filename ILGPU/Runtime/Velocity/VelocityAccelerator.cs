@@ -268,7 +268,8 @@ namespace ILGPU.Runtime.Velocity
         /// code; 0 disables it. Velocity runs each IR operation as a call into a warp-type helper with lane masks: right
         /// for wide launches, ~60x slower for a few threads that each run a long serial loop (measured 2026-11-09:
         /// 402.6 vs 6.7 ns per iteration of a one-thread bool-decoder loop; SpawnDev.Codecs' VP9 parse 1,105 vs 3.4 ms
-        /// per frame). Results are the same: both execute the kernel's semantics on the same host memory.
+        /// per frame). Results are the same: both execute the kernel's semantics on the same host memory. A kernel with a
+        /// <c>throw</c> always runs as vector code, since .NET would throw the exception.
         /// </summary>
         public int HostLaunchMaxThreads { get; set; } = 64;
 

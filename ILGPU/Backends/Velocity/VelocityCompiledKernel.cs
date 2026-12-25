@@ -48,10 +48,12 @@ namespace ILGPU.Backends.Velocity
             ConstructorInfo parametersTypeConstructor,
             ImmutableArray<FieldInfo> parameterFields,
             int allocatedSharedMemorySize,
-            bool usesGroupSynchronization)
+            bool usesGroupSynchronization,
+            bool mayThrow)
             : base(context, entryPoint, null)
         {
             UsesGroupSynchronization = usesGroupSynchronization;
+            MayThrow = mayThrow;
             KernelMethod = kernelMethod;
             ParametersType = parametersType;
             ParameterFields = parameterFields;
@@ -92,6 +94,12 @@ namespace ILGPU.Backends.Velocity
         /// True if the kernel contains barriers (its groups are limited to one warp).
         /// </summary>
         internal bool UsesGroupSynchronization { get; }
+
+        /// <summary>
+        /// True if the kernel throws exceptions in .NET. It never runs as .NET code then: it
+        /// would throw in small launches, and go on in large ones.
+        /// </summary>
+        internal bool MayThrow { get; }
 
         #endregion
 

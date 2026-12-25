@@ -708,7 +708,8 @@ static int Checked(int v)
 }
 ```
 
-So code shared with the host keeps its checks, and has to handle such a value where it can occur in a kernel. `ArgumentOutOfRangeException.ThrowIfNegative(v)` and the other `ThrowIf...` methods do nothing in a kernel. While you look for a fault, create the context
+So code shared with the host keeps its checks, and has to handle such a value where it can occur in a kernel. `ArgumentOutOfRangeException.ThrowIfNegative(v)` and the other `ThrowIf...` methods do nothing in a kernel. The CPU backend (`AcceleratorType.CPU`)
+is the exception: it runs a kernel as .NET code, and the exception arrives where you launch it or wait for it, which helps while debugging. While you look for a fault, create the context
 with `Context.Builder.Assertions()`: a `throw` is then a failed assertion with the name of the exception and the method, on the backends that have assertions.
 
 ## Checks That Run on the Host and in Kernels

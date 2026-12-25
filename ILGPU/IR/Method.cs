@@ -70,6 +70,12 @@ namespace ILGPU.IR
         /// would generate codegen-incompatible call signatures across backends.
         /// </summary>
         ForceInline = 1 << 4,
+
+        /// <summary>
+        /// Marks a method that throws an exception in .NET, or one that such a method was
+        /// inlined into. On an accelerator it ends with the default value instead.
+        /// </summary>
+        MayThrow = 1 << 5,
     }
 
     /// <summary>

@@ -189,6 +189,7 @@ namespace ILGPU.Backends.Velocity
                     $"'{method.Name}': it has no managed body and no ILGPU " +
                     $"intrinsic implements it");
             }
+            data.Module.MayThrow |= method.HasFlags(MethodFlags.MayThrow);
             return new VelocityFunctionGenerator<TILEmitter>(data, method, allocas);
         }
 
@@ -197,11 +198,14 @@ namespace ILGPU.Backends.Velocity
             in AllocaKindInformation sharedAllocations,
             Method method,
             Allocas allocas,
-            VelocityCodeGenerator<TILEmitter>.GeneratorArgs data) =>
-            new VelocityKernelFunctionGenerator<TILEmitter>(
+            VelocityCodeGenerator<TILEmitter>.GeneratorArgs data)
+        {
+            data.Module.MayThrow |= method.HasFlags(MethodFlags.MayThrow);
+            return new VelocityKernelFunctionGenerator<TILEmitter>(
                 data,
                 method,
                 allocas);
+        }
 
         protected override CompiledKernel CreateKernel(
             EntryPoint entryPoint,
@@ -218,7 +222,8 @@ namespace ILGPU.Backends.Velocity
                 module.ParametersTypeConstructor,
                 module.ParameterFields,
                 module.SharedAllocationSize,
-                module.UsesGroupSynchronization);
+                module.UsesGroupSynchronization,
+                module.MayThrow);
         }
     }
 }
