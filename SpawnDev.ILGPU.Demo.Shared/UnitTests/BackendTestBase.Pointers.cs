@@ -10,29 +10,29 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 {
     // Pointer arithmetic in kernels (unsafe code and System.Runtime.CompilerServices.Unsafe) as C# compiles it: byte offsets, structures of any size, backwards, and
     // differences. `(byte*)p + 1` of an int pointer read byte 0: the offset was divided by the size of an int. Every kernel also runs as .NET code on arrays.
-    public abstract unsafe partial class BackendTestBase
+    public abstract partial class BackendTestBase
     {
         public struct PointerFields { public int A; public short B; public byte C, D; public int E; }
         const int PointerLength = 24;
 
-        static void PtrIndex(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) o[i] = p[i] + 3 * *(p + i + 1) + 5 * p[2]; }
-        static void PtrFromMiddle(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[4]) o[i] = p[i - 2] + 3 * p[-3]; }
-        static void PtrBack(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { var q = p + i + 3; o[i] = *(q - 1) + 3 * *(q - i) + 5 * *(q - 2); } }
-        static void PtrBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { var b = (byte*)p; o[i] = b[1] + 256 * *(b + 2) + 65536 * b[4 * i + 3]; } }
-        static void PtrByteOffsets(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int at = 4 * i; o[i] = *(int*)((byte*)p + at) + 3 * *(short*)((byte*)p + at + 2); } }
-        static void PtrStructures(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (PointerFields* p = &s[0]) o[i] = p[i].A + 3 * (p + i + 1)->B + 5 * p[i].C + 7 * (p + 2)->E; }
-        static void PtrStructureBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (PointerFields* p = &s[0]) { var b = (byte*)(p + i); o[i] = *(short*)(b + 4) + 3 * b[6] + 5 * *(int*)(b + 8); } }
-        static void PtrLocal(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        static unsafe void PtrIndex(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) o[i] = p[i] + 3 * *(p + i + 1) + 5 * p[2]; }
+        static unsafe void PtrFromMiddle(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[4]) o[i] = p[i - 2] + 3 * p[-3]; }
+        static unsafe void PtrBack(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { var q = p + i + 3; o[i] = *(q - 1) + 3 * *(q - i) + 5 * *(q - 2); } }
+        static unsafe void PtrBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { var b = (byte*)p; o[i] = b[1] + 256 * *(b + 2) + 65536 * b[4 * i + 3]; } }
+        static unsafe void PtrByteOffsets(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int at = 4 * i; o[i] = *(int*)((byte*)p + at) + 3 * *(short*)((byte*)p + at + 2); } }
+        static unsafe void PtrStructures(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (PointerFields* p = &s[0]) o[i] = p[i].A + 3 * (p + i + 1)->B + 5 * p[i].C + 7 * (p + 2)->E; }
+        static unsafe void PtrStructureBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (PointerFields* p = &s[0]) { var b = (byte*)(p + i); o[i] = *(short*)(b + 4) + 3 * b[6] + 5 * *(int*)(b + 8); } }
+        static unsafe void PtrLocal(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
         {
             PointerFields x; x.A = v[i]; x.B = (short)(i - 5); x.C = (byte)(200 + i); x.D = 7; x.E = -i; var b = (byte*)&x;
             o[i] = b[0] + 2 * b[1] + 3 * *(short*)(b + 4) + 5 * b[6] + 7 * b[7] + 11 * *(int*)(b + 8);
         }
-        static void PtrLocalWrite(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { int x = 0; var b = (byte*)&x; b[1] = (byte)(i + 1); b[3] = 2; o[i] = x; }
-        static void PtrDifference(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int* q = p + 2 * i, r = p + 3; o[i] = (int)(q - r); } }
-        static void PtrLoop(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int sum = 0; int* q = p; for (int k = 0; k <= i; k++) sum += *q++ * (k + 1); o[i] = sum; } }
-        static void PtrUnsafeAdd(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) =>
+        static unsafe void PtrLocalWrite(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { int x = 0; var b = (byte*)&x; b[1] = (byte)(i + 1); b[3] = 2; o[i] = x; }
+        static unsafe void PtrDifference(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int* q = p + 2 * i, r = p + 3; o[i] = (int)(q - r); } }
+        static unsafe void PtrLoop(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int sum = 0; int* q = p; for (int k = 0; k <= i; k++) sum += *q++ * (k + 1); o[i] = sum; } }
+        static unsafe void PtrUnsafeAdd(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) =>
             o[i] = Unsafe.Add(ref v[0], i) + 3 * Unsafe.Add(ref v[5], -2) + 5 * Unsafe.Subtract(ref v[12], i) + 7 * Unsafe.Add(ref s[0], i).E + 11 * Unsafe.Add(ref v[0], (nint)i);
-        static void PtrUnsafeBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) => o[i] = Unsafe.AddByteOffset(ref v[0], (nint)(4 * i)) + 3 * Unsafe.AddByteOffset(ref v[1], (nint)4);
+        static unsafe void PtrUnsafeBytes(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) => o[i] = Unsafe.AddByteOffset(ref v[0], (nint)(4 * i)) + 3 * Unsafe.AddByteOffset(ref v[1], (nint)4);
 
         // What the kernels have to give, from the C# meaning of the expressions
         static byte PtrByte(int[] v, int at) => (byte)(v[at / 4] >> (at % 4 * 8));
