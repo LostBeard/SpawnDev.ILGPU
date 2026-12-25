@@ -37,7 +37,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **NEW: local functions that use variables of the method around them**, and `DateTime`, `TimeSpan` and other structures with an automatic layout, whose fields are where .NET really places them. Test `Records_AutomaticLayouts_LikeDotNet`.
 - **FIX (every backend): a wrong value after a call on a class without fields**, such as `EqualityComparer<T>.Default.Equals(a, b)` or `x.GetHashCode()` of a number, when another value waited on the evaluation stack across a branch, as in `f(x, x.GetHashCode(), a ? 1 : 2)`. ILGPU counted one value too few and
   took the wrong one, or ended with a `NullReferenceException`. It checks the count at the end of every block now and refuses to go on when it is wrong. Tests `Records_*`. (An old fault of ILGPU itself)
-- **FIX (WebGPU): `new[] { 3, 1, 4 }` in a kernel** did not compile ("unhandled IR value type 'ArrayToViewCast'").
+- **FIX: array literals in kernels.** `bool[] b = { true, false, true };` held wrong values on every backend: an element was true when it or one of the three values behind it was (an old fault of ILGPU itself). `new[] { 3, 1, 4 }` did not compile on WebGPU and WebGL ("unhandled IR value
+  type 'ArrayToViewCast'"), nor did `int[,] a = { { 1, 2 }, { 3, 4 } };`. Test `LocalArray_Literals_MatchDotNet`.
 - **FIX (WebGPU): `Asin`, `Acos` and `Atan` are accurate on every device.** They were WGSL's own functions, for which WGSL allows an error of up to 4096 ulp (`atan`) or 6.8e-5 (`asin`, `acos`): `MathF.Asin(0.5f)` was 0.52339 instead of 0.52360 on
   Mesa's software driver. They are ILGPU's own functions now, like `Exp`, `Tanh`, `Pow` and `Atan2` since 5.4.75; `MathMode.Fast` keeps WGSL's. Tests `MathFunctions_*`.
 - **FIX (Velocity): `true` in memory was the byte 255, not 1**, seen through a pointer to a local `bool` (`*(byte*)&flag`). Test `Pointers_LikeDotNet`.

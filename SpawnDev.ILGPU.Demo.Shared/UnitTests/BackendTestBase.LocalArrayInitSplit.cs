@@ -330,5 +330,20 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (failures.Count > 0)
                 throw new Exception($"{failures.Count} of {cases.Length} array shapes fail: {string.Join(" | ", failures)}");
         }
+
+        // new[] { 3, 1, 4 }: C# keeps the values in the DLL and copies them with RuntimeHelpers.InitializeArray. On WebGPU and WebGL this did not compile; a bool was true when one of the three
+        // values behind it was (Marshal reads four bytes).
+        static int LiteralValue(int v)
+        {
+            int[] a = { 3, 1, 4, 1, 5, 9, 2, 6 }; bool[] b = { true, false, false, true, false, true, false, false, false, true }; byte[] c = { 1, 200, 3, 4, 90 }; short[] d = { -5, 6, 7, 30000, -30000 };
+            float[] e = { 0.5f, 1.5f, -2.5f, 1e10f }; long[] f = { 1, 1L << 40, -1, long.MinValue }; int[,] g = { { 1, 2, 3 }, { 40, 50, 60 } }; int[,,] h = { { { 1, 2 }, { 3, 4 } }, { { 5, 6 }, { 7, 8 } }, { { 9, 10 }, { 11, 12 } } };
+            a[v % 8] += 100;
+            return a[v % 5] + (b[v % 10] ? 1000 : 0) + c[v % 5] * 3 + d[v % 5] + (e[v % 4] > 1 ? 7 : 9) + (int)(f[v % 4] >> 38) + g[v % 2, v % 3] * 10000 + h[v % 3, v / 3 % 2, v % 2] * 1000000;
+        }
+
+        static void LiteralKernel(Index1D i, ArrayView<int> o, int n) => o[i] = LiteralValue(i);
+
+        [TestMethod]
+        public async Task LocalArray_Literals_MatchDotNet() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, LiteralKernel, 120, 1, LiteralValue, "array literals at"));
     }
 }
