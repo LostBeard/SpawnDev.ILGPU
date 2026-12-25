@@ -16,7 +16,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **New: `GroupExtensions.ExclusiveScanWithTotal`**, an exclusive scan over a group that also gives the group's total. It costs what the scan alone costs (on OpenCL one broadcast more); a scan and an `AllReduce` need twice the barriers. The
   scans and `GroupExtensions.RadixSort` use it. Test `WarpGroupOperations_GroupsOfManySizes`.
 - **`MathF.Pow` with a third of the instructions and a smaller error**: at most 0.8 ulp off instead of 1.1, on WebGPU and on CUDA without NVIDIA's libdevice. On an RTX 40 about 105 machine instructions run for a call instead of about 330 (counted, not
-  timed). On the Mac with WebGPU a call takes 0.045 ns, before 0.263.
+  timed). On the Mac with WebGPU a call takes 0.045 ns, before 0.263. On an RTX 2060 without libdevice 0.021 ns on CUDA, before 0.049, and 0.04 on WebGPU, before 0.18; 1.75 % of the results are not the nearest float, before 10.4 % (`x` from exp(-6) to exp(6), exponents
+  from -8 to 8).
 - **WebGPU and WebGL: a correctly rounded `/` in less than half the time**, and `MathF.Sqrt` in the same way. Both take the device's own result and correct it by its exact remainder. Before, a division was a long division in integers, and a
   square root a loop over its 25 bits. Checked against .NET on 341 million values, subnormal ones included. A division on a Mac with an Apple GPU, 5.4.98 and now: 0.056 and 0.025 ns on WebGPU, 0.073 and 0.019 ns on WebGL
   (`DivisionCost_CorrectlyRounded_Report`).
