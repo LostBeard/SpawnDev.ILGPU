@@ -168,13 +168,14 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         [TestMethod]
-        public async Task Algorithms_Permutation() => await RunTest(async accelerator =>
+        public async Task Algorithms_Permutation() => await RunTest(accelerator =>
+            // WebGL takes no view of longs inside a structure: a provider without them
+            accelerator.AcceleratorType == AcceleratorType.WebGL ? Permutation<XorShift32>(accelerator) : Permutation<XorShift64Star>(accelerator));
+
+        static async Task Permutation<TRandomProvider>(Accelerator accelerator) where TRandomProvider : unmanaged, IRandomProvider<TRandomProvider>
         {
             var stream = accelerator.DefaultStream;
-            // WebGL takes no view of longs inside a structure: a provider without them
-            var permute = accelerator.AcceleratorType == AcceleratorType.WebGL
-                ? accelerator.CreatePermutation<int, Stride1D.Dense, XorShift32>()
-                : accelerator.CreatePermutation<int, Stride1D.Dense, XorShift64Star>();
+            var permute = accelerator.CreatePermutation<int, Stride1D.Dense, TRandomProvider>();
             foreach (int n in AlgorithmLengths)
             {
                 using var buffer = accelerator.Allocate1D(Enumerable.Range(0, n).ToArray());
@@ -187,7 +188,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 SameElements($"the elements of a permutation of {n}", got, i => i);
                 if (n >= 63 && moved < n / 2) throw new Exception($"a permutation of {n} moved only {moved} elements");
             }
-        });
+        }
 
         [TestMethod]
         public async Task Algorithms_RandomNumbers() => await RunTest(async accelerator =>
