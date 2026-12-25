@@ -99,6 +99,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   types in one memory stay refused. Test `Algorithms_SortInsideAGroup`.
 - **Shader schema version 12** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
+- Depends on SpawnDev.SpawnJS 3.0.22 (was 3.0.14). The demo runs on ASP.NET Core 10.0.16 and SpawnDev.WebTorrent 4.2.27, which have security fixes.
 
 ## 5.4.98 (forks 2.4.54) - not published on its own, part of 5.4.99
 

@@ -23,7 +23,7 @@
 		<ProjectReference Include="..\SpawnDev.ILGPU.EmbeddedShadersTestLib\SpawnDev.ILGPU.EmbeddedShadersTestLib.csproj" />
 		<PackageReference Include="SpawnDev.UnitTesting" Version="2.5.8" />
 		<!-- direct, for the interop script main.mjs imports (a console app does not load JS initializers) -->
-		<PackageReference Include="SpawnDev.SpawnJS" Version="3.0.14" GeneratePathProperty="true" />
+		<PackageReference Include="SpawnDev.SpawnJS" Version="3.0.22" GeneratePathProperty="true" />
 	</ItemGroup>
 
 	<!-- Every shared kernel test file, linked (one source with the browser and desktop suites), except the ones that

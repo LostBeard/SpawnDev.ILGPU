@@ -37,7 +37,7 @@
 
 	<ItemGroup>
 		<!-- Every SpawnJS release bumps this: it is the SpawnJS floor every consumer resolves. It sat at 3.0.8 through SpawnJS 3.0.12 (Bones, 2026-11-27). -->
-		<PackageReference Include="SpawnDev.SpawnJS" Version="3.0.14" />
+		<PackageReference Include="SpawnDev.SpawnJS" Version="3.0.22" />
 	</ItemGroup>
 
 	<ItemGroup>
