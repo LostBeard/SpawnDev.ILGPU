@@ -234,6 +234,54 @@ namespace ILGPU
         internal ReadOnlyScopedLock EnterCompilation() => compilationLock.EnterReadScope();
 
         /// <summary>
+        /// The compiled intrinsic implementations of all backends of this context. The references are weak: a backend that
+        /// nobody disposed must not live as long as its context.
+        /// </summary>
+        private readonly List<WeakReference<IIntrinsicImplementationStore>> intrinsicStores =
+            new List<WeakReference<IIntrinsicImplementationStore>>();
+
+        /// <summary>
+        /// Adds a store that <see cref="ClearCache(ClearCacheMode)"/> has to release.
+        /// </summary>
+        internal void RegisterIntrinsicStore(IIntrinsicImplementationStore store)
+        {
+            lock (intrinsicStores)
+            {
+                intrinsicStores.RemoveAll(entry => !entry.TryGetTarget(out _));
+                intrinsicStores.Add(new WeakReference<IIntrinsicImplementationStore>(store));
+            }
+        }
+
+        /// <summary>
+        /// Removes a store that is being disposed.
+        /// </summary>
+        internal void UnregisterIntrinsicStore(IIntrinsicImplementationStore store)
+        {
+            lock (intrinsicStores)
+            {
+                intrinsicStores.RemoveAll(entry =>
+                    !entry.TryGetTarget(out var target) || ReferenceEquals(target, store));
+            }
+        }
+
+        /// <summary>
+        /// Releases the intrinsic implementations of all backends (5.4.99). They refer to the types of this context: a
+        /// group scan compiled after its types were cleared called helpers compiled before, with types that no longer
+        /// match, and the kernel failed to compile.
+        /// </summary>
+        private void ReleaseIntrinsicImplementations()
+        {
+            lock (intrinsicStores)
+            {
+                foreach (var entry in intrinsicStores)
+                {
+                    if (entry.TryGetTarget(out var store))
+                        store.ReleaseImplementations();
+                }
+            }
+        }
+
+        /// <summary>
         /// An internal mapping of accelerator types to individual devices.
         /// </summary>
         private readonly Dictionary<AcceleratorType, List<Device>> deviceMapping;
@@ -573,6 +621,7 @@ namespace ILGPU
             }
             using var exclusive = compilationLock.EnterWriteScope();
             IRContext.ClearCache(mode);
+            ReleaseIntrinsicImplementations();
             TypeContext.ClearCache(mode);
             DebugInformationManager.ClearCache(mode);
             DefautltILBackend.ClearCache(mode);

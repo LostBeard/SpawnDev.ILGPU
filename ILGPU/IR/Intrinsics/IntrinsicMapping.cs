@@ -364,6 +364,11 @@ namespace ILGPU.IR.Intrinsics
         }
 
         /// <summary>
+        /// Forgets all implementations: the next kernel that needs one provides it again.
+        /// </summary>
+        internal void ReleaseImplementations() => implementationMapping?.Clear();
+
+        /// <summary>
         /// Resolves the redirection method (if any).
         /// </summary>
         /// <typeparam name="TResolver">The generic argument resolver type.</typeparam>

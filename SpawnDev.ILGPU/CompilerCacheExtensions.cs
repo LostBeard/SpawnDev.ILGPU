@@ -22,8 +22,9 @@ namespace SpawnDev.ILGPU
         /// </para>
         /// <para>
         /// <b>Safe:</b> kernels loaded before the call keep running, and kernels loaded after it compile as usual
-        /// (test <c>Context_ClearCacheDefault_LoadedKernelsKeepRunning_NewOnesCompile</c>, every backend). ILGPU's own
-        /// built-in types and intrinsics stay cached; only what came from your code is dropped.
+        /// (tests <c>Context_ClearCacheDefault_LoadedKernelsKeepRunning_NewOnesCompile</c> and
+        /// <c>Context_ClearCacheDefault_GroupAndWarpFunctionsCompileAfter</c>, every backend). What a backend compiled of
+        /// ILGPU's own functions, such as the scans and reductions of a group, is dropped, too (since 5.4.99).
         /// </para>
         /// <para>
         /// <b>Cost:</b> the next kernel loaded re-imports the code it shares with earlier kernels: about 5 to 15 ms more

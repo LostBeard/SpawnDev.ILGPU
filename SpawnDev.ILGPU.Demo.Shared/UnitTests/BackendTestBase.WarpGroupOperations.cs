@@ -184,7 +184,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                             }
                     }
                 }
-                catch (Exception e) { wrong.Add($"{op} {what}: {e.GetType().Name}: {e.Message.Split('\n')[0]}"); }
+                catch (Exception e) { wrong.Add($"{op} {what}: {e.GetType().Name}: {e.Message.Split('\n')[0]}{(e.InnerException is { } inner ? $" <- {inner.GetType().Name}: {inner.Message.Split('\n')[0]}" : "")}"); }
             }
         }
 
