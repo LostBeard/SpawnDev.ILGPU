@@ -390,6 +390,21 @@ static void PhysicsKernel(Index1D index, ArrayView<float> positions, SimParams p
 }
 ```
 
+#### Record structs and tuples (5.4.98+)
+
+A `record struct` and a tuple are structs like any other, and kernels compare them as the host does:
+
+```csharp
+public readonly record struct Cell(int X, int Y, CellKind Kind);
+
+static void FindKernel(Index1D i, ArrayView<Cell> cells, ArrayView<int> found, Cell wanted)
+{
+    found[i] = cells[i] == wanted ? 1 : 0;
+}
+```
+
+`==`, `!=`, `with`, `Equals` and `GetHashCode` of records work, `Equals` and `CompareTo` of tuples, and `EqualityComparer<T>.Default` and `Comparer<T>.Default` in generic code. As in .NET, `Equals` (and so `==` of a record) takes NaN for equal to NaN, `==` of two floats does not. The type of every field has to implement `IEquatable<T>`: a field with a plain struct is refused with its name; make that struct a record, too.
+
 ### Vectors, Quaternions and Matrices of `System.Numerics` (5.4.98+)
 
 `Vector2`, `Vector3`, `Vector4`, `Quaternion`, `Plane`, `Matrix3x2` and `Matrix4x4` work in kernels as they do on the host, on all backends:
