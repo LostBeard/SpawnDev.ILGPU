@@ -6,7 +6,9 @@ namespace PlaywrightMultiTest
 {
     [Parallelizable(ParallelScope.Self)]
     [TestFixture]
-    public class Tests : PageTest
+    // Not a PageTest: that base class opens a page of its own in a second browser, which no test uses. On a PC whose graphics driver hung, that browser
+    // never came up and the run stood still before its first test (2026-12-25, found by Seven).
+    public class Tests
     {
         public static IEnumerable<TestCaseData> TestCases => ProjectRunner.Instance.TestCases;
 
