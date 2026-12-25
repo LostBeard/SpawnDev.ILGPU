@@ -197,6 +197,10 @@ namespace ILGPU.Frontend
                     AppendInstruction(ILInstructionType.Ret, (ushort)MethodBase.GetParameterOffset(), 0, OpCodes.Ret);
                     return true;
 
+                case ILOpCode.Throw:
+                    AppendInstruction(ILInstructionType.Throw, 1, 0);
+                    return true;
+
                     // Branch
                 case ILOpCode.Br_S:
                     AppendInstruction(ILInstructionType.Br, 0, 0, new ILInstructionBranchTargets(ReadShortBranchTarget()));

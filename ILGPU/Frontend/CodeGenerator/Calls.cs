@@ -109,6 +109,18 @@ namespace ILGPU.Frontend
                 Block.Push(Builder.CreatePrimitiveValue(Location, 0));
                 return;
             }
+            if (IsThrowHelper(target))
+            {
+                for (int i = target.GetParameters().Length; i > 0; --i)
+                    Block.Pop();
+                return;
+            }
+            if (target.DeclaringType == typeof(Enum) &&
+                target.Name == nameof(Enum.HasFlag))
+            {
+                MakeHasFlag();
+                return;
+            }
             var values = Block.PopMethodArgs(Location, target, null);
             CreateCall(target, ref values);
         }
@@ -242,6 +254,24 @@ namespace ILGPU.Frontend
             target = ResolveVirtualCallTarget(target, constrainedType);
             MakeCall(target);
         }
+
+        /// <summary>
+        /// Returns true for a method that only throws an exception, or checks a value and
+        /// throws: the helpers of .NET (<c>ThrowHelper</c>) and of the C# compiler, and
+        /// <c>ArgumentOutOfRangeException.ThrowIfNegative</c> and the like.
+        /// </summary>
+        /// <remarks>
+        /// These checks are not made in kernels, like the bounds checks of views. The names
+        /// count, since the attribute for such methods is removed from trimmed programs.
+        /// </remarks>
+        private static bool IsThrowHelper(MethodBase method) =>
+            method is MethodInfo { IsStatic: true } info &&
+            info.ReturnType == typeof(void) &&
+            info.DeclaringType is { } type &&
+            info.Name.StartsWith("Throw", StringComparison.Ordinal) &&
+            (type.Name == "ThrowHelper" ||
+            type.Name == "<PrivateImplementationDetails>" ||
+            type.IsAssignableTo(typeof(Exception)));
 
         /// <summary>
         /// Returns true for a member of <see cref="EqualityComparer{T}"/> or

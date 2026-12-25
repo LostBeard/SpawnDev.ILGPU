@@ -245,6 +245,11 @@ namespace ILGPU.Frontend
         Unbox,
 
         ///
+        /// <summary>Throw</summary>
+        ///
+        Throw,
+
+        ///
         /// <summary>Ldfld</summary>
         ///
         Ldfld,
@@ -735,6 +740,7 @@ namespace ILGPU.Frontend
         public bool IsTerminator =>
             InstructionType == ILInstructionType.Jmp ||
             InstructionType == ILInstructionType.Ret ||
+            InstructionType == ILInstructionType.Throw ||
             Argument is ILInstructionBranchTargets;
 
         /// <summary>

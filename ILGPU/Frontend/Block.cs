@@ -91,6 +91,11 @@ namespace ILGPU.Frontend
         public int StackCounter { get; set; }
 
         /// <summary>
+        /// Returns the height of the evaluation stack at the start of this block.
+        /// </summary>
+        public int InitialStackCounter { get; set; }
+
+        /// <summary>
         /// Returns the instruction offset of this block.
         /// </summary>
         public int InstructionOffset { get; set; }
@@ -273,6 +278,10 @@ namespace ILGPU.Frontend
                         ConvertFlags.TargetUnsigned : ConvertFlags.None);
                 result.Add(argument);
             }
+
+            // The instance of a lambda without captured variables is of no use
+            if (parameterOffset < 1 && !methodBase.IsStatic && instanceValue == null)
+                Pop();
 
             // Check instance value
             if (parameterOffset > 0)

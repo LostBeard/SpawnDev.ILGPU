@@ -232,6 +232,15 @@ namespace ILGPU.Resources {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to The evaluation stack of &apos;{0}&apos; holds {1} values at the end of a block, but {2} are expected: please report this error.
+        /// </summary>
+        internal static string InvalidStackHeight {
+            get {
+                return ResourceManager.GetString("InvalidStackHeight", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Invalid IL Code.
         /// </summary>
         internal static string InvalidILCode {
@@ -660,6 +669,15 @@ namespace ILGPU.Resources {
         internal static string NotSupportedRecursiveProgram {
             get {
                 return ResourceManager.GetString("NotSupportedRecursiveProgram", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to A value of type &apos;{0}&apos; cannot be converted to an object in a kernel.
+        /// </summary>
+        internal static string NotSupportedBoxing {
+            get {
+                return ResourceManager.GetString("NotSupportedBoxing", resourceCulture);
             }
         }
         

@@ -42,6 +42,22 @@ namespace ILGPU.Frontend
         }
 
         /// <summary>
+        /// Realizes a throw instruction.
+        /// </summary>
+        /// <remarks>
+        /// No exception can leave a kernel. The method ends here, and its result is the
+        /// default value of its type.
+        /// </remarks>
+        private void MakeThrow()
+        {
+            var returnType = MethodBuilder.Method.ReturnType;
+            if (returnType.IsVoidType)
+                Builder.CreateReturn(Location);
+            else
+                Builder.CreateReturn(Location, Builder.CreateNull(Location, returnType));
+        }
+
+        /// <summary>
         /// Realizes an unconditional branch instruction.
         /// </summary>
         private void MakeBranch()
@@ -77,7 +93,8 @@ namespace ILGPU.Frontend
         {
             var targets = Block.GetBuilderTerminator(2);
 
-            var comparisonValue = Block.PopCompareValue(Location, ConvertFlags.None);
+            var comparisonValue = BoxAsCondition(
+                Block.PopCompareValue(Location, ConvertFlags.None));
             var rightValue = Builder.CreatePrimitiveValue(
                 Location,
                 comparisonValue.BasicValueType,
