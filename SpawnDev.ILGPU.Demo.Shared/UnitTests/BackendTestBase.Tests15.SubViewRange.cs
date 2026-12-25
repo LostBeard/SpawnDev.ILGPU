@@ -369,8 +369,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             using var weightBuf = accelerator.Allocate1D(weightData);
 
             int actSize = 512;
-            using var actBuf = accelerator.Allocate1D<float>(actSize);
+            // read by the first dispatch: a new buffer holds whatever was there before (NaN on PoCL)
+            using var actBuf = accelerator.Allocate1D(new float[actSize]);
             using var outBuf = accelerator.Allocate1D<float>(actSize);
+            var expected = new float[actSize];
 
             var kernel = accelerator.LoadAutoGroupedStreamKernel<
                 Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(AddSubViewsKernel);
@@ -386,6 +388,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
                 kernel((Index1D)actSize, wView, actBuf.View, outBuf.View);
                 await accelerator.SynchronizeAsync();
+                for (int i = 0; i < actSize; i++) expected[i] = weightData[wOffset + i] + expected[i];
 
                 // Swap: output becomes next input (simulates layer chaining)
                 copyKernel((Index1D)actSize, outBuf.View, actBuf.View);
@@ -393,11 +396,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
 
             var result = await outBuf.CopyToHostAsync<float>();
-            // Just verify no crash and result is finite
-            for (int i = 0; i < Math.Min(8, actSize); i++)
+            for (int i = 0; i < actSize; i++)
             {
-                if (float.IsNaN(result[i]) || float.IsInfinity(result[i]))
-                    throw new Exception($"HighDispatch: output[{i}] = {result[i]} (NaN/Inf after {numDispatches} dispatches)");
+                if (result[i] != expected[i])
+                    throw new Exception($"HighDispatch: output[{i}] = {result[i]}, expected {expected[i]} (after {numDispatches} dispatches)");
             }
 
             Console.WriteLine($"[SubView] High dispatch count: {numDispatches} dispatches, {numDispatches * 2} kernel calls ✓");
