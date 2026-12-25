@@ -51,6 +51,43 @@ public class OpenCLTests : BackendTestBase
         }
     }
 
+    static string? nothing;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static int LengthOf(string? text) => text!.Length;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static int Quotient(int a, int b) => a / b;
+
+    static void TimesSpecializedKernel(Index1D i, ArrayView<int> o, SpecializedValue<int> factor) => o[i] = i * factor;
+
+    /// <summary>
+    /// .NET's own exceptions still work once an OpenCL driver is loaded. Intel's driver for processors replaced .NET's signal handlers on Linux when
+    /// an accelerator was created: a null access or a division by zero then ended the process, caught or not (so this test has no result at all when it fails).
+    /// </summary>
+    [TestMethod]
+    public async Task OpenCL_NullAccessAndDivisionByZero_StayExceptions() => await RunTest(async accelerator =>
+    {
+        void Faults(string when)
+        {
+            int caught = 0;
+            try { Quotient(5, nothing == null ? 0 : 1); } catch (DivideByZeroException) { caught++; }
+            try { LengthOf(nothing); } catch (NullReferenceException) { caught++; }
+            if (caught != 2) throw new Exception($"{when}: {caught} of 2 exceptions");
+        }
+        Faults("after creating the accelerator");
+        using var o = accelerator.Allocate1D<int>(1000);
+        var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, SpecializedValue<int>>(TimesSpecializedKernel);
+        for (int factor = 3; factor < 6; factor++)     // three programs
+        {
+            kernel(1000, o.View, SpecializedValue.New(factor));
+            Faults($"after launching program {factor - 2}");
+            var got = await o.CopyToHostAsync<int>();
+            if (got[999] != 999 * factor) throw new Exception($"program {factor - 2}: {got[999]}, expected {999 * factor}");
+            Faults($"after program {factor - 2}");
+        }
+    });
+
     static void MarkFirstAndLastGroupKernel(ArrayView<int> marks)
     {
         if (Group.IdxX != Group.DimX - 1) return;

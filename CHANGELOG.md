@@ -54,6 +54,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `NullReferenceException`, which ends the whole program where Intel's OpenCL driver for processors is loaded, and clearing it an `ArgumentNullException`. It is an old fault of ILGPU. Such buffers of two and three
   dimensions also keep their extents now (0 x 5 was 0 x 0), and extents with a 0 can be allocated: `Allocate2DDenseX<T>(new LongIndex2D(0, 5))` failed with "yStride out of range".
   Tests `EmptyArray_*`. (Found by Tuvok)
+- **FIX (OpenCL on Linux): a null access or an integer division by zero stays an exception after Intel's driver for processors is loaded.** .NET makes these exceptions from signals. That driver installs
+  crash handlers of its own for the whole process when an accelerator is created and leaves them there: from then on such an exception ended the program, anywhere in it, even when it was caught.
+  ILGPU now puts .NET's handlers back after the calls that load or start a driver's compiler. PoCL does not do this. Test `OpenCL_NullAccessAndDivisionByZero_StayExceptions`. (Suspected by Tuvok, measured here)
 
 ## 5.4.97 (forks 2.4.53) - unreleased
 
