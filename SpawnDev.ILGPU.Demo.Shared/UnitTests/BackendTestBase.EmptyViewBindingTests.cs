@@ -330,7 +330,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             const int N = 8;
             using var o = accelerator.Allocate1D<int>(N);
-            async Task Compare(string what, MemoryBuffer buffer, int extents, Action launch)
+            async Task Compare<TView>(string what, MemoryBuffer<TView> buffer, int extents, Action launch) where TView : struct, IArrayView
             {
                 if (buffer.Length != 0) throw new Exception($"{what} on {BackendName}: length {buffer.Length}");
                 buffer.MemSetToZero();
