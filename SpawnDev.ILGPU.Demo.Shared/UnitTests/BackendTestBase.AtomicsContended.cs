@@ -3,15 +3,16 @@ using System.Linq;
 using System.Threading.Tasks;
 using ILGPU;
 using ILGPU.Runtime;
+using SpawnDev.ILGPU.WebGPU;
 using SpawnDev.UnitTesting;
 
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 {
-    // Thousands of threads on a few 64-bit elements. WebGPU has no 64-bit atomics and takes one of 64 locks: elements behind the 64th, and memory that a thread sees late (Apple's GPUs), show here.
+    // Thousands of threads on a few 64-bit elements. WebGPU has no 64-bit atomics and takes one of 59 locks: elements behind them, two elements with one lock (0 and 59), and memory that a thread sees late (Apple's GPUs), show here.
     public abstract partial class BackendTestBase
     {
         const int ContendedThreads = 12000, ContendedCells = 300;
-        static readonly int[] ContendedPlaces = { 0, 1, 63, 64, 130, 299 };
+        static readonly int[] ContendedPlaces = { 0, 1, 59, 64, 130, 299 };
 
         static long ContendedNumber(int i) => i * 1000003L + ((long)(i % 251) << 40);
 
@@ -157,6 +158,54 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 }
             }
             if (wrong != "") throw new Exception("\n" + wrong);
+        });
+
+        static void LockedPlaces1DKernel(Index1D i, ArrayView<long> data) => Atomic.Exchange(ref data[i], i.X * 3L + 1);
+        static void LockedPlaces2DKernel(Index2D i, ArrayView<long> data, int width) => Atomic.Exchange(ref data[i.X + i.Y * width], i.X * 100000L + i.Y + 1);
+        static void LockedPlaces3DKernel(Index3D i, ArrayView<long> data, int width, int height) => Atomic.Exchange(ref data[i.X + width * (i.Y + height * i.Z)], (i.X * 1000L + i.Y) * 1000L + i.Z + 1);
+        static void LockedPlacesGroupKernel(ArrayView<long> data) =>
+            Atomic.Exchange(ref data[Grid.IdxX * Group.DimX + Group.IdxX], (Grid.DimX * 100000L + Grid.IdxX) * 1000L + Group.IdxX);
+
+        // WebGPU sends a launch with locks in portions, and the kernel makes a thread's index of the portion and the place in it: each thread writes who it is
+        [TestMethod]
+        public async Task Atomic_64Bit_PlacesInALongLaunch() => await RunEmulatedTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no atomic operations");
+            var webGpu = accelerator as WebGPUAccelerator;
+            // more than 65,535 groups of 64 threads are rows of groups on WebGPU
+            int length = webGpu != null ? 65600 * 64 + 5 : 70001, groups = 501, size = 32; Index2D plane = new(300, 201); Index3D box = new(41, 30, 50);
+            using var line = accelerator.Allocate1D<long>(length); using var area = accelerator.Allocate1D<long>(plane.Size); using var space = accelerator.Allocate1D<long>(box.Size); using var own = accelerator.Allocate1D<long>(groups * size);
+            var one = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<long>>(LockedPlaces1DKernel);
+            var two = accelerator.LoadAutoGroupedStreamKernel<Index2D, ArrayView<long>, int>(LockedPlaces2DKernel);
+            var three = accelerator.LoadAutoGroupedStreamKernel<Index3D, ArrayView<long>, int, int>(LockedPlaces3DKernel);
+            var grouped = accelerator.LoadStreamKernel<ArrayView<long>>(LockedPlacesGroupKernel);
+            void Launch() { one(length, line.View); two(plane, area.View, plane.X); three(box, space.View, box.X, box.Y); grouped(new KernelConfig(groups, size), own.View); }
+            async Task Check(string what)
+            {
+                await accelerator.SynchronizeAsync();
+                string wrong = "";
+                async Task Compare(string shape, MemoryBuffer1D<long, Stride1D.Dense> buffer, Func<int, long> want)
+                {
+                    var have = await buffer.CopyToHostAsync<long>();
+                    int bad = Enumerable.Range(0, have.Length).Count(k => have[k] != want(k)), first = Enumerable.Range(0, have.Length).FirstOrDefault(k => have[k] != want(k), -1);
+                    if (bad > 0) wrong += $"\n{what}, {shape}: {bad} of {have.Length} wrong, the first is element {first}: {have[first]}, expected {want(first)}";
+                }
+                await Compare("1D", line, k => k * 3L + 1);
+                await Compare("2D", area, k => k % plane.X * 100000L + k / plane.X + 1);
+                await Compare("3D", space, k => (k % box.X * 1000L + k / box.X % box.Y) * 1000L + k / (box.X * box.Y) + 1);
+                await Compare("groups", own, k => (groups * 100000L + k / size) * 1000L + k % size);
+                if (wrong != "") throw new Exception(wrong);
+                line.View.CopyFromCPU(new long[length]); area.View.CopyFromCPU(new long[plane.Size]); space.View.CopyFromCPU(new long[box.Size]); own.View.CopyFromCPU(new long[groups * size]);
+            }
+            Launch(); await Check("first launches");
+            if (webGpu == null) { Launch(); await Check("second launches"); return; }
+            var plan = webGpu.BeginDispatchCapture(); Launch(); webGpu.EndDispatchCapture();
+            using (plan)
+            {
+                await Check("recorded launches");
+                for (int round = 1; round <= 2; round++) { await plan.ReplayAsync(); await Check($"replay {round}"); }
+                await plan.ReplayTimedAsync(); await Check("timed replay");
+            }
         });
     }
 }
