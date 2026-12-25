@@ -98,6 +98,60 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             SameElements("longs", await ReadAllAsync(longs.View.AsContiguous()), i => (3L << 40) + i / size);
         });
 
+        const int AllOfTheTile = 32768 / sizeof(int);
+
+        static void AllSharedIntsKernel(ArrayView<int> output, ArrayView<int> rounds)
+        {
+            var tile = SharedMemory.Allocate<int>(AllOfTheTile); int me = Group.IdxX, sum = 0;
+            for (int i = me; i < AllOfTheTile; i += Group.Dimension.X) tile[i] = i * 3 - 7;
+            Group.Barrier();
+            for (int r = 0; r < rounds[0]; r++)
+            {
+                sum += tile[(me + r * 16) % AllOfTheTile];
+                Group.Barrier();
+                if (rounds[r + 1] > 0) { tile[me] += rounds[r + 1]; Group.Barrier(); sum += tile[0]; Group.Barrier(); }
+            }
+            output[Grid.GlobalIndex.X] = sum + tile[AllOfTheTile - 1 - me];
+        }
+
+        static void AllSharedFloatsKernel(ArrayView<int> output, ArrayView<int> rounds)
+        {
+            var left = SharedMemory.Allocate<float>(AllOfTheTile / 2); var right = SharedMemory.Allocate<float>(AllOfTheTile / 2); int me = Group.IdxX; float sum = 0;
+            for (int i = me; i < AllOfTheTile / 2; i += Group.Dimension.X) { left[i] = i * 3 - 7; right[i] = (i + AllOfTheTile / 2) * 3 - 7; }
+            Group.Barrier();
+            for (int r = 0; r < rounds[0]; r++)
+            {
+                sum += left[(me + r * 16) % AllOfTheTile];
+                Group.Barrier();
+                if (rounds[r + 1] > 0) { left[me] += rounds[r + 1]; Group.Barrier(); sum += left[0]; Group.Barrier(); }
+            }
+            output[Grid.GlobalIndex.X] = (int)(sum + right[AllOfTheTile / 2 - 1 - me]);
+        }
+
+        // A kernel that uses all of a device's 32 KB, with a loop and a branch that depend on a buffer and hold barriers: WebGPU needs flags in shared memory for them
+        [TestMethod]
+        public async Task SharedMemory_AllOfIt() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no shared memory");
+            if (accelerator.MaxSharedMemoryPerGroup < 32768) throw new UnsupportedTestException($"the device has {accelerator.MaxSharedMemoryPerGroup} bytes of shared memory");
+            const int groups = 3, size = 16; int[] rounds = [5, 0, 11, 0, 100, 3];
+            var tile = Enumerable.Range(0, AllOfTheTile).Select(i => i * 3 - 7).ToArray(); var sums = new int[size];
+            for (int r = 0; r < rounds[0]; r++)
+            {
+                for (int t = 0; t < size; t++) sums[t] += tile[t + r * 16];
+                if (rounds[r + 1] <= 0) continue;
+                for (int t = 0; t < size; t++) tile[t] += rounds[r + 1];
+                for (int t = 0; t < size; t++) sums[t] += tile[0];
+            }
+            using var input = accelerator.Allocate1D(rounds); using var output = accelerator.Allocate1D<int>(groups * size);
+            foreach (var (name, kernel) in new (string, Action<ArrayView<int>, ArrayView<int>>)[] { ("ints", AllSharedIntsKernel), ("floats", AllSharedFloatsKernel) })
+            {
+                output.View.MemSetToZero();
+                accelerator.LoadStreamKernel(kernel)(new KernelConfig(groups, size), output.View, input.View);
+                SameElements(name, await ReadAllAsync(output.View.AsContiguous()), i => sums[i % size] + tile[AllOfTheTile - 1 - i % size]);
+            }
+        });
+
         static int StepsOf(int warp) => warp * 5 % 7;
         static int SumOf(int steps) => steps * (steps + 1) / 2;
 

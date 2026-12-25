@@ -48,6 +48,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   shader: such a kernel is refused there. `Unsafe.AreSame`, `IsAddressLessThan`, `IsAddressGreaterThan`, `IsNullRef`, `array != null` and `fixed (int* p = array)` compile now. Tests `Pointers_LikeDotNet`, `Pointers_ComparedAcrossBuffers`.
 - **`null` pointers in kernels, on all backends:** `int* best = null; ... if (best == null || *p < *best) best = p;`, `flag ? p : null`, `null` as an argument or in a field, and `Unsafe.NullRef`. WebGPU and WebGL refused them, OpenCL C did not
   compile, and the frontend failed on `flag ? p : null`. A pointer that can be null has a `bool` beside it now, because the number 0 is a good address of a thread's own memory on CUDA. New in `Docs/kernels.md`. Test `Pointers_Null`.
+- **Fixed (WebGPU): a kernel that uses all of the shared memory by itself did not compile** (32 KB: "workgroup storage exceeded") if a loop or an `if` with a barrier inside depends on a buffer. WGSL wants the decision of such a branch in a
+  shared variable, for which there was no room. It now borrows the first element of one of the kernel's shared arrays for that moment and puts it back. Test `SharedMemory_AllOfIt`.
 - **Pointers in fields of a structure can be moved** (`cursor.At++`): they were read as a number without a type. And a pointer chosen from two kinds of memory (a buffer or a local variable) has a type for both.
 - **Building a library with embedded shaders opens no graphics driver.** The precompiler initialized CUDA and OpenCL for every shader, although it only writes text: a build on a machine whose driver hung waited for ever. Test
   `PrecompileWorkFolderTests.Context_OpensNoDriver`.

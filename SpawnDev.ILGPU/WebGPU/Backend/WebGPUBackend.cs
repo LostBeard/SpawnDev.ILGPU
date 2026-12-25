@@ -2011,6 +2011,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     if (wgslSource.Contains($"_exchange{words}["))
                         flagDecls.Append(flagDecls.Length > 0 ? "\n" : "").Append($"var<workgroup> _exchange{words} : array<u32, {WGSLCodeGenerator.GroupThreads} * {words}u>;");
                 wgslSource = wgslSource.Replace(UniformBreakFlagPlaceholder, flagDecls.ToString());
+                // a kernel that fills the workgroup storage by itself lends the flags one of its elements
+                var size = s_workgroupSizePattern.Match(wgslSource);
+                long Threads(int part) => size.Groups[part].Success ? long.Parse(size.Groups[part].Value) : 1;
+                if (size.Success) wgslSource = WgslBorrowedFlags.Apply(wgslSource, Threads(1) * Threads(2) * Threads(3));
             }
 
             // Every placeholder of the uniform-if / uniform-break scheme is resolved by now; one left over is a generator bug
