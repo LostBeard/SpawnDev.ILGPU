@@ -271,6 +271,7 @@ try
         typeof(OpenCLTests),
         typeof(AcceleratorRequirementsTests),
         typeof(FixedPointTests),   // host: text and conversions of the fixed-point types
+        typeof(CudaGroupFunctionTests),   // CUDA's scans and reductions over a group on the CPU accelerator, without a GPU
         typeof(PrecompileWorkFolderTests),
         typeof(CuRandTests),
         typeof(NvJpegTests),

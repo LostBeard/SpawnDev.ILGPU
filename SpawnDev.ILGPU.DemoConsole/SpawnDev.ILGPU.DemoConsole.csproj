@@ -15,6 +15,9 @@
 	<ItemGroup>
 		<!-- the precompiler tool's temp folder handling, tested here (PrecompileWorkFolderTests) -->
 		<Compile Include="..\SpawnDev.ILGPU.Precompiler\PrecompileWorkFolder.cs" Link="PrecompileWorkFolder.cs" />
+		<!-- CUDA's scans and reductions over a group, run on the CPU accelerator (CudaGroupFunctionTests): they are internal to the library -->
+		<Compile Include="..\ILGPU.Algorithms\PTX\PTXGroupExtensions.cs" Link="PTX\PTXGroupExtensions.cs" />
+		<Compile Include="..\ILGPU.Algorithms\PTX\PTXWarpExtensions.cs" Link="PTX\PTXWarpExtensions.cs" />
 	</ItemGroup>
 
 	<ItemGroup>
