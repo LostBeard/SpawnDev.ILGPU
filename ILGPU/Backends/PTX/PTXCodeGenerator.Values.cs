@@ -2100,6 +2100,7 @@ namespace ILGPU.Backends.PTX
                 // Move the alignment constant into the offset register
                 using var move = BeginMove(
                     predicate: predicate.GetConfiguration(false));
+                move.AppendSuffix(alignmentOffsetRegister.BasicValueType);
                 move.AppendArgument(alignmentOffsetRegister);
                 move.AppendConstant(alignmentConstant);
             }

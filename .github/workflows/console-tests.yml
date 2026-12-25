@@ -49,6 +49,7 @@ jobs:
       with: { dotnet-version: 10.0.x }
     - run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q pocl-opencl-icd ocl-icd-opencl-dev clinfo > /dev/null; clinfo | grep "Device Name\|Device Version" | head -2
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
-    # Left out because of PoCL 5: it does not end reductions of groups and warps in a loop, and misses __pocl_work_group_alloca for the broadcast. MathCost_Report measures times.
+    # Left out because of PoCL 6.0: its compiler needs 0.2, 0.7, 25.7 and more than 150 s for one, two, three and four choices between seven group operations in a row in a loop (plain OpenCL C),
+    # and ILGPU unrolls the loop of ChosenInALoop; with groups of one thread it misses its own __pocl_work_group_alloca (GroupBroadcast). MathCost_Report measures times.
     - run: |
-        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ inputs.tests || 'OpenCLTests.' }}" --limit 200 --skip AllReduceInALoop,WarpReduceInALoop,WarpInclusiveScanInALoop,WarpExclusiveScanInALoop,GroupModel_GroupBroadcast_,MathCost_Report | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ inputs.tests || 'OpenCLTests.' }}" --limit 200 --skip ChosenInALoop,GroupModel_GroupBroadcast_,MathCost_Report | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
