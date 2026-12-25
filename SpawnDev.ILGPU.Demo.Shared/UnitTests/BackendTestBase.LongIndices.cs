@@ -6,13 +6,13 @@ using SpawnDev.UnitTesting;
 
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 {
-    // Elements from 2^31 on. An index of type uint was widened to 64 bits and then folded to the signed 32-bit one: view[2147483648u] was the element at -2147483648.
+    // Elements from 2^31 on. An index of type uint was widened to 64 bits and then folded to the signed 32-bit one: view[(long)2147483648u] was the element at -2147483648.
     public abstract partial class BackendTestBase
     {
         static void LongIndexKernel(Index1D i, ArrayView<sbyte> v, ArrayView<int> o, uint first)
         {
             uint u = first + (uint)i.X;
-            o[i] = v[u];
+            o[i] = v[(long)u];
             v[(long)u + 64] = (sbyte)(v[(long)first + i.X] + 1);
         }
 

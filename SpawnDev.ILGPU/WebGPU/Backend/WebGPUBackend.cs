@@ -951,7 +951,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     new SimplifyControlFlow(),
                     // `ref (c ? ref a[i] : ref a[j])`: WGSL has no pointer variables; the index is chosen instead.
                     new ChooseElementIndices(),
-                    // `view[u]` with a uint is indexed with 32 bits, as with an int.
+                    // `view[(long)u]` with a uint is indexed with 32 bits, as with an int.
                     new ShortenElementIndices(),
                     // 64-bit integers are emulated here (a library function per operation, inlined by the D3D shader
                     // compiler): index arithmetic done in `long` whose low word is all that is read - a view index, a
