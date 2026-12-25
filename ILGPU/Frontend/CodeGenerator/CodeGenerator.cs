@@ -180,6 +180,12 @@ namespace ILGPU.Frontend
             {
                 var variable = localVariables[i];
                 var variableType = builder.CreateType(variable.LocalType);
+                if (variable.LocalType.IsPointer &&
+                    variable.LocalType.GetElementType() is { } elementType &&
+                    elementType != typeof(void))
+                {
+                    pointerVariables[i] = elementType;
+                }
                 var localRef = new VariableRef(i, VariableRefType.Local);
                 Value initValue = builder.CreateNull(
                     Location,

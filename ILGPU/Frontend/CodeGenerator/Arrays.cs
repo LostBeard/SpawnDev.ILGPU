@@ -14,6 +14,7 @@ using ILGPU.IR.Types;
 using ILGPU.IR.Values;
 using ILGPU.Util;
 using System;
+using System.Collections.Generic;
 
 namespace ILGPU.Frontend
 {
@@ -49,6 +50,11 @@ namespace ILGPU.Frontend
         private ILInstruction? nextInstruction;
 
         /// <summary>
+        /// What the local variables that are pointers point to.
+        /// </summary>
+        private readonly Dictionary<int, Type> pointerVariables = new Dictionary<int, Type>();
+
+        /// <summary>
         /// Realizes a stackalloc expression: the address of the first element of an array.
         /// </summary>
         /// <remarks>
@@ -70,13 +76,8 @@ namespace ILGPU.Frontend
 
             Type? managedType = null;
             if (nextInstruction is { InstructionType: ILInstructionType.Stloc } store)
-            {
-                var variableType = Method.GetMethodBody().AsNotNull().
-                    LocalVariables[store.GetArgumentAs<int>()].LocalType;
-                if (variableType.IsPointer)
-                    managedType = variableType.GetElementType();
-            }
-            if (managedType is null || managedType == typeof(void))
+                pointerVariables.TryGetValue(store.GetArgumentAs<int>(), out managedType);
+            if (managedType is null)
             {
                 managedType = (numBytes % 8) switch
                 {
