@@ -62,7 +62,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             int log = 0, sum = 0;
             int value = ThrowChecked(i, ref log);
             for (int k = 0; k < n; ++k) ThrowVoid(i + k, ref sum);
-            o[i] = value + (log << 10) + (sum << 16) + (int)(ThrowGeneric(i.X) + ThrowGeneric(i * 2f) + ThrowGeneric((long)i));
+            o[i] = value + (log << 10) + (sum << 16) + (int)(ThrowGeneric(i.X) + ThrowGeneric(i * 2f) + ThrowGeneric((long)i.X));
         }
 
         static int ThrowExpected(int i)

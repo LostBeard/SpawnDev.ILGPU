@@ -296,40 +296,48 @@ namespace ILGPU.Frontend.Intrinsic
             Value array = context[0];
             var arrayType = array.Type.As<ArrayType>(location);
             var elementType = arrayType.ElementType.LoadManagedType();
-            // The elements of an array with several dimensions follow each other
-            Value? view = arrayType.NumDimensions > 1
-                ? builder.CreateArrayToViewCast(location, array)
-                : null;
+            // The elements of an array with several dimensions follow each other: the last
+            // index is the one that changes first
+            var lengths = new int[arrayType.NumDimensions];
+            for (int d = 1; d < lengths.Length; ++d)
+            {
+                lengths[d] =
+                    array is NewArray newArray &&
+                    newArray[d].Resolve() is PrimitiveValue length
+                    ? length.Int32Value
+                    : throw location.GetNotSupportedException(
+                        ErrorMessages.NotSupportedIntrinsic,
+                        nameof(RuntimeHelpers.InitializeArray));
+            }
 
             // Convert values to IR values
             int elementSize = Interop.SizeOf(elementType);
             for (int i = 0, e = valueSize / elementSize; i < e; ++i)
             {
                 byte* address = data + elementSize * i;
-                var instance =
-                    Marshal.PtrToStructure(new IntPtr(address), elementType).AsNotNull();
+                // Marshal takes a bool for a number of four bytes
+                object instance = elementType == typeof(bool)
+                    ? *address != 0
+                    : Marshal.PtrToStructure(new IntPtr(address), elementType)
+                        .AsNotNull();
 
                 // Convert element to IR value
                 var irValue = builder.CreateValue(location, instance, elementType);
-                var targetIndex = builder.CreatePrimitiveValue(location, i);
 
                 // Store element
-                Value elementAddress;
-                if (view is null)
+                var indices = new int[lengths.Length];
+                int position = i;
+                for (int d = lengths.Length - 1; d > 0; --d)
                 {
-                    var addressBuilder =
-                        builder.CreateLoadArrayElementAddress(location, array);
-                    addressBuilder.Add(targetIndex);
-                    elementAddress = addressBuilder.Seal();
+                    indices[d] = position % lengths[d];
+                    position /= lengths[d];
                 }
-                else
-                {
-                    elementAddress = builder.CreateLoadElementAddress(
-                        location,
-                        view,
-                        targetIndex);
-                }
-                builder.CreateStore(location, elementAddress, irValue);
+                indices[0] = position;
+                var addressBuilder =
+                    builder.CreateLoadArrayElementAddress(location, array);
+                foreach (int index in indices)
+                    addressBuilder.Add(builder.CreatePrimitiveValue(location, index));
+                builder.CreateStore(location, addressBuilder.Seal(), irValue);
             }
         }
 
