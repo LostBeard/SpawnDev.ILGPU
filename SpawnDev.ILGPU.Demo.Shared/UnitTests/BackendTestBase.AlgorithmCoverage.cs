@@ -258,6 +258,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (await accelerator.UniqueAsync<int, global::ILGPU.Algorithms.ComparisonOperations.ComparisonInt32>(stream, flat) is var unique && unique != 0) throw new Exception($"nothing has {unique} different elements");
             }
             SameElements("the elements beside the empty view", await ReadAllAsync(full.View.AsContiguous()), i => i + 5);
+            // working memory for nothing, and for more than 2^31 bytes of pairs
+            foreach (int size in new int[] { accelerator.ComputeRadixSortTempStorageSize<int, AscendingInt32>(0), accelerator.ComputeRadixSortPairsTempStorageSize<int, int, AscendingInt32>(0), accelerator.ComputePermutationTempStorageSize<int>(0) })
+                if (size < 0 || size > 1 << 26) throw new Exception($"nothing needs {size} ints of working memory");
+            int pairs = accelerator.ComputeRadixSortPairsTempStorageSize<int, int, AscendingInt32>(300_000_000);
+            if (accelerator.AcceleratorType != AcceleratorType.WebGL && pairs < 1_200_000_000) throw new Exception($"300 million pairs need {pairs} ints of working memory");
             // no buffer at all is a mistake
             try { accelerator.Initialize(stream, default(ArrayView<int>), 1); }
             catch (ArgumentNullException) { return; }

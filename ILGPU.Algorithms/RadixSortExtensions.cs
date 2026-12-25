@@ -405,15 +405,17 @@ namespace ILGPU.Algorithms
                 accelerator,
                 dataLength);
 
-            var tempBufferSize = XMath.DivRoundUp(
-                Interop.SizeOf<RadixSortPair<TKey, TValue>>() * dataLength,
-                sizeof(int));
+            long tempBufferSize = Interop.ComputeRelativeSizeOf<
+                int,
+                RadixSortPair<TKey, TValue>>(dataLength);
             // CreateRadixSortPairs allocates the pairs buffer first; TempViewManager adds up to
             // 63 ints of padding (256-byte alignment). That padding consumes from the remainder
             // passed to the inner radix sort, so we must add it to the total.
             const int maxPaddingPerAlloc = 63; // 256/sizeof(int) - 1
             var extraPadding = maxPaddingPerAlloc; // 1 alloc in outer CreateRadixSortPairs
-            return tempSortSize + tempBufferSize + extraPadding;
+            long size = (int)tempSortSize + tempBufferSize + extraPadding;
+            IndexTypeExtensions.AssertIntIndexRange(size);
+            return (int)size;
         }
 
         /// <summary>
@@ -460,7 +462,8 @@ namespace ILGPU.Algorithms
             int numIntTElements = (int)numIntTElementsLong;
 
             const int unrollFactor = 4;
-            int baseSize = numGroups * unrollFactor * 2 + numIntTElements + tempScanMemory;
+            long baseSize =
+                (long)numGroups * unrollFactor * 2 + numIntTElements + (int)tempScanMemory;
             // Add padding for TempViewManager 256-byte alignment.
             // VerifyArguments makes 4 Allocate() calls, each potentially adding up to
             // 63 ints of padding. For CreateRadixSortPairs, the first TempViewManager
@@ -468,7 +471,9 @@ namespace ILGPU.Algorithms
             // so that first alloc's padding (up to 63) consumes from the remainder.
             const int maxAllocations = 5;
             const int maxPaddingPerAlloc = 63; // 256/sizeof(int) - 1
-            return baseSize + maxAllocations * maxPaddingPerAlloc;
+            long size = baseSize + maxAllocations * maxPaddingPerAlloc;
+            IndexTypeExtensions.AssertIntIndexRange(size);
+            return (int)size;
         }
 
         /// <summary>
@@ -484,10 +489,7 @@ namespace ILGPU.Algorithms
             int groupSize)
             where T : unmanaged
         {
-            var arrayLength = Interop.SizeOf<T>() * groupSize;
-            var keyLength = accelerator.WarpSize * sizeof(int);
-
-            return arrayLength + arrayLength % sizeof(int) + 2 * keyLength + sizeof(int);
+            return Interop.SizeOf<T>() * groupSize;
         }
 
         #endregion

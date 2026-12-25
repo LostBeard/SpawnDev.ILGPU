@@ -12,6 +12,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   themselves in shared memory. Tests `Algorithms_SortInsideAGroup`, `_SortInsideAWarp`, `_PermuteInsideAGroup`, `_PermuteInsideAWarp`.
 - **Random integers from large ranges reach every value.** `RandomExtensions.Next` took a `float` (24 bits) for `long` and `ulong` ranges beyond 2^23 and a `double` for the small ones, the wrong way round; `int` ranges beyond
   2^23 had the same gaps, and a range wider than the type's positive half overflowed. 64-bit ranges use no `double` any more. Ranges up to 2^23 give the numbers they gave before. Test `Algorithms_RandomRanges`.
+- `ComputeRadixSortPairsTempStorageSize` is right for more than 268 million pairs (an `int` overflowed), and the sizes of working memory for nothing are answered instead of refused.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
 
 ## 5.4.98 (forks 2.4.54) - unreleased

@@ -146,11 +146,11 @@ namespace ILGPU.Algorithms
             // Every part of the temporary view starts at an aligned address
             const int maxPadding = 63;
             long numIntTElements = Interop.ComputeRelativeSizeOf<int, T>(dataLength);
-            long sortSize = accelerator.ComputeRadixSortPairsTempStorageSize<
+            int sortSize = accelerator.ComputeRadixSortPairsTempStorageSize<
                 int,
                 int,
                 AscendingInt32>(dataLength);
-            long size = 2L * dataLength + numIntTElements + sortSize + 4 * maxPadding;
+            long size = 2L * (int)dataLength + numIntTElements + sortSize + 4 * maxPadding;
             IndexTypeExtensions.AssertIntIndexRange(size);
             return (int)size;
         }

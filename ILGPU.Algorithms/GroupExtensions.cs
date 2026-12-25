@@ -14,6 +14,7 @@ using ILGPU.Algorithms.RadixSortOperations;
 using ILGPU.Algorithms.Random;
 using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.IR.Intrinsics;
+using ILGPU.Runtime;
 using ILGPU.Util;
 using System.Runtime.CompilerServices;
 
@@ -268,8 +269,8 @@ namespace ILGPU.Algorithms
         /// <typeparam name="TRadixSortOperation">The radix sort operation.</typeparam>
         /// <param name="value">The original value in the current lane.</param>
         /// <param name="sharedMemoryArray">
-        /// The shared memory used for sorting: the size of an element times the number of
-        /// threads in the group, in bytes.
+        /// The shared memory used for sorting, see <see cref="RadixSortExtensions
+        /// .ComputeGroupWideRadixSortSharedMemorySize{T}(Accelerator, int)"/>.
         /// </param>
         /// <returns>The sorted value in the current lane.</returns>
         public static T RadixSort<T, TRadixSortOperation>(
@@ -321,7 +322,8 @@ namespace ILGPU.Algorithms
         /// <param name="value">The value to permute.</param>
         /// <param name="sharedMemoryArray">
         /// The shared memory used for sorting, see
-        /// <see cref="PermutationExtensions.ComputeGroupWidePermutationSharedMemorySize"/>.
+        /// <see cref="PermutationExtensions
+        /// .ComputeGroupWidePermutationSharedMemorySize{T}(Accelerator, int)"/>.
         /// </param>
         /// <param name="rngView">The random number generator.</param>
         /// <returns>A permuted value from another random group index.</returns>

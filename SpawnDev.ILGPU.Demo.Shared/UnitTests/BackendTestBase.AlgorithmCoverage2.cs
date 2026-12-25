@@ -78,7 +78,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 const int groups = 3;
                 var data = Enumerable.Range(0, groups * groupSize).Select(i => (int)(i * 2654435761L % 2003) - 1000).ToArray();
                 using var values = accelerator.Allocate1D(data); using var sorted = accelerator.Allocate1D<int>(data.Length);
-                int bytes = 4 * groupSize + 8 * Math.Max(accelerator.WarpSize, 1) + 8;
+                int bytes = accelerator.ComputeGroupWideRadixSortSharedMemorySize<int>(groupSize);
                 accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(AlgorithmGroupSortKernel)(new KernelConfig(groups, groupSize, SharedMemoryConfig.RequestDynamic<byte>(bytes)), values.View, sorted.View);
                 var got = await ReadAllAsync(sorted.View.AsContiguous());
                 for (int g = 0; g < groups; g++)
