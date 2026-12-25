@@ -377,7 +377,9 @@ namespace PlaywrightMultiTest
                                     string s => s,
                                     null => "chrome",
                                 },
-                                Args = BuildChromiumArgs()
+                                Args = BuildChromiumArgs(),
+                                // the static server's certificate is trusted only where somebody installed it, and in a fresh clone it is made for the run
+                                IgnoreHTTPSErrors = true
                             }).ConfigureAwait(false);
                         testableProject.Browser = testableProject.BrowserContext.Browser;
                         }

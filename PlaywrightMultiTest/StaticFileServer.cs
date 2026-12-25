@@ -1,4 +1,6 @@
-﻿using Microsoft.AspNetCore.Builder;
+﻿using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.FileProviders;
@@ -14,7 +16,7 @@ namespace PlaywrightMultiTest
         string WWWRoot;
         string RequestPath;
         string Url;
-        string devcertPath;
+        readonly X509Certificate2 certificate;
         string SolutionRoot;
         public StaticFileServer(string wwwroot, string url, string requestPath = "")
         {
@@ -29,10 +31,23 @@ namespace PlaywrightMultiTest
             WWWRoot = Path.GetFullPath(wwwroot);
             RequestPath = requestPath;
             Url = url;
-            devcertPath = Path.GetFullPath("assets/testcert.pfx");
-            if (!File.Exists(devcertPath))
-                throw new Exception("testcert.pfx not found. Cannot create static server");
+            certificate = Certificate(Path.GetFullPath("assets/testcert.pfx"));     // here and not in StartAsync, whose errors nobody sees
             SolutionRoot = FindSolutionRoot();
+        }
+
+        /// <summary>
+        /// The certificate of https://localhost. assets/testcert.pfx is not in the repository (*.pfx is ignored), so a fresh clone has none: it gets one made
+        /// for this run. The browser contexts accept any certificate of this server.
+        /// </summary>
+        private static X509Certificate2 Certificate(string devcertPath)
+        {
+            if (File.Exists(devcertPath)) return X509CertificateLoader.LoadPkcs12FromFile(devcertPath, "unittests");
+            using var key = RSA.Create(2048);
+            var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var names = new SubjectAlternativeNameBuilder(); names.AddDnsName("localhost"); names.AddIpAddress(IPAddress.Loopback);
+            request.CertificateExtensions.Add(names.Build());
+            using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+            return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx), null);     // by way of a pfx: Windows' TLS does not take a key that only exists in memory
         }
 
         private static string FindSolutionRoot()
@@ -69,7 +84,7 @@ namespace PlaywrightMultiTest
                 {
                     serverOptions.Listen(IPAddress.Loopback, port, listenOptions =>
                     {
-                        listenOptions.UseHttps(devcertPath, "unittests");
+                        listenOptions.UseHttps(certificate);
                     });
                 });
                 // Use the current directory as the web root

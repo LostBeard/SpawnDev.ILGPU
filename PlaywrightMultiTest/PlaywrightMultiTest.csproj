@@ -18,7 +18,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-	  <Content Include="assets\testcert.pfx">
+	  <Content Include="assets\testcert.pfx" Condition="Exists('assets\testcert.pfx')">
 	    <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 	  </Content>
 	</ItemGroup>
