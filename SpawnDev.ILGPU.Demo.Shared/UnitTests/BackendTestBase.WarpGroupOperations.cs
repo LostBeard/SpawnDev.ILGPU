@@ -354,7 +354,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         static int WgSizeValue(int group, int thread) => (group * 5 + thread * 7) % 11 - 3;
 
-        const int WgSizeResults = 13;
+        const int WgSizeResults = 14;
 
         static void WgSizesKernel(ArrayView<int> o)
         {
@@ -377,6 +377,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             o[at + 10] = last; o[at + 11] = left;
             o[at + 12] = (int)(GroupExtensions.ExclusiveScanWithTotal<long, AddInt64>(v * 0x1_0000_0001L, out long wide) >> 32) + (int)(wide >> 32) * 1000;
+            o[at + 13] = exclusive.LeftBoundary;
         }
 
         // Groups smaller than a warp or a block of the shared memory algorithms, and with a last one that is not full
@@ -407,7 +408,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         int before = v.Take(t).Sum();
                         long wide = before * 0x1_0000_0001L, all = sum * 0x1_0000_0001L;
                         var want = new[] { before + v[t], v[0], sum, before, 100 + sum, sum, v.Min(), v.Take(t + 1).Max(), t == 0 ? int.MinValue : v.Take(t).Max(), v.Max(),
-                            1000 + sum * 3 + size + before * 3 + t * 2, 1000 + sum * 6 + size * 3, (int)(wide >> 32) + (int)(all >> 32) * 1000 };
+                            1000 + sum * 3 + size + before * 3 + t * 2, 1000 + sum * 6 + size * 3, (int)(wide >> 32) + (int)(all >> 32) * 1000, v[0] };
                         for (int k = 0; k < WgSizeResults; k++)
                             if (got[(g * size + t) * WgSizeResults + k] != want[k]) throw new Exception($"group {g} of {size} threads, thread {t}, value {k}: {got[(g * size + t) * WgSizeResults + k]}, expected {want[k]}");
                     }

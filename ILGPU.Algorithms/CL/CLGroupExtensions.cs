@@ -117,7 +117,7 @@ namespace ILGPU.Algorithms.CL
         {
             var scanned = GroupExtensions.ExclusiveScan<T, TScanOperation>(value);
             boundaries = new ScanBoundaries<T>(
-                Group.Broadcast(scanned, 0),
+                Group.Broadcast(value, 0),
                 Group.Broadcast(scanned, Group.Dimension.Size - 1));
             return scanned;
         }
