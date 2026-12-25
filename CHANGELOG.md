@@ -12,7 +12,12 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   0.6 ms (`AlgorithmCost_Report`). `Accelerator.NumMultiprocessors` is 64 and `MaxNumThreadsPerMultiprocessor` 1,024 now. `RNG` has more generators for it: the numbers of a seed are others than before on WebGPU.
 - **Scans take two launches and nothing else** on WebGPU, OpenCL and Velocity: between them they allocated a buffer, copied and submitted, for an order that launches of a stream have anyway. Each thread scans 16 consecutive elements between two
   barriers, before it was one (on all backends but WebGL).
-- **`MathF.Pow` with a third of the instructions and a smaller error**: at most 0.8 ulp off instead of 1.1, on CUDA without NVIDIA's libdevice, WebGPU, WebGL and Wasm. On an RTX 40 about 105 machine instructions run for a call instead of about 330.
+- **`MathF.Pow` with a third of the instructions and a smaller error**: at most 0.8 ulp off instead of 1.1, on WebGPU and on CUDA without NVIDIA's libdevice. On an RTX 40 about 105 machine instructions run for a call instead of about 330.
+- **WebGPU and WebGL: a correctly rounded `/` and `MathF.Sqrt` with a third of the instructions.** Both take the device's own result and correct it by its exact remainder. Before, a division was a long division in integers, and a
+  square root a loop over its 25 bits. Checked against .NET on 341 million values, subnormal ones included.
+- **`Exp`, `Sinh`, `Cosh`, `Asin` and `Acos` (for the most part) without a division, `Tanh` with one at most**, on WebGPU and on CUDA without libdevice (which has another `Exp`), and no less exact. Largest errors in ulp, before and now: `Exp` 0.90 and 0.88, `Sinh` 1.80 and
+  0.88, `Cosh` 1.33 and 0.99, `Tanh` 2.16 and 1.31, `Asin` 2.96 and 1.10, `Acos` 0.90 and 0.88.
+- **Fixed: `MathF.Asin` was up to 2 ulp too large between 0.5 and 0.975**, on CUDA without libdevice and since 5.4.98 on WebGPU: it mixed the constants of two versions of fdlibm. Test `MathFunctions_All_Float_MatchHost`.
 - **`Round` without a number of digits is one instruction on CUDA** (`cvt.rni`); it was a routine with branches. On all backends it multiplied and divided by 1 before.
 - **Fixed: an exclusive scan of several rounds in groups of one thread** (`ExclusiveScanWithBoundaries` and `ExclusiveScanNextIteration`) counted elements twice on the CPU and Velocity. Test `WarpGroupOperations_GroupsOfOneAndTwoThreads`.
 - **WebGPU: reductions and scans of a group take about 32 steps instead of 255 in a group of 256 threads.** One thread combined all values while the others waited. Now blocks of 16 threads (32 in groups of more than 512) combine theirs at the same time, and one

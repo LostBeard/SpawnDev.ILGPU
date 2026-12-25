@@ -265,81 +265,45 @@ namespace ILGPU
             private const float ExpLn2Hi = 0.693145751953125f;      // 0x3f317200
             private const float ExpLn2Lo = 1.428606765330187e-06f;  // 0x35bfbe8e
             private const float ExpInvLn2 = 1.4426950216293335f;    // 0x3fb8aa3b
-            private const float ExpP1 = 0.16666625440120697f;       // 0x3e2aaa8f
-            private const float ExpP2 = -0.0027667332906275988f;    // 0xbb355215
             private const float Expm1Q1 = -0.03333321213722229f;    // 0xbd088868
             private const float Expm1Q2 = 0.0015807170420885086f;   // 0x3acf3010
 
             /// <summary>
-            /// y 2^k for any k a float exponent can produce here (two exact scalings, so a
-            /// subnormal result rounds once).
+            /// <paramref name="y"/> 2^<paramref name="n"/> for 0.5 &lt;= y &lt; 2, -189 &lt;= n &lt;= 128 and a result
+            /// below 2^128. Added to the exponent bits; only a subnormal result is rounded, once.
             /// </summary>
-            private static float ScaleB(float y, int k)
+            private static float Scale(float y, int n)
             {
-                if (k > 127)
-                {
-                    y = Keep(y * 1.7014118346046923e+38f);     // 2^127 (kept: a reassociating compiler would fold the two scales)
-                    k -= 127;
-                    if (k > 127)
-                        k = 127;
-                }
-                else if (k < -126)
-                {
-                    y = Keep(y * 1.9721522630525295e-31f);     // 2^-102 (2^-126 2^24: y stays normal; kept, as above)
-                    k += 102;
-                    if (k < -126)
-                        k = -126;
-                }
-                return y * Interop.IntAsFloat((uint)(0x7f + k) << 23);
+                bool small = n < -125;
+                float r = Interop.IntAsFloat(Interop.FloatAsInt(y) + ((uint)(small ? n + 64 : n) << 23));
+                return small ? r * 5.421010862427522e-20f : r;     // 2^-64
             }
 
             /// <summary>
-            /// e raised to <paramref name="x"/> (musl expf), portable: overflow to +inf,
-            /// underflow through the subnormals to 0.
+            /// e raised to <paramref name="x"/>: overflow to +inf, underflow through the subnormals to 0. At most 0.88 ulp
+            /// off, without a division.
             /// </summary>
             public static float Exp(float x)
             {
-                uint hx = Interop.FloatAsInt(x);
-                bool sign = (hx >> 31) != 0;
-                hx &= 0x7fffffffu;
+                uint hx = Interop.FloatAsInt(x) & 0x7fffffffu;
                 if (hx >= 0x42aeac50u)
                 {
                     // |x| >= 87.33655 or NaN
                     if (hx > 0x7f800000u)
                         return x;                              // NaN
-                    if (hx >= 0x42b17218u && !sign)
-                        return float.PositiveInfinity;         // x >= 88.722839
-                    if (sign && hx >= 0x42cff1b5u)
-                        return 0.0f;                           // x <= -103.972084
+                    if (x >= 88.72284f)
+                        return float.PositiveInfinity;
+                    if (x <= -103.97208f)
+                        return 0.0f;
                 }
-                int k;
-                float hi, lo;
-                if (hx > 0x3eb17218u)
-                {
-                    // |x| > ln2 / 2
-                    if (hx > 0x3f851592u)
-                        k = (int)(ExpInvLn2 * x + (sign ? -0.5f : 0.5f));
-                    else
-                        k = sign ? -1 : 1;
-                    hi = x - k * ExpLn2Hi;
-                    lo = k * ExpLn2Lo;
-                    x = hi - lo;
-                }
-                else if (hx > 0x39000000u)
-                {
-                    // |x| > 2^-14
-                    k = 0;
-                    hi = x;
-                    lo = 0.0f;
-                }
-                else
-                {
-                    return 1.0f + x;
-                }
-                float xx = x * x;
-                float c = x - xx * (ExpP1 + xx * ExpP2);
-                float y = 1.0f + (x * c / (2.0f - c) - lo + hi);
-                return k == 0 ? y : ScaleB(y, k);
+                // x = n ln2 + r, r = hi - lo; e^r = 1 + r + r^2 p
+                float n = MathF.Round(x * ExpInvLn2);
+                float hi = Keep(x - n * ExpLn2Hi);             // exact (kept: a reassociating compiler joins the two parts of ln2)
+                float lo = n * ExpLn2Lo;
+                float r = hi - lo;
+                float p = 0.008368670009076595f + r * 0.0013820987660437822f;
+                p = 0.4999999403953552f + r * (0.1666652113199234f + r * (0.04166826233267784f + r * p));
+                return Scale(1.0f + (hi + (r * r * p - lo)), (int)n);
             }
 
             /// <summary>
@@ -432,87 +396,72 @@ namespace ILGPU
             }
 
             /// <summary>
-            /// e^x for x above log(FLT_MAX), scaled so exp does not overflow before the
-            /// final product (musl __expo2f, k = 235).
+            /// (e^x + sign e^-x) / 2 for 0 &lt;= <paramref name="x"/> &lt; 89.5: a e^r + b e^-r with x = n ln2 + r,
+            /// a = 2^n / 2 and b = sign 2^-n / 2, from cosh r - 1 and sinh r. Computed as half of it, so that
+            /// only the result can overflow.
             /// </summary>
-            private static float Expo2(float x, float sign)
+            private static float Hyperbolic(float x, float sign)
             {
-                const float kln2 = 162.88958740234375f;            // 0x4322e3bc
-                float scale = Interop.IntAsFloat((uint)(0x7f + 235 / 2) << 23);
-                return Keep(Exp(x - kln2) * (sign * scale)) * scale;
+                float n = MathF.Round(x * ExpInvLn2);
+                float hi = Keep(x - n * ExpLn2Hi);             // exact
+                float lo = n * ExpLn2Lo;
+                float r = hi - lo;
+                float t = r * r;
+                float c = t * (0.5f + t * (0.041666459292173386f + t * 0.0013935421593487263f));    // cosh r - 1
+                float s = r * t * (0.1666666716337204f + t * (0.00833317544311285f + t * 0.00019974120368715376f)) - lo;  // sinh r - hi
+                int k = (int)n;
+                float a = Interop.IntAsFloat((uint)(125 + k) << 23);
+                float b = Interop.IntAsFloat((uint)Math.Max(125 - k, 0) << 23);
+                return Keep(a + (a * hi + (a * (c + s) + sign * b * (1.0f + (c - s - hi))))) * 2.0f;
             }
 
-            /// <summary>The hyperbolic sine of <paramref name="x"/> (musl sinhf).</summary>
+            /// <summary>The hyperbolic sine of <paramref name="x"/>, at most 0.89 ulp off.</summary>
             public static float Sinh(float x)
             {
-                float h = x < 0 || (x == 0 && float.IsNegative(x)) ? -0.5f : 0.5f;
-                float absx = Math.Abs(x);
-                uint w = Interop.FloatAsInt(absx);
-                if (w < 0x42b17217u)
+                uint hx = Interop.FloatAsInt(x) & 0x7fffffffu;
+                if (hx < 0x3f800000u)
                 {
-                    // |x| < log(FLT_MAX)
-                    float t = Expm1(absx);
-                    if (w < 0x3f800000u)
-                    {
-                        if (w < 0x3f800000u - (12u << 23))
-                            return x;
-                        return h * (2.0f * t - t * t / (t + 1.0f));
-                    }
-                    return h * (t + t / (t + 1.0f));
+                    // |x| < 1
+                    float t = x * x;
+                    return x + x * t * (0.1666666716337204f + t * (0.00833331048488617f +
+                        t * (0.00019842895562760532f + t * 2.7822131869470468e-06f)));
                 }
-                if (w > 0x7f800000u)
+                if (hx > 0x7f800000u)
                     return x;                                  // NaN
-                return Expo2(absx, 2.0f * h);
+                float r = float.PositiveInfinity;
+                if (hx <= 0x42b2d4fcu)
+                    r = Hyperbolic(Math.Abs(x), -1.0f);        // |x| <= 89.415985
+                return x < 0 ? -r : r;
             }
 
-            /// <summary>The hyperbolic cosine of <paramref name="x"/> (musl coshf).</summary>
+            /// <summary>The hyperbolic cosine of <paramref name="x"/>, at most 1 ulp off.</summary>
             public static float Cosh(float x)
             {
-                x = Math.Abs(x);
-                uint w = Interop.FloatAsInt(x);
-                if (w < 0x3f317217u)
-                {
-                    // |x| < log(2)
-                    if (w < 0x3f800000u - (12u << 23))
-                        return 1.0f;
-                    float t = Expm1(x);
-                    return 1.0f + t * t / (2.0f * (1.0f + t));
-                }
-                if (w < 0x42b17217u)
-                {
-                    float t = Exp(x);
-                    return 0.5f * (t + 1.0f / t);
-                }
-                if (w > 0x7f800000u)
+                uint hx = Interop.FloatAsInt(x) & 0x7fffffffu;
+                if (hx > 0x7f800000u)
                     return x;                                  // NaN
-                return Expo2(x, 1.0f);
+                return hx <= 0x42b2d4fcu ? Hyperbolic(Math.Abs(x), 1.0f) : float.PositiveInfinity;
             }
 
-            /// <summary>The hyperbolic tangent of <paramref name="x"/> (musl tanhf).</summary>
+            /// <summary>The hyperbolic tangent of <paramref name="x"/>, at most 1.32 ulp off.</summary>
             public static float Tanh(float x)
             {
-                uint w = Interop.FloatAsInt(x);
-                bool sign = (w >> 31) != 0;
-                w &= 0x7fffffffu;
-                x = Interop.IntAsFloat(w);
-                if (w > 0x7f800000u)
-                    return Interop.IntAsFloat(Interop.FloatAsInt(x) | (sign ? 0x80000000u : 0u)); // NaN
-                if (w > 0x41200000u)
-                    return sign ? -1.0f : 1.0f;                // |x| > 10
-                if (w < 0x00800000u)
-                    return sign ? -x : x;                      // |x| is subnormal
-                // one expm1 for every case (a shader inlines each call site: three of them made tanh 136K chars of
-                // WGSL): expm1(2|x|) above log(5/3) / 2 ~= 0.2554, expm1(-2|x|) below
-                bool small = w <= 0x3e82c578u;
-                float e = Expm1(small ? -2.0f * x : 2.0f * x);
-                float t;
-                if (w > 0x3f0c9f54u)
-                    t = 1.0f - 2.0f / (e + 2.0f);             // |x| > log(3) / 2 ~= 0.5493
-                else if (!small)
-                    t = e / (e + 2.0f);
-                else
-                    t = -e / (e + 2.0f);
-                return sign ? -t : t;
+                uint hx = Interop.FloatAsInt(x) & 0x7fffffffu;
+                if (hx < 0x3f200000u)
+                {
+                    // |x| < 0.625
+                    if (hx < 0x39800000u)
+                        return x;                              // |x| < 2^-12
+                    float t = x * x;
+                    return x + x * t * (-0.3333333134651184f + t * (0.13333220779895782f + t * (-0.05394818261265755f +
+                        t * (0.021706946194171906f + t * (-0.008190234191715717f + t * 0.002152976579964161f)))));
+                }
+                if (hx > 0x7f800000u)
+                    return x;                                  // NaN
+                float r = 1.0f;
+                if (hx < 0x41200000u)
+                    r = 1.0f - 2.0f / (1.0f + Exp(2.0f * Math.Abs(x)));    // |x| < 10
+                return x < 0 ? -r : r;
             }
 
             private const double ExpInvLn2D = 1.44269504088896338700e+00;
@@ -787,10 +736,6 @@ namespace ILGPU
             private const float AtanAT2 = 0.14253635704517365f;    // 0x3e11f50d
             private const float AtanAT3 = -0.106480173766613f;     // 0xbdda1247
             private const float AtanAT4 = 0.06168760731816292f;    // 0x3d7cac25
-            private const float AsinPS0 = 0.16666586697101593f;    // 0x3e2aaa75
-            private const float AsinPS1 = -0.04274342209100723f;   // 0xbd2f13ba
-            private const float AsinPS2 = -0.008656363002955914f;  // 0xbc0dd36b
-            private const float AsinQS1 = -0.7066296339035034f;    // 0xbf34e5ae
             private const float PiOver2Hi = 1.570796251296997f;    // 0x3fc90fda
             private const float PiOver2Lo = 7.549789415861596e-08f; // 0x33a22168
             private const float PiOver4Hi = 0.7853981852531433f;   // 0x3f490fdb
@@ -937,88 +882,50 @@ namespace ILGPU
                 };
             }
 
-            /// <summary>The rational approximation shared by asin and acos.</summary>
-            private static float AsinR(float z)
-            {
-                float p = z * (AsinPS0 + z * (AsinPS1 + z * AsinPS2));
-                float q = 1.0f + z * AsinQS1;
-                return p / q;
-            }
+            /// <summary>asin(s) / s - 1 for t = s^2 &lt;= 0.25.</summary>
+            private static float AsinTail(float t) =>
+                t * (0.16666659712791443f + t * (0.07500521838665009f + t * (0.04451337456703186f +
+                t * (0.031839095056056976f + t * (0.014314788393676281f + t * 0.037697017192840576f)))));
 
-            /// <summary>The arc sine of <paramref name="x"/> (fdlibm asinf, all in float).</summary>
+            /// <summary>
+            /// The arc sine of <paramref name="x"/>, at most 1.11 ulp off: pi/2 - 2 asin(sqrt((1 - |x|) / 2)) from 0.5 on.
+            /// </summary>
             public static float Asin(float x)
             {
-                uint hx = Interop.FloatAsInt(x);
-                uint ix = hx & 0x7fffffffu;
-                if (ix >= 0x3f800000u)
-                {
-                    // |x| >= 1
-                    if (ix == 0x3f800000u)
-                        return (hx >> 31) != 0 ? -(PiOver2Hi + PiOver2Lo) : PiOver2Hi + PiOver2Lo;
+                uint hx = Interop.FloatAsInt(x) & 0x7fffffffu;
+                if (hx < 0x3f000000u)
+                    return x + x * AsinTail(x * x);            // |x| < 0.5
+                if (hx > 0x3f800000u)
                     return float.NaN;                          // |x| > 1 or NaN
-                }
-                if (ix < 0x3f000000u)
-                {
-                    // |x| < 0.5
-                    if (ix < 0x39800000u)
-                        return x;                              // |x| < 2^-12
-                    return x + x * AsinR(x * x);
-                }
-                float t = (1.0f - Math.Abs(x)) * 0.5f;
-                float s = MathF.Sqrt(t);
-                float r;
-                if (ix >= 0x3f79999au)
-                {
-                    // |x| > 0.975
-                    r = PiOver2Hi - (2.0f * (s + s * AsinR(t)) - PiOver2Lo);
-                }
-                else
-                {
-                    float w = Interop.IntAsFloat(Interop.FloatAsInt(s) & 0xfffff000u);
-                    float c = (t - w * w) / (s + w);
-                    float p = 2.0f * s * AsinR(t) - (PiOver2Lo - 2.0f * c);
-                    float q = PiOver4Hi - 2.0f * w;
-                    r = PiOver4Hi - (p - q);
-                }
-                return (hx >> 31) != 0 ? -r : r;
+                float t = (1.0f - Math.Abs(x)) * 0.5f;         // exact
+                float s = 2.0f * MathF.Sqrt(t);
+                float h = Keep(PiOver2Hi - s);
+                float r = h - ((s * AsinTail(t) - PiOver2Lo) - (Keep(PiOver2Hi - h) - s));
+                return x < 0 ? -r : r;
             }
 
-            /// <summary>The arc cosine of <paramref name="x"/> (musl acosf).</summary>
+            /// <summary>
+            /// The arc cosine of <paramref name="x"/>, at most 0.89 ulp off: 2 asin(sqrt((1 - |x|) / 2)), or pi less that.
+            /// </summary>
             public static float Acos(float x)
             {
-                uint hx = Interop.FloatAsInt(x);
-                uint ix = hx & 0x7fffffffu;
-                if (ix >= 0x3f800000u)
+                uint hx = Interop.FloatAsInt(x) & 0x7fffffffu;
+                if (hx < 0x3f000000u)
+                    return PiOver2Hi - (x + Keep(x * AsinTail(x * x) - PiOver2Lo));    // |x| < 0.5
+                if (hx >= 0x3f800000u)
                 {
-                    // |x| >= 1
-                    if (ix == 0x3f800000u)
-                        return (hx >> 31) != 0 ? 2.0f * PiOver2Hi + 1.7484555e-07f : 0.0f;
-                    return float.NaN;                          // |x| > 1 or NaN
+                    if (hx > 0x3f800000u)
+                        return float.NaN;                      // |x| > 1 or NaN
+                    return x < 0 ? PiF : 0.0f;
                 }
-                if (ix < 0x3f000000u)
-                {
-                    // |x| < 0.5
-                    if (ix <= 0x32800000u)
-                        return PiOver2Hi + PiOver2Lo;          // |x| < 2^-26
-                    return PiOver2Hi - (x - (PiOver2Lo - x * AsinR(x * x)));
-                }
-                if ((hx >> 31) != 0)
-                {
-                    // x < -0.5
-                    float z = (1.0f + x) * 0.5f;
-                    float s = MathF.Sqrt(z);
-                    float w = AsinR(z) * s - PiOver2Lo;
-                    return 2.0f * (PiOver2Hi - (s + w));
-                }
-                {
-                    // x > 0.5
-                    float z = (1.0f - x) * 0.5f;
-                    float s = MathF.Sqrt(z);
-                    float df = Interop.IntAsFloat(Interop.FloatAsInt(s) & 0xfffff000u);
-                    float c = (z - df * df) / (s + df);
-                    float w = AsinR(z) * s + c;
-                    return 2.0f * (df + w);
-                }
+                float t = (1.0f - Math.Abs(x)) * 0.5f;         // exact
+                float s = MathF.Sqrt(t);
+                float w = s * AsinTail(t);
+                if (x < 0)
+                    return 2.0f * (PiOver2Hi - (s + Keep(w - PiOver2Lo)));
+                // the square root's own error counts here: (t - s^2) / (2 s)
+                float df = Leading(s);
+                return 2.0f * (df + ((t - df * df) / (s + df) + w));
             }
 
             private const double PiD = 3.1415926535897931160e+00;
@@ -1818,14 +1725,13 @@ namespace ILGPU
             /// <param name="e">2^(p - n).</param>
             private static float PowResult(float x, float y, float p, int n, float e)
             {
-                // two factors: 2^n itself can lie outside of the floats (-151 <= n <= 128). The first product is exact.
-                int half = n >> 1;
-                float result = e * Interop.IntAsFloat((uint)(127 + half) << 23) *
-                    Interop.IntAsFloat((uint)(127 + n - half) << 23);
-                if (p > 128.0f)
-                    result = float.PositiveInfinity;
-                if (p < -151.0f)
-                    result = 0.0f;
+                float result = 0.0f;                           // p < -151
+                if (p >= -151.0f)
+                {
+                    result = float.PositiveInfinity;           // 2^128 and more
+                    if (p <= 128.0f && (n < 128 || e < 1.0f))
+                        result = Scale(e, n);
+                }
                 if (x < 0)
                 {
                     if (MathF.Truncate(y) != y)
