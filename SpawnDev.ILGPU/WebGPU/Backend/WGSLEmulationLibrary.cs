@@ -475,12 +475,13 @@ fn _f64_components_to_bits(c: vec4<f32>) -> vec2<u32> {
     return select(finite, special, eh == 0xFFu);
 }
 
-// 2^k * x for -178 <= k <= 127, in two halves: D3D (Chrome's WebGPU on Windows) lowers ldexp(x, k) to x * exp2(k),
-// and exp2(k) below 2^-126 is a subnormal it flushes to 0, so a double below 2^-79 loaded with its low 29 bits gone
-// (bf16 from such a double rounded the wrong way on 180 of 4,096 midpoints; 2026-11-15). Each half stays >= 2^-89.
-fn _f64_scale(x: f32, k: i32) -> f32 {
-    let h = k / 2;
-    return ldexp(ldexp(x, h), k - h);
+// n * 2^k for n < 2^24 and -178 <= k <= 80. The exponent moves with integers, down to 2^-100 at most, and one product does the rest: only
+// that can be a subnormal. WGSL's ldexp is not used: D3D lowers ldexp(x, k) to x * exp2(k), and on Macs a constant 0.0 made with it was
+// now and then what a web page had drawn (2026-12-25; without ldexp never. Why is not known: ldexp alone in a small shader is right).
+fn _f64_scale(n: u32, k: i32) -> f32 {
+    let a = max(k, -100);
+    let x = bitcast<f32>(bitcast<u32>(f32(max(n, 1u))) + (u32(a) << 23u));
+    return select(x * bitcast<f32>(u32(k - a + 127) << 23u), 0.0, n == 0u);
 }
 
 // An IEEE-754 double (bits lo, hi) rounded to the nearest f32, ties to even, subnormals and overflow to infinity
@@ -520,9 +521,8 @@ fn _f64_bits_to_components(lo: u32, hi: u32) -> vec4<f32> {
     let c2 = lo & 0x1Fu;
     let s = select(1.0, -1.0, sign != 0u);
     let f0 = bitcast<f32>(sign | (fe << 23u) | (c0 & 0x7FFFFFu));
-    // The exponents from fe, not e: they stay within f32's range where this arm is not the result, too. Metal's compiler works out
-    // ldexp(0.0, -535) for a constant 0.0 and leaves the register unwritten: on Macs the zero was what a web page had drawn before.
-    let normal = vec4<f32>(f0, s * _f64_scale(f32(c1), i32(fe) - 174), s * _f64_scale(f32(c2), i32(fe) - 179), 0.0);
+    // the exponents from fe, not e: within range where this arm is not the result, too
+    let normal = vec4<f32>(f0, s * _f64_scale(c1, i32(fe) - 174), s * _f64_scale(c2, i32(fe) - 179), 0.0);
     // Below the f32 range: the nearest f32 (a subnormal or zero). Above it: (FLT_MAX, 2^103), the smallest double that
     // rounds to f32 infinity, so the value stays finite (double.IsInfinity(double.MaxValue) is false) while (float)
     // gives infinity as .NET does. It loaded as 1.m * 2^-126 / 1.m * 2^127 whatever the exponent (1e300 as 2.5e38).
