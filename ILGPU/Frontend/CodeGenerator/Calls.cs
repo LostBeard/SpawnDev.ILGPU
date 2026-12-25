@@ -51,7 +51,7 @@ namespace ILGPU.Frontend
             {
                 // A function of .NET that calls itself is one that the JIT compiler
                 // replaces by an instruction: here it would never end
-                if (Method.HasSource && Method.Source == intrinsicContext.Method &&
+                if (Method == intrinsicContext.Method &&
                     intrinsicContext.Method.DeclaringType?.Assembly ==
                     typeof(object).Assembly)
                 {
