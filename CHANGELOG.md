@@ -15,6 +15,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Radix sort: less than a third of the time for long arrays on a Mac** (GitHub's M1, WebGPU): 8,388,608 ints in 20 ms instead of 66, pairs of ints in 41 instead of 77; 1,048,576 ints in 4.2 instead of 9.2. When the elements are moved, the threads of a
   group say in a table of bits which kind of element they have, and each counts the like ones before it: two barriers an element and thread, where a group sorted blocks of four elements per thread by two bits at a time before. The order of
   equal elements stays as it was. The working memory has the same size.
+- **`Atan` and `Atan2` take less than half the time on GPUs when neighbouring threads have different arguments** (M-series Mac, WebGPU: 2.8 ms instead of 7.1 for 67 million calls; for `double` 5.5 instead of 9.7). The threads that a GPU runs in step go through all
+  branches that one of them needs, and four branches had a division each. Now the branches choose what to divide, and there is one division. `Tanh` and `Sinh` of `double` (CUDA, OpenCL, Wasm) have one exponential function for all threads in the same way, not
+  three. The results are the same bit for bit (compared for all floats and 300 million doubles). New lines in `MathCost_Report`.
 - **Shader schema version 14** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because the sort's kernels have changed.
 - **WebGPU: `Atomic.CompareExchange` and `Interlocked.CompareExchange` of `long`, `ulong` and `double`**, and with them operations of your own (`Atomic.MakeAtomic`) on 64-bit elements. They were refused, because WebGPU has 32-bit atomics only; now
   they work under the locks that `Min`, `Max` and `Exchange` have. Tests `Atomic_64Bit_CompareExchangeByManyThreads`, `Atomic_Interlocked64_LikeTheHost`.

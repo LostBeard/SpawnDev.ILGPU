@@ -638,14 +638,12 @@ namespace ILGPU
                 if (w < 0x40862e42u)
                 {
                     // |x| < log(DBL_MAX)
+                    if (w < 0x3ff00000u - (26u << 20))
+                        return x;
                     double t = Expm1(absx);
-                    if (w < 0x3ff00000u)
-                    {
-                        if (w < 0x3ff00000u - (26u << 20))
-                            return x;
-                        return h * (2.0 * t - t * t / (t + 1.0));
-                    }
-                    return h * (t + t / (t + 1.0));
+                    bool isSmall = w < 0x3ff00000u;            // |x| < 1
+                    double quotient = (isSmall ? t * t : t) / (t + 1.0);
+                    return h * (isSmall ? 2.0 * t - quotient : t + quotient);
                 }
                 if (double.IsNaN(x))
                     return x;
@@ -684,36 +682,23 @@ namespace ILGPU
                 x = Interop.IntAsFloat(u);
                 uint w = (uint)(u >> 32);
                 double t;
-                if (w > 0x3fe193eau)
+                if (w > 0x40340000u)
                 {
-                    // |x| > log(3) / 2 ~= 0.5493, or NaN
-                    if (double.IsNaN(x))
-                        return sign ? -x : x;
-                    if (w > 0x40340000u)
-                    {
-                        t = 1.0;                               // |x| > 20
-                    }
-                    else
-                    {
-                        t = Expm1(2.0 * x);
-                        t = 1.0 - 2.0 / (t + 2.0);
-                    }
+                    t = double.IsNaN(x) ? x : 1.0;             // |x| > 20, or NaN
                 }
-                else if (w > 0x3fd058aeu)
+                else if (w < 0x00100000u)
                 {
-                    // |x| > log(5/3) / 2 ~= 0.2554
-                    t = Expm1(2.0 * x);
-                    t = t / (t + 2.0);
-                }
-                else if (w >= 0x00100000u)
-                {
-                    // |x| >= 2^-1022
-                    t = Expm1(-2.0 * x);
-                    t = -t / (t + 2.0);
+                    t = x;                                     // |x| is subnormal
                 }
                 else
                 {
-                    t = x;                                     // |x| is subnormal
+                    // one exp and one division for all, so that threads that differ do not take three of each
+                    bool isLarge = w > 0x3fe193eau;            // |x| > log(3) / 2 ~= 0.5493
+                    bool isSmall = w <= 0x3fd058aeu;           // |x| <= log(5/3) / 2 ~= 0.2554
+                    double exp = Expm1(isSmall ? -2.0 * x : 2.0 * x);
+                    t = (isLarge ? 2.0 : isSmall ? -exp : exp) / (exp + 2.0);
+                    if (isLarge)
+                        t = 1.0 - t;
                 }
                 return sign ? -t : t;
             }
@@ -733,25 +718,11 @@ namespace ILGPU
             private const float PiF = 3.1415927410125732f;         // 0x40490fdb
             private const float PiLoF = -8.742277657347586e-08f;   // 0xb3bbbd2e
 
-            /// <summary>atan of the four breakpoints 0.5, 1, 1.5 and inf: high part.</summary>
-            private static float AtanHi(int id) => id switch
-            {
-                0 => 0.46364760398864746f,                     // 0x3eed6338
-                1 => 0.7853981256484985f,                      // 0x3f490fda
-                2 => 0.9827936887741089f,                      // 0x3f7b985e
-                _ => 1.570796251296997f,                       // 0x3fc90fda
-            };
-
-            /// <summary>atan of the four breakpoints: low part.</summary>
-            private static float AtanLo(int id) => id switch
-            {
-                0 => 5.01215824399992e-09f,                    // 0x31ac3769
-                1 => 3.774894707930798e-08f,                   // 0x33222168
-                2 => 3.447321716976148e-08f,                   // 0x33140fb4
-                _ => 7.549789415861596e-08f,                   // 0x33a22168
-            };
-
-            /// <summary>The arc tangent of <paramref name="x"/> (musl atanf).</summary>
+            /// <summary>
+            /// The arc tangent of <paramref name="x"/> (musl atanf). From 7/16 on it is that of 0.5, 1, 1.5 or infinity
+            /// plus that of a small quotient. The branches choose what to divide, and the division follows them: the
+            /// threads of a GPU that take different branches divide once and not four times.
+            /// </summary>
             public static float Atan(float x)
             {
                 uint ix = Interop.FloatAsInt(x);
@@ -762,51 +733,56 @@ namespace ILGPU
                     // |x| >= 2^26
                     if (ix > 0x7f800000u)
                         return x;                              // NaN
-                    return sign ? -AtanHi(3) : AtanHi(3);
+                    return sign ? -PiOver2Hi : PiOver2Hi;
                 }
-                int id;
-                if (ix < 0x3ee00000u)
+                bool isSmall = ix < 0x3ee00000u;                   // |x| < 0.4375
+                float high = 0.0f, low = 0.0f;                     // the arc tangent of 0.5, 1, 1.5 or infinity
+                if (isSmall)
                 {
-                    // |x| < 0.4375
                     if (ix < 0x39800000u)
                         return x;                              // |x| < 2^-12
-                    id = -1;
                 }
                 else
                 {
                     x = Math.Abs(x);
-                    if (ix < 0x3f980000u)
+                    float numerator, denominator;
+                    if (ix < 0x3f300000u)
                     {
-                        // |x| < 1.1875
-                        if (ix < 0x3f300000u)
-                        {
-                            id = 0;                            // 7/16 <= |x| < 11/16
-                            x = (2.0f * x - 1.0f) / (2.0f + x);
-                        }
-                        else
-                        {
-                            id = 1;                            // 11/16 <= |x| < 19/16
-                            x = (x - 1.0f) / (x + 1.0f);
-                        }
+                        numerator = 2.0f * x - 1.0f;           // 7/16 <= |x| < 11/16
+                        denominator = 2.0f + x;
+                        high = 0.46364760398864746f;           // 0x3eed6338
+                        low = 5.01215824399992e-09f;           // 0x31ac3769
+                    }
+                    else if (ix < 0x3f980000u)
+                    {
+                        numerator = x - 1.0f;                  // 11/16 <= |x| < 19/16
+                        denominator = x + 1.0f;
+                        high = 0.7853981256484985f;            // 0x3f490fda
+                        low = 3.774894707930798e-08f;          // 0x33222168
                     }
                     else if (ix < 0x401c0000u)
                     {
-                        id = 2;                                // |x| < 2.4375
-                        x = (x - 1.5f) / (1.0f + 1.5f * x);
+                        numerator = x - 1.5f;                  // |x| < 2.4375
+                        denominator = 1.0f + 1.5f * x;
+                        high = 0.9827936887741089f;            // 0x3f7b985e
+                        low = 3.447321716976148e-08f;          // 0x33140fb4
                     }
                     else
                     {
-                        id = 3;                                // 2.4375 <= |x| < 2^26
-                        x = -1.0f / x;
+                        numerator = -1.0f;                     // 2.4375 <= |x| < 2^26
+                        denominator = x;
+                        high = PiOver2Hi;
+                        low = PiOver2Lo;
                     }
+                    x = numerator / denominator;
                 }
                 float z = x * x;
                 float w = z * z;
                 float s1 = z * (AtanAT0 + w * (AtanAT2 + w * AtanAT4));
                 float s2 = w * (AtanAT1 + w * AtanAT3);
-                if (id < 0)
+                if (isSmall)
                     return x - x * (s1 + s2);
-                float r = AtanHi(id) - ((x * (s1 + s2) - AtanLo(id)) - x);
+                float r = high - ((x * (s1 + s2) - low) - x);
                 return sign ? -r : r;
             }
 
@@ -924,25 +900,9 @@ namespace ILGPU
             private const double PiOver2HiD = 1.57079632679489655800e+00;
             private const double PiOver2LoD = 6.12323399573676603587e-17;
 
-            /// <summary>atan of the four breakpoints 0.5, 1, 1.5 and inf: high part (double).</summary>
-            private static double AtanHiD(int id) => id switch
-            {
-                0 => 4.63647609000806093515e-01,
-                1 => 7.85398163397448278999e-01,
-                2 => 9.82793723247329054082e-01,
-                _ => 1.57079632679489655800e+00,
-            };
-
-            /// <summary>atan of the four breakpoints: low part (double).</summary>
-            private static double AtanLoD(int id) => id switch
-            {
-                0 => 2.26987774529616870924e-17,
-                1 => 3.06161699786838301793e-17,
-                2 => 1.39033110312309984516e-17,
-                _ => 6.12323399573676603587e-17,
-            };
-
-            /// <summary>The arc tangent of <paramref name="x"/> (musl atan).</summary>
+            /// <summary>
+            /// The arc tangent of <paramref name="x"/> (musl atan), with one division like that of <see cref="float"/>.
+            /// </summary>
             public static double Atan(double x)
             {
                 uint hx = (uint)(Interop.FloatAsInt(x) >> 32);
@@ -953,43 +913,48 @@ namespace ILGPU
                     // |x| >= 2^66
                     if (double.IsNaN(x))
                         return x;
-                    return sign ? -AtanHiD(3) : AtanHiD(3);
+                    return sign ? -PiOver2HiD : PiOver2HiD;
                 }
-                int id;
-                if (ix < 0x3fdc0000u)
+                bool isSmall = ix < 0x3fdc0000u;                   // |x| < 0.4375
+                double high = 0.0, low = 0.0;                      // the arc tangent of 0.5, 1, 1.5 or infinity
+                if (isSmall)
                 {
-                    // |x| < 0.4375
                     if (ix < 0x3e400000u)
                         return x;                              // |x| < 2^-27
-                    id = -1;
                 }
                 else
                 {
                     x = Math.Abs(x);
-                    if (ix < 0x3ff30000u)
+                    double numerator, denominator;
+                    if (ix < 0x3fe60000u)
                     {
-                        // |x| < 1.1875
-                        if (ix < 0x3fe60000u)
-                        {
-                            id = 0;                            // 7/16 <= |x| < 11/16
-                            x = (2.0 * x - 1.0) / (2.0 + x);
-                        }
-                        else
-                        {
-                            id = 1;                            // 11/16 <= |x| < 19/16
-                            x = (x - 1.0) / (x + 1.0);
-                        }
+                        numerator = 2.0 * x - 1.0;             // 7/16 <= |x| < 11/16
+                        denominator = 2.0 + x;
+                        high = 4.63647609000806093515e-01;
+                        low = 2.26987774529616870924e-17;
+                    }
+                    else if (ix < 0x3ff30000u)
+                    {
+                        numerator = x - 1.0;                   // 11/16 <= |x| < 19/16
+                        denominator = x + 1.0;
+                        high = 7.85398163397448278999e-01;
+                        low = 3.06161699786838301793e-17;
                     }
                     else if (ix < 0x40038000u)
                     {
-                        id = 2;                                // |x| < 2.4375
-                        x = (x - 1.5) / (1.0 + 1.5 * x);
+                        numerator = x - 1.5;                   // |x| < 2.4375
+                        denominator = 1.0 + 1.5 * x;
+                        high = 9.82793723247329054082e-01;
+                        low = 1.39033110312309984516e-17;
                     }
                     else
                     {
-                        id = 3;                                // 2.4375 <= |x| < 2^66
-                        x = -1.0 / x;
+                        numerator = -1.0;                      // 2.4375 <= |x| < 2^66
+                        denominator = x;
+                        high = PiOver2HiD;
+                        low = PiOver2LoD;
                     }
+                    x = numerator / denominator;
                 }
                 double z = x * x;
                 double w = z * z;
@@ -997,9 +962,9 @@ namespace ILGPU
                     + w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))));
                 double s2 = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02
                     + w * (-5.83357013379057348645e-02 + w * -3.65315727442169155270e-02))));
-                if (id < 0)
+                if (isSmall)
                     return x - x * (s1 + s2);
-                double r = AtanHiD(id) - (x * (s1 + s2) - AtanLoD(id) - x);
+                double r = high - (x * (s1 + s2) - low - x);
                 return sign ? -r : r;
             }
 
