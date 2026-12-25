@@ -81,6 +81,11 @@
       <AutoGen>True</AutoGen>
       <DependentUpon>ScalarOperations.tt</DependentUpon>
     </None>
+    <None Include="Frontend\Intrinsic\NumericsRemappings.Generated.cs">
+      <DesignTime>True</DesignTime>
+      <AutoGen>True</AutoGen>
+      <DependentUpon>NumericsRemappings.Generated.tt</DependentUpon>
+    </None>
     <None Include="Frontend\Intrinsic\RemappedIntrinsics.Generated.cs">
       <DesignTime>True</DesignTime>
       <AutoGen>True</AutoGen>
@@ -376,6 +381,10 @@
     <None Update="Backends\PTX\PTXIntrinsics.Generated.tt">
       <Generator>TextTemplatingFileGenerator</Generator>
       <LastGenOutput>PTXIntrinsics.Generated.cs</LastGenOutput>
+    </None>
+    <None Update="Frontend\Intrinsic\NumericsRemappings.Generated.tt">
+      <Generator>TextTemplatingFileGenerator</Generator>
+      <LastGenOutput>NumericsRemappings.Generated.cs</LastGenOutput>
     </None>
     <None Update="Frontend\Intrinsic\RemappedIntrinsics.Generated.tt">
       <Generator>TextTemplatingFileGenerator</Generator>

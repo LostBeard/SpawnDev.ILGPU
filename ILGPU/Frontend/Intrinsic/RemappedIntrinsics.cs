@@ -279,6 +279,8 @@ namespace ILGPU.Frontend.Intrinsic
         {
             if (FunctionRemappers.TryGetValue(context.Method, out var remapper))
                 remapper(ref context);
+            else
+                NumericsRemappings.Remap(ref context);
         }
 
         #endregion
