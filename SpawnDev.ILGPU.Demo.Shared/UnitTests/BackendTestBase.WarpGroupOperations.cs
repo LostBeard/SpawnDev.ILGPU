@@ -249,7 +249,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         // --- the same operation again and again: a slot of the shared memory must not be written for the next round while a thread still reads it.
         const int WgRounds = 100;
 
-        static void WgRoundsKernel(ArrayView<int> wrong, int op)
+        // One operation in a kernel: the choice is made when it is compiled.
+        static void WgRoundsKernel(ArrayView<int> wrong, SpecializedValue<int> op) => WgRoundsBody(wrong, op.Value);
+
+        // All of them in one kernel, chosen again in each round.
+        static void WgRoundsChosenKernel(ArrayView<int> wrong, int op) => WgRoundsBody(wrong, op);
+
+        static void WgRoundsBody(ArrayView<int> wrong, int op)
         {
             int size = Group.Dimension.Size, t = Group.LinearIndex, g = Grid.IdxX * size + t, bad = 0, first = -1;
             int lane = Warp.LaneIdx, lanes = op < 4 ? 0 : WarpExtensions.AllReduce<int, AddInt32>(1);
@@ -268,7 +274,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             wrong[g * 2] = bad; wrong[g * 2 + 1] = first;
         }
 
-        static async Task WgRoundsCase(Accelerator accelerator, string name, int op)
+        static async Task WgRoundsCase(Accelerator accelerator, string name, int op, bool chosen)
         {
             const int groups = 4; string wrong = "";
             int limit = accelerator.AcceleratorType switch { AcceleratorType.CPU or AcceleratorType.Wasm => 32, AcceleratorType.Velocity => 256, _ => accelerator.MaxNumThreadsPerGroup };
@@ -276,7 +282,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             {
                 if (size > limit || size > accelerator.MaxGroupSize.X) continue;
                 using var bad = accelerator.Allocate1D<int>(groups * size * 2);
-                accelerator.LoadStreamKernel<ArrayView<int>, int>(WgRoundsKernel)(new KernelConfig(groups, size), bad.View, op); await accelerator.SynchronizeAsync();
+                if (chosen) accelerator.LoadStreamKernel<ArrayView<int>, int>(WgRoundsChosenKernel)(new KernelConfig(groups, size), bad.View, op);
+                else accelerator.LoadStreamKernel<ArrayView<int>, SpecializedValue<int>>(WgRoundsKernel)(new KernelConfig(groups, size), bad.View, new SpecializedValue<int>(op));
+                await accelerator.SynchronizeAsync();
                 var b = await bad.CopyToHostAsync<int>();
                 int threads = Enumerable.Range(0, groups * size).Count(g => b[g * 2] != 0), at = Enumerable.Range(0, groups * size).FirstOrDefault(g => b[g * 2] != 0);
                 if (threads > 0) wrong += $" {name}, group of {size}: {threads} threads saw a wrong value, thread {at} in {b[at * 2]} of {WgRounds} rounds, first in round {b[at * 2 + 1]};";
@@ -287,7 +295,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         async Task WgRoundsTest(string name, int op) => await RunTest(async accelerator =>
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
-            await WgRoundsCase(accelerator, name, op);
+            await WgRoundsCase(accelerator, name, op, false);
+        });
+
+        [TestMethod]
+        public async Task WarpGroupOperations_ChosenInALoop() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            string[] names = { "AllReduce", "Broadcast", "InclusiveScan", "ExclusiveScan", "AllReduce of a warp", "InclusiveScan of a warp", "ExclusiveScan of a warp" };
+            for (int op = 0; op < names.Length; op++) await WgRoundsCase(accelerator, names[op], op, true);
         });
 
         [TestMethod]

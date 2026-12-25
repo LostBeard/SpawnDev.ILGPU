@@ -126,7 +126,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX: `AlignTo`.** On the host, a part of a buffer was cut where the whole buffer is aligned. In a kernel, a constant alignment gave addresses that are not aligned on CUDA, and Velocity aligned nothing. In the browser, where a kernel cannot see addresses, `AlignTo` in a kernel throws `UnsupportedKernelFeatureException` now: the shader did not compile, and Wasm ignored the alignment. So does an element of a fixed buffer on WebGPU and WebGL. WebGL accepts structures with one field and a size of their own as parameters. Tests `Views_AlignTo_*`.
 - **A structure with `Pack = 1`, 2 or 4 whose fields move by it is refused in a buffer** (`NotSupportedException`). A kernel has its fields at their natural places and read other bytes than the host had written. A packing that moves nothing is fine, and so is
   `Size`. Test `Structures_WithASizeOrPacking`.
-- **All tests of the OpenCL backend run on GitHub, too** (`console-tests.yml`, with [PoCL](https://portablecl.org) on the processor): a second driver beside NVIDIA's.
+- **The tests of the OpenCL backend run on GitHub, too** (`console-tests.yml`, with [PoCL](https://portablecl.org) on the processor): a second driver beside NVIDIA's.
 - **The packages `SpawnDev.ILGPU.Fork` and `SpawnDev.ILGPU.Algorithms.Fork` have the SpawnDev icon.** (Found by Seven)
 
 ## 5.4.96 (forks 2.4.52) - 2026-12-23
