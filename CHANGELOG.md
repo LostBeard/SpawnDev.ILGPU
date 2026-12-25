@@ -59,6 +59,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **FIX (OpenCL on Linux): a null access or an integer division by zero stays an exception after Intel's driver for processors is loaded.** .NET makes these exceptions from signals. That driver installs
   crash handlers of its own for the whole process when an accelerator is created and leaves them there: from then on such an exception ended the program, anywhere in it, even when it was caught.
   ILGPU now puts .NET's handlers back after the calls that load or start a driver's compiler. PoCL does not do this. Test `OpenCL_NullAccessAndDivisionByZero_StayExceptions`. (Suspected by Tuvok, measured here)
+- **FIX (WebGL): the first argument of a grouped kernel can be of any type.** Unless it was an `Index1D`, `Index2D` or `Index3D` it was declared as an `int`: a `LongIndex1D`, `long`, `double`, `float` or structure in
+  that place did not compile. An old fault, found by the shader screen. Test `GroupModel_ExplicitLaunch_FirstArgumentOfAnyType`.
 
 ## 5.4.97 (forks 2.4.53) - 2026-12-25
 
