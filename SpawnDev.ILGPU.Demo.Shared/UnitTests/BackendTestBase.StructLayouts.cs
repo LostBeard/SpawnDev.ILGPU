@@ -12,12 +12,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     // error): such a buffer is refused.
     public abstract partial class BackendTestBase
     {
-        [StructLayout(LayoutKind.Sequential, Size = 16)] struct LayoutSized { public int A; public short B; }
-        struct LayoutOuter { public short S; public LayoutSized In; public int C; }
-        [StructLayout(LayoutKind.Sequential, Pack = 1)] struct LayoutPacked { public byte A; public int B; public short C; }
-        [StructLayout(LayoutKind.Sequential, Pack = 4)] struct LayoutPacked4 { public int A; public long B; }
-        struct LayoutHoldsPacked { public LayoutPacked P; public int I; }
-        [StructLayout(LayoutKind.Sequential, Pack = 1)] struct LayoutPackedAnyway { public int A; public short B; public byte C, D; }     // the natural layout as well
+        [StructLayout(LayoutKind.Sequential, Size = 16)] public struct LayoutSized { public int A; public short B; }
+        public struct LayoutOuter { public short S; public LayoutSized In; public int C; }
+        [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct LayoutPacked { public byte A; public int B; public short C; }
+        [StructLayout(LayoutKind.Sequential, Pack = 4)] public struct LayoutPacked4 { public int A; public long B; }
+        public struct LayoutHoldsPacked { public LayoutPacked P; public int I; }
+        [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct LayoutPackedAnyway { public int A; public short B; public byte C, D; }     // the natural layout as well
 
         static void LayoutSizedKernel(Index1D i, ArrayView<LayoutOuter> v, ArrayView<int> o) { var x = v[i]; o[i] = x.S + 100 * x.In.A + 10000 * x.In.B + 1000000 * x.C; x.In.B += 1; x.C += 2; v[i] = x; }
         static void LayoutPackedAnywayKernel(Index1D i, ArrayView<LayoutPackedAnyway> v, ArrayView<int> o) { var x = v[i]; o[i] = x.A + 100 * x.B + 10000 * x.C + 1000000 * x.D; x.C += 1; x.D += 2; v[i] = x; }

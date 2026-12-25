@@ -92,6 +92,24 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **OpenCL: no barrier in front of every launch and copy.** ILGPU's queues keep the order of their commands by themselves; each barrier cost about 1 us in the
   driver, where a launch costs 7. A stream made from a queue of yours (`CLAccelerator.CreateStream(queue, ...)`) keeps them, as it may run its
   commands in any order. Test `OpenCL_CommandsKeepTheirOrder`.
+- **FIX (every backend): a loop inside one arm of an `if` could end the program with a stack overflow** while the kernel was compiled, for example `if (n > 0) do { ... } while (--n > 0);`. The compiler made one
+  block of the `if` and its loop. Tests `IfConversion_*`. The next points are of the same kind: old faults of ILGPU itself, found by going through the
+  [changes for ILGPU 2.0](https://github.com/m4rs-mt/ILGPU/pulls) and trying each of them here.
+- **FIX (every backend but the CPU): the rounds of a loop with constant bounds were counted wrong,** and the loop was unrolled with that number: 11 rounds instead of 9 for `for (int i = 9; i > 0; i += -1)`,
+  4 rounds for `i != 10` with a step of 3, a wrong number for unsigned bounds above `int.MaxValue` and for 64-bit bounds beyond 32 bits, one round when a condition in the middle leaves the loop
+  (`if (i >= 9) break;`). The copies of an unrolled loop divided and shifted a `uint` as an `int`. The count is exact now, or the loop stays a loop. Tests `CountedLoops_LikeCSharp`: 192 generated loops against C#.
+- **FIX (every backend but the CPU): small expressions that differ from C#.** `char` had no place among the numbers: `(int)c` was negative above 32767, a static `char` and a `char` parameter did not compile. `bool` values that a Release build compares with a number
+  (`(a > b ? 1 : 0) < 2`) were compared as bools. A `static readonly byte` or `ushort` was read with a sign. `x - -0f` gave `-0`. `Round(x, MidpointRounding.ToPositiveInfinity)` lost the sign of a zero, and `Round(x, 2)` left floats from 1e7 to 1e8 alone.
+  Tests `Expressions_*`, `StaticReadonly_SmallTypes`: 158 generated expressions against .NET.
+- **FIX (every backend but the CPU): `System.Threading.Interlocked` in a kernel does what it does on the host.** `Add`, `Increment` and `Decrement` return the new value (they returned the old one, as `ILGPU.Atomic` does), and `CompareExchange` had its last two arguments
+  exchanged. A kernel that was written around this has to be changed. Tests `Atomic_Interlocked32_LikeTheHost`, `Atomic_Interlocked64_LikeTheHost`.
+- **New in kernels:** `float.Clamp`, `Math.Sign` of floats, `CopySign` of whole numbers, `Math.IEEERemainder`, `BitOperations.Log2` and `RoundUpToPowerOf2`, `Unsafe.BitCast` between numbers (`BitConverter.SingleToUInt32Bits`, `float.IsEvenInteger`, `MathF.BitIncrement`),
+  `MathF.ReciprocalEstimate` and `ReciprocalSqrtEstimate`, whose .NET code calls itself: Velocity ended with a stack overflow. Any other function of .NET that calls itself is refused with its name. The vector and fixed-point types of `ILGPU.Algorithms` can be compared with `==` and `!=`.
+- **FIX, with a change of behaviour: fixed-point numbers (`FixedInt2DP` and the others).** A conversion from a whole number is that number: `(FixedInt2DP)21` was 0.21, and `Min`, `Max` and `Abs` of the fixed-point vectors went through it. A conversion from a float rounds (5.29 became 5.28).
+  `ToString`, `TryFormat` and `Parse` agree with each other, with negative numbers, cultures and values out of range. Tests `FixedPoint_*`.
+- **FIX: `AlignTo` of a part of a buffer, on the host,** aligned the start of the whole buffer. Test `Views_AlignTo_OfASubViewOnTheHost`.
+- **A structure with `Pack = 1`, 2 or 4 whose fields move by it is refused in a buffer** (`NotSupportedException`). A kernel has its fields at their natural places and read other bytes than the host had written. A packing that moves nothing is fine, and so is
+  `Size` (Velocity could not load a structure with a gap that `Size` leaves, or a tuple in a tuple). Tests `Structures_WithASizeOrPacking`, `Tuples_*`.
 - **The packages `SpawnDev.ILGPU.Fork` and `SpawnDev.ILGPU.Algorithms.Fork` have the SpawnDev icon.** (Found by Seven)
 
 ## 5.4.96 (forks 2.4.52) - 2026-12-23
