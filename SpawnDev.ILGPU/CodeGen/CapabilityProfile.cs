@@ -58,7 +58,7 @@ public sealed record CapabilityProfile
     /// signed numbers in functions that are not inlined; literals of <c>bool[]</c> and moved pointers read wrong elements.
     /// 12 (5.4.99): fills, sequences, transforms, reductions and scans of views with a stride read and wrote past the end of the view.
     /// 13 (5.4.99): 64-bit atomics with a lock lost updates on Apple's GPUs; <c>Pow</c> of a negative subnormal number.</remarks>
-    public const int CurrentSchemaVersion = 13;
+    public const int CurrentSchemaVersion = 14;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's

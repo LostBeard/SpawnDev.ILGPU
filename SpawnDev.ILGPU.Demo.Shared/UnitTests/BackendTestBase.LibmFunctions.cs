@@ -191,9 +191,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 {
                     var got = await outs[f].CopyToHostAsync<double>();
                     long maxUlp = 0; double worstX = 0; int bad = 0; string first = "";
+                    // Atanh and Log1P are sums, products and quotients only, so an emulated double has to keep its low half in
+                    // them. Compared at float precision, a kernel that had lost it in half of all results passed.
+                    int finite = 0, floatOnly = 0; string firstFloatOnly = "";
                     for (int i = 0; i < n; i++)
                     {
                         double x = inputs[i], g = got[i], e = LibmReference(f, x);
+                        if (emulated && f is 3 or 5 && double.IsFinite(e) && e != 0)
+                        {
+                            finite++;
+                            if (!(Math.Abs(g - e) <= Math.Abs(e) * 1.5e-11) && floatOnly++ == 0) // 2^-36
+                                firstFloatOnly = $"{LibmNames[f]}({x:R}) = {g:R}, expected {e:R}";
+                        }
                         bool fail;
                         long ulp = 0;
                         if (emulated)
@@ -222,6 +231,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     }
                     report.Add($"{LibmNames[f]} {maxUlp} ulp (at {worstX:R})");
                     if (bad > 0) failures.Add($"{LibmNames[f]}: {bad} of {n} wrong, first {first}");
+                    if (finite > 0) report.Add($"{LibmNames[f]} {floatOnly} of {finite} below 36 bits");
+                    if (floatOnly > finite / 100) failures.Add($"{LibmNames[f]}: {floatOnly} of {finite} results have fewer than 36 right bits, first {firstFloatOnly}");
                 }
                 Console.WriteLine($"[report] {accelerator.AcceleratorType} double{(emulated ? $" (emulated: f32 range, 48 bits, float-precision compare; {f32Input} matched f of the f32-rounded input)" : "")}, max error of {n} inputs: {string.Join(", ", report)}");
                 if (failures.Count > 0)

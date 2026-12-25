@@ -14,9 +14,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             output[i] = input[i] * 3.0 + 0.1;
 
         /// <summary>
-        /// WebGLBackend.GuardAppleCompiler follows the renderer string, and the GLSL follows the flag: the guarded
-        /// <c>_f64_keep</c> only where Apple's Metal compiler needs it, the identity elsewhere (on D3D the guard doubled the
-        /// compile time of heavy double kernels, 2026-12-15).
+        /// WebGLBackend.GuardAppleCompiler follows the renderer string. The guard of the emulated doubles does not: D3D's
+        /// compiler regroups their error terms, too, so <c>_f64_keep</c> hides every rounded step on every device
+        /// (MathFunctions_WithoutILBody_Double_MatchHost, 2026-12-25).
         /// </summary>
         [TestMethod]
         public async Task AppleGuard_FollowsRenderer_AndGlslFollowsFlag() => await RunTest(async accelerator =>
@@ -40,10 +40,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var glsl = ((WebGLCompiledKernel)webgl.Backend.Compile(
                 global::ILGPU.Backends.EntryPoints.EntryPointDescription.FromImplicitlyGroupedKernel(method), KernelSpecialization.Empty)).GLSLSource;
             const string guarded = "float _f64_keep(float x) { return uintBitsToFloat(floatBitsToUint(x) | uint(gl_VertexID >> 31)); }";
-            const string identity = "float _f64_keep(float x) { return x; }";
-            bool hasGuarded = glsl.Contains(guarded), hasIdentity = glsl.Contains(identity);
-            if (hasGuarded != webgl.Backend.GuardAppleCompiler || hasIdentity == webgl.Backend.GuardAppleCompiler)
-                throw new Exception($"GuardAppleCompiler = {webgl.Backend.GuardAppleCompiler} but the GLSL has guarded keep {hasGuarded}, identity keep {hasIdentity}");
+            if (!glsl.Contains(guarded)) throw new Exception("the GLSL of a kernel with doubles has no guarded _f64_keep");
             await Task.CompletedTask;
         });
 
