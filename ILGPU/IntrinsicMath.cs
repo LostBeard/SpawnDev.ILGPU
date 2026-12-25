@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------------------
 
 using ILGPU.Frontend.Intrinsic;
+using ILGPU.Util;
 using ILGPU.IR.Values;
 using System;
 
