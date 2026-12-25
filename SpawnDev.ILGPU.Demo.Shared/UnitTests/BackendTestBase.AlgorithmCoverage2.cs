@@ -113,6 +113,58 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
+        static void AlgorithmPermuteKernel(ArrayView<short> values, RNGView<XorShift64Star> random, ArrayView<short> ofGroup)
+        {
+            var memory = SharedMemory.GetDynamic<byte>();
+            int i = Grid.GlobalIndex.X;
+            ofGroup[i] = GroupExtensions.Permute(values[i], memory, random);
+        }
+
+        static void AlgorithmWarpPermuteKernel(ArrayView<int> values, RNGView<XorShift64Star> random, ArrayView<int> ofWarp, ArrayView<int> warps)
+        {
+            int i = Grid.GlobalIndex.X;
+            ofWarp[i] = WarpExtensions.Permute(values[i], random); warps[i] = Warp.WarpIdx;
+        }
+
+        [TestMethod]
+        public async Task Algorithms_PermuteInsideAGroup() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            const int groups = 3; int warpSize = Math.Max(accelerator.WarpSize, 1);
+            foreach (int groupSize in new[] { 2, 16, 64, 256 }.Where(g => g <= accelerator.MaxNumThreadsPerGroup))
+            {
+                using var rng = RNG.Create<XorShift64Star>(accelerator, new System.Random(17), groups * groupSize);
+                using var values = accelerator.Allocate1D(Enumerable.Range(0, groups * groupSize).Select(i => (short)(3 * i)).ToArray()); using var result = accelerator.Allocate1D<short>(groups * groupSize);
+                int bytes = accelerator.ComputeGroupWidePermutationSharedMemorySize<short>(groupSize);
+                accelerator.LoadStreamKernel<ArrayView<short>, RNGView<XorShift64Star>, ArrayView<short>>(AlgorithmPermuteKernel)(
+                    new KernelConfig(groups, groupSize, SharedMemoryConfig.RequestDynamic<byte>(bytes)), values.View, rng.GetView(groups * groupSize), result.View);
+                var got = await ReadAllAsync(result.View.AsContiguous());
+                int moved = Enumerable.Range(0, got.Length).Count(i => got[i] != 3 * i);
+                for (int g = 0; g < groups; g++) SameElements($"group {g} of {groupSize} threads", got.Skip(g * groupSize).Take(groupSize).OrderBy(v => v).ToArray(), i => (short)(3 * (g * groupSize + i)));
+                if (groupSize > 2 && moved < got.Length / 2) throw new Exception($"only {moved} of {got.Length} values moved in groups of {groupSize}");
+            }
+        });
+
+        [TestMethod]
+        public async Task Algorithms_PermuteInsideAWarp() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            if (accelerator.AcceleratorType == AcceleratorType.OpenCL && !accelerator.SupportsWarpShuffle()) throw new UnsupportedTestException("the OpenCL device has no subgroup shuffle");
+            int groupSize = Math.Min(64, accelerator.MaxNumThreadsPerGroup), n = 2 * groupSize;
+            using var rng = RNG.Create<XorShift64Star>(accelerator, new System.Random(17), n);
+            using var values = accelerator.Allocate1D(Enumerable.Range(0, n).Select(i => 3 * i).ToArray()); using var result = accelerator.Allocate1D<int>(n); using var warps = accelerator.Allocate1D<int>(n);
+            accelerator.LoadStreamKernel<ArrayView<int>, RNGView<XorShift64Star>, ArrayView<int>, ArrayView<int>>(AlgorithmWarpPermuteKernel)(new KernelConfig(2, groupSize), values.View, rng.GetView(n), result.View, warps.View);
+            var got = await ReadAllAsync(result.View.AsContiguous()); var warp = await ReadAllAsync(warps.View.AsContiguous());
+            int moved = 0, longest = 0;
+            foreach (var one in Enumerable.Range(0, n).GroupBy(i => (i / groupSize, warp[i])))
+            {
+                var expected = one.Select(i => 3 * i).OrderBy(v => v).ToArray(); longest = Math.Max(longest, expected.Length);
+                SameElements($"warp {one.Key} of {expected.Length} threads", one.Select(i => got[i]).OrderBy(v => v).ToArray(), i => expected[i]);
+                moved += one.Count(i => got[i] != 3 * i);
+            }
+            if (longest >= 8 && moved < n / 2) throw new Exception($"only {moved} of {n} values moved in warps of {longest}");
+        });
+
         [TestMethod]
         public async Task Algorithms_SparseMatrix() => await RunTest(async accelerator =>
         {

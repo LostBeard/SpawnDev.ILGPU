@@ -5,6 +5,13 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 
 - **The algorithms take views without elements.** Sorting, scanning, transforming or filling nothing does nothing, as `Array.Sort` does; a reduction of nothing is the identity of its operation (0 for a sum), and `Unique`
   finds 0 elements. Most of them threw an `ArgumentNullException`, and on WebGL some did not. A view without a buffer, such as that of a disposed buffer, still throws. Test `Algorithms_WithoutElements`.
+- **`CreatePermutation` works.** The working memory the library computed for it was too small for itself, so it threw on every backend; behind that, lengths that are not a multiple of the group size reached past the end
+  of the view, and groups of more than 1,024 threads lost elements. It now sorts random numbers together with the places of the elements and fetches them in that order: right for every length and element type. The size from
+  `ComputePermutationTempStorageSize` is larger than before. `ComputePermutationKernel2SharedMemorySize`, a detail of the old way, is gone. Test `Algorithms_Permutation`.
+- **`GroupExtensions.RadixSort` and `Permute`, `WarpExtensions.RadixSort` and `Permute`:** wrong for warps of 2 threads, and in a group for more warps than a warp has threads. The sort in a group needs only the elements
+  themselves in shared memory. Tests `Algorithms_SortInsideAGroup`, `_SortInsideAWarp`, `_PermuteInsideAGroup`, `_PermuteInsideAWarp`.
+- **Random integers from large ranges reach every value.** `RandomExtensions.Next` took a `float` (24 bits) for `long` and `ulong` ranges beyond 2^23 and a `double` for the small ones, the wrong way round; `int` ranges beyond
+  2^23 had the same gaps, and a range wider than the type's positive half overflowed. 64-bit ranges use no `double` any more. Ranges up to 2^23 give the numbers they gave before. Test `Algorithms_RandomRanges`.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
 
 ## 5.4.98 (forks 2.4.54) - unreleased

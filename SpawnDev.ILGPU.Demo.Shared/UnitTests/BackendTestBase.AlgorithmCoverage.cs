@@ -25,7 +25,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     throw new Exception($"{what}: element {i} of {got.Length} is {got[i]}, expected {expected(i)}");
         }
 
-        readonly struct AlgorithmPoint { public readonly float X; public readonly int Y; public AlgorithmPoint(float x, int y) { X = x; Y = y; } }
+        public readonly struct AlgorithmPoint { public readonly float X; public readonly int Y; public AlgorithmPoint(float x, int y) { X = x; Y = y; } }
 
         [TestMethod]
         public async Task Algorithms_Initialize() => await RunTest(async accelerator =>
@@ -77,14 +77,14 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             SameElements("Sequence of byte", await ReadAllAsync(bytes.View.AsContiguous()), i => (byte)i);
         });
 
-        readonly struct AlgorithmScale : ITransformer<int, float>
+        public readonly struct AlgorithmScale : ITransformer<int, float>
         {
             public readonly float Factor;
             public AlgorithmScale(float factor) => Factor = factor;
             public float Transform(int value) => value * Factor + 1f;
         }
 
-        readonly struct AlgorithmNegate : ITransformer<int, int> { public int Transform(int value) => ~value; }
+        public readonly struct AlgorithmNegate : ITransformer<int, int> { public int Transform(int value) => ~value; }
 
         [TestMethod]
         public async Task Algorithms_Transform() => await RunTest(async accelerator =>
@@ -120,13 +120,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
-        readonly struct AlgorithmModuloBin : global::ILGPU.Algorithms.HistogramOperations.IComputeSingleBinOperation<int, Index1D>
+        public readonly struct AlgorithmModuloBin : global::ILGPU.Algorithms.HistogramOperations.IComputeSingleBinOperation<int, Index1D>
         {
             public Index1D ComputeHistogramBin(int value, Index1D numBins) => (int)((uint)value % (uint)numBins.X);
         }
 
         // a value counts in its own bin and in the first one
-        readonly struct AlgorithmTwoBins : global::ILGPU.Algorithms.HistogramOperations.IComputeMultiBinOperation<int, int, HistogramIncrementInt32>
+        public readonly struct AlgorithmTwoBins : global::ILGPU.Algorithms.HistogramOperations.IComputeMultiBinOperation<int, int, HistogramIncrementInt32>
         {
             public void ComputeHistogramBins(int value, ArrayView<int> histogram, in HistogramIncrementInt32 increment, out bool overflow)
             {

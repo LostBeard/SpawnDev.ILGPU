@@ -66,6 +66,41 @@ namespace ILGPU.Algorithms.Random
             (long)(nextULong & 0x7FFFFFFFFFFFFFFFUL);
 
         /// <summary>
+        /// Generates a random value in [0..length), in which every value can occur.
+        /// </summary>
+        /// <param name="randomProvider">The random provider.</param>
+        /// <param name="length">The number of possible values.</param>
+        /// <returns>A random value in [0..length).</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong NextOffset<TRandomProvider>(
+            ref TRandomProvider randomProvider,
+            ulong length)
+            where TRandomProvider : struct, IRandomProvider
+        {
+            // NextLong has 63 random bits, only the largest ranges need one more
+            ulong bits = (ulong)randomProvider.NextLong() << 1;
+            if (length > long.MaxValue)
+                bits |= (uint)randomProvider.Next() >> 30;
+            return MultiplyHigh(bits, length);
+        }
+
+        /// <summary>
+        /// Computes the upper 64 bits of a 128-bit product.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static ulong MultiplyHigh(ulong left, ulong right)
+        {
+            ulong leftLow = (uint)left;
+            ulong leftHigh = left >> 32;
+            ulong rightLow = (uint)right;
+            ulong rightHigh = right >> 32;
+
+            ulong middle = leftHigh * rightLow + ((leftLow * rightLow) >> 32);
+            ulong middle2 = leftLow * rightHigh + (uint)middle;
+            return leftHigh * rightHigh + (middle >> 32) + (middle2 >> 32);
+        }
+
+        /// <summary>
         /// Shifts an RNG state to be used within a warp.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -146,10 +181,15 @@ namespace ILGPU.Algorithms.Random
             where TRandomProvider : struct, IRandomProvider
         {
             Debug.Assert(minValue < maxValue, "Values out of range");
-            int dist = maxValue - minValue;
-            return Math.Min(
-                (int)(randomProvider.NextFloat() * dist) + minValue,
-                maxValue - 1);
+            uint dist = (uint)maxValue - (uint)minValue;
+
+            // A float cannot represent all values of a larger range
+            return dist > 1U << 23
+                ? (int)((uint)minValue +
+                    (uint)(((ulong)(uint)randomProvider.Next() * dist) >> 31))
+                : Math.Min(
+                    (int)(randomProvider.NextFloat() * dist) + minValue,
+                    maxValue - 1);
         }
 
         /// <summary>
@@ -167,13 +207,9 @@ namespace ILGPU.Algorithms.Random
             where TRandomProvider : struct, IRandomProvider
         {
             Debug.Assert(minValue < maxValue, "Values out of range");
-            long dist = maxValue - minValue;
-
-            // Check whether the bit range matches in theory
-            long intermediate = Math.Abs(dist) > 1L << 23
-                ? (long)(randomProvider.NextFloat() * dist)
-                : (long)(randomProvider.NextDouble() * dist);
-            return Math.Min(intermediate + minValue, maxValue - 1);
+            return (long)((ulong)minValue + NextOffset(
+                ref randomProvider,
+                (ulong)maxValue - (ulong)minValue));
         }
 
         /// <summary>
@@ -191,13 +227,7 @@ namespace ILGPU.Algorithms.Random
             where TRandomProvider : struct, IRandomProvider
         {
             Debug.Assert(minValue < maxValue, "Values out of range");
-            ulong dist = maxValue - minValue;
-
-            // Check whether the bit range matches in theory
-            ulong intermediate = dist > 1UL << 23
-                ? (ulong)(randomProvider.NextFloat() * dist)
-                : (ulong)(randomProvider.NextDouble() * dist);
-            return Math.Min(intermediate + minValue, maxValue - 1UL);
+            return minValue + NextOffset(ref randomProvider, maxValue - minValue);
         }
 
 #if NET7_0_OR_GREATER

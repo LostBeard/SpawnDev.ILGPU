@@ -15,7 +15,6 @@ using ILGPU.Runtime;
 using ILGPU.Util;
 using System;
 using System.Diagnostics.CodeAnalysis;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU.Algorithms
@@ -129,31 +128,6 @@ namespace ILGPU.Algorithms
         #region Permutation Helpers
 
         /// <summary>
-        /// A pass delegate for the first pass.
-        /// </summary>
-        private delegate void Pass1KernelDelegate<T, TStride>(
-            AcceleratorStream stream,
-            KernelConfig config,
-            ArrayView1D<T, TStride> view,
-            ArrayView<int> randomNumbers)
-            where T : unmanaged
-            where TStride : struct, IStride1D;
-
-        /// <summary>
-        /// A pass delegate for the second pass.
-        /// </summary>
-        private delegate void Pass2KernelDelegate<T, TInputStride, TOutputStride>(
-            AcceleratorStream stream,
-            KernelConfig config,
-            ArrayView1D<T, TInputStride> input,
-            ArrayView1D<T, TOutputStride> tempOutput,
-            ArrayView<int> randomNumbers,
-            int blockSize)
-            where T : unmanaged
-            where TInputStride : struct, IStride1D
-            where TOutputStride : struct, IStride1D;
-
-        /// <summary>
         /// Computes the required number of temp-storage elements for a permutation
         /// operation and the given input data length.
         /// </summary>
@@ -168,11 +142,16 @@ namespace ILGPU.Algorithms
            Index1D dataLength)
            where T : unmanaged
         {
-            long numIntTElementsLong = Interop.ComputeRelativeSizeOf<int, T>(dataLength);
-            IndexTypeExtensions.AssertIntIndexRange(numIntTElementsLong);
-            int numIntTElements = (int)numIntTElementsLong;
-
-            return dataLength + numIntTElements;
+            // Every part of the temporary view starts at an aligned address
+            const int maxPadding = 63;
+            long numIntTElements = Interop.ComputeRelativeSizeOf<int, T>(dataLength);
+            long sortSize = accelerator.ComputeRadixSortPairsTempStorageSize<
+                int,
+                int,
+                AscendingInt32>(dataLength);
+            long size = 2L * dataLength + numIntTElements + sortSize + 4 * maxPadding;
+            IndexTypeExtensions.AssertIntIndexRange(size);
+            return (int)size;
         }
 
         /// <summary>
@@ -189,110 +168,37 @@ namespace ILGPU.Algorithms
             where T : unmanaged
         {
             var arrayLength = Interop.SizeOf<T>() * groupSize;
-            var radixLength = groupSize * sizeof(int);
-            var keyLength = accelerator.WarpSize * sizeof(int);
-
             return
-                arrayLength
-                + arrayLength % sizeof(int)
-                + radixLength
-                + 2 * keyLength
-                + sizeof(int);
+                ((arrayLength + sizeof(int) - 1) & ~(sizeof(int) - 1))
+                + groupSize * sizeof(int);
         }
-
-        /// <summary>
-        /// Computes the amount of shared memory in bytes that is needed in the second
-        /// kernel of the permutation algorithm.
-        /// </summary>
-        /// <param name="accelerator">The accelerator.</param>
-        /// <param name="groupSize">The size of the group.</param>
-        /// <returns>The size of shared memory in bytes.</returns>
-        public static int ComputePermutationKernel2SharedMemorySize(
-            this Accelerator accelerator,
-            int groupSize) =>
-                groupSize * sizeof(int)
-                    + 2 * accelerator.WarpSize * sizeof(int)
-                    + sizeof(int);
 
         #endregion
 
         #region Permutation Implementation
 
-        private static readonly MethodInfo PermutationKernel1Method =
-            typeof(PermutationExtensions).GetMethod(
-               nameof(PermutationKernel1),
-               BindingFlags.NonPublic | BindingFlags.Static)
-            .ThrowIfNull();
-
-        private static readonly MethodInfo PermutationKernel2Method =
-            typeof(PermutationExtensions).GetMethod(
-               nameof(PermutationKernel2),
-               BindingFlags.NonPublic | BindingFlags.Static)
-            .ThrowIfNull();
-
         /// <summary>
-        /// The first permutation pass.
+        /// Copies all elements into a dense view.
         /// </summary>
-        /// <typeparam name="T">The element type.</typeparam>
-        /// <typeparam name="TStride">The stride of the input view.</typeparam>
-        /// <param name="view">The input view to use.</param>
-        /// <param name="randomNumbers">The provided random numbers to use.</param>
-        internal static void PermutationKernel1<T, TStride>(
+        internal static void PermutationCopyKernel<T, TStride>(
+            Index1D index,
             ArrayView1D<T, TStride> view,
-            ArrayView<int> randomNumbers)
+            ArrayView<T> elements)
             where T : unmanaged
-            where TStride : struct, IStride1D
-        {
-            var sharedMem = ILGPU.SharedMemory.GetDynamic<byte>();
-            var arrayLength = Interop.SizeOf<T>() * Group.DimX;
-            var elements = sharedMem.SubView(0, arrayLength).Cast<T>();
-            var radixArray = sharedMem.SubView(arrayLength);
-
-            var value =
-                (randomNumbers[Grid.GlobalLinearIndex] & 0x7ffffc00) + Group.IdxX;
-            elements[Group.IdxX] = view[Grid.GlobalLinearIndex];
-            Group.Barrier();
-            value = GroupExtensions.RadixSort<int, AscendingInt32>(value, radixArray);
-            Group.Barrier();
-            view[Grid.GlobalLinearIndex] = elements[value & 0x000003ff];
-        }
+            where TStride : struct, IStride1D =>
+            elements[index] = view[index];
 
         /// <summary>
-        /// The second permutation pass.
+        /// Fetches the element for each place.
         /// </summary>
-        /// <typeparam name="T">The element type.</typeparam>
-        /// <typeparam name="TInputStride">The stride of the input buffer.</typeparam>
-        /// <typeparam name="TOutputStride">The stride of the output buffer.</typeparam>
-        /// <param name="input">The input buffer to use.</param>
-        /// <param name="output">The output buffer to use.</param>
-        /// <param name="randomNumbers">The provided random numbers to use.</param>
-        /// <param name="blockSize">The block size to use.</param>
-        internal static void PermutationKernel2<T, TInputStride, TOutputStride>(
-            ArrayView1D<T, TInputStride> input,
-            ArrayView1D<T, TOutputStride> output,
-            ArrayView<int> randomNumbers,
-            int blockSize)
+        internal static void PermutationGatherKernel<T, TStride>(
+            Index1D index,
+            ArrayView<T> elements,
+            ArrayView<int> places,
+            ArrayView1D<T, TStride> view)
             where T : unmanaged
-            where TInputStride : struct, IStride1D
-            where TOutputStride : struct, IStride1D
-        {
-            var radixArray = ILGPU.SharedMemory.GetDynamic<byte>();
-            var value =
-                (randomNumbers[Grid.GlobalLinearIndex] & 0x7ffffc00) + Group.IdxX;
-
-            value = GroupExtensions.RadixSort<int, AscendingInt32>(value, radixArray);
-            Group.Barrier();
-
-            for (int i = 0; i < blockSize; i++)
-            {
-                var targetIdx = (value & 0x000003ff) + Group.DimX * Grid.IdxX;
-                var sourceIdx = targetIdx * blockSize + i;
-                output[
-                    i
-                    + Group.IdxX * blockSize * Grid.DimX
-                    + blockSize * Grid.IdxX] = input[sourceIdx];
-            }
-        }
+            where TStride : struct, IStride1D =>
+            view[index] = elements[places[index]];
 
         #endregion
 
@@ -306,7 +212,6 @@ namespace ILGPU.Algorithms
         /// <typeparam name="TRandomProvider">The random number provider.</typeparam>
         /// <param name="accelerator">The accelerator.</param>
         /// <returns>The created permutation handler.</returns>
-        [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = global::ILGPU.Util.TrimmingAnnotations.UnconstrainedGeneric)]
         public static Permute<T, TStride, TRandomProvider> CreatePermutation<
             T,
             TStride,
@@ -316,121 +221,46 @@ namespace ILGPU.Algorithms
             where TStride : struct, IStride1D
             where TRandomProvider : unmanaged, IRandomProvider<TRandomProvider>
         {
-            var spec = accelerator.AcceleratorType == AcceleratorType.WebGPU
-                ? new KernelSpecialization(accelerator.MaxNumThreadsPerGroup, null)
-                : KernelSpecialization.Empty;
-
-            var pass1Kernel = accelerator.LoadKernel<Pass1KernelDelegate<T,
-                TStride>>(PermutationKernel1Method.MakeGenericMethod(
-                    typeof(T), typeof(TStride)), spec);
-
-            var pass2Kernel = accelerator.LoadKernel<Pass2KernelDelegate<
-                T,
-                TStride,
-                Stride1D.Dense>>(PermutationKernel2Method.MakeGenericMethod(
-                    typeof(T), typeof(TStride), typeof(Stride1D.Dense)), spec);
-
-            var pass1DenseKernel = accelerator.LoadKernel<Pass1KernelDelegate<T,
-                Stride1D.Dense>>(PermutationKernel1Method.MakeGenericMethod(
-                    typeof(T), typeof(Stride1D.Dense)), spec);
-
-            var pass2DenseKernel = accelerator.LoadKernel<Pass2KernelDelegate<
-                T,
+            // Random numbers are sorted together with the places of the elements
+            var sequencer = accelerator.CreateSequencer<
+                int,
                 Stride1D.Dense,
-                TStride>>(PermutationKernel2Method.MakeGenericMethod(
-                    typeof(T), typeof(Stride1D.Dense), typeof(TStride)), spec);
+                Int32Sequencer>();
+            var sort = accelerator.CreateRadixSortPairs<
+                int,
+                Stride1D.Dense,
+                int,
+                Stride1D.Dense,
+                AscendingInt32>();
+            var copy = accelerator.LoadAutoGroupedKernel<
+                Index1D,
+                ArrayView1D<T, TStride>,
+                ArrayView<T>>(PermutationCopyKernel);
+            var gather = accelerator.LoadAutoGroupedKernel<
+                Index1D,
+                ArrayView<T>,
+                ArrayView<int>,
+                ArrayView1D<T, TStride>>(PermutationGatherKernel);
 
             return (stream, input, tempView, random) =>
             {
                 if (input.IsEmpty(nameof(input)))
                     return;
-                var groupSize = accelerator.MaxNumThreadsPerGroup;
-                var groups = XMath.DivRoundUp(input.IntLength, groupSize);
-                var warpsPerGroup = groupSize / accelerator.WarpSize;
-                var kernel2Groups = groups < accelerator.WarpSize ?
-                    groups :
-                    warpsPerGroup * groups / groupSize;
-                var blockSize = groups < accelerator.WarpSize ? 1 : accelerator.WarpSize;
+                int length = input.IntLength;
 
-                var SharedMemoryConfigKernel1 = SharedMemoryConfig.RequestDynamic<byte>(
-                    ComputeGroupWidePermutationSharedMemorySize<T>(
-                        accelerator,
-                        groupSize));
-                var SharedMemoryConfigKernel2 = SharedMemoryConfig.RequestDynamic<byte>(
-                    ComputePermutationKernel2SharedMemorySize(
-                        accelerator,
-                        groupSize));
-
-                VerifyArguments<T, TStride>(
-                    accelerator,
-                    input,
-                    tempView,
-                    out var randomNumbers,
-                    out var tempOutput);
+                var viewManager = new TempViewManager(tempView, nameof(tempView));
+                var elements = viewManager.Allocate<T>(length);
+                var randomNumbers = viewManager.Allocate<int>(length);
+                var places = viewManager.Allocate<int>(length);
+                var sortView = tempView.SubView(viewManager.NumInts);
 
                 using var rng = RNG.Create<TRandomProvider>(accelerator, random);
-                var view = rng.GetView(rng.MaxNumParallelWarps);
-
                 rng.FillUniform(stream, randomNumbers);
-                pass1Kernel(
-                    stream,
-                    new KernelConfig(
-                        groups,
-                        groupSize,
-                        SharedMemoryConfigKernel1),
-                    input,
-                    randomNumbers);
-                pass2Kernel(
-                    stream,
-                    new KernelConfig(
-                        kernel2Groups,
-                        groupSize,
-                        SharedMemoryConfigKernel2),
-                    input,
-                    tempOutput,
-                    randomNumbers,
-                    blockSize);
-
-                rng.FillUniform(stream, randomNumbers);
-                pass1DenseKernel(
-                    stream,
-                    new KernelConfig(
-                        groups,
-                        groupSize,
-                        SharedMemoryConfigKernel1),
-                    tempOutput,
-                    randomNumbers);
-                pass2DenseKernel(
-                    stream,
-                    new KernelConfig(
-                        kernel2Groups,
-                        groupSize,
-                        SharedMemoryConfigKernel2),
-                    tempOutput,
-                    input,
-                    randomNumbers,
-                    blockSize);
+                sequencer(stream, places, default);
+                sort(stream, randomNumbers, places, sortView);
+                copy(stream, length, input, elements);
+                gather(stream, length, elements, places, input);
             };
-        }
-
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void VerifyArguments<T, TStride>(
-            Accelerator accelerator,
-            ArrayView1D<T, TStride> input,
-            ArrayView<int> tempView,
-            out ArrayView<int> randomNumbers,
-            out ArrayView<T> tempOutputView)
-            where T : unmanaged
-            where TStride : struct, IStride1D
-        {
-            if (!input.IsValid)
-                throw new ArgumentNullException(nameof(input));
-
-            var viewManager = new TempViewManager(tempView, nameof(tempView));
-
-            tempOutputView = viewManager.Allocate<T>(input.Length);
-            randomNumbers = viewManager.Allocate<int>(input.Length);
         }
 
         /// <summary>
