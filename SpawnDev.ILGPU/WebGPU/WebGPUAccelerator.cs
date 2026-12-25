@@ -1804,6 +1804,23 @@ namespace SpawnDev.ILGPU.WebGPU
             buffers.Clear();
         }
 
+        /// <summary>The groups of a portion of a launch with locks (WGSLKernelFunctionGenerator.PortionsPrologue).</summary>
+        private static uint GroupsPerPortion((int X, int Y, int Z) size) =>
+            (uint)Math.Max(1, WGSLKernelFunctionGenerator.ThreadsPerPortion / (size.X * size.Y * size.Z));
+
+        /// <summary>
+        /// The first lock buffer of a launch: free locks, and behind them the count of the groups that have started, the groups
+        /// of the launch in each dimension and those of a portion. A kernel with locks makes its group id of them
+        /// (WGSLKernelFunctionGenerator.PortionsPrologue).
+        /// </summary>
+        private static byte[] WriteLaunchPortions((uint X, uint Y, uint Z) groups, (int X, int Y, int Z) size)
+        {
+            var bytes = new byte[256];
+            var launch = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(bytes.AsSpan())[WGSLKernelFunctionGenerator.NumLocksPerParameter..];
+            (launch[1], launch[2], launch[3], launch[4]) = (groups.X, groups.Y, groups.Z, GroupsPerPortion(size));
+            return bytes;
+        }
+
         /// <summary>The workgroup counts of a launch, folded where one dimension is over WebGPU's 65535. <paramref name="size"/>: the workgroup size the kernel
         /// was compiled with (64, 8 x 8 or 4 x 4 x 4, unless it was loaded with a group size of its own).</summary>
         private static (uint X, uint Y, uint Z) GetWorkgroupCounts(object dimension, (int X, int Y, int Z) size)
@@ -3015,15 +3032,17 @@ namespace SpawnDev.ILGPU.WebGPU
                 // Allocate and bind spinlock buffers for i64 Min/Max/Exchange atomics
                 if (compiledKernel.HasI64Spinlocks)
                 {
+                    byte[]? portions = WriteLaunchPortions(GetWorkgroupCounts(dimension, compiledKernel.CompiledWorkgroupSize), compiledKernel.CompiledWorkgroupSize);
                     foreach (var lockKey in compiledKernel.I64SpinlockParamIndices.OrderBy(k => k.ParamIdx).ThenBy(k => k.FieldIdx))
                     {
                         // Find the data buffer for this param to determine lock count
                         // Each i64 element = 2 u32s, so lock count = data buffer element count / 2
                         // Use a fixed size that covers any reasonable buffer
                         var lockBuffer = GetPooledScalarBuffer(device);
-                        // Zero the lock buffer before dispatch (all locks start unlocked)
-                        if (batchMode) batchStream.BatchWrite(lockBuffer, new byte[256]);
-                        else device.Queue.WriteBuffer(lockBuffer, 0, new byte[256]);
+                        // Zero the lock buffer before dispatch (all locks start unlocked); the first one also has the launch's size
+                        if (batchMode) batchStream.BatchWrite(lockBuffer, portions ?? new byte[256]);
+                        else device.Queue.WriteBuffer(lockBuffer, 0, portions ?? new byte[256]);
+                        portions = null;
                         scalarBuffersToReturn.Add(lockBuffer);
                         entries.Add(new GPUBindGroupEntry
                         {
@@ -3259,6 +3278,10 @@ namespace SpawnDev.ILGPU.WebGPU
                 }
 
                 var (workX, workY, workZ) = GetWorkgroupCounts(dimension, compiledKernel.CompiledWorkgroupSize);
+                // What goes to WebGPU: the same, or all groups and those of a portion, with Z = 0 (webgpuDispatchPlan.js "launch")
+                var (sendX, sendY, sendZ) = compiledKernel.HasI64Spinlocks
+                    ? (checked(workX * workY * workZ), GroupsPerPortion(compiledKernel.CompiledWorkgroupSize), 0u)
+                    : (workX, workY, workZ);
 
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU] Dispatching: ({workX}, {workY}, {workZ})");
 
@@ -3275,7 +3298,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 var webGpuStream = batchStream;
                 if (batchMode)
                 {
-                    webGpuStream.BatchDispatch(shader.BatchPipelineRef, shader.BatchLayoutRef, entries, workX, workY, workZ);
+                    webGpuStream.BatchDispatch(shader.BatchPipelineRef, shader.BatchLayoutRef, entries, sendX, sendY, sendZ);
                     if (WebGPUBackend.VerifyScalarPacking && WebGPUBackend.ReuseArgumentLayout && compiledKernel.ArgumentLayout?.Direct is { } checkedLaunch
                         && webGpuStream.CompareDirectDispatch(checkedLaunch, args, dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, dispatchGridX, packedDataForCache, compiledKernel.Name))
                         webGpuAccel._directLaunchChecks++;
@@ -3286,7 +3309,8 @@ namespace SpawnDev.ILGPU.WebGPU
                     using var pass = encoder.BeginComputePass();
                     pass.SetPipeline(shader.Pipeline);
                     pass.SetBindGroup(0, bindGroup!);
-                    pass.DispatchWorkgroups(workX, workY, workZ);
+                    if (sendZ != 0u) pass.DispatchWorkgroups(sendX, sendY, sendZ);
+                    else for (uint left = sendX; left > 0u; left -= Math.Min(left, sendY)) pass.DispatchWorkgroups(Math.Min(left, sendY));
                     pass.End();
                 }
                 webGpuStream.IncrementPassCount();
@@ -3311,7 +3335,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 var capturePlan = webGpuAccel.RecordingPlan;
                 if (capturePlan != null)
                 {
-                    capturePlan.Record(shader.Pipeline!, bindGroup!, workX, workY, workZ);
+                    capturePlan.Record(shader.Pipeline!, bindGroup!, sendX, sendY, sendZ);
                     capturePlan.RetainScalarBuffers(scalarBuffersToReturn);
                     if (coalescedBuffersToDestroyAfterDispatch != null)
                         capturePlan.RetainCoalesceBuffers(coalescedBuffersToDestroyAfterDispatch);

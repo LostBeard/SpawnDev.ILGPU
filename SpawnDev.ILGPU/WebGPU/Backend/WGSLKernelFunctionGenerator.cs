@@ -3259,6 +3259,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Emit spinlock companion buffers for i64/f64 Min/Max/Exchange atomics.
             // One lock buffer per (ParamIdx, FieldIdx) pair. One atomic<u32> per emulated-64 element.
             // Emission order must match runtime's OrderBy in WebGPUAccelerator.
+            if (_i64SpinlockParams.Count > 0)
+                builder.AppendLine("var<workgroup> _launch_groups : vec3<u32>;\nvar<workgroup> _launch_portion : u32;");
             foreach (var key in _i64SpinlockParams.OrderBy(x => x.ParamIdx).ThenBy(x => x.FieldIdx))
             {
                 var lockName = key.FieldIdx >= 0
@@ -3813,11 +3815,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
             if (EntryPoint.IsExplicitlyGrouped) _bodyReferencesScalarParams = true;   // GridPrologue
             // Rename entry point builtins to _ep_xxx to avoid clashing with module-scope var<private>
+            bool inPortions = _i64SpinlockParams.Count > 0;
             string signature = $"@compute @workgroup_size({workgroupSize})\n" +
-                "fn main(@builtin(global_invocation_id) _ep_global_id : vec3<u32>, " +
+                "fn main(" + (inPortions ? "" : "@builtin(global_invocation_id) _ep_global_id : vec3<u32>, ") +
                 "@builtin(local_invocation_id) _ep_local_id : vec3<u32>, " +
-                "@builtin(workgroup_id) _ep_group_id : vec3<u32>, " +
-                "@builtin(num_workgroups) _ep_num_workgroups : vec3<u32>, " +
+                (inPortions ? "@builtin(workgroup_id) _portion_group_id : vec3<u32>, "
+                    : "@builtin(workgroup_id) _ep_group_id : vec3<u32>, @builtin(num_workgroups) _ep_num_workgroups : vec3<u32>, ") +
                 "@builtin(local_invocation_index) _ep_local_index : u32" +
                 (bodyNeedsSubgroups ? ", @builtin(subgroup_invocation_id) subgroup_invocation_id : u32, @builtin(subgroup_size) subgroup_size : u32" : "") +
                 ") {";
@@ -3825,6 +3828,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             string builtinCopies = "\n" +
                 "    // All builtins use 'let' (not var<private>) for WGSL uniformity analysis.\n" +
                 "    // 'let' preserves uniformity tracking from @builtin parameters.\n" +
+                (inPortions ? PortionsPrologue(_lockBufferNames[_i64SpinlockParams.OrderBy(x => x.ParamIdx).ThenBy(x => x.FieldIdx).First()]) : "") +
                 "    let global_id = _ep_global_id;\n" +
                 "    let local_id = _ep_local_id;\n" +
                 (EntryPoint.IsExplicitlyGrouped ? GridPrologue
@@ -6969,9 +6973,37 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// The number of locks for the 64-bit elements of one parameter: the runtime binds 256 bytes.
+        /// The number of locks for the 64-bit elements of one parameter: the runtime binds 256 bytes, and the last five words
+        /// are the launch's (<see cref="PortionsPrologue"/>).
         /// </summary>
-        private const int NumLocksPerParameter = 64;
+        internal const int NumLocksPerParameter = 59;
+
+        /// <summary>
+        /// So many threads of a launch with locks are on the GPU at once (<see cref="PortionsPrologue"/>).
+        /// </summary>
+        internal const int ThreadsPerPortion = 4096;
+
+        /// <summary>
+        /// The first lines of main in a kernel with locks. WebGPU promises nothing about the order in which the groups of a
+        /// launch get their turn. When there are more than the GPU has room for, Apple's GPUs can put one aside that holds a lock
+        /// while all others wait for it: 65,536 threads that wanted one element took 20 seconds on one Mac and never came back on
+        /// another. So the runtime sends the launch in portions, one after the other (WebGPUAccelerator.WriteLaunchPortions):
+        /// 262,144 threads and one element take 61 ms that way. Each group counts itself in the first lock buffer. As a portion
+        /// is over when the next one starts, the count tells which portion this is, and so the group's place in the whole launch.
+        /// The last group sets the count back for a replay of the launch (WebGPUDispatchPlan).
+        /// </summary>
+        private string PortionsPrologue(string lockName) =>
+            "    if (_ep_local_index == 0u) {\n" +
+            $"        let _started = atomicAdd(&{lockName}[{NumLocksPerParameter}], 1u);\n" +
+            $"        let _groups = vec3<u32>(atomicLoad(&{lockName}[{NumLocksPerParameter + 1}]), atomicLoad(&{lockName}[{NumLocksPerParameter + 2}]), atomicLoad(&{lockName}[{NumLocksPerParameter + 3}]));\n" +
+            $"        if (_started + 1u == _groups.x * _groups.y * _groups.z) {{ atomicStore(&{lockName}[{NumLocksPerParameter}], 0u); }}\n" +
+            $"        _launch_groups = _groups;\n" +
+            $"        _launch_portion = _started - _started % atomicLoad(&{lockName}[{NumLocksPerParameter + 4}]);\n" +
+            "    }\n" +
+            "    let _ep_num_workgroups = workgroupUniformLoad(&_launch_groups);\n" +
+            "    let _launch_group = workgroupUniformLoad(&_launch_portion) + _portion_group_id.x;\n" +
+            "    let _ep_group_id = vec3<u32>(_launch_group % _ep_num_workgroups.x, _launch_group / _ep_num_workgroups.x % _ep_num_workgroups.y, _launch_group / (_ep_num_workgroups.x * _ep_num_workgroups.y));\n" +
+            "    let _ep_global_id = _ep_group_id * workgroup_size + _ep_local_id;\n";
 
         /// <summary>
         /// So many threads of a group with numbers in a row go for a lock one after the other: a GPU runs up to 64 threads in
