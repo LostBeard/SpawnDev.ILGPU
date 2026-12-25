@@ -1719,16 +1719,7 @@ namespace ILGPU
 
             #region Pow
 
-            // float-float / double-double helpers: a value is hi + lo with |lo| <= ulp(hi) / 2
-
-            private static void TwoSum(float a, float b, out float s, out float e)
-            {
-                s = Keep(a + b);
-                float bb = Keep(s - a);
-                // every partial kept: Apple's Metal regrouped (a - x1) + x2 + t, the caller's next low part t, into
-                // (a + t) - x1 + x2, where a + t rounds t away (pow 6 to 14 ulp on an Apple M6, 2026-12-15)
-                e = Keep(Keep(a - Keep(s - bb)) + Keep(b - bb));
-            }
+            // double-double helpers: a value is hi + lo with |lo| <= ulp(hi) / 2
 
             private static void TwoSum(double a, double b, out double s, out double e)
             {
@@ -1737,28 +1728,12 @@ namespace ILGPU
                 e = (a - (s - bb)) + (b - bb);
             }
 
-            private static void Mul(float ah, float al, float bh, float bl, out float h, out float l)
-            {
-                float p = ah * bh;
-                float e = MathF.FusedMultiplyAdd(ah, bh, -p) + (ah * bl + al * bh);
-                h = p + e;
-                l = e - (h - p);
-            }
-
             private static void Mul(double ah, double al, double bh, double bl, out double h, out double l)
             {
                 double p = ah * bh;
                 double e = Math.FusedMultiplyAdd(ah, bh, -p) + (ah * bl + al * bh);
                 h = p + e;
                 l = e - (h - p);
-            }
-
-            private static void Add(float ah, float al, float bh, float bl, out float h, out float l)
-            {
-                TwoSum(ah, bh, out float s, out float e);
-                e = Keep(e + (al + bl));                       // kept: Apple's Metal dropped the added low parts
-                h = Keep(s + e);
-                l = e - Keep(h - s);
             }
 
             private static void Add(double ah, double al, double bh, double bl, out double h, out double l)
@@ -1770,42 +1745,9 @@ namespace ILGPU
             }
 
             /// <summary>
-            /// log2 of a positive finite <paramref name="x"/> as hi + lo, to about 2^-40
-            /// relative: x = 2^k m with sqrt(2)/2 &lt;= m &lt; sqrt(2), and log2 m =
-            /// (2 / ln 2) atanh(s) with s = (m - 1) / (m + 1), |s| &lt;= 0.1716.
+            /// log2 of a positive finite <paramref name="x"/> as hi + lo: x = 2^k m with sqrt(2)/2 &lt;= m &lt; sqrt(2), and
+            /// log2 m = (2 / ln 2) atanh(s) with s = (m - 1) / (m + 1), |s| &lt;= 0.1716.
             /// </summary>
-            private static void Log2Extended(float x, out float hi, out float lo)
-            {
-                uint ix = Interop.FloatAsInt(x);
-                int k = 0;
-                if (ix < 0x00800000u)
-                {
-                    k = -25;                                   // subnormal: scale up
-                    ix = Interop.FloatAsInt(x * 33554432.0f);
-                }
-                ix += 0x3f800000u - 0x3f3504f3u;
-                k += (int)(ix >> 23) - 0x7f;
-                ix = (ix & 0x007fffffu) + 0x3f3504f3u;
-                float m = Interop.IntAsFloat(ix);
-
-                float num = m - 1.0f;                          // exact
-                TwoSum(m, 1.0f, out float dh, out float dl);
-                float sh = num / dh;
-                float sl = (MathF.FusedMultiplyAdd(-sh, dh, num) - sh * dl) / dh;
-
-                // t = s^2; atanh(s) = s + s t (1/3 + t (1/5 + t (1/7 + ...)))
-                float th = sh * sh;
-                float tl = MathF.FusedMultiplyAdd(sh, sh, -th) + 2.0f * sh * sl;
-                float q = th * (0.2f + th * (0.14285715f + th * (0.11111111f + th * (0.09090909f + th * (0.07692308f + th * 0.06666667f)))));
-                Add(0.3333333432674408f, -9.934107758624577e-09f, q, 0.0f, out float ih, out float il);
-                Mul(th, tl, ih, il, out float wh, out float wl);
-                Mul(sh, sl, wh, wl, out float swh, out float swl);
-                Add(sh, sl, swh, swl, out float ah, out float al);
-                Mul(2.885390043258667f, 3.851926067000022e-08f, ah, al, out float lh, out float ll);
-                Add(k, 0.0f, lh, ll, out hi, out lo);
-            }
-
-            /// <summary>The double-double version of <see cref="Log2Extended(float, out float, out float)"/>.</summary>
             private static void Log2Extended(double x, out double hi, out double lo)
             {
                 ulong u = Interop.FloatAsInt(x);
@@ -1839,72 +1781,147 @@ namespace ILGPU
             }
 
             /// <summary>
-            /// <paramref name="x"/> raised to <paramref name="y"/> with the .NET (C99) results
-            /// for zeros, infinities, NaN and negative bases: exp2(y log2 |x|) with log2 and the
-            /// product in float-float.
+            /// The results of <see cref="Pow(float, float)"/> for y = 0, x = 1, zeros, infinities and NaN (.NET, C99).
             /// </summary>
-            public static float Pow(float x, float y)
+            private static float PowSpecial(float x, float y)
             {
                 if (y == 0.0f || x == 1.0f)
                     return 1.0f;
                 if (float.IsNaN(x) || float.IsNaN(y))
                     return float.NaN;
-                float ay = Math.Abs(y);
-                // is y an integer, an odd one?
-                bool yInt = ay >= 16777216.0f || MathF.Truncate(y) == y;
-                bool yOdd = yInt && ay < 16777216.0f && ((int)y & 1) != 0;
-                float ax = Math.Abs(x);
                 if (float.IsInfinity(y))
                 {
+                    float ax = Math.Abs(x);
                     if (ax == 1.0f)
                         return 1.0f;                           // pow(-1, +-inf) = 1
                     return (ax < 1.0f) == (y < 0) ? float.PositiveInfinity : 0.0f;
                 }
-                bool negate = x < 0 && yOdd;
-                if (x == 0.0f || float.IsInfinity(x))
-                {
-                    // pow(+-0, y) and pow(+-inf, y)
-                    bool big = (x == 0.0f) == (y < 0);
-                    float r = big ? float.PositiveInfinity : 0.0f;
-                    return (float.IsNegative(x) && yOdd) ? -r : r;
-                }
-                if (x < 0 && !yInt)
-                    return float.NaN;
-                Log2Extended(ax, out float lh, out float ll);
-                // y log2 |x| far outside the range: decide before the error term of the
-                // product, which would turn an infinite product into NaN
-                float p0 = lh * y;
-                float ph, pl;
-                if (Math.Abs(p0) > 1024.0f)
-                {
-                    ph = p0;
-                    pl = 0.0f;
-                }
-                else
-                {
-                    Mul(lh, ll, y, 0.0f, out ph, out pl);
-                }
-                float result;
-                if (ph > 128.0f)
-                    result = float.PositiveInfinity;
-                else if (ph < -151.0f)
-                    result = 0.0f;
-                else
-                {
-                    float n = MathF.Round(ph);
-                    float f = (ph - n) + pl;                   // |f| <= 1/2 + tiny
-                    Mul(f, 0.0f, 0.6931471824645996f, -1.9046542121259336e-09f, out float gh, out float gl);
-                    float e = Exp(gh);
-                    result = ScaleB(MathF.FusedMultiplyAdd(e, gl, e), (int)n);
-                }
-                return negate ? -result : result;
+                // pow(+-0, y) and pow(+-inf, y)
+                float r = (x == 0.0f) == (y < 0) ? float.PositiveInfinity : 0.0f;
+                return float.IsNegative(x) && IsOdd(y) ? -r : r;
             }
 
-            // FMA-free float-float, for targets whose fused multiply-add is emulated (WebGPU: WGSL fma() may round the
-            // product, so MathF.FusedMultiplyAdd compiles to an integer routine on emulated 64-bit integers; Pow with it
-            // cost ~0.3 ns a call, ~20x the other accurate functions, 2026-12-14). Products are exact by Dekker /
-            // Veltkamp splitting instead, which needs the operations evaluated in order (WebGPU keeps it:
-            // FloatConstantChains). The values split here stay far below the 4097 x overflow (see PowWithoutFma).
+            /// <summary>Is <paramref name="y"/> an odd integer?</summary>
+            private static bool IsOdd(float y)
+            {
+                float half = Math.Abs(y) * 0.5f;
+                return MathF.Truncate(y) == y && MathF.Truncate(half) != half;
+            }
+
+            /// <summary>
+            /// The end of <see cref="Pow(float, float)"/> for finite x and y, x not 0: overflow, underflow and the sign.
+            /// </summary>
+            /// <param name="x">The base.</param>
+            /// <param name="y">The exponent.</param>
+            /// <param name="p">y log2 |x|.</param>
+            /// <param name="n">p rounded to an integer.</param>
+            /// <param name="e">2^(p - n).</param>
+            private static float PowResult(float x, float y, float p, int n, float e)
+            {
+                // two factors: 2^n itself can lie outside of the floats (-151 <= n <= 128). The first product is exact.
+                int half = n >> 1;
+                float result = e * Interop.IntAsFloat((uint)(127 + half) << 23) *
+                    Interop.IntAsFloat((uint)(127 + n - half) << 23);
+                if (p > 128.0f)
+                    result = float.PositiveInfinity;
+                if (p < -151.0f)
+                    result = 0.0f;
+                if (x < 0)
+                {
+                    if (MathF.Truncate(y) != y)
+                        return float.NaN;
+                    if (IsOdd(y))
+                        result = -result;
+                }
+                return result;
+            }
+
+            /// <summary>
+            /// Splits the bits of a positive finite float into 2^k m with sqrt(2)/2 &lt;= m &lt; sqrt(2).
+            /// </summary>
+            private static float SplitExponent(uint bits, out float k)
+            {
+                int e = -127;
+                if (bits < 0x00800000u)
+                {
+                    // subnormal: bits 2^-149, without arithmetic on a subnormal number (some GPUs take it for 0)
+                    bits = Interop.FloatAsInt((float)(int)bits);
+                    e = -127 - 149;
+                }
+                bits += 0x3f800000u - 0x3f3504f3u;
+                k = e + (int)(bits >> 23);
+                return Interop.IntAsFloat((bits & 0x007fffffu) + 0x3f3504f3u);
+            }
+
+            /// <summary>
+            /// <paramref name="x"/> raised to <paramref name="y"/> with the .NET (C99) results
+            /// for zeros, infinities, NaN and negative bases: exp2(y log2 |x|) with log2 and the
+            /// product as sums of two floats. At most 0.8 ulp off, 0.24 on average (measured on 65 million pairs).
+            /// </summary>
+            public static float Pow(float x, float y)
+            {
+                uint ix = Interop.FloatAsInt(x) & 0x7fffffffu;
+                if (ix - 1u >= 0x7f7fffffu || (Interop.FloatAsInt(y) & 0x7fffffffu) >= 0x7f800000u)
+                    return PowSpecial(x, y);                   // x is 0, or one of them infinite or NaN
+                float m = SplitExponent(ix, out float k);
+
+                // log2 m = (2 / ln 2) atanh(s), s = (m - 1) / (m + 1) = sh + sl, |s| <= 0.1716. The low parts make up for
+                // the error of the high ones, so one reciprocal does for both
+                float num = m - 1.0f;                          // exact
+                float d = m + 1.0f;
+                float dl = m - (d - 1.0f);
+                float r = 1.0f / d;
+                float sh = num * r;
+                float sl = MathF.FusedMultiplyAdd(-sh, dl, MathF.FusedMultiplyAdd(-sh, d, num)) * r;
+
+                // t = s^2; atanh(s) = s + s w, w = t (1/3 + t q(t))
+                float th = sh * sh;
+                float tl = MathF.FusedMultiplyAdd(sh, sh, -th) + 2.0f * sh * sl;
+                float q = th * MathF.FusedMultiplyAdd(th, MathF.FusedMultiplyAdd(th, 0.1170969307422638f, 0.14273551106452942f), 0.20000076293945312f);
+                float ih = 0.3333333432674408f + q;
+                float il = ((0.3333333432674408f - ih) + q) - 9.934107758624577e-09f;
+                float wh = th * ih;
+                float wl = MathF.FusedMultiplyAdd(th, il, MathF.FusedMultiplyAdd(tl, ih, MathF.FusedMultiplyAdd(th, ih, -wh)));
+                float vh = sh * wh;
+                float vl = MathF.FusedMultiplyAdd(sh, wl, MathF.FusedMultiplyAdd(sl, wh, MathF.FusedMultiplyAdd(sh, wh, -vh)));
+                float ah = sh + vh;
+                float al = ((sh - ah) + vh) + (vl + sl);
+
+                // log2 |x| = k + (2 / ln 2) atanh(s) = lh + ll
+                float ch = 2.885390043258667f * ah;
+                float cl = MathF.FusedMultiplyAdd(3.851926067000022e-08f, ah,
+                    MathF.FusedMultiplyAdd(2.885390043258667f, al, MathF.FusedMultiplyAdd(2.885390043258667f, ah, -ch)));
+                float lh = k + ch;
+                float ll = ((k - lh) + ch) + cl;
+
+                // y log2 |x| = ph + pl = n + f + fl
+                float ph = lh * y;
+                float pl = MathF.FusedMultiplyAdd(ll, y, MathF.FusedMultiplyAdd(lh, y, -ph));
+                float n = MathF.Round(ph);
+                float fh = ph - n;
+                float f = fh + pl;
+                float fl = (fh - f) + pl;
+
+                // 2^f = e^(gh + gl) = 1 + gh + (gl + gh^2 (1/2 + ...))
+                float gh = f * 0.6931471824645996f;
+                float gl = MathF.FusedMultiplyAdd(fl, 0.6931471824645996f,
+                    MathF.FusedMultiplyAdd(f, -1.9046542121259336e-09f, MathF.FusedMultiplyAdd(f, 0.6931471824645996f, -gh)));
+                float e = MathF.FusedMultiplyAdd(gh, 0.00019948164117522538f, 0.001393508049659431f);
+                e = MathF.FusedMultiplyAdd(gh, e, 0.008333203382790089f);
+                e = MathF.FusedMultiplyAdd(gh, e, 0.041666463017463684f);
+                e = MathF.FusedMultiplyAdd(gh, e, 0.1666666716337204f);
+                e = MathF.FusedMultiplyAdd(gh, e, 0.5f);
+                e = MathF.FusedMultiplyAdd(gh * gh, e, gl);
+                float one = 1.0f + gh;
+                e = one + (((1.0f - one) + gh) + e);
+                return PowResult(x, y, ph, (int)n, e);
+            }
+
+            // Without fused multiply-adds, for targets that emulate them (WebGPU: WGSL fma() may round the product, so
+            // MathF.FusedMultiplyAdd compiles to an integer routine on emulated 64-bit integers). The high parts have 12 bits
+            // instead, so that their products are exact (fdlibm's e_powf does it like this). Taking them from the bits of a
+            // number costs one operation, and no compiler can see through it; sums that must be evaluated in order go
+            // through Keep.
 
             /// <summary>
             /// <paramref name="x"/> unchanged, kept as computed: an error-free transform's rounded sum or product goes through
@@ -1929,122 +1946,65 @@ namespace ILGPU
                     typeof(Accurate).GetMethod(nameof(Keep))!,
                     createRedirect(typeof(Accurate).GetMethod(nameof(KeepIdentity))!));
 
-            /// <summary>a = hi + lo with hi holding the top 12 significant bits (Veltkamp).</summary>
-            private static void Split(float a, out float hi, out float lo)
-            {
-                float c = Keep(4097.0f * a);
-                hi = Keep(c - Keep(c - a));                    // kept: a - (c - t) regrouped as (a - c) + t is not exact
-                lo = a - hi;
-            }
-
-            /// <summary>a b = p + e exactly, without a fused multiply-add (Dekker).</summary>
-            private static void TwoProdWithoutFma(float a, float b, out float p, out float e)
-            {
-                p = Keep(a * b);
-                Split(a, out float ah, out float al);
-                Split(b, out float bh, out float bl);
-                e = Keep(Keep(Keep(Keep(ah * bh - p) + ah * bl) + al * bh) + al * bl);
-            }
-
-            private static void MulWithoutFma(float ah, float al, float bh, float bl, out float h, out float l)
-            {
-                TwoProdWithoutFma(ah, bh, out float p, out float e);
-                e = Keep(e + (ah * bl + al * bh));             // kept, as in Add
-                h = Keep(p + e);
-                l = e - Keep(h - p);
-            }
-
-            /// <summary><see cref="Log2Extended(float, out float, out float)"/> without fused multiply-adds.</summary>
-            private static void Log2ExtendedWithoutFma(float x, out float hi, out float lo)
-            {
-                uint ix = Interop.FloatAsInt(x);
-                int k = 0;
-                if (ix < 0x00800000u)
-                {
-                    k = -25;
-                    ix = Interop.FloatAsInt(x * 33554432.0f);
-                }
-                ix += 0x3f800000u - 0x3f3504f3u;
-                k += (int)(ix >> 23) - 0x7f;
-                ix = (ix & 0x007fffffu) + 0x3f3504f3u;
-                float m = Interop.IntAsFloat(ix);
-
-                float num = m - 1.0f;
-                TwoSum(m, 1.0f, out float dh, out float dl);
-                float sh = num / dh;
-                TwoProdWithoutFma(sh, dh, out float sp, out float se);
-                float sl = ((Keep(num - sp) - se) - sh * dl) / dh;
-
-                TwoProdWithoutFma(sh, sh, out float th, out float te);
-                float tl = te + 2.0f * sh * sl;
-                float q = th * (0.2f + th * (0.14285715f + th * (0.11111111f + th * (0.09090909f + th * (0.07692308f + th * 0.06666667f)))));
-                Add(0.3333333432674408f, -9.934107758624577e-09f, q, 0.0f, out float ih, out float il);
-                MulWithoutFma(th, tl, ih, il, out float wh, out float wl);
-                MulWithoutFma(sh, sl, wh, wl, out float swh, out float swl);
-                Add(sh, sl, swh, swl, out float ah, out float al);
-                MulWithoutFma(2.885390043258667f, 3.851926067000022e-08f, ah, al, out float lh, out float ll);
-                Add(k, 0.0f, lh, ll, out hi, out lo);
-            }
+            /// <summary>The 12 leading bits of <paramref name="x"/>: the product of two such numbers is exact.</summary>
+            private static float Leading(float x) => Interop.IntAsFloat(Interop.FloatAsInt(x) & 0xfffff000u);
 
             /// <summary>
-            /// <see cref="Pow(float, float)"/> without fused multiply-adds (the same results within the same bound): for
-            /// backends whose fma is emulated. The only large operand ever split is y, and only once |y log2 |x|| &lt;= 1024
-            /// (else the result is decided before) and |x| != 1, which bounds |y| by 1024 / log2(1 + 2^-23) ~ 6e9, far
-            /// below the 4097 y overflow.
+            /// <see cref="Pow(float, float)"/> without fused multiply-adds, as exact: for backends whose fma is emulated.
             /// </summary>
             public static float PowWithoutFma(float x, float y)
             {
-                if (y == 0.0f || x == 1.0f)
-                    return 1.0f;
-                if (float.IsNaN(x) || float.IsNaN(y))
-                    return float.NaN;
-                float ay = Math.Abs(y);
-                bool yInt = ay >= 16777216.0f || MathF.Truncate(y) == y;
-                bool yOdd = yInt && ay < 16777216.0f && ((int)y & 1) != 0;
-                float ax = Math.Abs(x);
-                if (float.IsInfinity(y))
-                {
-                    if (ax == 1.0f)
-                        return 1.0f;
-                    return (ax < 1.0f) == (y < 0) ? float.PositiveInfinity : 0.0f;
-                }
-                bool negate = x < 0 && yOdd;
-                if (x == 0.0f || float.IsInfinity(x))
-                {
-                    bool big = (x == 0.0f) == (y < 0);
-                    float r = big ? float.PositiveInfinity : 0.0f;
-                    return (float.IsNegative(x) && yOdd) ? -r : r;
-                }
-                if (x < 0 && !yInt)
-                    return float.NaN;
-                if (ax == 1.0f)
-                    return negate ? -1.0f : 1.0f;              // x = -1: log2 |x| = 0 would let a huge y reach the split
-                Log2ExtendedWithoutFma(ax, out float lh, out float ll);
-                float p0 = lh * y;
-                float ph, pl;
-                if (Math.Abs(p0) > 1024.0f)
-                {
-                    ph = p0;
-                    pl = 0.0f;
-                }
-                else
-                {
-                    MulWithoutFma(lh, ll, y, 0.0f, out ph, out pl);
-                }
-                float result;
-                if (ph > 128.0f)
-                    result = float.PositiveInfinity;
-                else if (ph < -151.0f)
-                    result = 0.0f;
-                else
-                {
-                    float n = MathF.Round(ph);
-                    float f = Keep(ph - n) + pl;
-                    MulWithoutFma(f, 0.0f, 0.6931471824645996f, -1.9046542121259336e-09f, out float gh, out float gl);
-                    float e = Exp(gh);
-                    result = ScaleB(e + e * gl, (int)n);
-                }
-                return negate ? -result : result;
+                uint ix = Interop.FloatAsInt(x) & 0x7fffffffu;
+                if (ix - 1u >= 0x7f7fffffu || (Interop.FloatAsInt(y) & 0x7fffffffu) >= 0x7f800000u)
+                    return PowSpecial(x, y);
+                float m = SplitExponent(ix, out float k);
+
+                // s = (m - 1) / (m + 1) = sh + sl
+                float num = m - 1.0f;                          // exact
+                float d = m + 1.0f;
+                float dh = Leading(d);
+                float dl = m - Keep(dh - 1.0f);
+                float r = 1.0f / d;
+                float s = num * r;
+                float sh = Leading(s);
+                float sl = (Keep(num - sh * dh) - sh * dl) * r;
+
+                // t = s^2; 3 atanh(s) = s (3 + t + R) = s (ih + il), R = 3 t^2 q(t)
+                float t = s * s;
+                float rest = 3.0f * t * t * (0.20000076293945312f + t * (0.14273551106452942f + t * 0.1170969307422638f)) + sl * (sh + s);
+                float t2 = sh * sh;                            // exact
+                float ih = Leading(3.0f + t2 + rest);
+                float il = rest - Keep(Keep(ih - 3.0f) - t2);
+                float u = sh * ih;                             // exact
+                float v = sl * ih + il * s;
+                float ah = Leading(u + v);
+                float al = v - Keep(ah - u);
+
+                // log2 |x| = k + (2 / (3 ln 2)) 3 atanh(s) = lh + ll
+                float ch = 0.961669921875f * ah;               // exact
+                float cl = 0.00012677205086220056f * ah + al * 0.9617967009544373f;
+                float lh = Leading(Keep(ch + cl) + k);
+                float ll = cl - Keep(Keep(lh - k) - ch);
+
+                // y log2 |x| = p + b = n + f + fl
+                float yh = Leading(y);
+                float p = yh * lh;                             // exact
+                float b = (y - yh) * lh + y * ll;
+                float product = Keep(p + b);
+                float n = MathF.Round(product);
+                float fh = Keep(p - n);
+                float f = Leading(fh + b);
+                float fl = b - Keep(f - fh);
+
+                // 2^f = e^(gh + gl) = 1 + gh + (gl + g^2 (1/2 + ...))
+                float gh = f * 0.693115234375f;                // exact
+                float gl = f * 3.194618329871446e-05f + fl * 0.6931471824645996f;
+                float g = gh + gl;
+                float e = 0.041666463017463684f + g * (0.008333203382790089f + g * (0.001393508049659431f + g * 0.00019948164117522538f));
+                e = g * g * (0.5f + g * (0.1666666716337204f + g * e)) + gl;
+                float one = Keep(1.0f + gh);
+                e = one + (Keep(Keep(1.0f - one) + gh) + e);
+                return PowResult(x, y, product, (int)n, e);
             }
 
             /// <summary>

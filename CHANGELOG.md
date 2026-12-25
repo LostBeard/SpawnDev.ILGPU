@@ -12,6 +12,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   0.6 ms (`AlgorithmCost_Report`). `Accelerator.NumMultiprocessors` is 64 and `MaxNumThreadsPerMultiprocessor` 1,024 now. `RNG` has more generators for it: the numbers of a seed are others than before on WebGPU.
 - **Scans take two launches and nothing else** on WebGPU, OpenCL and Velocity: between them they allocated a buffer, copied and submitted, for an order that launches of a stream have anyway. Each thread scans 16 consecutive elements between two
   barriers, before it was one (on all backends but WebGL).
+- **`MathF.Pow` with a third of the instructions and a smaller error**: at most 0.8 ulp off instead of 1.1, on CUDA without NVIDIA's libdevice, WebGPU, WebGL and Wasm. On an RTX 40 about 105 machine instructions run for a call instead of about 330.
+- **`Round` without a number of digits is one instruction on CUDA** (`cvt.rni`); it was a routine with branches. On all backends it multiplied and divided by 1 before.
 - **Fixed: an exclusive scan of several rounds in groups of one thread** (`ExclusiveScanWithBoundaries` and `ExclusiveScanNextIteration`) counted elements twice on the CPU and Velocity. Test `WarpGroupOperations_GroupsOfOneAndTwoThreads`.
 - **WebGPU: reductions and scans of a group take about 32 steps instead of 255 in a group of 256 threads.** One thread combined all values while the others waited. Now blocks of 16 threads (32 in groups of more than 512) combine theirs at the same time, and one
   thread the results of the blocks. `Reduce`, all scans and the radix sort use them. Sums of floats can differ in their last bits from before, because they are added in another order. Test `WarpGroupOperations_GroupsOfManySizes`.

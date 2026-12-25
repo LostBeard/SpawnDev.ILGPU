@@ -268,18 +268,6 @@ namespace ILGPU.Algorithms.PTX
             RegisterXMathRedirect(
                 manager,
                 PTXMathType,
-                "RoundToEven",
-                "RoundToEven",
-                typeof(float));
-            RegisterXMathRedirect(
-                manager,
-                PTXMathType,
-                "RoundToEven",
-                "RoundToEven",
-                typeof(double));
-            RegisterXMathRedirect(
-                manager,
-                PTXMathType,
                 "IEEERemainder",
                 "IEEERemainder",
                 typeof(float),
@@ -358,6 +346,8 @@ namespace ILGPU.Algorithms.PTX
 
             // Register PTX-only explicit vector memory intrinsics.
             RegisterMemoryIntrinsics(manager);
+            RegisterRoundToEven(manager, typeof(float));
+            RegisterRoundToEven(manager, typeof(double));
         }
     }
 }

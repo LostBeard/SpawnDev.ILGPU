@@ -36,6 +36,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public static void MathCostAtanKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Atan(-4f + (k & 7) * 1.1f + 1e-3f * v); io[i] = v; }
         public static void MathCostAtan2Kernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Atan2(-4f + (k & 7) * 1.1f + 1e-3f * v, 1.3f); io[i] = v; }
         public static void MathCostPowKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Pow(1.1f + (k & 7) * 0.4f + 1e-3f * v, 2.5f); io[i] = v; }
+        public static void MathCostPowVariableKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Pow(1.1f + (k & 7) * 0.4f + 1e-3f * v, 0.4f + (k & 3) * 0.7f); io[i] = v; }
         public static void MathCostSinKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Sin(0.3f + (k & 7) * 250f + 1e-3f * v); io[i] = v; }
         public static void MathCostCosKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Cos(0.3f + (k & 7) * 250f + 1e-3f * v); io[i] = v; }
         public static void MathCostLogKernel(Index1D i, ArrayView<float> io, int n) { float v = io[i]; for (int k = 0; k < n; k++) v = MathF.Log(0.2f + (k & 7) * 0.7f + 1e-3f * v); io[i] = v; }
@@ -45,7 +46,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             ("exp", MathCostExpKernel), ("tanh", MathCostTanhKernel), ("sinh", MathCostSinhKernel), ("cosh", MathCostCoshKernel),
             ("asin", MathCostAsinKernel), ("acos", MathCostAcosKernel), ("atan", MathCostAtanKernel), ("atan2", MathCostAtan2Kernel),
-            ("pow", MathCostPowKernel), ("sin", MathCostSinKernel), ("cos", MathCostCosKernel), ("log", MathCostLogKernel), ("log2", MathCostLog2Kernel),
+            ("pow", MathCostPowKernel), ("pow, variable exponent", MathCostPowVariableKernel), ("sin", MathCostSinKernel), ("cos", MathCostCosKernel), ("log", MathCostLogKernel), ("log2", MathCostLog2Kernel),
         };
 
         /// <summary>ns per call of each function (the loop's own cost subtracted; best of 3 after a warm-up).</summary>

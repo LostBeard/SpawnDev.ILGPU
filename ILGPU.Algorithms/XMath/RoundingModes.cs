@@ -622,6 +622,9 @@ namespace ILGPU.Algorithms
                 int digits,
                 MidpointRounding mode)
             {
+                if (digits <= 0)
+                    return RoundToInteger(value, mode);
+
                 var result = value;
 
                 // Only need to do work if the supplied value is smaller than the minimum
@@ -630,11 +633,9 @@ namespace ILGPU.Algorithms
                     1e8f)
                 {
                     // Shift the input value by the number of digits requested.
-                    // If digits < 0, fallback to 0 digits.
                     // If digits > 6, fallback to 6.
                     float multiplier = digits switch
                         {
-                            int d when d <= 0 => 1e0f,
                             1 => 1e1f,
                             2 => 1e2f,
                             3 => 1e3f,
@@ -643,38 +644,47 @@ namespace ILGPU.Algorithms
                             _ => 1e6f
                         };
 
-                    // NOTE: net471 and netstandard2.1 only support the first two modes:
-                    // In order to fully support netcoreapp3.1 and net5.0, we convert
-                    // the mode to an integer.
-                    //
-                    // This is also a workaround for the T4 template not supporting the
-                    // newer rounding modes.
-                    //
-                    // This has the side effect of adding extra functionality to net471
-                    // and netstandard2.1.
-                    //
-                    // 0 - MidpointRounding.ToEven
-                    // 1 - MidpointRounding.AwayFromZero
-                    // 2 - MidpointRounding.ToZero
-                    // 3 - MidpointRounding.ToNegativeInfinity
-                    // 4 - MidpointRounding.ToPositiveInfinity
-                    //
-                    // If the rounding mode is out of range, fallback to the
-                    // default MidpointRounding.ToEven.
-                    result *= multiplier;
-                    result = (int)mode switch
-                    {
-                        0 => XMath.RoundToEven(result),
-                        1 => XMath.RoundAwayFromZero(result),
-                        2 => RoundToZero(result),
-                        3 => RoundToNegativeInfinity(result),
-                        4 => RoundToPositiveInfinity(result),
-                        _ => XMath.RoundToEven(result)
-                    };
-                    result /= multiplier;
+                    result = RoundToInteger(result * multiplier, mode) / multiplier;
                 }
 
                 return result;
+            }
+
+            /// <summary>
+            /// Rounds to an integral value.
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static float RoundToInteger(
+                float value,
+                MidpointRounding mode)
+            {
+                // NOTE: net471 and netstandard2.1 only support the first two modes:
+                // In order to fully support netcoreapp3.1 and net5.0, we convert
+                // the mode to an integer.
+                //
+                // This is also a workaround for the T4 template not supporting the
+                // newer rounding modes.
+                //
+                // This has the side effect of adding extra functionality to net471
+                // and netstandard2.1.
+                //
+                // 0 - MidpointRounding.ToEven
+                // 1 - MidpointRounding.AwayFromZero
+                // 2 - MidpointRounding.ToZero
+                // 3 - MidpointRounding.ToNegativeInfinity
+                // 4 - MidpointRounding.ToPositiveInfinity
+                //
+                // If the rounding mode is out of range, fallback to the
+                // default MidpointRounding.ToEven.
+                return (int)mode switch
+                {
+                    0 => XMath.RoundToEven(value),
+                    1 => XMath.RoundAwayFromZero(value),
+                    2 => RoundToZero(value),
+                    3 => XMath.Floor(value),
+                    4 => XMath.Ceiling(value),
+                    _ => XMath.RoundToEven(value)
+                };
             }
 
             /// <summary>
@@ -732,6 +742,9 @@ namespace ILGPU.Algorithms
                 int digits,
                 MidpointRounding mode)
             {
+                if (digits <= 0)
+                    return RoundToInteger(value, mode);
+
                 var result = value;
 
                 // Only need to do work if the supplied value is smaller than the minimum
@@ -740,11 +753,9 @@ namespace ILGPU.Algorithms
                     1e16)
                 {
                     // Shift the input value by the number of digits requested.
-                    // If digits < 0, fallback to 0 digits.
                     // If digits > 15, fallback to 15.
                     double multiplier = digits switch
                         {
-                            int d when d <= 0 => 1e0,
                             1 => 1e1,
                             2 => 1e2,
                             3 => 1e3,
@@ -762,38 +773,47 @@ namespace ILGPU.Algorithms
                             _ => 1e15
                         };
 
-                    // NOTE: net471 and netstandard2.1 only support the first two modes:
-                    // In order to fully support netcoreapp3.1 and net5.0, we convert
-                    // the mode to an integer.
-                    //
-                    // This is also a workaround for the T4 template not supporting the
-                    // newer rounding modes.
-                    //
-                    // This has the side effect of adding extra functionality to net471
-                    // and netstandard2.1.
-                    //
-                    // 0 - MidpointRounding.ToEven
-                    // 1 - MidpointRounding.AwayFromZero
-                    // 2 - MidpointRounding.ToZero
-                    // 3 - MidpointRounding.ToNegativeInfinity
-                    // 4 - MidpointRounding.ToPositiveInfinity
-                    //
-                    // If the rounding mode is out of range, fallback to the
-                    // default MidpointRounding.ToEven.
-                    result *= multiplier;
-                    result = (int)mode switch
-                    {
-                        0 => XMath.RoundToEven(result),
-                        1 => XMath.RoundAwayFromZero(result),
-                        2 => RoundToZero(result),
-                        3 => RoundToNegativeInfinity(result),
-                        4 => RoundToPositiveInfinity(result),
-                        _ => XMath.RoundToEven(result)
-                    };
-                    result /= multiplier;
+                    result = RoundToInteger(result * multiplier, mode) / multiplier;
                 }
 
                 return result;
+            }
+
+            /// <summary>
+            /// Rounds to an integral value.
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static double RoundToInteger(
+                double value,
+                MidpointRounding mode)
+            {
+                // NOTE: net471 and netstandard2.1 only support the first two modes:
+                // In order to fully support netcoreapp3.1 and net5.0, we convert
+                // the mode to an integer.
+                //
+                // This is also a workaround for the T4 template not supporting the
+                // newer rounding modes.
+                //
+                // This has the side effect of adding extra functionality to net471
+                // and netstandard2.1.
+                //
+                // 0 - MidpointRounding.ToEven
+                // 1 - MidpointRounding.AwayFromZero
+                // 2 - MidpointRounding.ToZero
+                // 3 - MidpointRounding.ToNegativeInfinity
+                // 4 - MidpointRounding.ToPositiveInfinity
+                //
+                // If the rounding mode is out of range, fallback to the
+                // default MidpointRounding.ToEven.
+                return (int)mode switch
+                {
+                    0 => XMath.RoundToEven(value),
+                    1 => XMath.RoundAwayFromZero(value),
+                    2 => RoundToZero(value),
+                    3 => XMath.Floor(value),
+                    4 => XMath.Ceiling(value),
+                    _ => XMath.RoundToEven(value)
+                };
             }
 
             /// <summary>

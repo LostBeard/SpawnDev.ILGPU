@@ -21,14 +21,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var scan = accelerator.CreateScan<int, Stride1D.Dense, Stride1D.Dense, AddInt32>(ScanKind.Inclusive);
             var sort = accelerator.CreateRadixSort<int, Stride1D.Dense, AscendingInt32>();
             var sortPairs = accelerator.CreateRadixSortPairs<int, Stride1D.Dense, int, Stride1D.Dense, AscendingInt32>();
-            bool software = accelerator.AcceleratorType is AcceleratorType.WebGL or AcceleratorType.Wasm or AcceleratorType.Velocity;
-            foreach (int n in software ? new[] { 1 << 16, 1 << 20 } : new[] { 1 << 16, 1 << 20, 1 << 23 })
+            double slowest = 0;
+            foreach (int n in new[] { 1 << 16, 1 << 20, 1 << 23 })
             {
+                // each size has 16 or 8 times the elements of the one before: processors and software renderers stop where one launch would take seconds
+                if (slowest * 16 > 2_000) break;
+                long tempLength = Math.Max(accelerator.ComputeRadixSortPairsTempStorageSize<int, int, AscendingInt32>(n), accelerator.ComputeScanTempStorageSize<int>(n));
+                if (tempLength * sizeof(int) > accelerator.MaxBufferLengthInBytes) break;
                 var numbers = new int[n]; var random = new Random(5);
                 for (int i = 0; i < n; i++) numbers[i] = random.Next(int.MinValue, int.MaxValue);
                 using var source = accelerator.Allocate1D(numbers); using var keys = accelerator.Allocate1D<int>(n); using var values = accelerator.Allocate1D<int>(n);
                 using var one = accelerator.Allocate1D<int>(1);
-                using var temp = accelerator.Allocate1D<int>(Math.Max(accelerator.ComputeRadixSortPairsTempStorageSize<int, int, AscendingInt32>(n), accelerator.ComputeScanTempStorageSize<int>(n)));
+                using var temp = accelerator.Allocate1D<int>(tempLength);
                 async Task<double> Time(Action launch)
                 {
                     double best = double.MaxValue;
@@ -39,6 +43,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         launch(); await accelerator.SynchronizeAsync();
                         if (r > 0) best = Math.Min(best, watch.Elapsed.TotalMilliseconds);   // the first one compiles
                     }
+                    slowest = Math.Max(slowest, best);
                     return best;
                 }
                 double tReduce = await Time(() => reduce(stream, source.View, one.View.AsContiguous()));
