@@ -371,11 +371,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         // Groups smaller than a warp or a block of the shared memory algorithms, and with a last one that is not full
         [TestMethod]
-        public async Task WarpGroupOperations_GroupsOfManySizes() => await WgSizesTest(2, 3, 15, 16, 17, 31, 33, 47, 48, 100);
+        public async Task WarpGroupOperations_GroupsOfManySizes() => await WgSizesTest(3, 15, 16, 17, 31, 33, 47, 48, 100);
 
         // PoCL cannot run it: its compiler leaves out a function of its own for such groups
         [TestMethod]
-        public async Task WarpGroupOperations_GroupOfOneThread() => await WgSizesTest(1);
+        public async Task WarpGroupOperations_GroupsOfOneAndTwoThreads() => await WgSizesTest(1, 2);
 
         async Task WgSizesTest(params int[] sizes) => await RunTest(async accelerator =>
         {

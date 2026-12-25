@@ -383,25 +383,17 @@ namespace ILGPU.IR.Construction
                 Value peekedValue,
                 ref MarkerProvider markerProvider)
             {
+                if (peekedValue.Type is PointerType)
+                {
+                    return GetAddressType(GetReachingValues(var, ref markerProvider)) ??
+                        peekedValue.Type;
+                }
                 if (peekedValue.BasicValueType != BasicValueType.Int1)
                     return peekedValue.Type;
 
                 var widest = BasicValueType.Int1;
-                int marker = markerProvider.CreateMarker();
-                var toVisit = new Stack<BasicBlock>();
-                foreach (var predecessor in Block.Predecessors)
-                    toVisit.Push(predecessor);
-                while (toVisit.Count > 0)
+                foreach (var other in GetReachingValues(var, ref markerProvider))
                 {
-                    var container = Parent[toVisit.Pop()];
-                    if (!container.IsProcessed || !container.Mark(marker))
-                        continue;
-                    if (!container.values.TryGetValue(var, out Value? other))
-                    {
-                        foreach (var predecessor in container.Block.Predecessors)
-                            toVisit.Push(predecessor);
-                        continue;
-                    }
                     var otherType = other.BasicValueType;
                     if (otherType >= BasicValueType.Int8 &&
                         otherType <= BasicValueType.Int64 &&
@@ -417,6 +409,92 @@ namespace ILGPU.IR.Construction
                 if (widest < BasicValueType.Int32)
                     widest = BasicValueType.Int32;
                 return Builder.GetPrimitiveType(widest);
+            }
+
+            /// <summary>
+            /// Returns the values known so far that reach this block as the value of
+            /// <paramref name="var"/>.
+            /// </summary>
+            private List<Value> GetReachingValues(
+                TVariable var,
+                ref MarkerProvider markerProvider)
+            {
+                var result = new List<Value>();
+                int marker = markerProvider.CreateMarker();
+                var toVisit = new Stack<BasicBlock>();
+                foreach (var predecessor in Block.Predecessors)
+                    toVisit.Push(predecessor);
+                while (toVisit.Count > 0)
+                {
+                    var container = Parent[toVisit.Pop()];
+                    if (!container.IsProcessed || !container.Mark(marker))
+                        continue;
+                    if (!container.values.TryGetValue(var, out Value? other))
+                    {
+                        foreach (var predecessor in container.Block.Predecessors)
+                            toVisit.Push(predecessor);
+                        continue;
+                    }
+                    result.Add(other);
+                }
+                return result;
+            }
+
+            /// <summary>
+            /// The type for several addresses. In `flag ? p : null` the second one is a
+            /// number without a type, and the addresses can lie in different kinds of
+            /// memory.
+            /// </summary>
+            private PointerType? GetAddressType(List<Value> addresses)
+            {
+                PointerType? result = null;
+                foreach (var address in addresses)
+                {
+                    if (address.Type is not PointerType type ||
+                        AddressComparison.IsNull(address))
+                    {
+                        continue;
+                    }
+                    if (result is null)
+                    {
+                        result = type;
+                        continue;
+                    }
+                    result = Builder.CreatePointerType(
+                        result.ElementType.IsVoidType
+                        ? type.ElementType
+                        : result.ElementType,
+                        result.AddressSpace == type.AddressSpace
+                        ? result.AddressSpace
+                        : MemoryAddressSpace.Generic);
+                }
+                return result;
+            }
+
+            /// <summary>
+            /// Gives an address the type of the phi it goes into.
+            /// </summary>
+            private static Value ConvertAddress(
+                IRBuilder builder,
+                Location location,
+                Value address,
+                PointerType targetType)
+            {
+                if (AddressComparison.IsNull(address))
+                    return builder.CreateNull(location, targetType);
+                if (address.Type is not PointerType type ||
+                    targetType.AddressSpace != MemoryAddressSpace.Generic &&
+                    targetType.AddressSpace != type.AddressSpace)
+                {
+                    return address;
+                }
+                return builder.CreatePointerCast(
+                    location,
+                    builder.CreateAddressSpaceCast(
+                        location,
+                        address,
+                        targetType.AddressSpace),
+                    targetType.ElementType);
             }
 
             /// <summary>
@@ -448,6 +526,15 @@ namespace ILGPU.IR.Construction
                             incompletePhi.Location,
                             value,
                             primitiveType);
+                    }
+                    else if (incompletePhi.PhiType is PointerType pointerType &&
+                        value.Type != pointerType)
+                    {
+                        value = ConvertAddress(
+                            valueContainer.Builder,
+                            incompletePhi.Location,
+                            value,
+                            pointerType);
                     }
 
                     // Set argument value

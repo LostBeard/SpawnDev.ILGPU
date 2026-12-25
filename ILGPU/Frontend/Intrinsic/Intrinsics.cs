@@ -433,6 +433,13 @@ namespace ILGPU.Frontend.Intrinsic
                     return CompareAddresses(ref context, CompareKind.GreaterThan);
                 case nameof(Unsafe.IsAddressGreaterThanOrEqualTo):
                     return CompareAddresses(ref context, CompareKind.GreaterEqual);
+                case nameof(Unsafe.NullRef):
+                    return context.Builder.CreateNull(
+                        context.Location,
+                        context.Builder.CreatePointerType(
+                            context.Builder.CreateType(
+                                context.Method.GetGenericArguments()[0]),
+                            MemoryAddressSpace.Generic));
                 case nameof(Unsafe.IsNullRef):
                     return context.Builder.CreateCompare(
                         context.Location,

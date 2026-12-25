@@ -210,7 +210,7 @@ namespace ILGPU.Frontend
         /// <param name="value">The value to convert.</param>
         /// <param name="targetType">The required target type.</param>
         /// <param name="flags">The conversion flags.</param>
-        private Value Convert(
+        public Value Convert(
             Value value,
             TypeNode targetType,
             ConvertFlags flags) =>

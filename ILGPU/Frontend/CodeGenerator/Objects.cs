@@ -235,10 +235,9 @@ namespace ILGPU.Frontend
         private void MakeLoadObject(Type type)
         {
             var address = Block.Pop();
-            var targetElementType = Builder.CreateType(type);
             Block.Push(CreateLoad(
                 address,
-                targetElementType,
+                GetIndirectType(type, address),
                 type.ToTargetUnsignedFlags()));
         }
 
@@ -248,11 +247,28 @@ namespace ILGPU.Frontend
         /// <param name="type">The target type.</param>
         private void MakeStoreObject(Type type)
         {
-            var typeNode = Builder.CreateType(type);
-            var value = Block.Pop(typeNode, ConvertFlags.None);
+            var value = Block.Pop();
             var address = Block.Pop();
-            CreateStore(address, value);
+            CreateStore(
+                address,
+                Block.Convert(
+                    value,
+                    GetIndirectType(type, address),
+                    ConvertFlags.None));
         }
+
+        /// <summary>
+        /// The type of a value that is read or written through an address. A pointer
+        /// variable or field is a native integer there (`cursor.Position++`), which would
+        /// lose what it points to.
+        /// </summary>
+        /// <param name="type">The type of the instruction.</param>
+        /// <param name="address">The address.</param>
+        private TypeNode GetIndirectType(Type type, Value address) =>
+            type == Disassembler.NativePtrType &&
+            address.Type is PointerType { ElementType: PointerType pointerType }
+            ? pointerType
+            : Builder.CreateType(type);
 
         /// <summary>
         /// Loads the size of the type (in bytes).

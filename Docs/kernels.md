@@ -674,12 +674,23 @@ static unsafe void PointerKernel(Index1D i, ArrayView<int> data, ArrayView<int> 
 
 WebGPU and WebGL have no pointers. ILGPU turns each address into the index of the view (or array, or local variable) it goes back to, so there:
 
-- a pointer chosen at run time must point into ONE view in all cases;
+- a pointer chosen at run time must point into ONE view in all cases, or be `null` (5.4.99+);
 - a part of a number can be read everywhere, but written in local variables only: in a buffer, another thread could write the rest of the same number at the same time;
 - two addresses can be compared if they lie in one buffer or array, or if one of them lies in an array or variable of the kernel. Whether two views are the same buffer is not known there;
 - a position within a structure in a buffer must be known when the kernel is compiled: a field is, `data[i].V[3]` is (a fixed buffer or an inline array), `data[i].V[k]` with a variable `k` is not. Copy the structure into a variable first (see below).
 
 What is not possible is refused when the kernel is compiled (`UnsupportedKernelFeatureException`).
+
+`null` works on all backends since 5.4.99, for pointers and for references (`Unsafe.NullRef`, `Unsafe.IsNullRef`), also as a field of a structure or an argument:
+
+```csharp
+int* best = null;
+for (int* p = start; p < end; p++)
+    if (best == null || *p < *best) best = p;
+output[i] = best != null ? *best : -1;
+```
+
+A test for `null` reads a `bool` that ILGPU keeps beside such a pointer. Do not test it as a number (`(long)p == 0`): the first element of a buffer has the number 0 in a shader.
 
 ## Spans and Tables of Constants (5.4.99+)
 

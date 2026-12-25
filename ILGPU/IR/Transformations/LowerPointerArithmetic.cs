@@ -207,6 +207,30 @@ namespace ILGPU.IR.Transformations
         internal static bool IsChosen(Value value) =>
             value.Type is PointerType && (value is Predicate || value is PhiValue);
 
+        /// <summary>
+        /// Returns true for an address that null is chosen for in some cases. Its index is
+        /// 0 then: nothing reads it, and a bool beside it says that it is null.
+        /// </summary>
+        private static bool CanBeNull(Value value)
+        {
+            if (IsChosen(value))
+            {
+                foreach (var operand in Operands(value))
+                {
+                    if (AddressComparison.IsNull(operand))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static IEnumerable<Value> Operands(Value chosen)
+        {
+            // The first operand of a predicate is its condition
+            for (int i = chosen is Predicate ? 1 : 0; i < chosen.Nodes.Length; ++i)
+                yield return chosen[i].Resolve();
+        }
+
         /// <summary>The address the given one is computed from, or null.</summary>
         private static Value? GetBase(Value address) => address switch
         {
@@ -289,7 +313,8 @@ namespace ILGPU.IR.Transformations
                 foreach (var entry in block)
                 {
                     Value value = entry.Value;
-                    moved |= IsMovedAddress(value) || value is PointerAsIntCast;
+                    moved |= IsMovedAddress(value) || value is PointerAsIntCast ||
+                        CanBeNull(value);
                 }
             }
             return moved && new Lowering(builder).Perform();
@@ -306,9 +331,12 @@ namespace ILGPU.IR.Transformations
             private readonly HashSet<PointerAsIntCast> refused =
                 new HashSet<PointerAsIntCast>();
 
+            private readonly NullTests nullTests;
+
             public Lowering(Method.Builder builder)
             {
                 this.builder = builder;
+                nullTests = new NullTests(builder);
             }
 
             public bool Perform()
@@ -377,17 +405,10 @@ namespace ILGPU.IR.Transformations
                     return GetBase(value) is { } source && moved.Contains(source);
                 foreach (var operand in Operands(value))
                 {
-                    if (moved.Contains(operand))
+                    if (moved.Contains(operand) || AddressComparison.IsNull(operand))
                         return true;
                 }
                 return false;
-            }
-
-            private static IEnumerable<Value> Operands(Value chosen)
-            {
-                // The first operand of a predicate is its condition
-                for (int i = chosen is Predicate ? 1 : 0; i < chosen.Nodes.Length; ++i)
-                    yield return chosen[i].Resolve();
             }
 
             #region Forms
@@ -441,9 +462,15 @@ namespace ILGPU.IR.Transformations
                             work.Push(whenFalse);
                             continue;
                         }
+                        if (AddressComparison.IsNull(whenTrue))
+                            trueForm = falseForm;
+                        else if (AddressComparison.IsNull(whenFalse))
+                            falseForm = trueForm;
                         forms[address] = trueForm is null || falseForm is null ||
                             !trueForm.Root.Matches(falseForm.Root)
                             ? null
+                            : trueForm == falseForm
+                            ? trueForm
                             : new Form(trueForm.Root).Add(
                                 CreatePredicate(predicate, trueForm, falseForm),
                                 SizeOf(ElementTypeOf(address)));
@@ -499,6 +526,8 @@ namespace ILGPU.IR.Transformations
                 while (work.Count > 0)
                 {
                     var address = work.Pop();
+                    if (AddressComparison.IsNull(address))
+                        continue;
                     if (IsChosen(address))
                     {
                         foreach (var operand in Operands(address))
@@ -535,7 +564,16 @@ namespace ILGPU.IR.Transformations
                     for (int i = 0, e = source.Nodes.Length; i < e; ++i)
                     {
                         var operand = source.Nodes[i].Resolve();
-                        var form = Resolve(operand).AsNotNull();
+                        if (Resolve(operand) is not { } form)
+                        {
+                            // Null
+                            var block = builder[source.Sources[i]];
+                            block.SetupInsertPositionToEnd();
+                            index.AddArgument(
+                                source.Sources[i],
+                                block.CreatePrimitiveValue(source.Location, 0));
+                            continue;
+                        }
                         // The index of another address in a loop is there already
                         index.AddArgument(
                             source.Sources[i],
@@ -1133,6 +1171,12 @@ namespace ILGPU.IR.Transformations
             /// </summary>
             private bool Lower(CompareValue compare)
             {
+                if (NullTests.GetTestedAddress(compare) is { } tested &&
+                    NullTests.ReachesNull(tested))
+                {
+                    nullTests.Lower(compare, tested);
+                    return true;
+                }
                 if (compare.Left.Resolve() is not PointerAsIntCast leftAddress ||
                     forms[leftAddress.Value.Resolve()] is not { } left)
                 {
@@ -1149,6 +1193,8 @@ namespace ILGPU.IR.Transformations
                 {
                     return false;
                 }
+                bool canBothBeNull = NullTests.ReachesNull(leftAddress.Value.Resolve()) &&
+                    NullTests.ReachesNull(rightAddress.Value.Resolve());
                 if (!left.Root.Matches(right.Root))
                 {
                     if (AddressComparison.TryCompare(
@@ -1156,7 +1202,13 @@ namespace ILGPU.IR.Transformations
                         right.Root.Source,
                         compare.Kind) is { } known)
                     {
-                        return Decide(compare, known);
+                        return canBothBeNull
+                            ? ReplaceWithNullTests(
+                                compare,
+                                leftAddress,
+                                rightAddress,
+                                areEqual: null)
+                            : Decide(compare, known);
                     }
                     if (compare.Kind is CompareKind.Equal or CompareKind.NotEqual)
                     {
@@ -1176,13 +1228,67 @@ namespace ILGPU.IR.Transformations
                         break;
                     }
                 }
+                bool isEquality = compare.Kind is CompareKind.Equal or CompareKind.NotEqual;
+                Value result = block.CreateCompare(
+                    location,
+                    CreateIndex(block, location, left, size),
+                    CreateIndex(block, location, right, size),
+                    isEquality ? CompareKind.Equal : compare.Kind);
+                if (isEquality)
+                {
+                    return ReplaceWithNullTests(
+                        compare,
+                        leftAddress,
+                        rightAddress,
+                        areEqual: result);
+                }
+                Replace(compare, result);
+                return true;
+            }
+
+            /// <summary>
+            /// Two addresses are equal if both are null, or if none is and they are at the
+            /// same place.
+            /// </summary>
+            /// <param name="compare">The comparison.</param>
+            /// <param name="left">The left address.</param>
+            /// <param name="right">The right address.</param>
+            /// <param name="areEqual">
+            /// Says whether they are at the same place. Null if they never are.
+            /// </param>
+            private bool ReplaceWithNullTests(
+                CompareValue compare,
+                PointerAsIntCast left,
+                PointerAsIntCast right,
+                Value? areEqual)
+            {
+                if (compare.Kind is not (CompareKind.Equal or CompareKind.NotEqual))
+                    return false;
+                var location = compare.Location;
+                var leftIsNull = nullTests.Create(left.Value.Resolve(), compare);
+                var rightIsNull = nullTests.Create(right.Value.Resolve(), compare);
+                var block = PositionAt(compare);
+                Value And(Value first, Value second) =>
+                    block.CreateArithmetic(
+                        location,
+                        first,
+                        second,
+                        BinaryArithmeticKind.And);
+                Value Not(Value value) =>
+                    block.CreateArithmetic(location, value, UnaryArithmeticKind.Not);
+
+                Value result = And(leftIsNull, rightIsNull);
+                if (areEqual is not null)
+                {
+                    result = block.CreateArithmetic(
+                        location,
+                        result,
+                        And(And(Not(leftIsNull), Not(rightIsNull)), areEqual.Resolve()),
+                        BinaryArithmeticKind.Or);
+                }
                 Replace(
                     compare,
-                    block.CreateCompare(
-                        location,
-                        CreateIndex(block, location, left, size),
-                        CreateIndex(block, location, right, size),
-                        compare.Kind));
+                    compare.Kind == CompareKind.Equal ? result : Not(result));
                 return true;
             }
 

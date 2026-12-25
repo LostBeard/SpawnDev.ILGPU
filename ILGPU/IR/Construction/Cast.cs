@@ -120,6 +120,14 @@ namespace ILGPU.IR.Construction
                 type = cast.SourceType;
             }
 
+            // Null has no number that is right in every address space
+            if (type is PointerType pointerType && AddressComparison.IsNull(node))
+            {
+                return CreateNull(
+                    location,
+                    CreatePointerType(pointerType.ElementType, targetAddressSpace));
+            }
+
             var sourceAddressSpace = type.AddressSpace;
             return sourceAddressSpace == targetAddressSpace
                 ? (ValueReference)node

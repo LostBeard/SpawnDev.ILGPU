@@ -176,7 +176,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             var stream = accelerator.DefaultStream;
             var permute = accelerator.CreatePermutation<int, Stride1D.Dense, TRandomProvider>();
-            foreach (int n in AlgorithmLengths)
+            // WebGL sorts without groups: the lengths around their sizes are nothing special, and each one takes seconds without a GPU
+            foreach (int n in accelerator.AcceleratorType == AcceleratorType.WebGL ? [1, 2, 65, 1000, 10007] : AlgorithmLengths)
             {
                 using var buffer = accelerator.Allocate1D(Enumerable.Range(0, n).ToArray());
                 using var temp = accelerator.Allocate1D<int>(accelerator.ComputePermutationTempStorageSize<int>(n));

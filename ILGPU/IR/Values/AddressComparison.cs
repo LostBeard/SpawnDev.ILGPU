@@ -25,6 +25,30 @@ namespace ILGPU.IR.Values
     static class AddressComparison
     {
         /// <summary>
+        /// Returns true for null itself, whatever it is said to point to.
+        /// </summary>
+        public static bool IsNull(Value address)
+        {
+            while (true)
+            {
+                address = address.Resolve();
+                switch (address)
+                {
+                    case NullValue:
+                        return address.Type is PointerType;
+                    case IntAsPointerCast cast:
+                        return cast.Value.IsPrimitive(0);
+                    case PointerCast:
+                    case AddressSpaceCast:
+                        address = ((CastValue)address).Value;
+                        break;
+                    default:
+                        return false;
+                }
+            }
+        }
+
+        /// <summary>
         /// Returns the value an address is computed from.
         /// </summary>
         /// <param name="address">The address.</param>

@@ -80,6 +80,42 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Span<int> b = a; ReadOnlySpan<int> t = [3, 1, 4, 1, 5];
             fixed (int* p = a, q = b, r = t) { p[1] += 5; o[i] = p[i.X % 4] + 3 * *(q + 1) + 5 * r[i.X % 5] + (a != null ? 7 : 11); }
         }
+        // null as "nothing found yet"
+        static unsafe void PtrNullBest(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            fixed (int* q = &v[i]) { int* best = null; for (int* p = q; p < q + 8; p++) if (best == null || (*p & 1023) < (*best & 1023)) best = p; o[i] = *best + (int)(best - q); }
+        }
+        static unsafe void PtrNullFind(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            fixed (int* q = &v[0]) { int* found = null; for (int k = 0; k < 6; k++) if ((q[k] & 7) == i.X) { found = q + k; break; } o[i] = found != null ? *found : -1; }
+        }
+        static unsafe void PtrNullChosen(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            fixed (int* q = &v[0])
+            {
+                int* p = i % 2 == 0 ? q + i : null, r = i % 3 == 0 ? q + i : null; byte* b = null; if (i % 4 == 1) b = (byte*)q + i;
+                o[i] = (p != null ? *p & 63 : 77) + (p == r ? 100 : 200) + (p != r ? 1000 : 2000) + (b == null ? 10000 : 20000 + *b);
+            }
+        }
+        static unsafe void PtrNullLocal(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            int x = v[i], y = 5; int* p = null; if (i % 3 == 1) p = &x; int* z = &y; if (i % 3 == 2) z = null;
+            if (p != null) *p += 1; if (z != null) *z += 2; o[i] = (p == null ? 3 : *p) + (z == null ? 100 : *z) + x + y;
+        }
+        static unsafe int PtrReadOr(int* p, int other) => p != null ? *p : other;
+        static unsafe void PtrNullArgument(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            fixed (int* q = &v[0]) o[i] = PtrReadOr(null, 5) + PtrReadOr(q + i, 6) + PtrReadOr(i % 2 == 0 ? null : q + 1, 9);
+        }
+        unsafe struct PtrCursor { public int* At; public int Count; }
+        static unsafe void PtrNullField(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            fixed (int* q = &v[0]) { PtrCursor c = default; for (int k = 0; k < i; k++) { if (c.At == null) c.At = q + 2; else c.At++; c.Count++; } o[i] = c.At == null ? c.Count - 1 : *c.At + c.Count; }
+        }
+        static void PtrNullReference(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o)
+        {
+            ref int r = ref Unsafe.NullRef<int>(); if (i % 2 == 0) r = ref v[i]; o[i] = Unsafe.IsNullRef(ref r) ? 3 : r;
+        }
         // One type is written, another one read: C compilers (OpenCL) may use the old number unless they are told that both share memory
         static unsafe void PtrParts(Index1D i, ArrayView<int> v, ArrayView<int> o)
         {
@@ -156,6 +192,32 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await PointerCase(accelerator, "comparisons of addresses", PtrCompare, (i, v, s) => (i % 4 == 2 ? 2 : 0) + 4 + (i < 3 ? 32 : 0) + 64 + 512 + (i % 2 == 0 ? 1024 : 0) + 8192, r);
                 await PointerCase(accelerator, "comparisons of references", PtrReferences, (i, v, s) => (i == 3 ? 1 : 0) + (i < 4 ? 4 : 0) + (i > 4 ? 8 : 0) + 64 * 4 * (i - 1), r);
                 await PointerCase(accelerator, "fixed arrays and spans", PtrFixedArrays, (i, v, s) => v[i + i % 4] + (i % 4 == 1 ? 5 : 0) + 3 * (v[i + 1] + 5) + 5 * new[] { 3, 1, 4, 1, 5 }[i % 5] + 7, r);
+            }
+            if (r.Length > 0) throw new Exception(r.ToString());
+        });
+
+        static int NullBest(int i, int[] v) { int best = i; for (int k = i; k < i + 8; k++) if ((v[k] & 1023) < (v[best] & 1023)) best = k; return v[best] + best - i; }
+        static int NullChosen(int i, int[] v)
+        {
+            int p = i % 2 == 0 ? i : -1, r = i % 3 == 0 ? i : -1;
+            return (p >= 0 ? v[p] & 63 : 77) + (p == r ? 100 : 200) + (p != r ? 1000 : 2000) + (i % 4 == 1 ? 20000 + PtrByte(v, i) : 10000);
+        }
+        static int NullLocal(int i, int[] v) { int x = v[i], y = 5, m = i % 3; if (m == 1) x++; if (m != 2) y += 2; return (m == 1 ? x : 3) + (m == 2 ? 100 : y) + x + y; }
+
+        // null is a value of a pointer: a shader has no address for it, and the number 0 is a good address of local memory on CUDA
+        [TestMethod]
+        public async Task Pointers_Null() => await RunTest(async accelerator =>
+        {
+            var r = new System.Text.StringBuilder();
+            unchecked
+            {
+                await PointerCase(accelerator, "the best so far", PtrNullBest, (i, v, s) => NullBest(i, v), r);
+                await PointerCase(accelerator, "found or not", PtrNullFind, (i, v, s) => v.Take(6).Where(x => (x & 7) == i).DefaultIfEmpty(-1).First(), r);
+                await PointerCase(accelerator, "chosen or null", PtrNullChosen, (i, v, s) => NullChosen(i, v), r);
+                await PointerCase(accelerator, "local variables", PtrNullLocal, (i, v, s) => NullLocal(i, v), r);
+                await PointerCase(accelerator, "an argument", PtrNullArgument, (i, v, s) => 5 + v[i] + (i % 2 == 0 ? 9 : v[1]), r);
+                await PointerCase(accelerator, "a field", PtrNullField, (i, v, s) => i == 0 ? -1 : v[1 + i] + i, r);
+                await PointerCase(accelerator, "a reference", PtrNullReference, (i, v, s) => i % 2 == 0 ? v[i] : 3, r);
             }
             if (r.Length > 0) throw new Exception(r.ToString());
         });
