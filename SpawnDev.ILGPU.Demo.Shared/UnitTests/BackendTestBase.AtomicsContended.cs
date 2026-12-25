@@ -1,0 +1,96 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using ILGPU;
+using ILGPU.Runtime;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
+{
+    // Thousands of threads on a few 64-bit elements. WebGPU has no 64-bit atomics and takes one of 64 locks: elements behind the 64th, and memory that a thread sees late (Apple's GPUs), show here.
+    public abstract partial class BackendTestBase
+    {
+        const int ContendedThreads = 12000, ContendedCells = 300;
+        static readonly int[] ContendedPlaces = { 0, 1, 63, 64, 130, 299 };
+
+        static long ContendedNumber(int i) => i * 1000003L + ((long)(i % 251) << 40);
+
+        // Three threads in four put a number there and take the one before, the others add one
+        static void ContendedExchangeAddKernel(Index1D i, ArrayView<long> cells, ArrayView<int> places, ArrayView<long> taken)
+        {
+            int cell = places[i % places.IntLength];
+            if (i / places.IntLength % 4 != 3) taken[i] = Atomic.Exchange(ref cells[cell], ContendedNumber(i));
+            else Atomic.Add(ref cells[cell], 0x300000007L);
+        }
+
+        static void ContendedExchangeAddDoubleKernel(Index1D i, ArrayView<double> cells, ArrayView<int> places, ArrayView<double> taken)
+        {
+            int cell = places[i % places.IntLength];
+            if (i / places.IntLength % 4 != 3) taken[i] = Atomic.Exchange(ref cells[cell], (double)(i.X * 7 + 1));
+            else Atomic.Add(ref cells[cell], 3.0);
+        }
+
+        static void ContendedMinMaxKernel(Index1D i, ArrayView<long> least, ArrayView<long> largest, ArrayView<int> places)
+        {
+            int cell = places[i % places.IntLength];
+            long number = ContendedNumber(i.X * 7919 % ContendedThreads);
+            Atomic.Min(ref least[cell], number);
+            Atomic.Max(ref largest[cell], number);
+        }
+
+        [TestMethod]
+        public async Task Atomic_64Bit_ManyThreadsOnAFewElements() => await RunEmulatedTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no atomic operations");
+            const int n = ContendedThreads; int p = ContendedPlaces.Length; string wrong = "";
+            using var places = accelerator.Allocate1D(ContendedPlaces);
+            var threads = Enumerable.Range(0, n).ToArray();
+            for (int round = 0; round < 3; round++)
+            {
+                // what was taken and what is left are together what was there, was put there and was added
+                var start = Enumerable.Range(0, ContendedCells).Select(k => k * 1000L + 5).ToArray();
+                using (var cells = accelerator.Allocate1D(start)) using (var taken = accelerator.Allocate1D(new long[n]))
+                {
+                    accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<long>, ArrayView<int>, ArrayView<long>>(ContendedExchangeAddKernel)(n, cells.View, places.View, taken.View);
+                    await accelerator.SynchronizeAsync();
+                    var left = await cells.CopyToHostAsync<long>(); var gone = await taken.CopyToHostAsync<long>();
+                    for (int k = 0; k < ContendedCells; k++)
+                    {
+                        int place = Array.IndexOf(ContendedPlaces, k);
+                        long have = left[k], want = start[k];
+                        if (place >= 0) foreach (int i in threads.Where(i => i % p == place)) { have += gone[i]; want += i / p % 4 != 3 ? ContendedNumber(i) : 0x300000007L; }
+                        if (have != want) wrong += $"round {round}, exchange and add of long, element {k}: {have} together, expected {want}\n";
+                    }
+                }
+                var startDouble = start.Select(x => (double)x).ToArray();
+                using (var cells = accelerator.Allocate1D(startDouble)) using (var taken = accelerator.Allocate1D(new double[n]))
+                {
+                    accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<double>, ArrayView<int>, ArrayView<double>>(ContendedExchangeAddDoubleKernel)(n, cells.View, places.View, taken.View);
+                    await accelerator.SynchronizeAsync();
+                    var left = await cells.CopyToHostAsync<double>(); var gone = await taken.CopyToHostAsync<double>();
+                    for (int k = 0; k < ContendedCells; k++)
+                    {
+                        int place = Array.IndexOf(ContendedPlaces, k);
+                        double have = left[k], want = startDouble[k];
+                        if (place >= 0) foreach (int i in threads.Where(i => i % p == place)) { have += gone[i]; want += i / p % 4 != 3 ? i * 7 + 1 : 3; }
+                        if (have != want) wrong += $"round {round}, exchange and add of double, element {k}: {have} together, expected {want}\n";
+                    }
+                }
+                using (var least = accelerator.Allocate1D(Enumerable.Repeat(long.MaxValue, ContendedCells).ToArray())) using (var largest = accelerator.Allocate1D(Enumerable.Repeat(long.MinValue, ContendedCells).ToArray()))
+                {
+                    accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<long>, ArrayView<long>, ArrayView<int>>(ContendedMinMaxKernel)(n, least.View, largest.View, places.View);
+                    await accelerator.SynchronizeAsync();
+                    var low = await least.CopyToHostAsync<long>(); var high = await largest.CopyToHostAsync<long>();
+                    for (int k = 0; k < ContendedCells; k++)
+                    {
+                        int place = Array.IndexOf(ContendedPlaces, k);
+                        var numbers = threads.Where(i => i % p == place).Select(i => ContendedNumber(i * 7919 % n)).ToArray();
+                        long wantLow = place < 0 ? long.MaxValue : numbers.Min(), wantHigh = place < 0 ? long.MinValue : numbers.Max();
+                        if (low[k] != wantLow || high[k] != wantHigh) wrong += $"round {round}, min and max of long, element {k}: {low[k]} and {high[k]}, expected {wantLow} and {wantHigh}\n";
+                    }
+                }
+            }
+            if (wrong != "") throw new Exception("\n" + wrong);
+        });
+    }
+}
