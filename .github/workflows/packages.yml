@@ -1,6 +1,6 @@
 name: Packages
 
-# The three packages of a commit, as 5.4.99-<suffix>, and a program and a library that use them as a customer does, on Windows and Linux.
+# The three packages of a commit, as <version>-<suffix>, and a program and a library that use them as a customer does, on Windows and Linux.
 # They are not published: the run keeps them for a few days, for tests of unreleased versions and for a look at them before a release.
 on:
   workflow_dispatch:

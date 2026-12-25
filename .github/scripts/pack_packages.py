@@ -1,6 +1,6 @@
 """Builds the three packages (SpawnDev.ILGPU and its two forks) of this checkout into a folder, as versions of their own.
 
-    python .github/scripts/pack_packages.py <folder> <suffix>       5.4.99-<suffix>, 2.4.55-<suffix>
+    python .github/scripts/pack_packages.py <folder> <suffix>       <version>-<suffix> of the wrapper and of the forks
 
 For machines that are thrown away afterwards (GitHub): it writes the versions into the csproj files. Another repository can test an unreleased
 SpawnDev.ILGPU this way: check this repository out into a folder, run this script, `dotnet nuget add source <folder>`, and refer to the version it prints.
