@@ -147,6 +147,9 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         private uint _stateLocal;
         private uint _spillVerifyAddr, _spillVerifyVal32, _spillVerifyVal64;
         private uint _yieldedLocal;
+        /// <summary>A kernel (not a helper) that waits for warps and for groups; see <see cref="GeneratorArgs.WaitsForWarpAndGroup"/>.</summary>
+        private bool _holdsGroup;
+        private uint _holdLocal;
 
         /// <summary>
         /// Whether the state machine is active (multi-block kernel).
@@ -1069,6 +1072,9 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             if (_generatorArgs.HelperFunctionIndices.Count > 0)
                 return; // Already assigned (e.g., called twice)
 
+            var (ofWarp, ofGroup) = WaitsFor(Method, new HashSet<Method>());
+            _generatorArgs.WaitsForWarpAndGroup = ofWarp && ofGroup;
+
             // Log helper info
             if (WasmBackend.VerboseLogging)
                 foreach (var kvp in _generatorArgs.HelperMethods)
@@ -1117,6 +1123,60 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             foreach (var helper in _generatorArgs.HelperFunctionOrder)
                 _generatorArgs.HelperScratchEstimates[helper] =
                     EstimateHelperScratch(helper, estimates, new HashSet<global::ILGPU.IR.Method>());
+        }
+
+        /// <summary>Whether a method, with what it calls, waits for the other threads of its warp, and of its group.</summary>
+        private static (bool Warp, bool Group) WaitsFor(Method method, HashSet<Method> visited)
+        {
+            if (!visited.Add(method)) return (false, false);
+            bool warp = false, group = false;
+            foreach (var block in method.Blocks)
+                foreach (var entry in block)
+                    switch (entry.Value)
+                    {
+                        case global::ILGPU.IR.Values.Barrier barrier:
+                            if (barrier.Kind == BarrierKind.WarpLevel) warp = true; else group = true;
+                            break;
+                        case Broadcast broadcast:
+                            if (broadcast.Kind == BroadcastKind.WarpLevel) warp = true; else group = true;
+                            break;
+                        case ShuffleOperation _:
+                            warp = true;
+                            break;
+                        case PredicateBarrier _:
+                            group = true;
+                            break;
+                        case MethodCall call:
+                            var (warpOfCall, groupOfCall) = WaitsFor(call.Target, visited);
+                            warp |= warpOfCall; group |= groupOfCall;
+                            break;
+                    }
+            return (warp, group);
+        }
+
+        /// <summary>What a function returns (a helper: writes to scratch[0]) where it waits. In kernels that wait for warps and groups a wait for the warp is
+        /// <see cref="WarpWait"/>; everywhere else each wait is <see cref="GroupWait"/>.</summary>
+        internal const int GroupWait = 1, WarpWait = 2;
+
+        /// <summary>Set in the phase number by the dispatcher: a thread of the group still waits for its warp, so those at a barrier of the group stay there.</summary>
+        internal const int HoldGroup = 1 << 30;
+
+        /// <summary>
+        /// The mark of a thread that has ended, for the phase in <see cref="_phaseParamLocal"/> plus <paramref name="phaseOffset"/>. It is told apart from
+        /// the marks of other groups and phases that the memory may still hold.
+        /// </summary>
+        private void EmitEndedMark(List<byte> target, int phaseOffset)
+        {
+            WasmModuleBuilder.EmitLocalGet(target, _globalIdxLocal);
+            WasmModuleBuilder.EmitI32Const(target, unchecked((int)0x9E3779B1));
+            target.Add(WasmOpCodes.I32Mul);
+            WasmModuleBuilder.EmitLocalGet(target, _phaseParamLocal);
+            if (phaseOffset != 0)
+            {
+                WasmModuleBuilder.EmitI32Const(target, phaseOffset);
+                target.Add(WasmOpCodes.I32Add);
+            }
+            target.Add(WasmOpCodes.I32Xor);
         }
 
         /// <summary>
@@ -1322,6 +1382,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             _stateLocal = AllocateNewLocal(WasmOpCodes.I32);
             // Allocate yielded flag (0=done, 1=yielded at barrier)
             _yieldedLocal = AllocateNewLocal(WasmOpCodes.I32);
+            _holdsGroup = !_isHelperFunction && _generatorArgs.WaitsForWarpAndGroup;
+            if (_holdsGroup) _holdLocal = AllocateNewLocal(WasmOpCodes.I32);
             // Fixed temporaries for the VERIFIED spill loop (see EmitSaveAllLocalsTo)
             _spillVerifyAddr = AllocateNewLocal(WasmOpCodes.I32);
             _spillVerifyVal32 = AllocateNewLocal(WasmOpCodes.I32);
@@ -1578,14 +1640,19 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     Code.Add(WasmOpCodes.I32Add);
                     WasmModuleBuilder.EmitLocalGet(Code, _stateLocal);
                     WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store, 2, 0);
-                    // Also persist _yieldedLocal = 0 so re-entry returns 0.
-                    // This is the TAIL write of the completion persist - verified (FIFO drain).
-                    int yieldedOffset = GetLocalSpillOffset(_yieldedLocal);
-                    WasmModuleBuilder.EmitLocalGet(Code, _scratchBaseLocal);
-                    WasmModuleBuilder.EmitI32Const(Code, yieldedOffset);
-                    Code.Add(WasmOpCodes.I32Add);
-                    WasmModuleBuilder.EmitLocalGet(Code, _yieldedLocal);
-                    WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store, 2, 0);
+                    // A kernel is called again in every phase until the last thread of the group has ended (threads of another warp may
+                    // go on), and its restore waits for a checksum of the phase before, which an ended thread does not write. It
+                    // leaves this mark instead, in the slot of _yieldedLocal, which is not spilled; the restore takes it (see
+                    // EmitRestoreAllLocalsTo), the state leads straight to the exit, and the mark is renewed here for the next phase.
+                    // Until 2026-12-25 such a thread never came back from its restore.
+                    if (!_isHelperFunction)
+                    {
+                        WasmModuleBuilder.EmitLocalGet(Code, _scratchBaseLocal);
+                        WasmModuleBuilder.EmitI32Const(Code, GetLocalSpillOffset(_yieldedLocal));
+                        Code.Add(WasmOpCodes.I32Add);
+                        EmitEndedMark(Code, 0);
+                        WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store, 2, 0);
+                    }
                 }
                 if (_yieldSiteCount > 0)
                 {
@@ -1636,6 +1703,18 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 // NOW generate the phase entry prologue (all locals are known).
                 // This code restores locals from scratch when phaseId > 0.
                 var prologueCode = new List<byte>();
+                if (_holdsGroup)
+                {
+                    // hold = phase & HoldGroup; phase &= ~HoldGroup
+                    WasmModuleBuilder.EmitLocalGet(prologueCode, _phaseParamLocal);
+                    WasmModuleBuilder.EmitI32Const(prologueCode, HoldGroup);
+                    prologueCode.Add(WasmOpCodes.I32And);
+                    WasmModuleBuilder.EmitLocalSet(prologueCode, _holdLocal);
+                    WasmModuleBuilder.EmitLocalGet(prologueCode, _phaseParamLocal);
+                    WasmModuleBuilder.EmitI32Const(prologueCode, HoldGroup - 1);
+                    prologueCode.Add(WasmOpCodes.I32And);
+                    WasmModuleBuilder.EmitLocalSet(prologueCode, _phaseParamLocal);
+                }
                 WasmModuleBuilder.EmitLocalGet(prologueCode, _phaseParamLocal);
                 WasmModuleBuilder.EmitI32Const(prologueCode, 0);
                 prologueCode.Add(WasmOpCodes.I32GtS);
@@ -4148,7 +4227,14 @@ EmitSaveAllLocals();
                             WasmModuleBuilder.EmitI32Const(Code, callStateIndex);
                             WasmModuleBuilder.EmitLocalSet(Code, _stateLocal);
                             EmitSaveAllLocals();
-                            WasmModuleBuilder.EmitI32Const(Code, 1);
+                            if (_generatorArgs.WaitsForWarpAndGroup)
+                            {
+                                // what the helper waits for, this function waits for
+                                WasmModuleBuilder.EmitLocalGet(Code, helperScratchBaseLocal);
+                                WasmModuleBuilder.EmitLoad(Code, WasmOpCodes.I32Load, 2, 0);
+                            }
+                            else
+                                WasmModuleBuilder.EmitI32Const(Code, GroupWait);
                             WasmModuleBuilder.EmitLocalSet(Code, _yieldedLocal);
                             EmitHelperYieldFlag();
                             Code.Add(WasmOpCodes.Br);
@@ -5417,7 +5503,7 @@ EmitSaveAllLocals();
         {
             int barrierIdx = _barrierCounter++;
             _hasBarriers = true;
-            EmitBarrier(barrierIdx);
+            EmitBarrier(barrierIdx, barrier.Kind == BarrierKind.WarpLevel);
         }
 
         /// <summary>
@@ -5493,7 +5579,7 @@ EmitSaveAllLocals();
             EmitTypedStore(WasmOpCodes.I32);
             Code.Add(WasmOpCodes.End);
 
-            EmitBarrier(_barrierCounter++);
+            EmitBarrier(_barrierCounter++, ofWarp);
 
             // wait for the tag, then load the value
             Code.Add(WasmOpCodes.Loop);
@@ -5509,7 +5595,7 @@ EmitSaveAllLocals();
             EmitTypedLoad(wasmType);
             WasmModuleBuilder.EmitLocalSet(Code, target);
 
-            EmitBarrier(_barrierCounter++);
+            EmitBarrier(_barrierCounter++, ofWarp);
         }
 
         /// <summary>The device's limit (WasmILGPUDevice.MaxNumThreadsPerGroup): warp operations have a slot for each thread or warp of a group.</summary>
@@ -5633,7 +5719,7 @@ EmitSaveAllLocals();
 
             // ── Step 2: publish barrier ──
             int barrier1 = _barrierCounter++;
-            EmitBarrier(barrier1);
+            EmitBarrier(barrier1, ofWarp: true);
 
             // ── Step 3: srcLane = warpBase + (inWarpSrc & (warpSize-1)); read its slot ──
             // 'Origin' is the shuffle OPERAND, not a pre-resolved absolute lane: for ShuffleXor
@@ -5697,7 +5783,7 @@ EmitSaveAllLocals();
 
             // ── Step 4: reuse-guard barrier (prevent a later shuffle overwriting before all reads) ──
             int barrier2 = _barrierCounter++;
-            EmitBarrier(barrier2);
+            EmitBarrier(barrier2, ofWarp: true);
         }
 
         /// <summary>
@@ -5708,7 +5794,7 @@ EmitSaveAllLocals();
         {
             if (!_isHelperFunction) return;
             WasmModuleBuilder.EmitLocalGet(Code, _scratchBaseLocal);
-            WasmModuleBuilder.EmitI32Const(Code, 1); // yielded
+            WasmModuleBuilder.EmitLocalGet(Code, _yieldedLocal); // GroupWait or WarpWait
             WasmModuleBuilder.EmitStore(Code, WasmOpCodes.I32Store, 2, 0);
         }
 
@@ -5735,7 +5821,7 @@ EmitSaveAllLocals();
         /// are symmetric by construction.
         /// </summary>
         private bool IsSpillExcluded(uint localIdx)
-            => localIdx == _yieldedLocal
+            => localIdx == _yieldedLocal || _holdsGroup && localIdx == _holdLocal
             || localIdx == _spillVerifyAddr || localIdx == _spillVerifyVal32
             || localIdx == _spillVerifyVal64;
 
@@ -5810,6 +5896,16 @@ EmitSaveAllLocals();
             WasmModuleBuilder.EmitLocalGet(target, _spillVerifyAddr);
             WasmModuleBuilder.EmitLocalGet(target, _phaseParamLocal);
             target.Add(WasmOpCodes.I32Xor);
+            if (_holdsGroup)
+            {
+                // ^ HoldGroup for a thread that waits for its group: (yielded & GroupWait) << 30
+                WasmModuleBuilder.EmitLocalGet(target, _yieldedLocal);
+                WasmModuleBuilder.EmitI32Const(target, GroupWait);
+                target.Add(WasmOpCodes.I32And);
+                WasmModuleBuilder.EmitI32Const(target, 30);
+                target.Add(WasmOpCodes.I32Shl);
+                target.Add(WasmOpCodes.I32Xor);
+            }
             WasmModuleBuilder.EmitStore(target, WasmOpCodes.I32Store, 2, 0);
         }
 
@@ -5903,16 +5999,81 @@ EmitSaveAllLocals();
             target.Add(WasmOpCodes.I32Add);
             WasmModuleBuilder.EmitLoad(target, WasmOpCodes.I32Load, 2, 0);
             target.Add(WasmOpCodes.I32Xor);
+            if (_holdsGroup)
+            {
+                // the sum also says what the thread waits for (EmitSaveAllLocalsTo)
+                WasmModuleBuilder.EmitLocalTee(target, _spillVerifyAddr);
+                WasmModuleBuilder.EmitI32Const(target, ~HoldGroup);
+                target.Add(WasmOpCodes.I32And);
+            }
             WasmModuleBuilder.EmitLocalGet(target, _phaseParamLocal);
             WasmModuleBuilder.EmitI32Const(target, 1);
             target.Add(WasmOpCodes.I32Sub);
             target.Add(WasmOpCodes.I32Eq);
             target.Add(WasmOpCodes.BrIf);
             WasmModuleBuilder.EmitU32Leb128(target, 1); // -> done
+            if (!_isHelperFunction)
+            {
+                // or the thread has ended: its state is past the last block, and its mark is that of the phase before. It has saved nothing for
+                // this phase; the other locals are not used on the way to the exit. (Behind the checksum, so other threads pay nothing.)
+                WasmModuleBuilder.EmitLocalGet(target, _stateLocal);
+                WasmModuleBuilder.EmitI32Const(target, _blockCount);
+                target.Add(WasmOpCodes.I32Eq);
+                WasmModuleBuilder.EmitLocalGet(target, _scratchBaseLocal);
+                WasmModuleBuilder.EmitI32Const(target, GetLocalSpillOffset(_yieldedLocal));
+                target.Add(WasmOpCodes.I32Add);
+                WasmModuleBuilder.EmitLoad(target, WasmOpCodes.I32Load, 2, 0);
+                EmitEndedMark(target, -1);
+                target.Add(WasmOpCodes.I32Eq);
+                target.Add(WasmOpCodes.I32And);
+                if (_holdsGroup)
+                {
+                    // it waits for nothing
+                    target.Add(WasmOpCodes.If);
+                    target.Add(WasmOpCodes.Void);
+                    WasmModuleBuilder.EmitI32Const(target, 0);
+                    WasmModuleBuilder.EmitLocalSet(target, _spillVerifyAddr);
+                    target.Add(WasmOpCodes.Br);
+                    WasmModuleBuilder.EmitU32Leb128(target, 2); // -> done
+                    target.Add(WasmOpCodes.End);
+                }
+                else
+                {
+                    target.Add(WasmOpCodes.BrIf);
+                    WasmModuleBuilder.EmitU32Leb128(target, 1); // -> done
+                }
+            }
             target.Add(WasmOpCodes.Br);
             WasmModuleBuilder.EmitU32Leb128(target, 0); // retry
             target.Add(WasmOpCodes.End); // loop
             target.Add(WasmOpCodes.End); // block
+
+            if (_holdsGroup)
+            {
+                // if (hold && this thread waits for its group) { checksum ^= (phase - 1) ^ phase; return GroupWait; }: what it saved is still right
+                WasmModuleBuilder.EmitLocalGet(target, _holdLocal);
+                WasmModuleBuilder.EmitLocalGet(target, _spillVerifyAddr);
+                target.Add(WasmOpCodes.I32And);
+                target.Add(WasmOpCodes.If);
+                target.Add(WasmOpCodes.Void);
+                WasmModuleBuilder.EmitLocalGet(target, _scratchBaseLocal);
+                WasmModuleBuilder.EmitI32Const(target, checksumOffset);
+                target.Add(WasmOpCodes.I32Add);
+                WasmModuleBuilder.EmitLocalGet(target, _scratchBaseLocal);
+                WasmModuleBuilder.EmitI32Const(target, checksumOffset);
+                target.Add(WasmOpCodes.I32Add);
+                WasmModuleBuilder.EmitLoad(target, WasmOpCodes.I32Load, 2, 0);
+                WasmModuleBuilder.EmitLocalGet(target, _phaseParamLocal);
+                WasmModuleBuilder.EmitI32Const(target, 1);
+                target.Add(WasmOpCodes.I32Sub);
+                target.Add(WasmOpCodes.I32Xor);
+                WasmModuleBuilder.EmitLocalGet(target, _phaseParamLocal);
+                target.Add(WasmOpCodes.I32Xor);
+                WasmModuleBuilder.EmitStore(target, WasmOpCodes.I32Store, 2, 0);
+                WasmModuleBuilder.EmitI32Const(target, GroupWait);
+                target.Add(WasmOpCodes.Return);
+                target.Add(WasmOpCodes.End);
+            }
         }
 
         /// <summary>
@@ -5981,7 +6142,9 @@ EmitSaveAllLocals();
         ///       memory.atomic.wait32(genAddr, curGen, -1)   // block until change
         ///   atomic.fence                                    // acquire: see others' stores
         /// </summary>
-        private void EmitBarrier(int barrierIdx)
+        /// <param name="barrierIdx">The number of the barrier.</param>
+        /// <param name="ofWarp">Whether the thread waits only for its warp.</param>
+        private void EmitBarrier(int barrierIdx, bool ofWarp = false)
         {
             if (_phaseMode)
             {
@@ -6003,7 +6166,7 @@ EmitSaveAllLocals();
                     WasmModuleBuilder.EmitI32Const(Code, continuationIndex);
                     WasmModuleBuilder.EmitLocalSet(Code, _stateLocal);
                     EmitSaveAllLocals();
-                    WasmModuleBuilder.EmitI32Const(Code, 1);
+                    WasmModuleBuilder.EmitI32Const(Code, ofWarp && _generatorArgs.WaitsForWarpAndGroup ? WarpWait : GroupWait);
                     WasmModuleBuilder.EmitLocalSet(Code, _yieldedLocal);
 
                     EmitHelperYieldFlag();

@@ -4,6 +4,7 @@ using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.Algorithms.Sequencers;
 using ILGPU.Runtime;
 using SpawnDev.UnitTesting;
+using System.Runtime.CompilerServices;
 
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 {
@@ -80,6 +81,73 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             SameElements("ints", await ReadAllAsync(ints.View.AsContiguous()), i => i / size * 100 + 5 + 1000 * sum);
             SameElements("floats", await ReadAllAsync(floats.View.AsContiguous()), i => i / size + 0.25f + i / size * 10 + 0.5f);
             SameElements("longs", await ReadAllAsync(longs.View.AsContiguous()), i => (3L << 40) + i / size);
+        });
+
+        static int StepsOf(int warp) => warp * 5 % 7;
+        static int SumOf(int steps) => steps * (steps + 1) / 2;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int WarpSteps(int steps)
+        {
+            int done = 0;
+            for (int i = 0; i < steps; i++) { Warp.Barrier(); done += i + 1; }
+            return done;
+        }
+
+        static void WarpsEndKernel(ArrayView<int> output, ArrayView<int> warpSizes)
+        {
+            int warp = Group.IdxX / Warp.WarpSize, done = 0;
+            for (int i = 0, steps = StepsOf(warp); i < steps; i++) { Warp.Barrier(); done += i + 1; }
+            output[Grid.GlobalIndex.X] = done * 1000 + warp; warpSizes[Grid.GlobalIndex.X] = Warp.WarpSize;
+        }
+
+        static void WarpsMeetKernel(ArrayView<int> output, ArrayView<int> warpSizes)
+        {
+            var shared = SharedMemory.Allocate<int>(64); int me = Group.IdxX, sum = 0;
+            for (int round = 0; round < 3; round++)
+            {
+                int done = 0;
+                for (int i = 0, steps = StepsOf(me / Warp.WarpSize + round); i < steps; i++) { Warp.Barrier(); done += i + 1; }
+                shared[me] = done + 100 * (round + 1);
+                Group.Barrier();
+                sum = sum * 3 + shared[Group.DimX - 1 - me];
+                Group.Barrier();
+            }
+            output[Grid.GlobalIndex.X] = sum; warpSizes[Grid.GlobalIndex.X] = Warp.WarpSize;
+        }
+
+        static void WarpsMeetFunctionKernel(ArrayView<int> output, ArrayView<int> warpSizes)
+        {
+            var shared = SharedMemory.Allocate<int>(64); int me = Group.IdxX, sum = 0;
+            for (int round = 0; round < 3; round++)
+            {
+                shared[me] = WarpSteps(StepsOf(me / Warp.WarpSize + round)) + 100 * (round + 1);
+                Group.Barrier();
+                sum = sum * 3 + shared[Group.DimX - 1 - me];
+                Group.Barrier();
+            }
+            output[Grid.GlobalIndex.X] = sum; warpSizes[Grid.GlobalIndex.X] = Warp.WarpSize;
+        }
+
+        // Each warp takes its own number of steps with a barrier of the warp: it may end before the others, and it waits for them at a barrier of the group
+        [TestMethod]
+        public async Task GroupModel_WarpsWithDifferentSteps() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            const int groups = 3; int size = Math.Min(64, accelerator.MaxNumThreadsPerGroup);
+            using var output = accelerator.Allocate1D<int>(groups * size); using var warpSizes = accelerator.Allocate1D<int>(groups * size);
+            async Task Check(string name, Action<ArrayView<int>, ArrayView<int>> kernel, Func<int, int, int> expected)
+            {
+                output.MemSetToZero(); warpSizes.MemSetToZero();
+                accelerator.LoadStreamKernel(kernel)(new KernelConfig(groups, size), output.View, warpSizes.View);
+                var warp = await ReadAllAsync(warpSizes.View.AsContiguous());
+                if (warp.Any(w => w < 1)) throw new Exception($"{name}: a warp has {warp.Min()} threads");
+                SameElements(name, await ReadAllAsync(output.View.AsContiguous()), i => expected(i % size, warp[i]));
+            }
+            await Check("warps that end", WarpsEndKernel, (me, warp) => SumOf(StepsOf(me / warp)) * 1000 + me / warp);
+            Func<int, int, int> met = (me, warp) => Enumerable.Range(0, 3).Aggregate(0, (sum, round) => sum * 3 + SumOf(StepsOf((size - 1 - me) / warp + round)) + 100 * (round + 1));
+            await Check("warps that meet", WarpsMeetKernel, met);
+            await Check("warps that meet, steps in a function", WarpsMeetFunctionKernel, met);
         });
 
         // An array for uploads, which a GPU with drivers for it reads by itself; everywhere else it is ordinary memory

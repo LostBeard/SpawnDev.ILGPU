@@ -120,7 +120,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
-        static void AlgorithmPermuteKernel(ArrayView<short> values, RNGView<XorShift64Star> random, ArrayView<short> ofGroup)
+        static void AlgorithmPermuteKernel<T>(ArrayView<T> values, RNGView<XorShift64Star> random, ArrayView<T> ofGroup) where T : unmanaged
         {
             var memory = SharedMemory.GetDynamic<byte>();
             int i = Grid.GlobalIndex.X;
@@ -137,20 +137,27 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task Algorithms_PermuteInsideAGroup() => await RunTest(async accelerator =>
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
-            const int groups = 3; int warpSize = Math.Max(accelerator.WarpSize, 1);
+            await PermuteInsideAGroup(accelerator, i => 3 * i);
+            // on WebGPU shared memory has one type, and the places are ints
+            if (accelerator.AcceleratorType != AcceleratorType.WebGPU) await PermuteInsideAGroup(accelerator, i => (short)(3 * i));
+        });
+
+        static async Task PermuteInsideAGroup<T>(Accelerator accelerator, Func<int, T> value) where T : unmanaged
+        {
+            const int groups = 3;
             foreach (int groupSize in new[] { 2, 16, 64, 256 }.Where(g => g <= accelerator.MaxNumThreadsPerGroup))
             {
                 using var rng = RNG.Create<XorShift64Star>(accelerator, new System.Random(17), groups * groupSize);
-                using var values = accelerator.Allocate1D(Enumerable.Range(0, groups * groupSize).Select(i => (short)(3 * i)).ToArray()); using var result = accelerator.Allocate1D<short>(groups * groupSize);
-                int bytes = accelerator.ComputeGroupWidePermutationSharedMemorySize<short>(groupSize);
-                accelerator.LoadStreamKernel<ArrayView<short>, RNGView<XorShift64Star>, ArrayView<short>>(AlgorithmPermuteKernel)(
+                using var values = accelerator.Allocate1D(Enumerable.Range(0, groups * groupSize).Select(value).ToArray()); using var result = accelerator.Allocate1D<T>(groups * groupSize);
+                int bytes = accelerator.ComputeGroupWidePermutationSharedMemorySize<T>(groupSize);
+                accelerator.LoadStreamKernel<ArrayView<T>, RNGView<XorShift64Star>, ArrayView<T>>(AlgorithmPermuteKernel)(
                     new KernelConfig(groups, groupSize, SharedMemoryConfig.RequestDynamic<byte>(bytes)), values.View, rng.GetView(groups * groupSize), result.View);
                 var got = await ReadAllAsync(result.View.AsContiguous());
-                int moved = Enumerable.Range(0, got.Length).Count(i => got[i] != 3 * i);
-                for (int g = 0; g < groups; g++) SameElements($"group {g} of {groupSize} threads", got.Skip(g * groupSize).Take(groupSize).OrderBy(v => v).ToArray(), i => (short)(3 * (g * groupSize + i)));
+                int moved = Enumerable.Range(0, got.Length).Count(i => !got[i].Equals(value(i)));
+                for (int g = 0; g < groups; g++) SameElements($"group {g} of {groupSize} threads, {typeof(T).Name}", got.Skip(g * groupSize).Take(groupSize).OrderBy(v => v).ToArray(), i => value(g * groupSize + i));
                 if (groupSize > 2 && moved < got.Length / 2) throw new Exception($"only {moved} of {got.Length} values moved in groups of {groupSize}");
             }
-        });
+        }
 
         [TestMethod]
         public async Task Algorithms_PermuteInsideAWarp() => await RunTest(async accelerator =>

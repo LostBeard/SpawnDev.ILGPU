@@ -23,7 +23,11 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **`ConcurrentStreamProcessor`** uses as many streams as it is told to: it took one per processor instead when that was more, and with one processor (as in a browser) it had none and threw. Test `Algorithms_ConcurrentStreams`.
 - **`AllocatePageLocked1D/2D/3D` and `CreatePageLockFromPinned` work in browsers**, as ordinary memory: a browser has no page locks. With them the particle swarm optimizer (`PSO`) runs there. Tests `Memory_PageLockedArrays_ToTheDevice`,
   `Algorithms_Optimizer`.
+- **Wasm: warps that take different numbers of steps.** A thread that had ended while another warp of its group went on never came back from its next call, so `RNG.FillUniform` and `CreatePermutation` hung until the
+  dispatcher gave up after two minutes; and a warp with fewer `Warp.Barrier()` steps than the others passed the next `Group.Barrier()` without waiting for them. Test `GroupModel_WarpsWithDifferentSteps`.
 - **Wasm:** `LongIndex2D` and `LongIndex3D` as kernel arguments. Test `GroupModel_ExplicitLaunch_FirstArgumentOfAnyType`.
+- **WebGPU: working memory of a group taken as bytes and cast to one type** (`SharedMemory.AllocateDynamic<byte>()`, `Cast<T>()`), as `GroupExtensions.RadixSort` does it, compiles: it is declared as an array of that type. Several
+  types in one memory stay refused. Test `Algorithms_SortInsideAGroup`.
 - **Shader schema version 12** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
 
