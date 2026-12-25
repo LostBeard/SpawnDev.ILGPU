@@ -45,7 +45,7 @@ i64 is emulated as `vec2<u32>` on WebGPU and WebGL. Native on Wasm, CUDA, OpenCL
 | Min | [Lock] | [CAS] | [!] | [x] | [x] | [x] |
 | Max | [Lock] | [CAS] | [!] | [x] | [x] | [x] |
 | Exchange | [Lock] | [x] | [!] | [x] | [x] | [x] |
-| CompareExchange | [!] | [x] | [!] | [x] | [x] | [x] |
+| CompareExchange | [Lock] | [x] | [!] | [x] | [x] | [x] |
 
 ### WebGPU i64 emulation details
 
@@ -57,7 +57,7 @@ i64 is emulated as `vec2<u32>` on WebGPU and WebGL. Native on Wasm, CUDA, OpenCL
 
 All atomic functions of WGSL are *relaxed*: they put nothing in order between different memory cells, and barriers, which do, are not allowed in code that only some threads run. A lock of plain atomic loads and stores is therefore not enough: on Apple's GPUs a thread that got the lock could still load the old halves, and updates were lost (up to 5.4.98). The halves are now read with `atomicCompareExchangeWeak` and written with `atomicExchange`, which work on the memory's latest number, and the lock is released with a number computed from their results, so not before they are done. The same goes for locks of your own in a kernel for WebGPU.
 
-**CompareExchange (CAS) - NOT SUPPORTED:** a lock-free 64-bit compare-and-swap has no 32-bit-atomic equivalent, so `Atomic.CompareExchange` on an i64 with a WebGPU accelerator throws `NotSupportedException` at kernel compilation time with a clear error message.
+**CompareExchange - "[Lock]" (5.4.100+):** the same locks: a thread compares both halves and stores the new ones while it holds the element's lock. With it `Atomic.CompareExchange` and `Interlocked.CompareExchange` of `long`, `ulong` and `double` and your own operations with `Atomic.MakeAtomic` work on the views a kernel gets. In a method that stays a function of its own, and on working memory of a group, they are refused with a `NotSupportedException` when the kernel is compiled: the locks belong to the kernel's parameters.
 
 ---
 
@@ -103,7 +103,7 @@ Half-precision hardware atomics are not available on any backend (f16 is 2 bytes
 | Max | [Lock] | [CAS] | [!] | [x] | [x] | [x] |
 | Exchange | [Lock] | [CAS] | [!] | [x] | [x] | [x] |
 
-**WebGPU - "[Lock]" spinlock:** f64 is emulated as two 32-bit words (Dekker `vec2<f32>` or Ozaki `vec4<f32>`). Add/Min/Max/Exchange each take one of the parameter's 64 locks as described above, read both words + the emulated f64, compute, write both words back, then release - so both words update as one atomic unit. (A lock-free 64-bit CompareExchange has no 32-bit-atomic form and is not offered.)
+**WebGPU - "[Lock]" spinlock:** f64 is emulated as two 32-bit words (Dekker `vec2<f32>` or Ozaki `vec4<f32>`). Add/Min/Max/Exchange each take one of the parameter's 64 locks as described above, read both words + the emulated f64, compute, write both words back, then release - so both words update as one atomic unit. CompareExchange works in the same way (5.4.100+).
 
 **Wasm:** f64 is native. CAS loop uses `i64.atomic.rmw.cmpxchg` with `f64.reinterpret_i64` / `i64.reinterpret_f64` for bitwise conversion.
 

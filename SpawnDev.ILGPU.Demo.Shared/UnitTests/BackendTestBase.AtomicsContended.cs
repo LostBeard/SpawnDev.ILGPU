@@ -38,6 +38,35 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Atomic.Max(ref largest[cell], number);
         }
 
+        // An operation made of compare-exchanges: each thread multiplies by an odd number, and the order does not matter
+        static void ContendedCompareExchangeKernel(Index1D i, ArrayView<ulong> products, ArrayView<double> sums, ArrayView<int> places)
+        {
+            int cell = places[i % places.IntLength];
+            ulong current = products[cell], before;
+            do { before = current; current = Atomic.CompareExchange(ref products[cell], before, before * (ulong)(2 * i.X + 3)); } while (current != before);
+            double sum = sums[cell], last;
+            do { last = sum; sum = Atomic.CompareExchange(ref sums[cell], last, last + i.X); } while (sum != last);
+        }
+
+        [TestMethod]
+        public async Task Atomic_64Bit_CompareExchangeByManyThreads() => await RunEmulatedTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no atomic operations");
+            const int n = 1200; string wrong = "";
+            using var places = accelerator.Allocate1D(ContendedPlaces);
+            using var products = accelerator.Allocate1D(Enumerable.Repeat(1UL, ContendedCells).ToArray()); using var sums = accelerator.Allocate1D(new double[ContendedCells]);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<ulong>, ArrayView<double>, ArrayView<int>>(ContendedCompareExchangeKernel)(n, products.View, sums.View, places.View);
+            await accelerator.SynchronizeAsync();
+            var product = await products.CopyToHostAsync<ulong>(); var sum = await sums.CopyToHostAsync<double>();
+            for (int k = 0; k < ContendedCells; k++)
+            {
+                int place = Array.IndexOf(ContendedPlaces, k); ulong wantProduct = 1; double wantSum = 0;
+                if (place >= 0) for (int i = place; i < n; i += ContendedPlaces.Length) { unchecked { wantProduct *= (ulong)(2 * i + 3); } wantSum += i; }
+                if (product[k] != wantProduct || sum[k] != wantSum) wrong += $"element {k}: product {product[k]}, expected {wantProduct}; sum {sum[k]}, expected {wantSum}\n";
+            }
+            if (wrong != "") throw new Exception("\n" + wrong);
+        });
+
         [TestMethod]
         public async Task Atomic_64Bit_ManyThreadsOnAFewElements() => await RunEmulatedTest(async accelerator =>
         {

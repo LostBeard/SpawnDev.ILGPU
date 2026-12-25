@@ -4505,9 +4505,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (targetType == "emu_i64" || targetType == "emu_u64")
             {
                 throw new NotSupportedException(
-                    "Atomic.CompareExchange on Int64/UInt64 is not supported on the WebGPU backend. " +
-                    "WebGPU only has 32-bit atomicCompareExchangeWeak; i64 CAS requires a 64-bit " +
-                    "compare-and-swap which WGSL does not provide.");
+                    "Atomic.CompareExchange on 64-bit values is not supported in functions of their own on the WebGPU backend, " +
+                    "nor on working memory of a group: WebGPU has 32-bit atomics only, and the locks that stand in for others " +
+                    "belong to the kernel's parameters. Let the method be inlined.");
             }
 
             Declare(target);

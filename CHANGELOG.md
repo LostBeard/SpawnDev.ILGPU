@@ -12,6 +12,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `using var measurement = accelerator.MeasureLaunches(); ... Console.WriteLine(await measurement.TakeAsync());` gives every launch, the totals of each kernel and the longest launch. On a graphics card that also drives the screen one launch must
   not take longer than two seconds on Windows, and nothing told which one it was. While nobody measures, a launch costs one comparison more. See [Finding the Launch That Takes Too Long](Docs/kernels.md#finding-the-launch-that-takes-too-long).
   Tests `LaunchMeasurement_*`.
+- **WebGPU: `Atomic.CompareExchange` and `Interlocked.CompareExchange` of `long`, `ulong` and `double`**, and with them operations of your own (`Atomic.MakeAtomic`) on 64-bit elements. They were refused, because WebGPU has 32-bit atomics only; now
+  they work under the locks that `Min`, `Max` and `Exchange` have. Tests `Atomic_64Bit_CompareExchangeByManyThreads`, `Atomic_Interlocked64_LikeTheHost`.
 - **WebGPU and WebGL: a launch without threads does nothing at all.** It went to the device with 0 workgroups or 0 vertices, with its arguments, its pipeline and its place in the batch.
 
 ## 5.4.99 (forks 2.4.55) - unreleased

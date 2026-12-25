@@ -937,6 +937,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
                             // Atomic.CompareExchange of floats: the buffer holds their bits
                             bool isFloat = AtomicElementType(target).BasicValueType == BasicValueType.Float32;
+                            if (TypeGenerator[cas.Type] is "emu_i64" or "emu_u64")
+                                _i64SpinlockParams.Add((kernelParamIdx, fieldIdx >= 0 ? fieldIdx : -1));
                             if (fieldIdx >= 0)
                             {
                                 _bodyStructAtomicFields.Add((kernelParamIdx, fieldIdx));
@@ -6916,7 +6918,23 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                  string baseIdxVar = $"{ptrStr}_base_idx";
                  if (_lockBufferNames.TryGetValue((emulInfo.ParamIndex, emulInfo.FieldIdx), out var lockName))
                  {
-                     GenerateLocked64BitAtomic(value, target.ToString(), val.ToString(), valWgslType, ptrStr, baseIdxVar, lockName);
+                     string old = $"_sl_old_{target}";
+                     string prefix = valWgslType == "emu_f64" ? "f64" : valWgslType == "emu_u64" || value.IsUnsigned ? "u64" : "i64";
+                     GenerateLocked64BitAtomic($"{value.Kind}", target.ToString(), valWgslType, ptrStr, baseIdxVar, lockName,
+                         value.Kind switch
+                         {
+                             global::ILGPU.IR.Values.AtomicKind.Max => $"{prefix}_gt({val}, {old})",
+                             global::ILGPU.IR.Values.AtomicKind.Min => $"{prefix}_lt({val}, {old})",
+                             _ => null,
+                         },
+                         value.Kind switch
+                         {
+                             global::ILGPU.IR.Values.AtomicKind.Add => $"{prefix}_add({old}, {val})",
+                             global::ILGPU.IR.Values.AtomicKind.And => $"({old} & {val})",
+                             global::ILGPU.IR.Values.AtomicKind.Or => $"({old} | {val})",
+                             global::ILGPU.IR.Values.AtomicKind.Xor => $"({old} ^ {val})",
+                             _ => $"{val}",
+                         });
                  }
                  else if (value.Kind is global::ILGPU.IR.Values.AtomicKind.And or global::ILGPU.IR.Values.AtomicKind.Or or global::ILGPU.IR.Values.AtomicKind.Xor)
                  {
@@ -6968,6 +6986,23 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             base.GenerateCode(value);
         }
 
+        /// <inheritdoc/>
+        public override void GenerateCode(global::ILGPU.IR.Values.AtomicCAS value)
+        {
+            var target = Load(value);
+            string pointer = Load(value.Target).ToString(), type = TypeGenerator[value.Type];
+            if (type is "emu_i64" or "emu_u64"
+                && _emulatedVarMappings.TryGetValue(pointer, out var element)
+                && _lockBufferNames.TryGetValue((element.ParamIndex, element.FieldIdx), out var lockName))
+            {
+                Declare(target);
+                GenerateLocked64BitAtomic("CompareExchange", target.ToString(), type, pointer, $"{pointer}_base_idx", lockName,
+                    $"all(_sl_old_{target} == {Load(value.Value)})", $"{Load(value.CompareValue)}");
+                return;
+            }
+            base.GenerateCode(value);
+        }
+
         /// <summary>
         /// The number of locks for the 64-bit elements of one parameter: the runtime binds 256 bytes.
         /// </summary>
@@ -6982,22 +7017,30 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// released with a number computed from what those returned: they are done by then. An even number is a free lock.
         /// The whole work stands inside of the loop: threads that run in step would otherwise wait for each other forever.
         /// </summary>
+        /// <param name="name">The name of the operation, for a comment.</param>
+        /// <param name="target">The variable that receives the old value.</param>
+        /// <param name="valWgslType">The type of the value.</param>
+        /// <param name="memory">The pointer to the words of the parameter.</param>
+        /// <param name="baseIdxVar">The variable with the index of the element's low word.</param>
+        /// <param name="lockName">The buffer of the parameter's locks.</param>
+        /// <param name="condition">When to store the result, null for always. The old value is <c>_sl_old_</c> and the target.</param>
+        /// <param name="result">The new value.</param>
         private void GenerateLocked64BitAtomic(
-            global::ILGPU.IR.Values.GenericAtomic value,
+            string name,
             string target,
-            string operand,
             string valWgslType,
             string memory,
             string baseIdxVar,
-            string lockName)
+            string lockName,
+            string? condition,
+            string result)
         {
             bool isDouble = valWgslType == "emu_f64";
-            string prefix = isDouble ? "f64" : valWgslType == "emu_u64" || value.IsUnsigned ? "u64" : "i64";
             string lockVar = $"_sl_lock_{target}", lo = $"_sl_old_lo_{target}", hi = $"_sl_old_hi_{target}";
             string old = $"_sl_old_{target}", seen = $"_sl_seen_{target}", stored = $"_sl_new_{target}";
             string low = $"&(*{memory})[u32({baseIdxVar})]", high = $"&(*{memory})[u32({baseIdxVar}) + 1u]";
 
-            AppendLine($"// 64-bit {value.Kind}: under a lock of {lockName}");
+            AppendLine($"// 64-bit {name}: under a lock of {lockName}");
             AppendLine("loop {");
             PushIndent();
             AppendLine($"let {lockVar} = (u32({baseIdxVar}) / 2u) % {NumLocksPerParameter}u;");
@@ -7007,20 +7050,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine($"let {hi} = atomicCompareExchangeWeak({high}, 0u, 0u).old_value;");
             AppendLine($"let {old} = {(isDouble ? $"f64_from_ieee754_bits({lo}, {hi})" : $"{valWgslType}({lo}, {hi})")};");
             AppendLine($"var {seen} = {lo} ^ {hi};");
-            string? condition = value.Kind switch
-            {
-                global::ILGPU.IR.Values.AtomicKind.Max => $"{prefix}_gt({operand}, {old})",
-                global::ILGPU.IR.Values.AtomicKind.Min => $"{prefix}_lt({operand}, {old})",
-                _ => null,
-            };
-            string result = value.Kind switch
-            {
-                global::ILGPU.IR.Values.AtomicKind.Add => $"{prefix}_add({old}, {operand})",
-                global::ILGPU.IR.Values.AtomicKind.And => $"({old} & {operand})",
-                global::ILGPU.IR.Values.AtomicKind.Or => $"({old} | {operand})",
-                global::ILGPU.IR.Values.AtomicKind.Xor => $"({old} ^ {operand})",
-                _ => operand,
-            };
             if (condition != null)
             {
                 AppendLine($"if ({condition}) {{");
