@@ -61,7 +61,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var space = accelerator.LoadAutoGroupedStreamKernel<Index3D, ArrayView<int>, int, int>(EmptyLaunch3D);
             await CheckEmptyLaunch(accelerator, "3D, no layers", 1000, (data, empty) => space(empty ? new Index3D(4, 4, 0) : new Index3D(4, 4, 4), data, 4, 4));
             await CheckEmptyLaunch(accelerator, "3D, nothing", 1000, (data, empty) => space(empty ? new Index3D(0, 0, 0) : new Index3D(4, 4, 4), data, 4, 4));
+
+            // 64-bit atomics: WebGPU launches these kernels in portions
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) return;      // no atomics there
+            var count = accelerator.LoadAutoGroupedStreamKernel<Index3D, ArrayView<long>>(EmptyLaunchCount);
+            using var threads = accelerator.Allocate1D(new long[1]);
+            foreach (var size in new Index3D[] { new(4, 4, 0), new(4, 4, 4), new(0, 4, 4), new(4, 0, 4), new(0, 0, 0), new(4, 4, 2) }) count(size, threads.View);
+            await accelerator.SynchronizeAsync();
+            long total = (await threads.CopyToHostAsync<long>())[0];
+            if (total != 96) throw new Exception($"64-bit atomics: {total} threads ran, expected 96");
         });
+
+        private static void EmptyLaunchCount(Index3D index, ArrayView<long> threads) => Atomic.Add(ref threads[0], 1L);
 
         // A negative size is a mistake and has to be told, not a launch of thousands of millions of threads (an unsigned number on WebGPU)
         [TestMethod]
