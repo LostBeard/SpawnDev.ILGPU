@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -149,6 +150,45 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 throw new Exception($"a buffer of {typeof(T).Name} was not refused");
             }
             Refused<LayoutPacked>(); Refused<LayoutPacked4>(); Refused<LayoutHoldsPacked>();
+        });
+
+        // A structure is a value: changing a copy, or a parameter, must not change what it was made from. (On Wasm a structure in memory is changed in place.)
+        public struct ValueFields { public int A, B; public long C; public float D; }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int ChangeAParameter(ValueFields s, int by) { s.A += by; s.C = s.A * 2L; s.D = by; return s.A + s.B + (int)s.C + (int)s.D; }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static ValueFields ChangeAndReturn(ValueFields s, int by) { s.B -= by; s.D += 1; return s; }
+
+        static void ValuesKernel(Index1D i, ArrayView<ValueFields> v, ArrayView<int> o)
+        {
+            var a = v[i]; var b = a; b.A = 100 + i.X; b.C += a.A;
+            int calls = ChangeAParameter(a, 7) + 3 * ChangeAParameter(b, i.X);
+            var c = ChangeAndReturn(b, 5); var old = c; int sum = 0;
+            for (int k = 0; k < i.X + 2; k++) { old = c; c = ChangeAndReturn(c, k); c.A += k; sum += old.A * 2 + c.A + old.B; }
+            o[i] = calls + 5 * (a.A + a.B + (int)a.C + (int)a.D) + 11 * (b.A + b.B + (int)b.C + (int)b.D) + 13 * (c.A - old.A + c.B) + sum;
+        }
+
+        [TestMethod]
+        public async Task Structures_AreValues_OldOnesStay() => await RunTest(async accelerator =>
+        {
+            const int n = 20; var start = Enumerable.Range(0, n).Select(k => new ValueFields { A = k * 3 + 1, B = -k, C = k * 1000L, D = k * 0.5f }).ToArray();
+            using var bv = accelerator.Allocate1D(start); using var bo = accelerator.Allocate1D<int>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<ValueFields>, ArrayView<int>>(ValuesKernel)(n, bv.View, bo.View); await accelerator.SynchronizeAsync();
+            var got = await bo.CopyToHostAsync<int>(); var after = await bv.CopyToHostAsync<ValueFields>();
+            var want = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                var a = start[i]; var b = a; b.A = 100 + i; b.C += a.A; int calls = ChangeAParameter(a, 7) + 3 * ChangeAParameter(b, i);
+                var c = ChangeAndReturn(b, 5); var old = c; int sum = 0;
+                for (int k = 0; k < i + 2; k++) { old = c; c = ChangeAndReturn(c, k); c.A += k; sum += old.A * 2 + c.A + old.B; }
+                want[i] = calls + 5 * (a.A + a.B + (int)a.C + (int)a.D) + 11 * (b.A + b.B + (int)b.C + (int)b.D) + 13 * (c.A - old.A + c.B) + sum;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                if (got[i] != want[i]) throw new Exception($"thread {i} has {got[i]}, expected {want[i]}");
+                if (after[i].A != start[i].A || after[i].B != start[i].B || after[i].C != start[i].C || after[i].D != start[i].D) throw new Exception($"the kernel changed element {i} of a buffer it only reads");
+            }
         });
     }
 }
