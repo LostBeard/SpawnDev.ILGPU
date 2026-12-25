@@ -42,6 +42,8 @@ builder.Services.AddSpawnJSRuntime(out var JS);
 // a leak (?watchdispose=1), not by default.
 SpawnJSRuntime.EnableIDisposableWatcher =
     JS.Get<string>("location.search")?.Contains("watchdispose=1", StringComparison.OrdinalIgnoreCase) ?? false;
+// PlaywrightMultiTest asks what is in use after a collection when a test has made the page's heap grow
+JS.Set("pageMemoryInUse", new FuncCallback<double>(() => GC.GetTotalMemory(true)));
 builder.Services.AddPlatformCrypto();
 
 // P2P: WebTorrent client
