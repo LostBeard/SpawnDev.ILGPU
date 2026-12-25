@@ -38,6 +38,43 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Atomic.Max(ref largest[cell], number);
         }
 
+        static void ContendedMaxChainKernel(Index1D i, ArrayView<long> largest, ArrayView<double> least, ArrayView<int> places, ArrayView<long> before, ArrayView<double> beforeDouble)
+        {
+            int cell = places[i % places.IntLength];
+            before[i] = Atomic.Max(ref largest[cell], ContendedNumber(i.X * 7919 % ContendedThreads));
+            beforeDouble[i] = Atomic.Min(ref least[cell], (double)(1000000 - i.X * 7919 % ContendedThreads));
+        }
+
+        // The numbers that were stored form a chain: each was there when the next larger one came
+        [TestMethod]
+        public async Task Atomic_64Bit_MaxGivesTheNumberBefore() => await RunEmulatedTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no atomic operations");
+            const int n = ContendedThreads; int p = ContendedPlaces.Length; string wrong = "";
+            using var places = accelerator.Allocate1D(ContendedPlaces); using var before = accelerator.Allocate1D<long>(n); using var beforeDouble = accelerator.Allocate1D<double>(n);
+            using var largest = accelerator.Allocate1D(Enumerable.Repeat(-5L, ContendedCells).ToArray()); using var least = accelerator.Allocate1D(Enumerable.Repeat(1e9, ContendedCells).ToArray());
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<long>, ArrayView<double>, ArrayView<int>, ArrayView<long>, ArrayView<double>>(ContendedMaxChainKernel)(n, largest.View, least.View, places.View, before.View, beforeDouble.View);
+            await accelerator.SynchronizeAsync();
+            var last = await largest.CopyToHostAsync<long>(); var old = await before.CopyToHostAsync<long>(); var lastDouble = await least.CopyToHostAsync<double>(); var oldDouble = await beforeDouble.CopyToHostAsync<double>();
+            for (int place = 0; place < p; place++)
+            {
+                long have = -5; double haveDouble = 1e9;
+                foreach (int i in Enumerable.Range(0, n).Where(i => i % p == place && old[i] < ContendedNumber(i * 7919 % n)).OrderBy(i => ContendedNumber(i * 7919 % n)))
+                {
+                    if (old[i] != have) { wrong += $"element {ContendedPlaces[place]}: thread {i} found {old[i]}, the number before was {have}\n"; break; }
+                    have = ContendedNumber(i * 7919 % n);
+                }
+                if (last[ContendedPlaces[place]] != have) wrong += $"element {ContendedPlaces[place]} is {last[ContendedPlaces[place]]}, expected {have}\n";
+                foreach (int i in Enumerable.Range(0, n).Where(i => i % p == place && oldDouble[i] > 1000000 - i * 7919 % n).OrderByDescending(i => 1000000 - i * 7919 % n))
+                {
+                    if (oldDouble[i] != haveDouble) { wrong += $"element {ContendedPlaces[place]}: thread {i} found {oldDouble[i]}, the number before was {haveDouble}\n"; break; }
+                    haveDouble = 1000000 - i * 7919 % n;
+                }
+                if (lastDouble[ContendedPlaces[place]] != haveDouble) wrong += $"element {ContendedPlaces[place]} is {lastDouble[ContendedPlaces[place]]}, expected {haveDouble}\n";
+            }
+            if (wrong != "") throw new Exception("\n" + wrong);
+        });
+
         [TestMethod]
         public async Task Atomic_64Bit_ManyThreadsOnAFewElements() => await RunEmulatedTest(async accelerator =>
         {

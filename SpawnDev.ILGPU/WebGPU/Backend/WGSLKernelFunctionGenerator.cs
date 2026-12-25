@@ -3259,6 +3259,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Emit spinlock companion buffers for i64/f64 Min/Max/Exchange atomics.
             // One lock buffer per (ParamIdx, FieldIdx) pair. One atomic<u32> per emulated-64 element.
             // Emission order must match runtime's OrderBy in WebGPUAccelerator.
+            if (_i64SpinlockParams.Count > 0)
+                builder.AppendLine($"var<workgroup> {LockTurnsName} : array<atomic<u32>, {NumLockTurns}>;");
             foreach (var key in _i64SpinlockParams.OrderBy(x => x.ParamIdx).ThenBy(x => x.FieldIdx))
             {
                 var lockName = key.FieldIdx >= 0
@@ -6974,13 +6976,24 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private const int NumLocksPerParameter = 64;
 
         /// <summary>
+        /// The memory of a group in which its threads take turns for the locks of 64-bit elements: one thread of a group
+        /// at a time waits for a lock (one for each of these). Thousands of threads that wait at one memory cell hold up
+        /// the one that has the lock: a launch of 12,000 threads took seconds on a Mac.
+        /// </summary>
+        private const string LockTurnsName = "_lock_turns";
+
+        /// <summary>The length of <see cref="LockTurnsName"/>. WGSL sets the memory of a group to zero.</summary>
+        private const int NumLockTurns = 16;
+
+        /// <summary>
         /// Emits an atomic operation on a 64-bit element, which WGSL has no atomic for, under one of the locks of its
         /// parameter. All atomic functions of WGSL are relaxed: they put nothing in order between different memory cells
         /// (the only functions that do are control barriers, which need uniform control flow). A thread that gets the lock
         /// could still load the halves from before the last holder's stores; on Apple's GPUs it does. So the halves are read
         /// and written by functions that read, change and write the memory at once and see its latest number, and the lock is
         /// released with a number computed from what those returned: they are done by then. An even number is a free lock.
-        /// The whole work stands inside of the loop: threads that run in step would otherwise wait for each other forever.
+        /// The whole work stands inside of the loops: threads that run in step would otherwise wait for each other forever.
+        /// The loops wait with functions that change the memory, too: a load could give an old number again and again.
         /// </summary>
         private void GenerateLocked64BitAtomic(
             global::ILGPU.IR.Values.GenericAtomic value,
@@ -6998,9 +7011,37 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             string low = $"&(*{memory})[u32({baseIdxVar})]", high = $"&(*{memory})[u32({baseIdxVar}) + 1u]";
 
             AppendLine($"// 64-bit {value.Kind}: under a lock of {lockName}");
+            // Min and Max change nothing when the element has a better number, as it has for most threads. Its high half
+            // tells that without a lock: the element had that number at some time, which is all that counts when nobody
+            // wants to know the old one
+            bool looksFirst = !value.Uses.HasAny
+                && value.Kind is global::ILGPU.IR.Values.AtomicKind.Min or global::ILGPU.IR.Values.AtomicKind.Max;
+            if (looksFirst)
+            {
+                string current = $"atomicLoad({high})", own = $"{operand}.y";
+                if (isDouble)
+                {
+                    // the high words of doubles are in the order of signed numbers once those of negative numbers are turned round
+                    AppendLine($"let _sl_high_{target} = vec2<u32>({current}, f64_to_ieee754_bits({operand}).y);");
+                    AppendLine($"let _sl_order_{target} = bitcast<vec2<i32>>(_sl_high_{target} ^ (vec2<u32>(bitcast<vec2<i32>>(_sl_high_{target}) >> vec2<u32>(31u)) >> vec2<u32>(1u)));");
+                    current = $"_sl_order_{target}.x";
+                    own = $"_sl_order_{target}.y";
+                }
+                else if (prefix == "i64")
+                {
+                    current = $"bitcast<i32>({current})";
+                    own = $"bitcast<i32>({own})";
+                }
+                AppendLine($"if ({current} {(value.Kind == global::ILGPU.IR.Values.AtomicKind.Max ? "<=" : ">=")} {own}) {{");
+                PushIndent();
+            }
             AppendLine("loop {");
             PushIndent();
             AppendLine($"let {lockVar} = (u32({baseIdxVar}) / 2u) % {NumLocksPerParameter}u;");
+            AppendLine($"if (atomicOr(&{LockTurnsName}[{lockVar} % {NumLockTurns}u], 1u) == 0u) {{");
+            PushIndent();
+            AppendLine("loop {");
+            PushIndent();
             AppendLine($"if ((atomicOr(&{lockName}[{lockVar}], 1u) & 1u) == 0u) {{");
             PushIndent();
             AppendLine($"let {lo} = atomicCompareExchangeWeak({low}, 0u, 0u).old_value;");
@@ -7035,11 +7076,19 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
             AppendLine($"{target} = {old};");
             AppendLine($"atomicStore(&{lockName}[{lockVar}], {seen} << 1u);");
+            AppendLine($"atomicStore(&{LockTurnsName}[{lockVar} % {NumLockTurns}u], 0u);");
             AppendLine("break;");
-            PopIndent();
-            AppendLine("}");
-            PopIndent();
-            AppendLine("}");
+            for (int i = 0; i < 2; i++)
+            {
+                PopIndent();
+                AppendLine("}");
+            }
+            AppendLine("break;");
+            for (int i = 0; i < (looksFirst ? 3 : 2); i++)
+            {
+                PopIndent();
+                AppendLine("}");
+            }
         }
 
         public override void GenerateCode(BinaryArithmeticValue value)
