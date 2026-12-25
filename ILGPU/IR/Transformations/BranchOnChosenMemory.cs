@@ -342,6 +342,63 @@ namespace ILGPU.IR.Transformations
             private Value StartPart { get; }
         }
 
+        /// <summary>Accesses to the same chosen memory in one block that share a branch, which stands where the last of them is.</summary>
+        private sealed class Run
+        {
+            private readonly Value memory;
+            private bool onlyLoads;
+            private bool movesLoads;
+
+            public Run(Value access, in Access place)
+            {
+                memory = place.Memory;
+                Accesses.Add(access);
+                onlyLoads = access is Load;
+            }
+
+            public List<Value> Accesses { get; } = new List<Value>();
+
+            /// <summary>What is computed from the loads in front of the last access: it goes behind the branch.</summary>
+            public HashSet<Value> Moved { get; } = new HashSet<Value>();
+
+            private bool NeedsLoads(Value value)
+            {
+                foreach (var node in value.Nodes)
+                {
+                    var operand = node.Resolve();
+                    if (Moved.Contains(operand) || Accesses.Contains(operand))
+                        return true;
+                }
+                return false;
+            }
+
+            /// <summary>False if the access needs a branch of its own.</summary>
+            public bool TryAdd(Value access, in Access place)
+            {
+                bool isLoad = access is Load;
+                // loads that move would come behind this one if it writes
+                if (memory != place.Memory || !isLoad && movesLoads || NeedsLoads(access))
+                    return false;
+                onlyLoads &= isLoad;
+                Accesses.Add(access);
+                return true;
+            }
+
+            /// <summary>False if no access behind <paramref name="value"/> can share the branch.</summary>
+            public bool TryPass(Value value)
+            {
+                bool isLoad = value is Load;
+                if (value is SideEffectValue && !(isLoad && onlyLoads))
+                    return false;
+                if (NeedsLoads(value))
+                {
+                    Moved.Add(value);
+                    movesLoads |= isLoad;
+                }
+                return true;
+            }
+        }
+
         /// <summary>What is chosen instead of a view or an address.</summary>
         private enum Part { Memory, Start, Length }
 
@@ -674,7 +731,7 @@ namespace ILGPU.IR.Transformations
                 builder[length.BasicBlock].Remove(length);
             }
 
-            var runs = new List<List<Value>>();
+            var runs = new List<Run>();
             foreach (var block in builder.SourceBlocks)
                 FindRuns(block, places, runs);
             // the last run of a block first: the blocks of the others stay the same
@@ -683,43 +740,30 @@ namespace ILGPU.IR.Transformations
             return true;
         }
 
-        /// <summary>Finds accesses to the same chosen memory that follow each other and need nothing the others load.</summary>
-        private static void FindRuns(
-            BasicBlock block,
-            Dictionary<Value, Access> places,
-            List<List<Value>> runs)
+        /// <summary>
+        /// Finds accesses to the same chosen memory that need nothing of each other: <c>v[i].X * 2 + v[i].Y</c> is one branch.
+        /// </summary>
+        private static void FindRuns(BasicBlock block, Dictionary<Value, Access> places, List<Run> runs)
         {
-            List<Value>? run = null;
+            Run? run = null;
             foreach (var entry in block)
             {
                 Value value = entry.Value;
-                if (run != null)
-                {
-                    foreach (var node in value.Nodes)
-                    {
-                        if (run != null && run.Contains(node.Resolve()))
-                            run = null;
-                    }
-                }
-                if (places.TryGetValue(value, out var place))
-                {
-                    if (run == null || places[run[0]].Memory != place.Memory)
-                        runs.Add(run = new List<Value>());
-                    run.Add(value);
-                }
-                else if (value is SideEffectValue)
-                {
+                bool isAccess = places.TryGetValue(value, out var place);
+                if (isAccess && (run == null || !run.TryAdd(value, place)))
+                    runs.Add(run = new Run(value, place));
+                else if (!isAccess && run != null && !run.TryPass(value))
                     run = null;
-                }
             }
         }
 
         /// <summary>Replaces the accesses by a branch for each memory.</summary>
         private static void Lower(
             Method.Builder builder,
-            List<Value> run,
+            Run accesses,
             Dictionary<Value, Access> places)
         {
+            var run = accesses.Accesses;
             var last = run[run.Count - 1];
             var location = last.Location;
             var component = places[last].Component;
@@ -727,6 +771,8 @@ namespace ILGPU.IR.Transformations
 
             // The last access leaves its block with the split. A removed value counts as undefined: it is replaced first.
             var first = builder[last.BasicBlock];
+            if (accesses.Moved.Count > 0)
+                first.MoveBehind(last, accesses.Moved);
             var current = first;
             var join = current.SplitBlock(last);
             current.Terminator = null;

@@ -377,6 +377,30 @@ namespace ILGPU.IR
             }
 
             /// <summary>
+            /// Moves values of this block that stand in front of <paramref name="position"/> right behind it, in their order.
+            /// </summary>
+            /// <param name="position">A value of this block.</param>
+            /// <param name="toMove">The values to move. Those of other blocks stay where they are.</param>
+            internal void MoveBehind(Value position, HashSet<Value> toMove)
+            {
+                PerformRemoval();
+                int end = Values.IndexOf(position);
+                this.Assert(end >= 0);
+
+                var moved = new List<ValueReference>(toMove.Count);
+                int target = 0;
+                for (int i = 0; i <= end; ++i)
+                {
+                    if (toMove.Contains(Values[i].DirectTarget))
+                        moved.Add(Values[i]);
+                    else
+                        Values[target++] = Values[i];
+                }
+                for (int i = 0; i < moved.Count; ++i)
+                    Values[target + i] = moved[i];
+            }
+
+            /// <summary>
             /// Splits the current block at the given value.
             /// </summary>
             /// <param name="splitPoint">The split point.</param>
