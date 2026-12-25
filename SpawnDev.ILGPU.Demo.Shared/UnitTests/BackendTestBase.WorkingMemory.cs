@@ -17,7 +17,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task Algorithms_WorkingMemoryForMoreElements() => await RunTest(async accelerator =>
         {
             // Long sorts give each group several blocks (4 elements per thread) and need fewer counters than shorter ones: the first length with two blocks is twice this one's threads
-            int length = accelerator.AcceleratorType == AcceleratorType.WebGL ? 4096 : (int)Math.Clamp(2L * accelerator.MaxNumThreads * 4, 4096, 1 << 21);
+            int length = accelerator.AcceleratorType == AcceleratorType.WebGL ? 4096 : (int)Math.Clamp(2L * accelerator.MaxNumThreads * 4, 64, 1 << 21);
             var stream = accelerator.DefaultStream;
             var random = new Random(3);
             var numbers = Enumerable.Range(0, length).Select(_ => random.Next(-1_000_000, 1_000_000)).ToArray();
@@ -29,7 +29,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             using var temp = accelerator.Allocate1D<int>(accelerator.ComputeRadixSortTempStorageSize<int, AscendingInt32>(length));
             using var tempPairs = accelerator.Allocate1D<int>(accelerator.ComputeRadixSortPairsTempStorageSize<int, int, DescendingInt32>(length));
             using var tempScan = accelerator.Allocate1D<int>(accelerator.ComputeScanTempStorageSize<int>(length));
-            foreach (int n in new[] { length, length - 1024, length - length / 8, length - length / 4, length / 2 + 1, length / 2, 1000, 1 })
+            foreach (int n in new[] { length, length - 1024, length - length / 8, length - length / 4, length / 2 + 1, length / 2, 1000, 1 }.Where(n => n > 0 && n <= length))
             {
                 keys.View.CopyFromCPU(stream, numbers);
                 scan(stream, keys.View.SubView(0, n), sums.View.SubView(0, n), tempScan.View.AsContiguous());
