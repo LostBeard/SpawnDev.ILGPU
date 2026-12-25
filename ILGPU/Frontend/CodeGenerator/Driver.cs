@@ -271,6 +271,9 @@ namespace ILGPU.Frontend
                     MakeStoreObject(instruction.GetArgumentAs<Type>());
                     return true;
 
+                case ILInstructionType.Localloc:
+                    MakeLocalAlloc();
+                    return true;
                 case ILInstructionType.Newarr:
                     MakeNewArray(instruction.GetArgumentAs<Type>());
                     return true;

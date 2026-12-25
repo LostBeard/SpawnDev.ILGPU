@@ -365,6 +365,10 @@ namespace ILGPU.Frontend
             {
                 var instruction = DisassembledMethod[i];
 
+                nextInstruction = i + 1 < DisassembledMethod.Count
+                    ? DisassembledMethod[i + 1]
+                    : null;
+
                 // Setup debug information
                 Location = instruction.Location;
 

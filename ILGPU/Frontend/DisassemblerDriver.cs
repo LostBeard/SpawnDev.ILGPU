@@ -664,7 +664,7 @@ namespace ILGPU.Frontend
                     AppendInstruction(ILInstructionType.Stind, 2, 0, typeof(object));
                     return true;
                 case ILOpCode.Localloc:
-                    AppendInstruction(ILInstructionType.Localloc, 1, 1, ReadTypeArg());
+                    AppendInstruction(ILInstructionType.Localloc, 1, 1);
                     return true;
 
                     // Blk

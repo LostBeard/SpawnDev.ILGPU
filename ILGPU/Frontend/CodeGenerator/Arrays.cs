@@ -44,6 +44,65 @@ namespace ILGPU.Frontend
         }
 
         /// <summary>
+        /// The instruction behind the current one.
+        /// </summary>
+        private ILInstruction? nextInstruction;
+
+        /// <summary>
+        /// Realizes a stackalloc expression: the address of the first element of an array.
+        /// </summary>
+        /// <remarks>
+        /// The instruction knows the number of bytes only. The type of the elements is that
+        /// of the variable the pointer goes to, or the largest integer that fits.
+        /// </remarks>
+        private void MakeLocalAlloc()
+        {
+            var size = Block.Pop();
+            // The length is a native integer in most cases
+            if (size.Type.IsPointerType)
+                size = PointerArithmetic.ToInt64(Builder, Location, size);
+            size = Builder.CreateConvertToInt32(Location, size);
+            if (size is not PrimitiveValue { Int32Value: var numBytes })
+            {
+                throw Location.GetNotSupportedException(
+                    "A stackalloc in a kernel needs a constant length");
+            }
+
+            Type? managedType = null;
+            if (nextInstruction is { InstructionType: ILInstructionType.Stloc } store)
+            {
+                var variableType = Method.GetMethodBody().AsNotNull().
+                    LocalVariables[store.GetArgumentAs<int>()].LocalType;
+                if (variableType.IsPointer)
+                    managedType = variableType.GetElementType();
+            }
+            if (managedType is null || managedType == typeof(void))
+            {
+                managedType = (numBytes % 8) switch
+                {
+                    0 => typeof(long),
+                    4 => typeof(int),
+                    2 or 6 => typeof(short),
+                    _ => typeof(byte),
+                };
+            }
+
+            var elementType = Builder.CreateType(
+                managedType,
+                MemoryAddressSpace.Generic);
+            int length = (numBytes + elementType.Size - 1) / elementType.Size;
+            var arrayBuilder = Builder.CreateNewArray(
+                Location,
+                Builder.CreateArrayType(elementType, 1));
+            arrayBuilder.Add(Builder.CreatePrimitiveValue(Location, length));
+            var addressBuilder = Builder.CreateLoadArrayElementAddress(
+                Location,
+                arrayBuilder.Seal());
+            addressBuilder.Add(Builder.CreatePrimitiveValue(Location, 0));
+            Block.Push(addressBuilder.Seal());
+        }
+
+        /// <summary>
         /// Creates an array element address load.
         /// </summary>
         /// <param name="elementType">The element type to load.</param>
