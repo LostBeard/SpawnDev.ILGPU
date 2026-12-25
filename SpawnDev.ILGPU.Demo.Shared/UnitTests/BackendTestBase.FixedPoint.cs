@@ -32,6 +32,31 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             o[k + 9] = ((int)(FixedInt2DP)a[i]) * 10 + (FixedInt2DPx2.IsInteger(x) ? 1 : 0) + (FixedInt2DPx2.IsOddInteger(x) ? 2 : 0) + (Int32x2.IsNormal(new Int32x2(a[i], 3)) ? 4 : 0);
         }
 
+        static int VectorEqualityValue(int a, int b)
+        {
+            float x = Interop.IntAsFloat(a), y = Interop.IntAsFloat(b);
+            return (new Int32x2(a, 5) == new Int32x2(b, 5) ? 1 : 0) | (new Float32x4(1f, x, 2f, 3f) == new Float32x4(1f, y, 2f, 3f) ? 2 : 0) | (new FixedInt2DPx2(new FixedInt2DP(a), new FixedInt2DP(1)) != new FixedInt2DPx2(new FixedInt2DP(b), new FixedInt2DP(1)) ? 4 : 0)
+                | (new FixedInt2DP(a) == new FixedInt2DP(b) ? 8 : 0) | (Int32x2.IsZero(new Int32x2(a, b)) ? 16 : 0) | (FixedInt2DPx2.One == new FixedInt2DPx2(new FixedInt2DP(100), new FixedInt2DP(100)) ? 32 : 0);
+        }
+
+        static void VectorEqualityKernel(Index1D i, ArrayView<int> values, ArrayView<int> o) => o[i] = VectorEqualityValue(values[i / (int)values.Length], values[i % (int)values.Length]);
+
+        [TestMethod]
+        public async Task Vectors_EqualityInKernels() => await RunTest(async accelerator =>
+        {
+            int[] v = { 0, 1, -1, 100, Interop.FloatAsInt(1f), Interop.FloatAsInt(-1f), Interop.FloatAsInt(float.NaN), Interop.FloatAsInt(float.PositiveInfinity) }; int n = v.Length;
+            using var values = accelerator.Allocate1D(v); using var o = accelerator.Allocate1D<int>(n * n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(VectorEqualityKernel)(n * n, values.View, o.View);
+            await accelerator.SynchronizeAsync();
+            var got = await o.CopyToHostAsync<int>();
+            for (int i = 0; i < got.Length; i++)
+            {
+                int a = v[i / n], b = v[i % n], want = (a == b ? 1 | 2 | 8 : 4) | (a == 0 && b == 0 ? 16 : 0) | 32;
+                if (VectorEqualityValue(a, b) != want) throw new Exception($"host: {a}, {b} gives {VectorEqualityValue(a, b)}, expected {want}");
+                if (got[i] != want) throw new Exception($"{a}, {b} gives {got[i]}, expected {want}");
+            }
+        });
+
         [TestMethod]
         public async Task FixedPoint_ConversionsInKernels() => await RunTest(async accelerator =>
         {

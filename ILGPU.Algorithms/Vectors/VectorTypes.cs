@@ -92,6 +92,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int8x2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -650,6 +667,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int8x4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -1270,6 +1304,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int8x8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -1850,6 +1901,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int16x2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -2408,6 +2476,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int16x4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -3028,6 +3113,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int16x8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -3634,6 +3736,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrY =>
             new UIntPtr((uint)OffsetY);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int32x2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
 
         /// <summary>
         /// Returns the length of this vector which is 2.
@@ -4941,6 +5060,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int32x4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -6318,6 +6454,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int32x8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -7677,6 +7830,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrY =>
             new UIntPtr((uint)OffsetY);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int64x2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
 
         /// <summary>
         /// Returns the length of this vector which is 2.
@@ -9147,6 +9317,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int64x4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -10687,6 +10874,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Int64x8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -12175,6 +12379,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt8x2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -12734,6 +12955,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt8x4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -13355,6 +13593,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt8x8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -13936,6 +14191,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt16x2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -14495,6 +14767,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt16x4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -15116,6 +15405,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt16x8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -15715,6 +16021,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrY =>
             new UIntPtr((uint)OffsetY);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt32x2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
 
         /// <summary>
         /// Returns the length of this vector which is 2.
@@ -16803,6 +17126,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt32x4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -17961,6 +18301,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt32x8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -19101,6 +19458,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrY =>
             new UIntPtr((uint)OffsetY);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt64x2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
 
         /// <summary>
         /// Returns the length of this vector which is 2.
@@ -20299,6 +20673,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt64x4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -21567,6 +21958,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(UInt64x8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -22825,6 +23233,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrY =>
             new UIntPtr((uint)OffsetY);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Float32x2 other) =>
+            (X == other.X | (float.IsNaN(X) & float.IsNaN(other.X))) & (Y == other.Y | (float.IsNaN(Y) & float.IsNaN(other.Y)));
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
 
         /// <summary>
         /// Returns the length of this vector which is 2.
@@ -24344,6 +24769,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Float32x4 other) =>
+            (X == other.X | (float.IsNaN(X) & float.IsNaN(other.X))) & (Y == other.Y | (float.IsNaN(Y) & float.IsNaN(other.Y))) & (Z == other.Z | (float.IsNaN(Z) & float.IsNaN(other.Z))) & (W == other.W | (float.IsNaN(W) & float.IsNaN(other.W)));
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -25933,6 +26375,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Float32x8 other) =>
+            (X == other.X | (float.IsNaN(X) & float.IsNaN(other.X))) & (Y == other.Y | (float.IsNaN(Y) & float.IsNaN(other.Y))) & (Z == other.Z | (float.IsNaN(Z) & float.IsNaN(other.Z))) & (W == other.W | (float.IsNaN(W) & float.IsNaN(other.W))) & (I == other.I | (float.IsNaN(I) & float.IsNaN(other.I))) & (J == other.J | (float.IsNaN(J) & float.IsNaN(other.J))) & (K == other.K | (float.IsNaN(K) & float.IsNaN(other.K))) & (L == other.L | (float.IsNaN(L) & float.IsNaN(other.L)));
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -27504,6 +27963,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrY =>
             new UIntPtr((uint)OffsetY);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Float64x2 other) =>
+            (X == other.X | (double.IsNaN(X) & double.IsNaN(other.X))) & (Y == other.Y | (double.IsNaN(Y) & double.IsNaN(other.Y)));
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
 
         /// <summary>
         /// Returns the length of this vector which is 2.
@@ -29133,6 +29609,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Float64x4 other) =>
+            (X == other.X | (double.IsNaN(X) & double.IsNaN(other.X))) & (Y == other.Y | (double.IsNaN(Y) & double.IsNaN(other.Y))) & (Z == other.Z | (double.IsNaN(Z) & double.IsNaN(other.Z))) & (W == other.W | (double.IsNaN(W) & double.IsNaN(other.W)));
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -30832,6 +31325,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(Float64x8 other) =>
+            (X == other.X | (double.IsNaN(X) & double.IsNaN(other.X))) & (Y == other.Y | (double.IsNaN(Y) & double.IsNaN(other.Y))) & (Z == other.Z | (double.IsNaN(Z) & double.IsNaN(other.Z))) & (W == other.W | (double.IsNaN(W) & double.IsNaN(other.W))) & (I == other.I | (double.IsNaN(I) & double.IsNaN(other.I))) & (J == other.J | (double.IsNaN(J) & double.IsNaN(other.J))) & (K == other.K | (double.IsNaN(K) & double.IsNaN(other.K))) & (L == other.L | (double.IsNaN(L) & double.IsNaN(other.L)));
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -32471,6 +32981,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt2DPx2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -33029,6 +33556,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt2DPx4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -33649,6 +34193,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt2DPx8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -34229,6 +34790,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt4DPx2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -34787,6 +35365,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt4DPx4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -35407,6 +36002,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt4DPx8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -35987,6 +36599,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt6DPx2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -36545,6 +37174,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt6DPx4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -37165,6 +37811,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt6DPx8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -37745,6 +38408,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong2DPx2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -38303,6 +38983,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong2DPx4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -38923,6 +39620,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong2DPx8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -39503,6 +40217,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong4DPx2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -40061,6 +40792,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong4DPx4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -40681,6 +41429,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong4DPx8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -41261,6 +42026,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong6DPx2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -41819,6 +42601,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong6DPx4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -42439,6 +43238,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetL);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong6DPx8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
+
+        /// <summary>
         /// Returns the length of this vector which is 8.
         /// </summary>
         public static int Length => 8;
@@ -43019,6 +43835,23 @@ namespace ILGPU.Algorithms.Vectors
             new UIntPtr((uint)OffsetY);
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong8DPx2 other) =>
+            X == other.X & Y == other.Y;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y);
+
+        /// <summary>
         /// Returns the length of this vector which is 2.
         /// </summary>
         public static int Length => 2;
@@ -43577,6 +44410,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrW =>
             new UIntPtr((uint)OffsetW);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong8DPx4 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W);
 
         /// <summary>
         /// Returns the length of this vector which is 4.
@@ -44195,6 +45045,23 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         public static UIntPtr OffsetPtrL =>
             new UIntPtr((uint)OffsetL);
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong8DPx8 other) =>
+            X == other.X & Y == other.Y & Z == other.Z & W == other.W & I == other.I & J == other.J & K == other.K & L == other.L;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(X, Y, Z, W, I, J, K, L);
 
         /// <summary>
         /// Returns the length of this vector which is 8.

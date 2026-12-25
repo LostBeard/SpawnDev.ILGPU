@@ -666,6 +666,24 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         #endregion
 
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt2DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
+
+        #endregion
+
         #region IComparable
 
         /// <summary>
@@ -1660,6 +1678,24 @@ namespace ILGPU.Algorithms.FixedPrecision
                 throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt4DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 
@@ -2660,6 +2696,24 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         #endregion
 
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt6DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
+
+        #endregion
+
         #region IComparable
 
         /// <summary>
@@ -3654,6 +3708,24 @@ namespace ILGPU.Algorithms.FixedPrecision
                 throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong2DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 
@@ -4654,6 +4726,24 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         #endregion
 
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong4DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
+
+        #endregion
+
         #region IComparable
 
         /// <summary>
@@ -5651,6 +5741,24 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         #endregion
 
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong6DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
+
+        #endregion
+
         #region IComparable
 
         /// <summary>
@@ -6645,6 +6753,24 @@ namespace ILGPU.Algorithms.FixedPrecision
                 throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong8DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 

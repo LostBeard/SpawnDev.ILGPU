@@ -124,6 +124,27 @@ namespace ILGPU.Algorithms.Vectors
 <#          } #>
 
         /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(<#= typeName #> other) =>
+            <#= string.Join(" & ", vectorItemNames
+                .Take(vectorLength)
+                .Select(t => type.IsFloat
+                    ? $"({t} == other.{t} | ({type.Type}.IsNaN({t}) & {type.Type}.IsNaN(other.{t})))"
+                    : $"{t} == other.{t}")) #>;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(<#= string.Join(", ", vectorItemNames.Take(vectorLength)) #>);
+
+        /// <summary>
         /// Returns the length of this vector which is <#= vectorLength #>.
         /// </summary>
         public static int Length => <#= vectorLength #>;

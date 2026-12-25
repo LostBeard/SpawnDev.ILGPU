@@ -480,6 +480,24 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         #endregion
 
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(<#= name #> other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
+
+        #endregion
+
         #region IComparable
 
         /// <summary>
