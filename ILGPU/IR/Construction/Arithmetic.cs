@@ -160,6 +160,13 @@ namespace ILGPU.IR.Construction
             BinaryArithmeticKind kind,
             ArithmeticFlags flags)
         {
+            // The amount of a shift is an Int32: backends convert it to what they need
+            if (kind is BinaryArithmeticKind.Shl or BinaryArithmeticKind.Shr &&
+                right.BasicValueType == BasicValueType.Int64)
+            {
+                right = CreateConvertToInt32(location, right);
+            }
+
             VerifyBinaryArithmeticOperands(location, left, right, kind);
 
             Value? simplified;

@@ -1901,7 +1901,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             using var inputBuf = accelerator.Allocate1D<short>(16);
             using var outputBuf = accelerator.Allocate1D<int>(16);
             short[] zeros = new short[16];
-            inputBuf.CopyFromCPU(zeros);
+            inputBuf.CopyFromCPU(zeros); outputBuf.MemSetToZero();     // the kernel writes the first element only
 
             var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<short>, ArrayView<int>>(
                 Idct16Row32CallsZeroInputKernel);

@@ -4005,15 +4005,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine($"{target} = {target.Type}({source}); // ptrAsInt");
         }
 
-        /// <summary>Base implementation emits a plain copy.</summary>
+        /// <summary>Refuses the kernel: WGSL has neither pointer casts nor variables that hold a pointer.</summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(PointerCast value)
-        {
-            var target = Load(value);
-            var source = Load(value.Value);
-            Declare(target);
-            AppendLine($"{target} = {source}; // ptrCast");
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(PointerCast value) =>
+            throw UnsupportedKernelFeatureException.PointerCast(global::ILGPU.Runtime.AcceleratorType.WebGPU, $"{value.SourceElementType}", $"{value.TargetElementType}");
 
         /// <summary>Emits a copy; a pointer-typed result is bound with <c>let</c> since WGSL pointers cannot be <c>var</c>.</summary>
         /// <param name="value">The IR value.</param>
@@ -4453,7 +4449,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
 
-        /// <summary>Emits <c>atomicCompareExchangeWeak(...).old_value</c> for 32-bit values.</summary>
+        /// <summary>
+        /// Emits a compare-exchange of 32-bit values. WGSL has only the weak one, which may fail without a reason and then returns the
+        /// compared value as if it had stored the new one: it is repeated until it stored the value or read another one.
+        /// </summary>
         /// <param name="value">The IR value.</param>
         /// <exception cref="NotSupportedException">The value is a 64-bit integer (WGSL has no 64-bit CAS).</exception>
         public virtual void GenerateCode(AtomicCAS value)
@@ -4476,7 +4475,20 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
 
             Declare(target);
-            AppendLine($"{target} = atomicCompareExchangeWeak({ptr}, {cmp}, {val}).old_value;");
+            // the memory of uint and float atomics is atomic<u32>
+            bool isWord = targetType == "f32" || IsUnsignedAtomicTarget(value.Target);
+            string compare = isWord ? BitcastToU32($"{cmp}", cmp.Type) : $"{cmp}";
+            string stored = isWord ? BitcastToU32($"{val}", val.Type) : $"{val}";
+            string result = $"_cas_{target.Name}", old = $"_cas_old_{target.Name}";
+            AppendLine($"var {old} = {compare};");
+            AppendLine("loop {");
+            PushIndent();
+            AppendLine($"let {result} = atomicCompareExchangeWeak({ptr}, {compare}, {stored});");
+            AppendLine($"{old} = {result}.old_value;");
+            AppendLine($"if ({result}.exchanged || {old} != {compare}) {{ break; }}");
+            PopIndent();
+            AppendLine("}");
+            AppendLine($"{target} = {(isWord ? BitcastFromU32(old, target.Type) : old)};");
         }
 
 
@@ -4726,15 +4738,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 "allocate it with SharedMemory.GetDynamic<T>() in the kernel");
         }
 
-        /// <summary>Emits a plain copy of the source; alignment is not applied.</summary>
+        /// <summary>Refuses the kernel: WGSL has no addresses to align.</summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(AlignTo value)
-        {
-            var target = Load(value);
-            var source = Load(value.Source);
-            Declare(target);
-            AppendLine($"{target} = {source}; // alignTo");
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(AlignTo value) =>
+            throw UnsupportedKernelFeatureException.AlignTo(global::ILGPU.Runtime.AcceleratorType.WebGPU);
 
         /// <summary>Binds the result to the source view (AsAligned is a compile-time hint; nothing is emitted).</summary>
         /// <param name="value">The IR value.</param>

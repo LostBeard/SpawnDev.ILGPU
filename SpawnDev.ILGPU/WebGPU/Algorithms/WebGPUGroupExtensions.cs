@@ -38,8 +38,11 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             where TReduction : struct, IScanReduceOperation<T>
         {
             // Use shared memory approach — no warp shuffle needed.
-            // Every thread writes its value, then first thread reduces.
+            // Every thread writes its value, then first thread reduces. The result has a place of
+            // its own: in a loop some threads still read it while the first one already writes its
+            // value of the next round.
             var sharedMemory = SharedMemory.Allocate<T>(SharedMemoryResolver.OnePerThread);
+            var reduced = SharedMemory.Allocate<T>(1);
             sharedMemory[Group.LinearIndex] = value;
             Group.Barrier();
 
@@ -50,11 +53,11 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
                 T result = sharedMemory[0];
                 for (int i = 1; i < Group.Dimension.Size; ++i)
                     result = reduction.Apply(result, sharedMemory[i]);
-                sharedMemory[0] = result;
+                reduced[0] = result;
             }
             Group.Barrier();
 
-            return sharedMemory[0];
+            return reduced[0];
         }
 
         #endregion

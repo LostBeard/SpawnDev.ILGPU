@@ -1,7 +1,7 @@
 name: Console tests
 
-# Tests of SpawnDev.ILGPU.DemoConsole on GitHub's machines, which have no GPU: what needs only a processor, the Velocity and the CPU backend, on
-# Windows and Linux. Start it by hand, or push to the branch data/console-tests. Not the release gate (PlaywrightMultiTest: every backend, on real GPUs).
+# Tests of SpawnDev.ILGPU.DemoConsole on GitHub's machines, which have no GPU: what needs only a processor. The Velocity and the CPU backend on
+# Windows and Linux, and OpenCL with PoCL on Linux. (VelocityTests runs small launches as the kernel's own .NET code; VelocityVector256Tests and VelocityScalar2Tests always run Velocity's.) Start it by hand, or push to the branch data/console-tests. Not the release gate (PlaywrightMultiTest: every backend, on real GPUs).
 on:
   workflow_dispatch:
     inputs:
@@ -13,15 +13,16 @@ on:
         description: how often the tests that measure times run
         default: '1'
   push:
-    branches: [data/console-tests, data/velocity-trial]
+    branches: [data/console-tests, data/cl-page-locks, data/velocity-trial]
 
 jobs:
   console:
+    if: "!startsWith(inputs.tests, 'OpenCLTests')"
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["VelocityTests.", "CPUTests."]') }}
+        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["VelocityTests.", "CPUTests.", "VelocityVector256Tests.", "VelocityScalar2Tests."]') }}
     name: ${{ matrix.os }} ${{ matrix.tests }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -34,3 +35,19 @@ jobs:
     # The Windows machine needs more than the 600 s which GlobalInclusiveScanHighTrialTest allows itself on the CPU accelerator (518 s on Linux here, 253 s on 12 threads)
     - run: |
         python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ matrix.tests }}" --repeat ${{ inputs.repeat || 3 }} --one RadixSort,ScanHighTrial ${{ matrix.os == 'windows-latest' && matrix.tests == 'CPUTests.' && '--skip ScanHighTrial' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+
+  opencl:
+    if: "!inputs.tests || startsWith(inputs.tests, 'OpenCLTests')"
+    name: ubuntu-latest ${{ inputs.tests || 'OpenCLTests.' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
+      with: { dotnet-version: 10.0.x }
+    - run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q pocl-opencl-icd ocl-icd-opencl-dev clinfo > /dev/null; clinfo | grep "Device Name\|Device Version" | head -2
+    - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
+    # Left out because of PoCL 5: it does not end reductions of groups and warps in a loop, and misses __pocl_work_group_alloca for the broadcast. MathCost_Report measures times.
+    - run: |
+        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ inputs.tests || 'OpenCLTests.' }}" --limit 200 --skip AllReduceInALoop,WarpReduceInALoop,WarpInclusiveScanInALoop,WarpExclusiveScanInALoop,GroupModel_GroupBroadcast_,MathCost_Report | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}

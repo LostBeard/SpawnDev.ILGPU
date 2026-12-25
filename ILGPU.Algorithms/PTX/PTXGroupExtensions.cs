@@ -32,47 +32,38 @@ namespace ILGPU.Algorithms.PTX
             where T : unmanaged
             where TReduction : struct, IScanReduceOperation<T>
         {
-            // Allocate one slot per warp so each warp's first lane can write its
-            // reduced value without contention — no AtomicApply needed.
-            // CUDA: max 1024 threads / warp size 32 = 32 warps, which also fits
-            // in a single warp for the final XOR-butterfly aggregation.
+            // One slot per warp, written by its first lane (1024 threads / 32 lanes = 32
+            // warps, as many as a warp has lanes), and one for the result. The result needs
+            // a slot of its own: in a loop some warps still read it while others already
+            // write their value of the next round.
             const int MaxWarps = 32;
-            var sharedMemory = SharedMemory.Allocate<T>(MaxWarps);
+            var sharedMemory = SharedMemory.Allocate<T>(MaxWarps + 1);
 
             var warpIdx = Warp.WarpIdx;
             var laneIdx = Warp.LaneIdx;
 
-            TReduction reduction = default;
-
-            // Warp 0 initializes all warp slots to Identity.
-            if (warpIdx == 0)
-            {
-                for (int i = laneIdx; i < MaxWarps; i += Warp.WarpSize)
-                    sharedMemory[i] = reduction.Identity;
-            }
-            Group.Barrier();
-
-            // Each warp reduces its values; first lane writes to its own dedicated slot.
             value = PTXWarpExtensions.Reduce<T, TReduction>(value);
             if (laneIdx == 0)
                 sharedMemory[warpIdx] = value;
             Group.Barrier();
 
-            // First warp aggregates all warp results via XOR butterfly.
-            // This works because MaxWarps (32) == Warp.WarpSize for CUDA.
-            int numWarps = IntrinsicMath.DivRoundUp(
-                Group.Dimension.Size,
-                Warp.WarpSize);
+            // The first warp combines the values of all warps
             if (warpIdx == 0)
             {
-                var myVal = laneIdx < numWarps ? sharedMemory[laneIdx] : reduction.Identity;
-                myVal = PTXWarpExtensions.AllReduce<T, TReduction>(myVal);
+                int numWarps = IntrinsicMath.DivRoundUp(
+                    Group.Dimension.Size,
+                    Warp.WarpSize);
+                TReduction reduction = default;
+                var result = laneIdx < numWarps
+                    ? sharedMemory[laneIdx]
+                    : reduction.Identity;
+                result = PTXWarpExtensions.Reduce<T, TReduction>(result);
                 if (laneIdx == 0)
-                    sharedMemory[0] = myVal;
+                    sharedMemory[MaxWarps] = result;
             }
             Group.Barrier();
 
-            return sharedMemory[0];
+            return sharedMemory[MaxWarps];
         }
 
         #region Scan Primitives
@@ -208,7 +199,7 @@ namespace ILGPU.Algorithms.PTX
 
             TScanImplementation scanImplementation = default;
             var scannedValue = scanImplementation.Scan(value);
-            if (Warp.IsLastLane)
+            if (Warp.LaneIdx == PTXWarpExtensions.NumLanes - 1)
                 sharedMemory[warpIdx] = scanImplementation.ScanRightBoundary(
                     scannedValue,
                     value);
@@ -272,7 +263,7 @@ namespace ILGPU.Algorithms.PTX
                 out var sharedMemory);
             boundaries = new ScanBoundaries<T>(
                 sharedMemory[0],
-                sharedMemory[Warp.WarpSize - 1]);
+                sharedMemory[(Group.Dimension.Size - 1) / Warp.WarpSize]);
             Group.Barrier();
             return result;
         }

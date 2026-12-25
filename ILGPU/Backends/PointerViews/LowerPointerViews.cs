@@ -290,7 +290,7 @@ namespace ILGPU.Backends.PointerViews
                         alignedAsInt,
                         pointerAsInt,
                         BinaryArithmeticKind.Sub),
-                    builder.CreateSizeOf(location, viewType.ElementType),
+                    builder.CreateLongSizeOf(location, viewType.ElementType),
                     BinaryArithmeticKind.Div),
                 length,
                 BinaryArithmeticKind.Min);

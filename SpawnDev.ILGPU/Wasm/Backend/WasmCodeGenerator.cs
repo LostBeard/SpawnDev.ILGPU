@@ -315,6 +315,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// </summary>
         protected static byte GetWasmTypeFromIR(TypeNode type)
         {
+            if (type is PaddingType padding)
+                type = padding.PrimitiveType;
             if (type is PrimitiveType pt)
             {
                 return pt.BasicValueType switch
@@ -412,6 +414,39 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 return _locals[localOffset].Type;
 
             return WasmOpCodes.I32; // fallback
+        }
+
+        /// <summary>
+        /// Leaves log(value) / log(newBase) on the stack (both f64 locals), as Math.Log(value, newBase) computes it: NaN for the base 1, and
+        /// for the bases 0 and +infinity unless the value is 1.
+        /// </summary>
+        /// <param name="value">The local of the value.</param>
+        /// <param name="newBase">The local of the base.</param>
+        /// <param name="logImport">The imported logarithm.</param>
+        protected void EmitLogToBase(uint value, uint newBase, uint logImport)
+        {
+            var divisor = AllocateNewLocal(WasmOpCodes.F64);
+            WasmModuleBuilder.EmitLocalGet(Code, value);
+            WasmModuleBuilder.EmitCall(Code, logImport);
+            WasmModuleBuilder.EmitF64Const(Code, double.NaN);
+            WasmModuleBuilder.EmitLocalGet(Code, newBase);
+            WasmModuleBuilder.EmitCall(Code, logImport);
+            WasmModuleBuilder.EmitLocalTee(Code, divisor);
+            // the logarithm of the base is 0, or infinite and the value is not 1
+            WasmModuleBuilder.EmitLocalGet(Code, divisor);
+            WasmModuleBuilder.EmitF64Const(Code, 0.0);
+            Code.Add(WasmOpCodes.F64Eq);
+            WasmModuleBuilder.EmitLocalGet(Code, divisor);
+            Code.Add(WasmOpCodes.F64Abs);
+            WasmModuleBuilder.EmitF64Const(Code, double.PositiveInfinity);
+            Code.Add(WasmOpCodes.F64Eq);
+            WasmModuleBuilder.EmitLocalGet(Code, value);
+            WasmModuleBuilder.EmitF64Const(Code, 1.0);
+            Code.Add(WasmOpCodes.F64Ne);
+            Code.Add(WasmOpCodes.I32And);
+            Code.Add(WasmOpCodes.I32Or);
+            Code.Add(WasmOpCodes.Select);
+            Code.Add(WasmOpCodes.F64Div);
         }
 
         /// <summary>
@@ -915,14 +950,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         if (wasmType == WasmOpCodes.F32) Code.Add(WasmOpCodes.F64PromoteF32);
                         WasmModuleBuilder.EmitLocalSet(Code, leftTemp);
 
-                        // log(left)
-                        WasmModuleBuilder.EmitLocalGet(Code, leftTemp);
-                        WasmModuleBuilder.EmitCall(Code, logIdx);
-                        // log(right)
-                        WasmModuleBuilder.EmitLocalGet(Code, rightTemp);
-                        WasmModuleBuilder.EmitCall(Code, logIdx);
-                        // divide
-                        Code.Add(WasmOpCodes.F64Div);
+                        EmitLogToBase(leftTemp, rightTemp, logIdx);
                         if (wasmType == WasmOpCodes.F32) Code.Add(WasmOpCodes.F32DemoteF64);
                         WasmModuleBuilder.EmitLocalSet(Code, target);
                         return;
@@ -2941,14 +2969,11 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             WasmModuleBuilder.EmitLocalSet(Code, target);
         }
 
-        /// <summary>Copies the source pointer unchanged; no alignment adjustment is emitted.</summary>
+        /// <summary>Refuses the kernel: a view has another address in the module's memory in every launch.</summary>
         /// <param name="value">The align-to value.</param>
-        public virtual void GenerateCode(AlignTo value)
-        {
-            var target = AllocateLocal(value);
-            EmitGetLocal(value.Source.Resolve());
-            WasmModuleBuilder.EmitLocalSet(Code, target);
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(AlignTo value) =>
+            throw UnsupportedKernelFeatureException.AlignTo(global::ILGPU.Runtime.AcceleratorType.Wasm);
 
         /// <summary>Copies the source pointer unchanged (an alignment hint only).</summary>
         /// <param name="value">The as-aligned value.</param>
@@ -3375,7 +3400,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             var mi = method.Source as System.Reflection.MethodInfo;
             var t = mi == null ? null
                 : (mi.ReturnType == typeof(int) && mi.GetParameters().Length > 0 ? mi.GetParameters()[0].ParameterType : mi.ReturnType);
-            return t == typeof(byte) || t == typeof(ushort) || t == typeof(uint) || t == typeof(ulong);
+            return t == typeof(byte) || t == typeof(ushort) || t == typeof(char) || t == typeof(uint) || t == typeof(ulong);
         }
 
         private void EmitZeroConst(byte wasmType)

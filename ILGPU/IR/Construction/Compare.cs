@@ -115,6 +115,24 @@ namespace ILGPU.IR.Construction
                                 : CreatePrimitiveValue(location, true);
                     }
                 }
+                else if (kind != CompareKind.Equal && kind != CompareKind.NotEqual)
+                {
+                    // The same for two bools: the shader languages do not order them
+                    //   b < c: !b & c     b <= c: !b | c     b > c: b & !c     b >= c: b | !c
+                    bool less = kind == CompareKind.LessThan ||
+                        kind == CompareKind.LessEqual;
+                    bool strict = kind == CompareKind.LessThan ||
+                        kind == CompareKind.GreaterThan;
+                    return CreateArithmetic(
+                        location,
+                        less
+                            ? CreateArithmetic(location, left, UnaryArithmeticKind.Not)
+                            : (ValueReference)left,
+                        less
+                            ? (ValueReference)right
+                            : CreateArithmetic(location, right, UnaryArithmeticKind.Not),
+                        strict ? BinaryArithmeticKind.And : BinaryArithmeticKind.Or);
+                }
             }
 
             return Append(new CompareValue(

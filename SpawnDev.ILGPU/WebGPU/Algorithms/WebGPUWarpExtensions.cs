@@ -22,6 +22,14 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
     /// </summary>
     static class WebGPUWarpExtensions
     {
+        /// <summary>
+        /// The end of the warp that begins with the given thread. The last warp of a group is not full if the size of the group is no
+        /// multiple of the size of a warp.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int GetWarpEnd(int warpOffset) =>
+            System.Math.Min(warpOffset + Warp.WarpSize, Group.Dimension.Size);
+
         #region Reduce
 
         /// <summary cref="global::ILGPU.Algorithms.WarpExtensions.Reduce{T, TReduction}(T)"/>
@@ -47,14 +55,17 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             {
                 TReduction reduction = default;
                 T result = sharedMemory[warpOffset];
-                int warpEnd = warpOffset + Warp.WarpSize;
+                int warpEnd = GetWarpEnd(warpOffset);
                 for (int i = warpOffset + 1; i < warpEnd; ++i)
                     result = reduction.Apply(result, sharedMemory[i]);
-                sharedMemory[warpOffset] = result;
+                // Every lane reads its own place: in a loop the first lane could already
+                // have written its value of the next round to the place of the warp.
+                for (int i = warpOffset; i < warpEnd; ++i)
+                    sharedMemory[i] = result;
             }
             Group.Barrier();
 
-            return sharedMemory[warpOffset];
+            return sharedMemory[warpOffset + Warp.LaneIdx];
         }
 
         #endregion
@@ -72,24 +83,24 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             sharedMemory[warpOffset + Warp.LaneIdx] = value;
             Group.Barrier();
 
-            // First lane performs sequential inclusive scan within the warp
+            // First lane performs the scan of the warp. Every lane reads its own place: in a loop
+            // the lane before could already have written its value of the next round to its place.
             if (Warp.IsFirstLane)
             {
                 TScanOperation scanOp = default;
-                int warpEnd = warpOffset + Warp.WarpSize;
+                int warpEnd = GetWarpEnd(warpOffset);
+                T sum = sharedMemory[warpOffset];
+                sharedMemory[warpOffset] = scanOp.Identity;
                 for (int i = warpOffset + 1; i < warpEnd; ++i)
                 {
-                    sharedMemory[i] = scanOp.Apply(
-                        sharedMemory[i - 1],
-                        sharedMemory[i]);
+                    T next = scanOp.Apply(sum, sharedMemory[i]);
+                    sharedMemory[i] = sum;
+                    sum = next;
                 }
             }
             Group.Barrier();
 
-            // Convert inclusive to exclusive: shift right, first lane gets identity
-            return Warp.IsFirstLane
-                ? default(TScanOperation).Identity
-                : sharedMemory[warpOffset + Warp.LaneIdx - 1];
+            return sharedMemory[warpOffset + Warp.LaneIdx];
         }
 
         /// <summary cref="global::ILGPU.Algorithms.WarpExtensions.InclusiveScan{T, TScan}(T)"/>
@@ -107,7 +118,7 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             if (Warp.IsFirstLane)
             {
                 TScanOperation scanOp = default;
-                int warpEnd = warpOffset + Warp.WarpSize;
+                int warpEnd = GetWarpEnd(warpOffset);
                 for (int i = warpOffset + 1; i < warpEnd; ++i)
                 {
                     sharedMemory[i] = scanOp.Apply(

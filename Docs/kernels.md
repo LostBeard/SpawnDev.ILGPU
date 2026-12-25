@@ -512,6 +512,10 @@ softmax cross-entropy returned NaN). pow and atan2 are GLSL helpers that follow 
 exp / tanh / sinh / cosh / asin / acos / atan are GLSL's own, which on D3D are poor (asin(0) = 6.8e-5) until accurate
 GLSL versions replace them.
 
+**`Min`, `Max` and `Clamp` with NaN.** On CUDA, OpenCL, WebGPU and WebGL they are the device's own instructions, and these leave a NaN out: `Math.Max(float.NaN, 1f)`
+is 1 on CUDA and OpenCL, and either on WebGPU and WebGL. .NET, and with it the CPU backend, Velocity and Wasm, returns NaN. Which of `0f` and `-0f` is the larger one
+is open on OpenCL, WebGPU and WebGL. Where a NaN has to come through, ask for it: `float.IsNaN(x) ? x : Math.Max(x, 1f)`.
+
 **Shader compilers that regroup float math (5.4.77+).** WGSL lets a device's compiler reassociate and fuse float
 operations (spec 15.7.5); Apple's Metal does, so do Mesa's drivers. The accurate functions are built from error-free
 transforms (TwoSum, two-product, Cody-Waite range reduction) whose error terms such a compiler cancels: on an Apple M6

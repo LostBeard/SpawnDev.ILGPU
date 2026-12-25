@@ -852,6 +852,21 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
+        /// The memory an atomic operation works on: <c>Atomic.Exchange(ref float)</c> and <c>CompareExchange</c> of floats
+        /// reach it through a pointer to integers of the same size.
+        /// </summary>
+        private static Value AtomicMemory(Value target)
+        {
+            target = target.Resolve();
+            while (target is PointerCast cast && cast.SourceElementType.Size == cast.TargetElementType.Size)
+                target = cast.Value.Resolve();
+            return target;
+        }
+
+        /// <summary>The type of the elements of the memory an atomic operation works on.</summary>
+        private static TypeNode AtomicElementType(Value target) => ((AddressSpaceType)target.Type).ElementType;
+
+        /// <summary>
         /// Scans IR blocks for atomic operations and records which parameters need
         /// special handling (float atomics, unsigned atomics, i64/f64 spinlocks).
         /// The paramMapper converts a parameter index from the scanned method's scope
@@ -869,7 +884,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     if (entry.Value is global::ILGPU.IR.Values.GenericAtomic atomic)
                     {
                         // Resolve the atomic target to a parameter, tracking GetField chain
-                        if (ResolveToParameterWithFieldChain(atomic.Target, out var param, out var fieldIdx))
+                        var target = AtomicMemory(atomic.Target);
+                        if (ResolveToParameterWithFieldChain(target, out var param, out var fieldIdx))
                         {
                             int kernelParamIdx = paramMapper(param!.Index);
                             if (kernelParamIdx < 0) continue; // couldn't map to kernel param
@@ -888,7 +904,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             {
                                 // Atomic on a field of a body struct - track the specific field
                                 _bodyStructAtomicFields.Add((kernelParamIdx, fieldIdx));
-                                var elemType = atomic.Value.Type;
+                                var elemType = AtomicElementType(target);
                                 if (elemType is global::ILGPU.IR.Types.PrimitiveType pt &&
                                     (pt.BasicValueType == global::ILGPU.BasicValueType.Float32 ||
                                      pt.BasicValueType == global::ILGPU.BasicValueType.Float16))
@@ -902,7 +918,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             {
                                 // Atomic directly on a parameter
                                 _atomicParameters.Add(kernelParamIdx);
-                                var elemType = atomic.Value.Type;
+                                var elemType = AtomicElementType(target);
                                 if (elemType is global::ILGPU.IR.Types.PrimitiveType pt &&
                                     (pt.BasicValueType == global::ILGPU.BasicValueType.Float32 ||
                                      pt.BasicValueType == global::ILGPU.BasicValueType.Float16))
@@ -916,15 +932,26 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     }
                     else if (entry.Value is global::ILGPU.IR.Values.AtomicCAS cas)
                     {
-                        if (ResolveToParameterWithFieldChain(cas.Target, out var param, out var fieldIdx))
+                        var target = AtomicMemory(cas.Target);
+                        if (ResolveToParameterWithFieldChain(target, out var param, out var fieldIdx))
                         {
                             int kernelParamIdx = paramMapper(param!.Index);
                             if (kernelParamIdx < 0) continue;
 
+                            // Atomic.CompareExchange of floats: the buffer holds their bits
+                            bool isFloat = AtomicElementType(target).BasicValueType == BasicValueType.Float32;
                             if (fieldIdx >= 0)
+                            {
                                 _bodyStructAtomicFields.Add((kernelParamIdx, fieldIdx));
+                                if (isFloat)
+                                    _bodyStructAtomicFloatFields.Add((kernelParamIdx, fieldIdx));
+                            }
                             else
+                            {
                                 _atomicParameters.Add(kernelParamIdx);
+                                if (isFloat)
+                                    _floatAtomicParameters.Add(kernelParamIdx);
+                            }
                         }
                     }
                 }
@@ -1712,7 +1739,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             bool hasEmuField = false, hasSubWordField = false, hasPackedInt4 = false;
             for (int fi = 0; fi < structType.NumFields; fi++)
             {
-                var fieldType = structType.Fields[fi];
+                var fieldType = structType.Fields[fi] is PaddingType padding ? padding.PrimitiveType : structType.Fields[fi];
                 string wgslType = TypeGenerator[fieldType];
                 bool isEmuF64 = Backend.EnableF64Emulation && wgslType == "emu_f64";
                 bool isEmuI64u64 = Backend.EnableI64Emulation &&
@@ -1748,7 +1775,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
             for (int fi = 0; fi < structType.NumFields; fi++)
             {
-                var fieldType = structType.Fields[fi];
+                var fieldType = structType.Fields[fi] is PaddingType padding ? padding.PrimitiveType : structType.Fields[fi];
                 string wgslType = TypeGenerator[fieldType];
                 bool isEmuF64 = Backend.EnableF64Emulation && wgslType == "emu_f64";
                 bool isEmuI64u64 = Backend.EnableI64Emulation &&
@@ -2304,6 +2331,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         protected override bool IsUnsignedAtomicTarget(global::ILGPU.IR.Value target)
         {
+            // An integer operation on the bits of floats: their buffer is atomic<u32>
+            var memory = AtomicMemory(target);
+            if (memory != target.Resolve())
+                return AtomicHoldsU32(memory);
+
             // Check direct parameter unsigned atomics
             if (ResolveToParameter(target, throughSubViews: true) is global::ILGPU.IR.Values.Parameter param
                 && _unsignedAtomicParameters.Contains(param.Index))
@@ -8283,7 +8315,22 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 _boolLocalCastPtrs[Load(value).Name] = src.Name;
                 return;
             }
+            // An atomic operation on the bits of another type (Atomic.Exchange of floats) takes the pointer itself: the
+            // operation converts the values (IsUnsignedAtomicTarget).
+            if (value.SourceElementType.Size == value.TargetElementType.Size && IsOnlyUsedByAtomics(value))
+            {
+                valueVariables[value] = src;
+                return;
+            }
             base.GenerateCode(value);
+        }
+
+        private static bool IsOnlyUsedByAtomics(Value pointer)
+        {
+            foreach (var use in pointer.Uses)
+                if (use.Resolve() is not AtomicValue)
+                    return false;
+            return true;
         }
 
         /// <summary>True for the element types a WGSL binding packs several of into one u32 word.</summary>

@@ -312,6 +312,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     name = "struct_" + typeNode.Id;
                 }
             }
+            else if (typeNode is PaddingType paddingType)
+                name = this[paddingType.PrimitiveType];
             else if (typeNode is PrimitiveType primitiveType)
             {
                 // Try to resolve primitive type logic again if missing from map

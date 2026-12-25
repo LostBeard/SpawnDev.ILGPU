@@ -17,6 +17,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using static ILGPU.Util.InlineList;
 
@@ -277,6 +278,7 @@ namespace ILGPU.IR.Analyses
                     outside,
                     inside,
                     branch,
+                    loop.Contains(branch.Targets[0]),
                     isDoWhileLoop));
                 visitedPhis.Add(phiValue);
             }
@@ -772,15 +774,6 @@ namespace ILGPU.IR.Analyses
 
         #region Static
 
-        private static bool IsLinearUpdate(UpdateOperationKind kind) =>
-            kind <= UpdateOperationKind.Up;
-
-        private static bool IsDownUpdate(UpdateOperationKind kind) =>
-            ((int)kind % 2) == 1;
-
-        private static bool IsMultiplied2Update(UpdateOperationKind kind) =>
-            kind >= UpdateOperationKind.DownMultiplied2;
-
         private static UpdateOperationKind GetUpdateKind(BinaryArithmeticKind kind) =>
             kind switch
             {
@@ -799,10 +792,29 @@ namespace ILGPU.IR.Analyses
         /// </summary>
         /// <param name="value">The value to map to an integer bound.</param>
         /// <returns>The mapped integer (if any).</returns>
-        private static int? TryGetIntegerBound(Value value) =>
+        private static long? TryGetIntegerBound(Value value) =>
             value is PrimitiveValue primitive && value.BasicValueType.IsInt()
-            ? primitive.Int32Value
-            : default(int?);
+            ? primitive.BasicValueType switch
+            {
+                BasicValueType.Int8 => primitive.Int8Value,
+                BasicValueType.Int16 => primitive.Int16Value,
+                BasicValueType.Int32 => primitive.Int32Value,
+                BasicValueType.Int64 => primitive.Int64Value,
+                _ => default(long?),
+            }
+            : default(long?);
+
+        /// <summary>
+        /// Returns the number that an integer type of the given width stores for a value.
+        /// </summary>
+        private static BigInteger Wrap(BigInteger value, int bits, bool unsigned)
+        {
+            var range = BigInteger.One << bits;
+            value = BigInteger.Remainder(value, range);
+            if (value.Sign < 0)
+                value += range;
+            return !unsigned && value >= range >> 1 ? value - range : value;
+        }
 
         #endregion
 
@@ -876,8 +888,11 @@ namespace ILGPU.IR.Analyses
         /// <summary>
         /// Tries to get integer bounds for all loop variables.
         /// </summary>
-        /// <returns>The determined integer-based loop bounds.</returns>
-        public (int? init, int? update, int? @break) GetIntegerBounds() =>
+        /// <returns>
+        /// The determined integer-based loop bounds (unsigned ones as the signed number
+        /// with the same bits).
+        /// </returns>
+        public (long? init, long? update, long? @break) GetIntegerBounds() =>
             (
                 TryGetIntegerBound(Init),
                 TryGetIntegerBound(UpdateValue),
@@ -885,115 +900,151 @@ namespace ILGPU.IR.Analyses
             );
 
         /// <summary>
-        /// Returns true if the current loop is entered using the initial and break
-        /// values provided while assuming it is while loop.
+        /// Evaluates the condition under which the loop goes on.
         /// </summary>
-        /// <param name="initVal">The initial value.</param>
-        /// <param name="breakVal">The break-condition value.</param>
-        private bool IsWhileLoopEntered(int initVal, int breakVal) =>
-            BreakOperation.Kind switch
+        private bool GoesOn(BigInteger value, BigInteger bound)
+        {
+            // The compare is `x kind bound`, or `bound kind x` when the bound is on the left
+            var kind = BreakOperation.IsLeft
+                ? CompareValue.SwapOperands(BreakOperation.Kind)
+                : BreakOperation.Kind;
+            return kind switch
             {
-                CompareKind.Equal => initVal == breakVal,
-                CompareKind.NotEqual => initVal != breakVal,
-                CompareKind.GreaterEqual => initVal >= breakVal,
-                CompareKind.GreaterThan => initVal > breakVal,
-                CompareKind.LessEqual => initVal <= breakVal,
-                CompareKind.LessThan => initVal < breakVal,
-                _ => false
+                CompareKind.Equal => value == bound,
+                CompareKind.NotEqual => value != bound,
+                CompareKind.LessThan => value < bound,
+                CompareKind.LessEqual => value <= bound,
+                CompareKind.GreaterThan => value > bound,
+                CompareKind.GreaterEqual => value >= bound,
+                _ => false,
             };
+        }
 
         /// <summary>
-        /// Counts the iterations of a multiplied / divided / shifted induction variable by
-        /// running its update and break compare (see <see cref="TryGetTripCount"/>).
+        /// Counts how often the loop goes on if its variable is multiplied, divided or
+        /// shifted, by running the arithmetic of the loop. The magnitude of the variable
+        /// doubles or halves at least with every step, so a loop that ends does so within
+        /// 64 steps; one that does not (a factor of +-1, a value stuck at 0) has no count.
         /// </summary>
-        private int? SimulateTripCount(int initVal, int update, int breakVal, int doWhileOffset)
+        private long? CountBySimulation(
+            BigInteger value,
+            BigInteger update,
+            BigInteger bound,
+            int bits)
         {
-            bool unsignedCompare = BreakOperation.IsUnsigned;
-            bool unsignedUpdate = UpdateOperation.IsUnsigned;
-            // The compare is `x kind bound`, or `bound kind x` when the bound is on the left
-            var kind = BreakOperation.Kind;
-            if (BreakOperation.IsLeft)
+            bool unsigned = UpdateOperation.IsUnsigned;
+            for (int count = 0; count <= 64; ++count)
             {
-                kind = kind switch
-                {
-                    CompareKind.LessThan => CompareKind.GreaterThan,
-                    CompareKind.LessEqual => CompareKind.GreaterEqual,
-                    CompareKind.GreaterThan => CompareKind.LessThan,
-                    CompareKind.GreaterEqual => CompareKind.LessEqual,
-                    _ => kind,
-                };
-            }
-            int x = initVal;
-            int count = 0;
-            while (true)
-            {
-                bool next;
-                if (unsignedCompare)
-                {
-                    uint ux = (uint)x, ub = (uint)breakVal;
-                    next = kind switch
-                    {
-                        CompareKind.Equal => ux == ub,
-                        CompareKind.NotEqual => ux != ub,
-                        CompareKind.LessThan => ux < ub,
-                        CompareKind.LessEqual => ux <= ub,
-                        CompareKind.GreaterThan => ux > ub,
-                        CompareKind.GreaterEqual => ux >= ub,
-                        _ => false,
-                    };
-                }
-                else
-                {
-                    next = kind switch
-                    {
-                        CompareKind.Equal => x == breakVal,
-                        CompareKind.NotEqual => x != breakVal,
-                        CompareKind.LessThan => x < breakVal,
-                        CompareKind.LessEqual => x <= breakVal,
-                        CompareKind.GreaterThan => x > breakVal,
-                        CompareKind.GreaterEqual => x >= breakVal,
-                        _ => false,
-                    };
-                }
-                if (!next)
-                    return count + doWhileOffset;
-                if (++count > 64)
-                    return null;
+                if (!GoesOn(Wrap(value, bits, BreakOperation.IsUnsigned), bound))
+                    return count;
+                value = Wrap(value, bits, unsigned);
                 switch (UpdateKind)
                 {
                     case UpdateOperationKind.UpMultiplied:
-                        x = unchecked(x * update);
+                        value *= update;
                         break;
                     case UpdateOperationKind.DownMultiplied:
-                        if (update == 0)
+                        var divisor = Wrap(update, bits, unsigned);
+                        if (divisor.IsZero)
                             return null;
-                        if (unsignedUpdate)
-                            x = (int)((uint)x / (uint)update);
-                        else
-                            x = x == int.MinValue && update == -1 ? int.MinValue : x / update;
+                        value = BigInteger.Divide(value, divisor);
                         break;
                     case UpdateOperationKind.UpMultiplied2:
-                        x <<= update;
+                        if (update < 0 || update >= bits)
+                            return null;
+                        value <<= (int)update;
                         break;
                     case UpdateOperationKind.DownMultiplied2:
-                        x = unsignedUpdate ? (int)((uint)x >> update) : x >> update;
+                        if (update < 0 || update >= bits)
+                            return null;
+                        value >>= (int)update;
                         break;
                     default:
                         return null;
                 }
             }
+            return null;
+        }
+
+        /// <summary>
+        /// Counts how often the loop goes on if a constant is added to its variable.
+        /// </summary>
+        private BigInteger? CountLinearSteps(
+            BigInteger init,
+            BigInteger step,
+            BigInteger bound,
+            int bits)
+        {
+            var range = BigInteger.One << bits;
+            var kind = BreakOperation.IsLeft
+                ? CompareValue.SwapOperands(BreakOperation.Kind)
+                : BreakOperation.Kind;
+            if (kind == CompareKind.NotEqual)
+            {
+                // The way to the bound, possibly across the end of the type. A step that
+                // misses the bound goes round more than once: no count
+                var way = (step.Sign > 0 ? bound - init : init - bound) % range;
+                if (way.Sign < 0)
+                    way += range;
+                var rounds = BigInteger.DivRem(way, BigInteger.Abs(step), out var rest);
+                return rest.IsZero ? rounds : null;
+            }
+
+            // The values with which the loop goes on are an interval that contains init
+            bool unsigned = BreakOperation.IsUnsigned;
+            var first = unsigned ? BigInteger.Zero : -(range >> 1);
+            var last = first + range - 1;
+            switch (kind)
+            {
+                case CompareKind.Equal:
+                    first = last = bound;
+                    break;
+                case CompareKind.LessThan:
+                    last = bound - 1;
+                    break;
+                case CompareKind.LessEqual:
+                    last = bound;
+                    break;
+                case CompareKind.GreaterThan:
+                    first = bound + 1;
+                    break;
+                case CompareKind.GreaterEqual:
+                    first = bound;
+                    break;
+                default:
+                    return null;
+            }
+
+            // The first value behind the interval. If the type wraps there, the wrapped
+            // value may be inside again: no count
+            var steps = (step.Sign > 0 ? last - init : init - first) /
+                BigInteger.Abs(step) + 1;
+            return GoesOn(Wrap(init + steps * step, bits, unsigned), bound)
+                ? null
+                : steps;
         }
 
         /// <summary>
         /// Tries to compute the trip count of the loop.
         /// </summary>
-        /// <param name="intBounds"></param>
-        /// <returns></returns>
-        public int? TryGetTripCount(out (int? init, int? update, int? @break) intBounds)
+        /// <param name="intBounds">The integer bounds of the loop (if any).</param>
+        /// <returns>The number of rounds, if it is known.</returns>
+        /// <remarks>
+        /// The count is exact for all integer types, for signed and unsigned compares and
+        /// for steps in both directions, or it is null. Counting with magnitudes and in 32
+        /// bits gave 11 rounds to <c>for (int i = 9; i > 0; i += -1)</c>, 4 rounds to
+        /// <c>for (int i = 0; i != 10; i += 3)</c>, 11 rounds instead of 10 to
+        /// <c>for (int i = -1; i > -1024; i *= 2)</c>, and cut 64-bit bounds.
+        /// </remarks>
+        public int? TryGetTripCount(
+            out (long? init, long? update, long? @break) intBounds)
         {
             intBounds = GetIntegerBounds();
-            if (UpdateKind == UpdateOperationKind.None)
+            if (UpdateKind == UpdateOperationKind.None ||
+                Init.BasicValueType != BreakValue.BasicValueType)
+            {
                 return null;
+            }
 
             // If there are some unknown bounds we cannot determine a simple trip count
             if (!intBounds.init.HasValue ||
@@ -1003,77 +1054,31 @@ namespace ILGPU.IR.Analyses
                 return null;
             }
 
-            // Check for unsupported loops
-            if (intBounds.update == 0)
-                return null;
-
-            int doWhileOffset = IsDoWhileLoop ? 1 : 0;
-            int initVal = intBounds.init.Value;
-            int breakVal = intBounds.@break.Value;
-
-            // If a while loop is not entered, it can still be a do-while loop
-            if (!IsWhileLoopEntered(initVal, breakVal))
-                return doWhileOffset;
-
-            // Special Case for CompareKind.Equal: can only be true, once
-            if (BreakOperation.Kind == CompareKind.Equal)
-                return 1 + doWhileOffset;
-
-            // Determine lastVal (might not be hit exactly). The trip count is computed
-            // in 64 bits: breakVal +- 1, lastVal - initVal and |int.MinValue| overflow
-            // int (Math.Abs(int.MinValue) threw at compile time: an OverflowException out
-            // of LoopUnrolling for a loop bound that folded to int.MinValue).
-            bool isDown = IsDownUpdate(UpdateKind);
-            long lastVal = BreakOperation.Kind == CompareKind.LessThan ||
-                BreakOperation.Kind == CompareKind.GreaterThan ||
-                BreakOperation.Kind == CompareKind.NotEqual
-                    ? isDown ? (long)breakVal + 1 : (long)breakVal - 1
-                    : breakVal;
-
-            // Determine the update value
-            long update = intBounds.update.Value;
-            // For shift updates (Shl/Shr), the per-iteration multiplier is
-            // 2^shift_count, NOT 2*shift_count. The previous `*= 2` only
-            // produced the correct multiplier for shift_count == 1; for any
-            // other shift amount it under-counted iterations, so the loop
-            // unroller emitted MORE unrolled bodies than the live loop would
-            // run — pushing values past the loop's intended exit point and
-            // producing zeros for `rng <<= 8` patterns when `rng` is uint.
-            // Surfaced 2026-05-04 by Tuvok's libopus Normalize while-loop
-            // pattern (`while (rng <= 0x800000) rng <<= 8`) which failed on
-            // every GPU + Wasm + WebGL backend (CPU bypassed because it
-            // doesn't run this unroller pass). Regression tests:
-            //   BackendTestBase.Tests22.StaticStructReturnRefHelpers
-            //   BackendTestBase.Tests23.UintCompareInLoop
-            if (IsMultiplied2Update(UpdateKind) && (update < 1 || update >= 32))
-                return null; // shift count out of valid range — bail
-
-            // Compute the number of steps based on the kind of the update operation
-            long stepCount = 0;
-            if (IsLinearUpdate(UpdateKind))
+            int bits = Init.BasicValueType switch
             {
-                // If this is a linear update,
-                if (isDown) update = -update;
-                stepCount = (lastVal - initVal) / update;
+                BasicValueType.Int8 => 8,
+                BasicValueType.Int16 => 16,
+                BasicValueType.Int32 => 32,
+                _ => 64,
+            };
+            var init = Wrap(intBounds.init.Value, bits, BreakOperation.IsUnsigned);
+            var bound = Wrap(intBounds.@break.Value, bits, BreakOperation.IsUnsigned);
+            BigInteger update = intBounds.update.Value;
 
-                // If stepCount is less than zero, it's probably an infinite loop
-                if (stepCount < 0)
-                    return null;
+            BigInteger? count;
+            if (!GoesOn(init, bound))
+                count = BigInteger.Zero;
+            else if (UpdateKind == UpdateOperationKind.Up && !update.IsZero)
+                count = CountLinearSteps(init, update, bound, bits);
+            else if (UpdateKind == UpdateOperationKind.Down && !update.IsZero)
+                count = CountLinearSteps(init, -update, bound, bits);
+            else
+                count = CountBySimulation(init, update, bound, bits);
 
-                // The trip count is one more than the step count
-                long tripCount = stepCount + 1 + doWhileOffset;
-                return tripCount > int.MaxValue ? null : (int)tripCount;
-            }
-
-            // A multiplied, divided or shifted induction variable: run the loop's own
-            // arithmetic (32-bit, wrapping, signed or unsigned as the IR says) until the
-            // break condition fails. Its magnitude doubles or halves at least every
-            // step, so a loop that ends does so within 64 steps; one that does not (a
-            // factor of +-1, a value stuck at 0) has no trip count. The magnitude
-            // formula used before miscounted negative sequences whose bound is a power
-            // of two: `for (x = -1; x > -1024; x *= 2)` ran 11 times when unrolled
-            // (10 in IL), and Math.Abs(int.MinValue) threw at compile time.
-            return SimulateTripCount(initVal, intBounds.update.Value, breakVal, doWhileOffset);
+            // A do-while loop decides after its round whether there is another one
+            if (IsDoWhileLoop)
+                count += BigInteger.One;
+            return count > int.MaxValue ? null : (int?)count;
         }
 
         #endregion
@@ -1094,6 +1099,9 @@ namespace ILGPU.IR.Analyses
         /// <param name="init">The init value.</param>
         /// <param name="update">The update value.</param>
         /// <param name="breakBranch">The branch that breaks the loop.</param>
+        /// <param name="trueStaysInLoop">
+        /// True, if the loop goes on when the condition of the branch is true.
+        /// </param>
         /// <param name="isDoWhileLoop">
         /// True, if the current loop is a do-while loop.
         /// </param>
@@ -1103,6 +1111,7 @@ namespace ILGPU.IR.Analyses
             Value init,
             Value update,
             ConditionalBranch breakBranch,
+            bool trueStaysInLoop,
             bool isDoWhileLoop)
         {
             Index = index;
@@ -1110,6 +1119,7 @@ namespace ILGPU.IR.Analyses
             Init = init;
             Update = update;
             BreakBranch = breakBranch;
+            TrueStaysInLoop = trueStaysInLoop;
             IsDoWhileLoop = isDoWhileLoop;
         }
 
@@ -1146,6 +1156,12 @@ namespace ILGPU.IR.Analyses
         /// Returns the branch that actually breaks the loop.
         /// </summary>
         public ConditionalBranch BreakBranch { get; }
+
+        /// <summary>
+        /// Returns true if the loop goes on when the break condition is true, false if
+        /// the condition leaves the loop.
+        /// </summary>
+        public bool TrueStaysInLoop { get; }
 
         /// <summary>
         /// Returns true if the current loop is a do-while loop.
@@ -1202,19 +1218,37 @@ namespace ILGPU.IR.Analyses
 
             // Check for a primitive operation
             if (!(BreakCondition is CompareValue compareValue) ||
-                !compareValue.BasicValueType.IsInt())
+                !compareValue.Left.BasicValueType.IsInt())
             {
                 return false;
             }
 
-            // Resolve the break operation
+            // The variable itself has to be compared: do-while loops compare the updated
+            // value, often
             int endValueIndex = compareValue.Left.Resolve() == Phi ? 1 : 0;
+            if (compareValue[1 - endValueIndex].Resolve() != Phi)
+                return false;
+
+            // The operation says when the loop goes on; the branch may leave it instead
+            // (`if (i >= 9) break;`)
+            var kind = compareValue.Kind;
+            var flags = compareValue.Flags;
+            if (!TrueStaysInLoop)
+            {
+                kind = CompareValue.Invert(
+                    kind,
+                    compareValue.Left.BasicValueType,
+                    compareValue.Right.BasicValueType,
+                    ref flags);
+            }
+
+            // Resolve the break operation
             var resolvedEndValue = compareValue[endValueIndex].Resolve();
             breakOperation = new InductionVariableOperation<CompareKind>(
                 endValueIndex,
                 resolvedEndValue,
-                compareValue.Kind,
-                (compareValue.Flags & CompareFlags.UnsignedOrUnordered) != 0);
+                kind,
+                (flags & CompareFlags.UnsignedOrUnordered) != 0);
 
             return true;
         }

@@ -170,6 +170,18 @@ namespace ILGPU.IR.Types
             /// <param name="type">The type node to add.</param>
             /// <param name="offset">The custom relative offset.</param>
             /// <param name="alignment">The custom alignment.</param>
+            /// <summary>
+            /// Adds padding until a field with the given alignment begins at the given
+            /// offset.
+            /// </summary>
+            /// <param name="offset">The offset of the next field in bytes.</param>
+            /// <param name="alignment">The alignment of the next field in bytes.</param>
+            internal void PadTo(int offset, int alignment)
+            {
+                while (Align(Offset, alignment) < offset)
+                    Add(TypeContext.Padding8Type);
+            }
+
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             private void AddInternal(TypeNode type, int offset, int alignment)
             {

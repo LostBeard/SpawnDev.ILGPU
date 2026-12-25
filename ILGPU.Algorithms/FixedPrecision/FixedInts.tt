@@ -76,11 +76,6 @@ namespace ILGPU.Algorithms.FixedPrecision
         public const int DecimalPlaces = <#= variant #>;
 
         /// <summary>
-        /// Returns the number of decimal places used to perform rounding.
-        /// </summary>
-        private const int RoundingDecimalPlaces = <#= Math.Min(variant, 6) #>;
-
-        /// <summary>
         /// Returns the integer-based resolution radix.
         /// </summary>
         public const int Resolution = <#= resolution #>;
@@ -341,9 +336,9 @@ namespace ILGPU.Algorithms.FixedPrecision
 <#          foreach (var otherConfig in FixedPrecisionIntTypes) { #>
 <#              foreach (int otherVariant in otherConfig.Variants) { #>
 <#                  string otherName = otherConfig.GetName(otherVariant); #>
-            if (typeof(TOther) == typeof(<#= otherConfig.TypeName #>))
+            if (typeof(TOther) == typeof(<#= otherName #>))
             {
-                result = (<#= name #>)Unsafe.As<TOther, <#= otherConfig.TypeName #>>(ref value);
+                result = (<#= name #>)Unsafe.As<TOther, <#= otherName #>>(ref value);
                 return true;
             }
 <#              } #>
@@ -415,7 +410,7 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)"/>
         public static bool TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out <#= name #> result) =>
-            TryParse(s, NumberStyles.Integer, provider, out result);
+            TryParse(s, DefaultParseStyle, provider, out result);
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(string?, NumberStyles, IFormatProvider? ,out TSelf)"/>
         public static bool TryParse(string? s, NumberStyles style, IFormatProvider? provider, out <#= name #> result)
@@ -426,54 +421,80 @@ namespace ILGPU.Algorithms.FixedPrecision
             return TryParse(s.AsSpan(), style, provider, out result);
         }
 
-        /// <inheritdoc cref="ISpanParsable{TSelf}.TryParse(ReadOnlySpan{char}, IFormatProvider?, out TSelf)" />
+        /// <summary>
+        /// The style of the overloads without one: an integer that may have a decimal separator.
+        /// </summary>
+        private const NumberStyles DefaultParseStyle = NumberStyles.Integer | NumberStyles.AllowDecimalPoint;
+
+        /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)" />
+        /// <remarks>
+        /// Reads what <see cref="decimal"/> reads in the given style. A number with more decimal places than
+        /// <see cref="DecimalPlaces"/> is rounded to the nearest value, a midpoint to the even one.
+        /// </remarks>
         public static bool TryParse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out <#= name #> result)
         {
             result = default;
+            return decimal.TryParse(s, style, provider, out decimal value) && TryFromDecimal(value, out result);
+        }
 
-            var separator = GetDecimalSeparator(provider);
-            int decimalSeparator = s.IndexOf(separator.AsSpan());
-            if (decimalSeparator < 0)
-            {
-                // Try parse mantissa part only
-                if (!<#= config.TypeName #>.TryParse(s, style, provider, out <#= config.TypeName #> mantissaOnly))
-                    return false;
-                result = new(mantissaOnly);
-                return true;
-            }
-
-            var mantissaPart = s[..decimalSeparator];
-            var remainderPart = s[decimalSeparator..];
-
-            if (!<#= config.TypeName #>.TryParse(mantissaPart, style, provider, out <#= config.TypeName #> mantissa) ||
-                !<#= config.TypeName #>.TryParse(remainderPart, style, provider, out <#= config.TypeName #> remainder))
-            {
+        /// <summary>
+        /// Converts a decimal number, if it is between <see cref="MinValue"/> and <see cref="MaxValue"/>.
+        /// </summary>
+        private static bool TryFromDecimal(decimal value, out <#= name #> result)
+        {
+            result = default;
+            if (Math.Abs(value) > <#= config.TypeName #>.MaxValue)
                 return false;
-            }
-
-            result = new(mantissa * Resolution + remainder);
+            decimal rawValue = Math.Round(value * Resolution);
+            if (rawValue < <#= config.TypeName #>.MinValue || rawValue > <#= config.TypeName #>.MaxValue)
+                return false;
+            result = new((<#= config.TypeName #>)rawValue);
             return true;
         }
 
         /// <inheritdoc cref="IParsable{TSelf}.Parse(string, IFormatProvider?)"/>
-        public static <#= name #> Parse(string s, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), provider);
+        public static <#= name #> Parse(string s, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), provider);
+        }
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(string, NumberStyles, System.IFormatProvider?)"/>
-        public static <#= name #> Parse(string s, NumberStyles style, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), style, provider);
+        public static <#= name #> Parse(string s, NumberStyles style, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), style, provider);
+        }
 
         /// <inheritdoc cref="ISpanParsable{TSelf}.Parse(ReadOnlySpan{char}, IFormatProvider?)" />
         public static <#= name #> Parse(ReadOnlySpan<char> s, IFormatProvider? provider) =>
-            Parse(s, NumberStyles.Integer, provider);
+            Parse(s, DefaultParseStyle, provider);
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(ReadOnlySpan{char}, NumberStyles, System.IFormatProvider?)"/>
         public static <#= name #> Parse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider)
         {
-            if (!TryParse(s, style, provider, out var result))
-                throw new FormatException();
+            if (!TryFromDecimal(decimal.Parse(s, style, provider), out var result))
+                throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(<#= name #> other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 
@@ -500,45 +521,32 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         public override string ToString() => ToString(null, null);
 
-        /// <summary>
-        /// Returns the string representation of this value while taking the given separator into account.
-        /// </summary>
-        /// <param name="decimalSeparator">The decimal separator to use.</param>
-        private string ToString(string decimalSeparator) =>
-            $"{Mantissa}{decimalSeparator}{Remainder:<#= formatString #>}";
-
-        /// <summary>
-        /// Helper function to get a number format provider instance.
-        /// </summary>
-        private static string GetDecimalSeparator(IFormatProvider? formatProvider) =>
-            NumberFormatInfo.GetInstance(formatProvider).NumberDecimalSeparator;
-
         /// <inheritdoc cref="IFormattable.ToString(string?,System.IFormatProvider?)"/>
-        public string ToString(string? format, IFormatProvider? formatProvider) =>
-            ToString(GetDecimalSeparator(formatProvider));
+        /// <remarks>
+        /// The number with all its decimal places. The sign and the separator are those of the format provider;
+        /// the format is ignored.
+        /// </remarks>
+        public string ToString(string? format, IFormatProvider? formatProvider)
+        {
+            var info = NumberFormatInfo.GetInstance(formatProvider);
+            // Mantissa and Remainder both have the sign of the raw value, and a value between -1 and 0 has a
+            // mantissa of 0. Neither can be the smallest integer, so Abs does not overflow.
+            var mantissa = Math.Abs(Mantissa).ToString(CultureInfo.InvariantCulture);
+            var remainder = Math.Abs(Remainder).ToString("<#= formatString #>", CultureInfo.InvariantCulture);
+            return (RawValue < 0 ? info.NegativeSign : string.Empty) +
+                mantissa + info.NumberDecimalSeparator + remainder;
+        }
 
         /// <inheritdoc cref="ISpanFormattable.TryFormat(Span{char}, out int, ReadOnlySpan{char}, IFormatProvider?)"/>
+        /// <remarks>
+        /// Writes the text of <see cref="ToString(string?, IFormatProvider?)"/>.
+        /// </remarks>
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
         {
-            if (!Mantissa.TryFormat(destination, out charsWritten, format, provider))
-                return false;
-
-            var remainingTarget = destination[charsWritten..];
-            var separator = GetDecimalSeparator(provider);
-            if (separator.Length > remainingTarget.Length)
-                return false;
-
-            separator.CopyTo(remainingTarget);
-            charsWritten += separator.Length;
-
-            var decimalPlacesTarget = remainingTarget[separator.Length..];
-            bool result = Remainder.TryFormat(
-                decimalPlacesTarget,
-                out int remainderCharsWritten,
-                format,
-                provider);
-            charsWritten += remainderCharsWritten;
-            return result;
+            var text = ToString(null, provider);
+            bool written = text.AsSpan().TryCopyTo(destination);
+            charsWritten = written ? text.Length : 0;
+            return written;
         }
 
         #endregion
@@ -672,77 +680,77 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(char value) => new((<#= config.TypeName #>)value);
+        public static explicit operator <#= name #>(char value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(sbyte value) => new(value * Resolution);
+        public static explicit operator <#= name #>(sbyte value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(byte value) => new(value * Resolution);
+        public static explicit operator <#= name #>(byte value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(short value) => new(value * Resolution);
+        public static explicit operator <#= name #>(short value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(ushort value) => new(value * Resolution);
+        public static explicit operator <#= name #>(ushort value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(int value) => new(value);
+        public static explicit operator <#= name #>(int value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(uint value) => new((<#= config.TypeName #>)value);
+        public static explicit operator <#= name #>(uint value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(long value) => new((<#= config.TypeName #>)value);
+        public static explicit operator <#= name #>(long value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(Int128 value) => new((<#= config.TypeName #>)value);
+        public static explicit operator <#= name #>(Int128 value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(ulong value) => new((<#= config.TypeName #>)value);
+        public static explicit operator <#= name #>(ulong value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator <#= name #>(UInt128 value) => new((<#= config.TypeName #>)value);
+        public static explicit operator <#= name #>(UInt128 value) => new((<#= config.TypeName #>)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
@@ -762,8 +770,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator <#= name #>(float value)
         {
             <#= config.TypeName #> mantissa = (<#= config.TypeName #>)value;
-            <#= config.TypeName #> remainder = (<#= config.TypeName #>)(
-                MathF.Round(value - MathF.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            <#= config.TypeName #> remainder = (<#= config.TypeName #>)MathF.Round(
+                (value - MathF.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -776,8 +785,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator <#= name #>(double value)
         {
             <#= config.TypeName #> mantissa = (<#= config.TypeName #>)value;
-            <#= config.TypeName #> remainder = (<#= config.TypeName #>)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            <#= config.TypeName #> remainder = (<#= config.TypeName #>)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -790,8 +800,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator <#= name #>(decimal value)
         {
             <#= config.TypeName #> mantissa = (<#= config.TypeName #>)value;
-            <#= config.TypeName #> remainder = (<#= config.TypeName #>)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            <#= config.TypeName #> remainder = (<#= config.TypeName #>)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 

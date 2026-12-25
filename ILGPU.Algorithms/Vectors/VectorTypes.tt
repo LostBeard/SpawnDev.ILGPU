@@ -89,7 +89,9 @@ namespace ILGPU.Algorithms.Vectors
 <#  foreach (var type in allTypes) { #>
 <#      var accumulations = accumulationTypes.TryGetValue(type.Name, out var accTypes)
                 ? accTypes : Array.Empty<string>(); #>
-<#      var propPostfix = fixedPrecisionTypes.Contains(type) ? ".RawValue" : "" ; #>
+<#      var isFixed = fixedPrecisionTypes.Contains(type); #>
+<#      var propPostfix = isFixed ? ".RawValue" : "" ; #>
+<#      Func<string, string> toElement = value => isFixed ? $"new {type.Type}({value})" : $"({type.Type}){value}"; #>
 <#      foreach (var vectorLength in vectorLengths) { #>
 <#          var typeName = GetTypeName(type, vectorLength); #>
     /// <summary>
@@ -120,6 +122,27 @@ namespace ILGPU.Algorithms.Vectors
         public static UIntPtr OffsetPtr<#= vectorItemNames[i] #> =>
             new UIntPtr((uint)Offset<#= vectorItemNames[i] #>);
 <#          } #>
+
+        /// <summary>
+        /// Returns true if all elements are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels
+        /// cannot use. NaN equals NaN, as in Equals of the element type.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(<#= typeName #> other) =>
+            <#= string.Join(" & ", vectorItemNames
+                .Take(vectorLength)
+                .Select(t => type.IsFloat
+                    ? $"({t} == other.{t} | ({type.Type}.IsNaN({t}) & {type.Type}.IsNaN(other.{t})))"
+                    : $"{t} == other.{t}")) #>;
+
+        /// <summary>
+        /// Returns the hash code of all elements.
+        /// </summary>
+        public override int GetHashCode() =>
+            HashCode.Combine(<#= string.Join(", ", vectorItemNames.Take(vectorLength)) #>);
 
         /// <summary>
         /// Returns the length of this vector which is <#= vectorLength #>.
@@ -177,7 +200,7 @@ namespace ILGPU.Algorithms.Vectors
             <#= typeName #> second) =>
             new <#= typeName #>(<#= string.Join(", ", vectorItemNames
                 .Take(vectorLength)
-                .Select(t => $"({type.Type})Math.Min(first.{t}{propPostfix}, second.{t}{propPostfix})")) #>);
+                .Select(t => toElement($"Math.Min(first.{t}{propPostfix}, second.{t}{propPostfix})"))) #>);
 
         /// <summary>
         /// Computes the max value of both.
@@ -191,7 +214,7 @@ namespace ILGPU.Algorithms.Vectors
             <#= typeName #> second) =>
             new <#= typeName #>(<#= string.Join(", ", vectorItemNames
                 .Take(vectorLength)
-                .Select(t => $"({type.Type})Math.Max(first.{t}{propPostfix}, second.{t}{propPostfix})")) #>);
+                .Select(t => toElement($"Math.Max(first.{t}{propPostfix}, second.{t}{propPostfix})"))) #>);
 
         /// <summary>
         /// Clamps the given value.
@@ -553,7 +576,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(<#= typeName #> value) =>
-<#          if (type.IsInt) { #>
+<#          if (type.IsInt && !isFixed) { #>
             true;
 <#          } else { #>
             <#= string.Join(" & ", vectorItemNames
@@ -601,8 +624,10 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(<#= typeName #> value) =>
-<#          if (type.IsInt) { #>
-            true;
+<#          if (type.IsInt && !isFixed) { #>
+            <#= string.Join(" & ", vectorItemNames
+                .Take(vectorLength)
+                .Select(t => $"value.{t} != 0")) #>;
 <#          } else { #>
             <#= string.Join(" & ", vectorItemNames
                 .Take(vectorLength)
@@ -613,13 +638,9 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(<#= typeName #> value) =>
-<#          if (type.IsInt) { #>
-            true;
-<#          } else { #>
             <#= string.Join(" & ", vectorItemNames
                 .Take(vectorLength)
                 .Select(t => $"{type.Type}.IsOddInteger(value.{t})")) #>;
-<#          } #>
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -682,7 +703,7 @@ namespace ILGPU.Algorithms.Vectors
 <#          } else { #>
             new <#= typeName #>(<#= string.Join(", ", vectorItemNames
                 .Take(vectorLength)
-                .Select(t => $"({type.Type})Math.Abs(value.{t}{propPostfix})")) #>);
+                .Select(t => toElement($"Math.Abs(value.{t}{propPostfix})"))) #>);
 <#          } #>
 
         /// <summary>

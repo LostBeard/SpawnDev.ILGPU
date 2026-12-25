@@ -697,7 +697,7 @@ namespace ILGPU.Runtime.OpenCL
                 return new CLPageLockScope<T>(this, pageLock, numElements);
             }
             Trace.WriteLine(RuntimeErrorMessages.NotSupportedPageLock);
-            return new NullPageLockScope<T>(this, pinned, numElements);
+            return new NullPageLockScope<T>(this, pinned, numElements, true);
         }
 
         /// <summary>

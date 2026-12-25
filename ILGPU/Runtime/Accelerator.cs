@@ -15,7 +15,9 @@ using ILGPU.Resources;
 using ILGPU.Util;
 using System;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -688,6 +690,11 @@ namespace ILGPU.Runtime
         /// Ensures that the specified type <typeparamref name="T"/> is blittable.
         /// </summary>
         /// <typeparam name="T">The type to test.</typeparam>
+        /// <remarks>
+        /// Kernels place the fields of a structure at their natural alignment. With a
+        /// smaller Pack the host places them elsewhere, and a kernel read other bytes than
+        /// the host had written.
+        /// </remarks>
         private void EnsureBlittable<T>()
             where T : unmanaged
         {
@@ -696,12 +703,51 @@ namespace ILGPU.Runtime
             var elementType = typeof(T);
             var typeInfo = typeContext.GetTypeInfo(elementType);
             if (typeInfo.IsBlittable)
-                return;
+            {
+                if (!PackedStructure<T>.IsPacked ||
+                    typeContext.CreateType(elementType).Size == Interop.SizeOf<T>())
+                {
+                    return;
+                }
+                throw new NotSupportedException(
+                    string.Format(
+                        ErrorMessages.NotSupportedStructureLayout,
+                        elementType));
+            }
 
             throw new NotSupportedException(
                 string.Format(
                     RuntimeErrorMessages.NotSupportedNonBlittableType,
                     elementType.FullName));
+        }
+
+        /// <summary>
+        /// Tells whether a structure, or one inside it, has a smaller packing than the
+        /// default one.
+        /// </summary>
+        /// <typeparam name="T">The structure type.</typeparam>
+        private static class PackedStructure<T>
+            where T : unmanaged
+        {
+            public static readonly bool IsPacked = Test(typeof(T));
+
+            [UnconditionalSuppressMessage("Trimming", "IL2070",
+                Justification = TrimmingAnnotations.StructureLayout)]
+            private static bool Test(Type type)
+            {
+                if (!type.IsValueType || type.IsPrimitive || type.IsEnum)
+                    return false;
+                if (type.StructLayoutAttribute?.Pack is 1 or 2 or 4)
+                    return true;
+                var fields = type.GetFields(
+                    BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
+                foreach (var field in fields)
+                {
+                    if (Test(field.FieldType))
+                        return true;
+                }
+                return false;
+            }
         }
 
         #endregion

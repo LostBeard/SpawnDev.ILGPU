@@ -60,7 +60,9 @@ namespace ILGPU.IR.Types
                 ImmutableArray<Type> fieldTypes,
                 int numFlattenedFields,
                 bool isBlittable,
-                bool isValidKernelParameter)
+                bool isValidKernelParameter,
+                ImmutableArray<int> byteOffsets = default,
+                bool holdsTuple = false)
             {
                 Debug.Assert(parent != null, "Invalid parent");
                 Debug.Assert(type != null, "Invalid type");
@@ -74,6 +76,8 @@ namespace ILGPU.IR.Types
                 IsBlittable = isBlittable;
                 IsValidKernelParameter = isValidKernelParameter;
                 NumFlattendedFields = numFlattenedFields;
+                ByteOffsets = byteOffsets;
+                HoldsTuple = holdsTuple;
             }
 
             #endregion
@@ -129,6 +133,19 @@ namespace ILGPU.IR.Types
             /// Returns the number of flattened fields.
             /// </summary>
             public int NumFlattendedFields { get; }
+
+            /// <summary>
+            /// The offsets in bytes at which .NET places the fields, or a default array if
+            /// they follow from the types of the fields. A tuple, and a structure that holds
+            /// one, is placed as the runtime likes: other orders, and larger gaps than the
+            /// alignment of a field asks for.
+            /// </summary>
+            internal ImmutableArray<int> ByteOffsets { get; }
+
+            /// <summary>
+            /// Returns true if this type is a tuple or holds one.
+            /// </summary>
+            internal bool HoldsTuple { get; }
 
             #endregion
 
@@ -389,6 +406,10 @@ namespace ILGPU.IR.Types
                 left.MetadataToken.CompareTo(right.MetadataToken));
 
             int size = 0;
+            int[]? byteOffsets = null;
+            bool holdsTuple = type.IsValueTuple();
+            foreach (var field in fieldArray)
+                holdsTuple |= GetTypeInfoInternal(field.FieldType).HoldsTuple;
             if (type.IsValueType && type.StructLayoutAttribute != null)
             {
                 // NB: In C# 8, System.ValueTuple is considered 'unmanaged' if all of its
@@ -402,6 +423,10 @@ namespace ILGPU.IR.Types
                     var offsets = ValueTuples.GetOffsets(genericArgs);
                     Array.Sort(offsets, fieldArray);
 
+                    // Views and other references are not in memory as .NET has them
+                    if (FieldPlacement.GetOffsets(type, fieldArray) != null)
+                        byteOffsets = offsets;
+
                     // Retrieve the size of the ValueTuple, which may include trailing
                     // padding bytes.
                     size = Interop.SizeOf(type);
@@ -414,6 +439,18 @@ namespace ILGPU.IR.Types
                             string.Format(
                                 ErrorMessages.NotSupportedStructureLayout,
                                 type));
+
+                    // A structure that holds a tuple is placed like one, whatever its
+                    // layout attribute says.
+                    if (holdsTuple)
+                    {
+                        byteOffsets = FieldPlacement.GetOffsets(type, fieldArray);
+                        if (byteOffsets != null)
+                        {
+                            Array.Sort(byteOffsets, fieldArray);
+                            size = Interop.SizeOf(type);
+                        }
+                    }
                 }
             }
 
@@ -447,7 +484,9 @@ namespace ILGPU.IR.Types
                 fieldTypesBuilder.MoveToImmutable(),
                 flattenedFields,
                 isBlittable,
-                isValidKernelParameter);
+                isValidKernelParameter,
+                byteOffsets == null ? default : ImmutableArray.Create(byteOffsets),
+                holdsTuple);
         }
 
         /// <summary>

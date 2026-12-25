@@ -85,6 +85,7 @@ namespace ILGPU.IR.Construction
             var instanceBuilder = CreateStructure(location, structureType);
             for (int i = 0, e = typeInfo.NumFields; i < e; ++i)
             {
+                AddUnusedFields(ref instanceBuilder, location);
                 var field = typeInfo.Fields[i];
                 var rawFieldValue = field.GetValue(instance).AsNotNull();
                 Value fieldValue = CreateObjectValue(
@@ -123,7 +124,33 @@ namespace ILGPU.IR.Construction
                     }
                 }
             }
+            // Everything behind the only field of a structure can be data (a fixed buffer)
+            if (typeInfo.NumFields == 1 && typeInfo.IsBlittable &&
+                instanceBuilder.NextExpectedType is PaddingType)
+            {
+                AddPaddingFields(
+                    ref instanceBuilder,
+                    location,
+                    instance,
+                    structureType.GetOffset(new FieldAccess(instanceBuilder.Count)),
+                    structureType.Size);
+            }
+            AddUnusedFields(ref instanceBuilder, location);
             return instanceBuilder.Seal();
+        }
+
+        /// <summary>
+        /// Adds zeros for the fields that only fill up a structure (the ones of a custom
+        /// size, or in front of a tuple).
+        /// </summary>
+        /// <param name="instanceBuilder">The structure instance builder.</param>
+        /// <param name="location">The current location.</param>
+        private void AddUnusedFields(
+            ref StructureValue.Builder instanceBuilder,
+            Location location)
+        {
+            while (instanceBuilder.NextExpectedType is PaddingType paddingType)
+                instanceBuilder.Add(CreateNull(location, paddingType.PrimitiveType));
         }
 
         /// <summary>

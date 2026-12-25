@@ -315,6 +315,7 @@ namespace ILGPU.IR.Transformations
                         successors[i],
                         postDominator,
                         region,
+                        new HashSet<BasicBlock>(),
                         ref regionSize))
                     {
                         return false;
@@ -383,17 +384,29 @@ namespace ILGPU.IR.Transformations
             /// The common post dominator of all regions.
             /// </param>
             /// <param name="visited">The target set of visited nodes.</param>
+            /// <param name="active">
+            /// The nodes on the way from the start of the region to the current one.
+            /// </param>
             /// <param name="regionSize">The current region size.</param>
             /// <returns>True, if this region can be converted.</returns>
             private readonly bool GatherNodes(
                 BasicBlock current,
                 BasicBlock postDominator,
                 HashSet<BasicBlock> visited,
+                HashSet<BasicBlock> active,
                 ref int regionSize)
             {
                 // Check whether we have found an exit block
-                if (current == postDominator || !visited.Add(current))
+                if (current == postDominator)
                     return true;
+
+                // Reject loops: a region becomes a chain of blocks that runs once. In
+                // `if (c) do { .. } while (..);` the loop starts right behind the
+                // branch, and the phi at its head (one source in the root, one in the
+                // loop) looked like a join of both arms: it became a predicate that
+                // uses itself, and the compiler ended in a stack overflow.
+                if (!visited.Add(current))
+                    return !active.Contains(current);
 
                 // Reject blocks with side effects and check whether this is a node
                 // that has been referenced by another region. A converted region runs
@@ -412,17 +425,20 @@ namespace ILGPU.IR.Transformations
                 regionSize += current.Count;
 
                 // Gather nodes from all successors
+                active.Add(current);
                 foreach (var successor in current.Successors)
                 {
                     if (!GatherNodes(
                         successor,
                         postDominator,
                         visited,
+                        active,
                         ref regionSize))
                     {
                         return false;
                     }
                 }
+                active.Remove(current);
                 return true;
             }
 

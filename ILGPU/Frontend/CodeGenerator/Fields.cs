@@ -36,7 +36,15 @@ namespace ILGPU.Frontend
                 var structureType = type.As<StructureType>(Location);
                 fieldIndex = structureType.RemapFieldIndex(fieldIndex);
             }
-            return new FieldSpan(fieldIndex, typeInfo.NumFlattendedFields);
+
+            // The padding of a nested structure (an explicit size, a fixed buffer) is
+            // made of fields as well: without them its type was cut off.
+            int span = typeInfo.NumFlattendedFields;
+            bool isStructure = field.FieldType.IsValueType &&
+                !field.FieldType.IsPrimitive && !field.FieldType.IsEnum;
+            if (span > 0 && isStructure)
+                span = StructureType.GetNumFields(Builder.CreateType(field.FieldType));
+            return new FieldSpan(fieldIndex, span);
         }
 
         /// <summary>
@@ -143,7 +151,9 @@ namespace ILGPU.Frontend
         /// </summary>
         /// <param name="field">The field.</param>
         private void MakeLoadStaticField(FieldInfo field) =>
-            Block.Push(CreateLoadStaticFieldValue(field));
+            Block.Push(LoadOntoEvaluationStack(
+                CreateLoadStaticFieldValue(field),
+                field.FieldType.ToTargetUnsignedFlags()));
 
         /// <summary>
         /// Loads the address of a static field specified by the given metadata token.

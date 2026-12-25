@@ -425,7 +425,10 @@ namespace ILGPU.Backends.PTX
                 sharedMemory = value;
             Group.Barrier();
 
-            return sharedMemory;
+            // Do not reuse the slot (in a loop) before every thread has read it
+            var result = sharedMemory;
+            Group.Barrier();
+            return result;
         }
 
         /// <summary>

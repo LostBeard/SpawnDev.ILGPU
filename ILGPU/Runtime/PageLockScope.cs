@@ -102,11 +102,28 @@ namespace ILGPU.Runtime
         /// <param name="accelerator">The associated accelerator.</param>
         /// <param name="hostPtr">The host buffer pointer to page lock.</param>
         /// <param name="numElements">The number of elements in the buffer.</param>
+        /// <param name="copiesReturnEarly">
+        /// True, if a copy from or to memory that is not locked can still be at work when it
+        /// has returned: the end of this scope waits for it.
+        /// </param>
         public NullPageLockScope(
             Accelerator accelerator,
             IntPtr hostPtr,
-            long numElements)
+            long numElements,
+            bool copiesReturnEarly = false)
             : base(accelerator, hostPtr, numElements)
-        { }
+        {
+            CopiesReturnEarly = copiesReturnEarly;
+        }
+
+        private bool CopiesReturnEarly { get; }
+
+        /// <inheritdoc/>
+        protected override void DisposeAcceleratorObject(bool disposing)
+        {
+            if (disposing && CopiesReturnEarly)
+                Accelerator.Synchronize();
+            base.DisposeAcceleratorObject(disposing);
+        }
     }
 }

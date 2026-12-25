@@ -1415,7 +1415,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                         // cross-mode EXACT (per-lane scalar op == scalar op).
                         string mname = ClassOf(ba.Type) == LaneClass.F32x4 ? PerLaneBinaryMathName(ba.Kind) : null;
                         if (mname == null || !MathImports.TryGetValue(mname, out var fidx)) return false;
-                        bool isBinLog = ba.Kind == BinaryArithmeticKind.BinaryLogF; // mname=="log", call per-arg + div
+                        bool isBinLog = ba.Kind == BinaryArithmeticKind.BinaryLogF; // mname=="log": EmitLogToBase
+                        uint logValue = isBinLog ? AllocateNewLocal(WasmOpCodes.F64) : 0, logBase = isBinLog ? AllocateNewLocal(WasmOpCodes.F64) : 0;
                         var t = AllocateLocal(ba, WasmOpCodes.V128);
                         var lL = AllocateNewLocal(WasmOpCodes.V128);
                         if (!PushAsV128(ba.Left.Resolve(), laneVariant)) return false; WasmModuleBuilder.EmitLocalSet(Code, lL);
@@ -1428,11 +1429,11 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                             WasmModuleBuilder.EmitLocalGet(Code, lL);
                             WasmModuleBuilder.EmitSimdLane(Code, WasmOpCodes.F32x4ExtractLane, lane);
                             Code.Add(WasmOpCodes.F64PromoteF32);                                            // left f64
-                            if (isBinLog) WasmModuleBuilder.EmitCall(Code, fidx);                           // log(left)
+                            if (isBinLog) WasmModuleBuilder.EmitLocalSet(Code, logValue);
                             WasmModuleBuilder.EmitLocalGet(Code, rL);
                             WasmModuleBuilder.EmitSimdLane(Code, WasmOpCodes.F32x4ExtractLane, lane);
                             Code.Add(WasmOpCodes.F64PromoteF32);                                            // right f64
-                            if (isBinLog) { WasmModuleBuilder.EmitCall(Code, fidx); Code.Add(WasmOpCodes.F64Div); } // log(l)/log(r)
+                            if (isBinLog) { WasmModuleBuilder.EmitLocalSet(Code, logBase); EmitLogToBase(logValue, logBase, fidx); }
                             else WasmModuleBuilder.EmitCall(Code, fidx);                                    // pow/atan2(l,r)
                             Code.Add(WasmOpCodes.F32DemoteF64);
                             WasmModuleBuilder.EmitSimdLane(Code, WasmOpCodes.F32x4ReplaceLane, lane);

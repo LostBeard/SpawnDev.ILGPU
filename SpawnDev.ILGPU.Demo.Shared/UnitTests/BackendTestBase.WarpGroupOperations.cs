@@ -136,6 +136,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             };
             bool usesWarp = op is WgOp.Shuffle or WgOp.WarpBroadcast or WgOp.WarpReduce or WgOp.WarpScan;
             var shapes = new List<Index3D> { new(32, 1, 1), new(64, 1, 1), new(128, 1, 1), new(256, 1, 1), new(8, 8, 1) };
+            // the last warp of these groups is not full. How a browser's or OpenCL's subgroups divide such a group is not defined.
+            if (op is WgOp.GroupReduce or WgOp.GroupScan or WgOp.GroupBroadcast ||
+                op is WgOp.WarpReduce or WgOp.WarpScan && accelerator.AcceleratorType is AcceleratorType.Cuda or AcceleratorType.CPU or AcceleratorType.Velocity)
+                shapes.AddRange(new Index3D[] { new(100, 1, 1), new(20, 1, 1), new(7, 3, 1), new(3, 1, 1) });
             // on Velocity MaxNumThreadsPerGroup is the size it prefers, not its limit
             int limit = accelerator.AcceleratorType == AcceleratorType.Velocity ? accelerator.MaxGroupSize.X : accelerator.MaxNumThreadsPerGroup;
             foreach (var shape in shapes)
@@ -164,8 +168,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                         for (int t = 0; usesWarp && t < size; t++)
                         {
                             int i = (group * size + t) * 3;
-                            if (at[i + 2] < 2 || size % at[i + 2] != 0) throw new Exception($"the warp has {at[i + 2]} threads");
-                            if (!warps.TryGetValue(at[i], out var warp)) warps.Add(at[i], warp = new T[at[i + 2]]);
+                            int lanes = Math.Min(at[i + 2], size - at[i] * at[i + 2]);
+                            if (at[i + 2] < 2 || lanes < 1 || at[i + 1] >= lanes) throw new Exception($"warp {at[i]} of {at[i + 2]} threads has a lane {at[i + 1]}");
+                            if (!warps.TryGetValue(at[i], out var warp)) warps.Add(at[i], warp = new T[lanes]);
                             warp[at[i + 1]] = members[t];
                         }
                         for (int o = 0; o < outputs.Length; o++)
@@ -240,6 +245,71 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         [TestMethod]
         public async Task WarpGroupOperations_GroupScan() => await RunTest(async accelerator => await WgAllTypes(accelerator, WgOp.GroupScan));
+
+        // --- the same operation again and again: a slot of the shared memory must not be written for the next round while a thread still reads it.
+        const int WgRounds = 100;
+
+        static void WgRoundsKernel(ArrayView<int> wrong, int op)
+        {
+            int size = Group.Dimension.Size, t = Group.LinearIndex, g = Grid.IdxX * size + t, bad = 0, first = -1;
+            int lane = Warp.LaneIdx, lanes = op < 4 ? 0 : WarpExtensions.AllReduce<int, AddInt32>(1);
+            for (int round = 0; round < WgRounds; round++)
+            {
+                int got, want;
+                if (op == 0) { got = GroupExtensions.AllReduce<int, AddInt32>(t + round); want = size * (size - 1) / 2 + size * round; }
+                else if (op == 1) { got = Group.Broadcast(t * 1000 + round, 5); want = 5000 + round; }
+                else if (op == 2) { got = GroupExtensions.InclusiveScan<int, AddInt32>(t + round); want = t * (t + 1) / 2 + (t + 1) * round; }
+                else if (op == 3) { got = GroupExtensions.ExclusiveScan<int, AddInt32>(t + round); want = t * (t - 1) / 2 + t * round; }
+                else if (op == 4) { got = WarpExtensions.AllReduce<int, AddInt32>(lane + round); want = lanes * (lanes - 1) / 2 + lanes * round; }
+                else if (op == 5) { got = WarpExtensions.InclusiveScan<int, AddInt32>(lane + round); want = lane * (lane + 1) / 2 + (lane + 1) * round; }
+                else { got = WarpExtensions.ExclusiveScan<int, AddInt32>(lane + round); want = lane * (lane - 1) / 2 + lane * round; }
+                if (got != want) { bad++; if (first < 0) first = round; }
+            }
+            wrong[g * 2] = bad; wrong[g * 2 + 1] = first;
+        }
+
+        static async Task WgRoundsCase(Accelerator accelerator, string name, int op)
+        {
+            const int groups = 4; string wrong = "";
+            int limit = accelerator.AcceleratorType switch { AcceleratorType.CPU or AcceleratorType.Wasm => 32, AcceleratorType.Velocity => 256, _ => accelerator.MaxNumThreadsPerGroup };
+            foreach (int size in new[] { 32, 100, 256, 1024 })
+            {
+                if (size > limit || size > accelerator.MaxGroupSize.X) continue;
+                using var bad = accelerator.Allocate1D<int>(groups * size * 2);
+                accelerator.LoadStreamKernel<ArrayView<int>, int>(WgRoundsKernel)(new KernelConfig(groups, size), bad.View, op); await accelerator.SynchronizeAsync();
+                var b = await bad.CopyToHostAsync<int>();
+                int threads = Enumerable.Range(0, groups * size).Count(g => b[g * 2] != 0), at = Enumerable.Range(0, groups * size).FirstOrDefault(g => b[g * 2] != 0);
+                if (threads > 0) wrong += $" {name}, group of {size}: {threads} threads saw a wrong value, thread {at} in {b[at * 2]} of {WgRounds} rounds, first in round {b[at * 2 + 1]};";
+            }
+            if (wrong != "") throw new Exception(wrong);
+        }
+
+        async Task WgRoundsTest(string name, int op) => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            await WgRoundsCase(accelerator, name, op);
+        });
+
+        [TestMethod]
+        public async Task WarpGroupOperations_AllReduceInALoop() => await WgRoundsTest("AllReduce", 0);
+
+        [TestMethod]
+        public async Task WarpGroupOperations_BroadcastInALoop() => await WgRoundsTest("Broadcast", 1);
+
+        [TestMethod]
+        public async Task WarpGroupOperations_InclusiveScanInALoop() => await WgRoundsTest("InclusiveScan", 2);
+
+        [TestMethod]
+        public async Task WarpGroupOperations_ExclusiveScanInALoop() => await WgRoundsTest("ExclusiveScan", 3);
+
+        [TestMethod]
+        public async Task WarpGroupOperations_WarpReduceInALoop() => await WgRoundsTest("AllReduce of a warp", 4);
+
+        [TestMethod]
+        public async Task WarpGroupOperations_WarpInclusiveScanInALoop() => await WgRoundsTest("InclusiveScan of a warp", 5);
+
+        [TestMethod]
+        public async Task WarpGroupOperations_WarpExclusiveScanInALoop() => await WgRoundsTest("ExclusiveScan of a warp", 6);
 
         // --- broadcasts of several types in one kernel, and of a struct (lowered to one broadcast per field) ---
         struct WgMixed { public int A; public float B; public long C; }

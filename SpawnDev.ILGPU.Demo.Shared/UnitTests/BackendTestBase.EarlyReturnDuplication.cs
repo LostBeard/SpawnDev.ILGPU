@@ -131,7 +131,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 foreach (var (cname, data, x) in cases)
                 {
                     using var dA = accelerator.Allocate1D(data);
-                    using var dO = accelerator.Allocate1D<int>(8);
+                    using var dO = accelerator.Allocate1D<int>(8); dO.MemSetToZero();     // a new buffer holds anything on CUDA and OpenCL
                     kernel(1, dA.View, dO.View, x);
                     var got = await dO.CopyToHostAsync<int>();
                     var want = EarlyReturnHost(kname, data, x);

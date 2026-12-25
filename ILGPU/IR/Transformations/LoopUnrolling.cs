@@ -465,10 +465,31 @@ namespace ILGPU.IR.Transformations
             in InductionVariableBounds bounds,
             int unrolls,
             int iterations,
-            int update)
+            long update)
         {
             var entryBlock = loopInfo.Entry;
             var exitBlock = loopInfo.Exit;
+
+            // The header of a loop that is unrolled completely goes away: the copies need
+            // its constants from somewhere else
+            if (iterations < 2 && loopInfo.Body != loopInfo.Header)
+            {
+                var constants = new List<PrimitiveValue>();
+                foreach (Value value in loopInfo.Header)
+                {
+                    if (value is PrimitiveValue primitive)
+                        constants.Add(primitive);
+                }
+                var entryBuilder = builder[entryBlock];
+                entryBuilder.SetupInsertPositionToEnd();
+                foreach (var constant in constants)
+                {
+                    constant.Replace(entryBuilder.CreatePrimitiveValue(
+                        constant.Location,
+                        constant.BasicValueType,
+                        constant.RawValue));
+                }
+            }
 
             // Create a new entry block for the whole loop
             var current = builder.CreateBasicBlock(entryBlock.Location);
@@ -498,16 +519,22 @@ namespace ILGPU.IR.Transformations
                 if (++i >= unrolls)
                     break;
 
-                // Update the current start value
+                // Update the current start value (the amount of a shift is an Int32,
+                // whatever type is shifted)
+                bool isShift = bounds.UpdateOperation.Kind is
+                    BinaryArithmeticKind.Shl or BinaryArithmeticKind.Shr;
                 var iterationUpdate = current.CreatePrimitiveValue(
                     bounds.Init.Location,
-                    bounds.Init.BasicValueType,
+                    isShift ? BasicValueType.Int32 : bounds.Init.BasicValueType,
                     update);
                 startValue = current.CreateArithmetic(
                     bounds.UpdateValue.Location,
                     startValue,
                     iterationUpdate,
-                    bounds.UpdateOperation.Kind);
+                    bounds.UpdateOperation.Kind,
+                    bounds.UpdateOperation.IsUnsigned
+                        ? ArithmeticFlags.Unsigned
+                        : ArithmeticFlags.None);
             }
 
             // Check whether we still need a loop
@@ -652,6 +679,45 @@ namespace ILGPU.IR.Transformations
         }
 
         /// <summary>
+        /// Returns true if copies of the loop body alone do what the loop does. The header
+        /// of a while loop is not copied: it may contain nothing but the decision whether
+        /// there is another round.
+        /// </summary>
+        /// <param name="loopInfo">The loop.</param>
+        /// <param name="variable">The variable of the loop.</param>
+        /// <param name="keepsHeader">True, if the loop stays around the copies.</param>
+        private static bool CanCopyBodyOnly(
+            LoopInfo loopInfo,
+            InductionVariable variable,
+            bool keepsHeader)
+        {
+            var header = loopInfo.Header;
+            if (variable.BreakBranch.BasicBlock != header)
+                return false;
+            // The only block of a do-while loop: the copies replace it, so that no loop can
+            // stay around them
+            if (loopInfo.Body == header)
+                return !keepsHeader;
+            foreach (Value value in header)
+            {
+                if (value is PhiValue ||
+                    value is PrimitiveValue ||
+                    value is ConstantNode && keepsHeader)
+                {
+                    continue;
+                }
+                if (value is SideEffectValue)
+                    return false;
+                foreach (Value use in value.Uses)
+                {
+                    if (use.BasicBlock != header)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
         /// Tries to unroll the given loop.
         /// </summary>
         private static bool TryUnroll(
@@ -746,8 +812,11 @@ namespace ILGPU.IR.Transformations
                 maxUnrollFactor,
                 bodyCost);
             // Skip loops that cannot be properly unrolled
-            if (unrolls < 2 && iterations > 1)
+            if (unrolls < 2 && iterations > 1 ||
+                !CanCopyBodyOnly(loopInfo, inductionVariable, iterations > 1))
+            {
                 return false;
+            }
 
             UnrollLoop(
                 builder,

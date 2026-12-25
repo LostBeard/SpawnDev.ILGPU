@@ -75,6 +75,10 @@ namespace ILGPU.Frontend.Intrinsic
         [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(MathF))]
         [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(float))]
         [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(double))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(sbyte))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(short))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(int))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(long))]
         [DynamicDependency(
             DynamicallyAccessedMemberTypes.PublicMethods,
             typeof(System.BitConverter))]
@@ -91,6 +95,9 @@ namespace ILGPU.Frontend.Intrinsic
         [DynamicDependency(
             DynamicallyAccessedMemberTypes.PublicMethods,
             typeof(IntrinsicMath.CPUOnly))]
+        [DynamicDependency(
+            DynamicallyAccessedMemberTypes.PublicMethods,
+            typeof(FloatRemainder))]
         [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(Atomic))]
         [DynamicDependency(
             DynamicallyAccessedMemberTypes.PublicMethods,
@@ -135,6 +142,8 @@ namespace ILGPU.Frontend.Intrinsic
                 typeof(double));
 
             RegisterMathRemappings();
+            RegisterThrowingMathRemappings();
+            RegisterEstimateRemappings();
             RegisterTruncateRemappings();
             RegisterBitConverterRemappings();
             // BitOperations methods may not exist in all runtimes (e.g., Blazor WebAssembly)
@@ -153,6 +162,17 @@ namespace ILGPU.Frontend.Intrinsic
             RegisterCopySignRemappings();
             RegisterFusedMultiplyAddRemappings();
             RegisterInterlockedRemappings();
+            // In the browser .NET's Interlocked.Read has no IL that could be compiled
+            AddRemapping(
+                typeof(System.Threading.Interlocked),
+                typeof(Interlocked),
+                nameof(Interlocked.Read),
+                typeof(long).MakeByRefType());
+            AddRemapping(
+                typeof(System.Threading.Interlocked),
+                typeof(Interlocked),
+                nameof(Interlocked.Read),
+                typeof(ulong).MakeByRefType());
         }
 
         #endregion
@@ -388,21 +408,78 @@ namespace ILGPU.Frontend.Intrinsic
         /// Internal class to handle the differences between functions of
         /// <see cref="System.Threading.Interlocked"/> and <see cref="Atomic"/>.
         /// </summary>
+        /// <remarks>
+        /// Add, Increment and Decrement of Interlocked return the new value, Atomic.Add
+        /// returns the old one. CompareExchange of Interlocked takes the new value before
+        /// the one to compare with, Atomic takes them the other way round.
+        /// </remarks>
         static class Interlocked
         {
-            public static int Increment(ref int value) => Atomic.Add(ref value, 1);
-            public static long Increment(ref long value) => Atomic.Add(ref value, 1L);
-            public static uint Increment(ref uint value) => Atomic.Add(ref value, 1U);
-            public static ulong Increment(ref ulong value) => Atomic.Add(ref value, 1UL);
+            public static int Add(ref int value, int add) =>
+                unchecked(Atomic.Add(ref value, add) + add);
 
-            public static int Decrement(ref int value) => Atomic.Add(ref value, -1);
-            public static long Decrement(ref long value) => Atomic.Add(ref value, -1L);
+            public static long Add(ref long value, long add) =>
+                unchecked(Atomic.Add(ref value, add) + add);
 
+            public static uint Add(ref uint value, uint add) =>
+                unchecked(Atomic.Add(ref value, add) + add);
+
+            public static ulong Add(ref ulong value, ulong add) =>
+                unchecked(Atomic.Add(ref value, add) + add);
+
+            public static int Increment(ref int value) => Add(ref value, 1);
+            public static long Increment(ref long value) => Add(ref value, 1L);
+            public static uint Increment(ref uint value) => Add(ref value, 1U);
+            public static ulong Increment(ref ulong value) => Add(ref value, 1UL);
+
+            public static int Decrement(ref int value) => Add(ref value, -1);
+            public static long Decrement(ref long value) => Add(ref value, -1L);
             public static uint Decrement(ref uint value) =>
-                (uint)Atomic.Add(ref Unsafe.As<uint, int>(ref value), -1);
-
+                Add(ref value, uint.MaxValue);
             public static ulong Decrement(ref ulong value) =>
-                (ulong)Atomic.Add(ref Unsafe.As<ulong, long>(ref value), -1L);
+                Add(ref value, ulong.MaxValue);
+
+            public static long Read(ref long value) =>
+                Atomic.CompareExchange(ref value, 0L, 0L);
+
+            public static ulong Read(ref ulong value) =>
+                Atomic.CompareExchange(ref value, 0UL, 0UL);
+
+            public static int CompareExchange(
+                ref int target,
+                int value,
+                int compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
+
+            public static long CompareExchange(
+                ref long target,
+                long value,
+                long compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
+
+            public static uint CompareExchange(
+                ref uint target,
+                uint value,
+                uint compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
+
+            public static ulong CompareExchange(
+                ref ulong target,
+                ulong value,
+                ulong compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
+
+            public static float CompareExchange(
+                ref float target,
+                float value,
+                float compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
+
+            public static double CompareExchange(
+                ref double target,
+                double value,
+                double compare) =>
+                Atomic.CompareExchange(ref target, compare, value);
         }
 
         #endregion
@@ -425,6 +502,105 @@ namespace ILGPU.Frontend.Intrinsic
                 value < 0.0 ? Math.Ceiling(value) : Math.Floor(value);
         }
 
+        /// <summary>
+        /// Implementations of functions that the JIT compiler of .NET replaces by an
+        /// instruction. Their own code calls itself (ReciprocalEstimate), or asks for the
+        /// processor of the host (Log2, RoundUpToPowerOf2). Log2 of the signed types
+        /// throws for negative numbers, which have no result here.
+        /// </summary>
+        static class JitFunctions
+        {
+            public static float ReciprocalEstimate(float x) => 1.0f / x;
+
+            public static double ReciprocalEstimate(double d) => 1.0 / d;
+
+            public static float ReciprocalSqrtEstimate(float x) => 1.0f / MathF.Sqrt(x);
+
+            public static double ReciprocalSqrtEstimate(double d) => 1.0 / Math.Sqrt(d);
+
+            public static int Log2(uint value) =>
+                31 - System.Numerics.BitOperations.LeadingZeroCount(value | 1);
+
+            public static int Log2(ulong value) =>
+                63 - System.Numerics.BitOperations.LeadingZeroCount(value | 1);
+
+            public static sbyte Log2(sbyte value) => (sbyte)Log2((uint)value);
+
+            public static short Log2(short value) => (short)Log2((uint)value);
+
+            public static int Log2(int value) => Log2((uint)value);
+
+            public static long Log2(long value) => Log2((ulong)value);
+
+            public static uint RoundUpToPowerOf2(uint value)
+            {
+                --value;
+                value |= value >> 1;
+                value |= value >> 2;
+                value |= value >> 4;
+                value |= value >> 8;
+                value |= value >> 16;
+                return value + 1;
+            }
+
+            public static ulong RoundUpToPowerOf2(ulong value)
+            {
+                --value;
+                value |= value >> 1;
+                value |= value >> 2;
+                value |= value >> 4;
+                value |= value >> 8;
+                value |= value >> 16;
+                value |= value >> 32;
+                return value + 1;
+            }
+        }
+
+        /// <summary>
+        /// Registers the functions of <see cref="JitFunctions"/> for floats.
+        /// </summary>
+        private static void RegisterEstimateRemappings()
+        {
+            foreach (var name in new[] { "ReciprocalEstimate", "ReciprocalSqrtEstimate" })
+            {
+                AddRemapping(typeof(MathF), typeof(JitFunctions), name, typeof(float));
+                AddRemapping(typeof(Math), typeof(JitFunctions), name, typeof(double));
+            }
+        }
+
+        /// <summary>
+        /// Registers functions whose .NET version throws an exception for some arguments
+        /// (min > max, NaN, an overflow) or calls the runtime, so that it could not be
+        /// compiled.
+        /// </summary>
+        private static void RegisterThrowingMathRemappings()
+        {
+            AddRemapping(
+                typeof(float), MathType, "Clamp",
+                typeof(float), typeof(float), typeof(float));
+            AddRemapping(
+                typeof(double), MathType, "Clamp",
+                typeof(double), typeof(double), typeof(double));
+
+            AddRemapping(typeof(MathF), MathType, "Sign", typeof(float));
+            AddRemapping(typeof(Math), MathType, "Sign", typeof(float));
+            AddRemapping(typeof(Math), MathType, "Sign", typeof(double));
+
+            AddRemapping(
+                typeof(sbyte), MathType, "CopySign", typeof(sbyte), typeof(sbyte));
+            AddRemapping(
+                typeof(short), MathType, "CopySign", typeof(short), typeof(short));
+            AddRemapping(typeof(int), MathType, "CopySign", typeof(int), typeof(int));
+            AddRemapping(typeof(long), MathType, "CopySign", typeof(long), typeof(long));
+
+            AddRemapping(
+                typeof(MathF), typeof(FloatRemainder), "IEEERemainder",
+                typeof(float), typeof(float));
+            AddRemapping(
+                typeof(Math), typeof(FloatRemainder), "IEEERemainder",
+                typeof(double), typeof(double));
+        }
+
         private static void RegisterTruncateRemappings()
         {
             AddRemapping(typeof(MathF), typeof(Truncation), "Truncate", typeof(float));
@@ -439,6 +615,16 @@ namespace ILGPU.Frontend.Intrinsic
         {
             var sourceType = typeof(System.Numerics.BitOperations);
             var targetType = typeof(IntrinsicMath);
+
+            foreach (var name in new[] { "Log2", "RoundUpToPowerOf2" })
+            {
+                AddRemapping(sourceType, typeof(JitFunctions), name, typeof(uint));
+                AddRemapping(sourceType, typeof(JitFunctions), name, typeof(ulong));
+            }
+            AddRemapping(typeof(sbyte), typeof(JitFunctions), "Log2", typeof(sbyte));
+            AddRemapping(typeof(short), typeof(JitFunctions), "Log2", typeof(short));
+            AddRemapping(typeof(int), typeof(JitFunctions), "Log2", typeof(int));
+            AddRemapping(typeof(long), typeof(JitFunctions), "Log2", typeof(long));
 
             AddRemapping(
                 sourceType,

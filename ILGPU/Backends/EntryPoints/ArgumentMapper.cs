@@ -783,7 +783,39 @@ namespace ILGPU.Backends.EntryPoints
                     FieldAttributes.Public);
             }
             // Build wrapper type and return it
-            return typeBuilder.CreateType();
+            var mappedStructType = typeBuilder.CreateType();
+            CheckFieldPlacement(structType, mappedStructType);
+            return mappedStructType;
+        }
+
+        /// <summary>
+        /// Checks that .NET places the fields of a rebuilt structure where a kernel expects
+        /// them: one behind the other. It places them as it likes if one of them is a tuple.
+        /// </summary>
+        /// <param name="structType">The source type.</param>
+        /// <param name="mappedStructType">The type that has been built for it.</param>
+        private void CheckFieldPlacement(Type structType, Type mappedStructType)
+        {
+            var typeInfo = TypeContext.GetTypeInfo(mappedStructType);
+            if (typeInfo.ByteOffsets.IsDefault)
+                return;
+            int endOffset = 0;
+            for (int i = 0, e = typeInfo.NumFields; i < e; ++i)
+            {
+                var fieldType = typeInfo.FieldTypes[i];
+                int alignment = GetAlignment(fieldType);
+                int offset = (endOffset + alignment - 1) / alignment * alignment;
+                if (typeInfo.Fields[i].Name != GetFieldName(i) ||
+                    typeInfo.ByteOffsets[i] != offset)
+                {
+                    throw new NotSupportedException(
+                        $"The structure {structType} holds a tuple beside views or " +
+                        "captured variables, and .NET places its fields in an order of " +
+                        "its own. Pass the tuple as a kernel parameter of its own, or " +
+                        "use a structure instead of the tuple.");
+                }
+                endOffset = offset + Interop.SizeOf(fieldType);
+            }
         }
 
         /// <summary>
@@ -1074,7 +1106,7 @@ namespace ILGPU.Backends.EntryPoints
                     // ONE byte (the CLR's in-memory bool) and every backend declares a 1-byte parameter for it and
                     // tests it against 0 (SpawnDev, 2026-10-01 - BoolScalarParam_TrueAndFalse_Arrive). A bool
                     // inside a struct stays rejected (the struct's device layout is not 1-byte-bool everywhere).
-                    if (paramType != typeof(bool)
+                    if (paramType != typeof(bool) && paramType != typeof(char)
                         && !TypeContext.GetTypeInfo(paramType).IsValidKernelParameter)
                     {
                         throw new NotSupportedException(
@@ -1127,7 +1159,8 @@ namespace ILGPU.Backends.EntryPoints
             // Map type and store the mapped instance in a pinned local
             var argumentType = CreateArgumentStructType<TMappingHandler, T>(
                 mappingHandler,
-                parameters);
+                parameters,
+                out int? explicitLastOffset);
 
             var mappingLocal = emitter.DeclarePinnedLocal(argumentType);
             var localTarget = new LocalTarget(mappingLocal);
@@ -1156,7 +1189,8 @@ namespace ILGPU.Backends.EntryPoints
             // Compute the actual raw size of the argument structure without taking
             // the actual alignment-induced padding into account
             var lastFieldName = GetFieldName(parameters.Count - 1);
-            int lastOffset = Marshal.OffsetOf(argumentType, lastFieldName).ToInt32();
+            int lastOffset = explicitLastOffset ??
+                Marshal.OffsetOf(argumentType, lastFieldName).ToInt32();
             int lastFieldSize = Interop.SizeOf(
                 argumentType.GetField(lastFieldName).AsNotNull().FieldType);
 
@@ -1168,31 +1202,54 @@ namespace ILGPU.Backends.EntryPoints
         }
 
         /// <summary>
+        /// Returns true if the given (mapped) type is a tuple or holds one: .NET places
+        /// the fields of a tuple as it likes and knows no marshalled layout of a structure
+        /// that has one inside.
+        /// </summary>
+        private bool HoldsTuple(Type type) =>
+            type.IsValueType && TypeContext.GetTypeInfo(type).HoldsTuple;
+
+        /// <summary>
+        /// Returns the alignment of the given (mapped) type in bytes: the one of its most
+        /// strictly aligned field.
+        /// </summary>
+        private int GetAlignment(Type type)
+        {
+            if (!type.IsValueType)
+                return IntPtr.Size;
+            if (type.IsEnum)
+                type = type.GetEnumUnderlyingType();
+            if (type.IsPrimitive)
+                return Interop.SizeOf(type);
+            var fieldTypes = TypeContext.GetTypeInfo(type).FieldTypes;
+            if (fieldTypes.Length < 1)
+                return Interop.SizeOf(type);
+            int alignment = 1;
+            foreach (var fieldType in fieldTypes)
+                alignment = Math.Max(alignment, GetAlignment(fieldType));
+            return alignment;
+        }
+
+        /// <summary>
         /// Creates a mapping argument structure type.
         /// </summary>
         /// <typeparam name="TMappingHandler">The handler type.</typeparam>
         /// <typeparam name="T">The custom handler type of this mapper.</typeparam>
         /// <param name="mappingHandler">The target mapping handler to use.</param>
         /// <param name="parameters">The parameter collection to map.</param>
+        /// <param name="explicitLastOffset">
+        /// The offset of the last parameter in bytes if the fields were placed explicitly.
+        /// </param>
         /// <returns>The argument mapping structure type.</returns>
         private Type CreateArgumentStructType<TMappingHandler, T>(
             in TMappingHandler mappingHandler,
-            in ParameterCollection parameters)
+            in ParameterCollection parameters,
+            out int? explicitLastOffset)
             where TMappingHandler : struct, IStructMappingHandler<T>
         {
-            using var scopedLock = RuntimeSystem.DefineRuntimeStruct(
-                out var typeBuilder);
-
-            // Define the main kernel length
-            if (mappingHandler.CanMapKernelLength(out var indexType))
-            {
-                typeBuilder.DefineField(
-                    KernelLengthField,
-                    indexType,
-                    FieldAttributes.Public);
-            }
-
-            // Define all parameter types
+            // Map all parameter types
+            bool placeExplicitly = false;
+            var mappedTypes = new Type[parameters.Count];
             for (int i = 0, e = parameters.Count; i < e; ++i)
             {
                 var paramType = parameters.ParameterTypes[i];
@@ -1202,7 +1259,7 @@ namespace ILGPU.Backends.EntryPoints
                     // ONE byte (the CLR's in-memory bool) and every backend declares a 1-byte parameter for it and
                     // tests it against 0 (SpawnDev, 2026-10-01 - BoolScalarParam_TrueAndFalse_Arrive). A bool
                     // inside a struct stays rejected (the struct's device layout is not 1-byte-bool everywhere).
-                    if (paramType != typeof(bool)
+                    if (paramType != typeof(bool) && paramType != typeof(char)
                         && !TypeContext.GetTypeInfo(paramType).IsValidKernelParameter)
                     {
                         throw new NotSupportedException(
@@ -1210,25 +1267,7 @@ namespace ILGPU.Backends.EntryPoints
                                 RuntimeErrorMessages.NotSupportedNonBlittableType,
                                 paramType.FullName));
                     }
-
-                    // Map parameter to argument struct.
-                    var mappedType = MapType(paramType);
-                    var field = typeBuilder.DefineField(
-                        GetFieldName(i),
-                        mappedType,
-                        FieldAttributes.Public);
-
-                    // The size of the arguments is taken from Marshal.OffsetOf, which counts a
-                    // bool as the 4-byte BOOL of Windows unless it is told otherwise. In memory
-                    // and in the kernel it is one byte, so an argument behind (byte, bool) gave
-                    // CUDA a size it refused ("too many resources requested for launch").
-                    if (mappedType == typeof(bool))
-                    {
-                        field.SetCustomAttribute(new CustomAttributeBuilder(
-                            typeof(MarshalAsAttribute).GetConstructor(
-                                new[] { typeof(UnmanagedType) }).AsNotNull(),
-                            new object[] { UnmanagedType.U1 }));
-                    }
+                    mappedTypes[i] = MapType(paramType);
                 }
                 catch (NotSupportedException nse)
                 {
@@ -1237,6 +1276,64 @@ namespace ILGPU.Backends.EntryPoints
                             ErrorMessages.NotSupportedKernelParameterType,
                             paramType),
                         nse);
+                }
+                placeExplicitly |= HoldsTuple(mappedTypes[i]);
+            }
+
+            using var scopedLock = RuntimeSystem.DefineRuntimeStruct(
+                placeExplicitly,
+                out var typeBuilder);
+
+            // Places a field behind the ones before it, as a kernel does with its parameters
+            explicitLastOffset = null;
+            int endOffset = 0;
+            int? Place(FieldBuilder field, Type type)
+            {
+                if (!placeExplicitly)
+                    return null;
+                int alignment = GetAlignment(type);
+                int offset = (endOffset + alignment - 1) / alignment * alignment;
+                field.SetOffset(offset);
+                endOffset = offset + Interop.SizeOf(type);
+                return offset;
+            }
+
+            // Define the main kernel length
+            if (mappingHandler.CanMapKernelLength(out var indexType))
+            {
+                var lengthField = typeBuilder.DefineField(
+                    KernelLengthField,
+                    indexType,
+                    FieldAttributes.Public);
+                Place(lengthField, indexType);
+            }
+
+            // Define all parameter fields
+            for (int i = 0, e = parameters.Count; i < e; ++i)
+            {
+                var mappedType = mappedTypes[i];
+                var field = typeBuilder.DefineField(
+                    GetFieldName(i),
+                    mappedType,
+                    FieldAttributes.Public);
+                explicitLastOffset = Place(field, mappedType);
+
+                // The size of the arguments is taken from Marshal.OffsetOf, which counts a
+                // bool as the 4-byte BOOL of Windows unless it is told otherwise. In memory
+                // and in the kernel it is one byte, so an argument behind (byte, bool) gave
+                // CUDA a size it refused ("too many resources requested for launch"). A char
+                // counts as one byte of ANSI text unless it is told otherwise.
+                if (mappedType == typeof(bool) || mappedType == typeof(char))
+                {
+                    field.SetCustomAttribute(new CustomAttributeBuilder(
+                        typeof(MarshalAsAttribute).GetConstructor(
+                            new[] { typeof(UnmanagedType) }).AsNotNull(),
+                        new object[]
+                        {
+                            mappedType == typeof(bool)
+                                ? UnmanagedType.U1
+                                : UnmanagedType.U2
+                        }));
                 }
             }
 

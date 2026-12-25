@@ -1,4 +1,4 @@
-"""console_tests.py <DemoConsole executable> <test, or start of the name of tests>[,...] [--alone <part of a name>,...] [--repeat N] [--one <part of a name>,...] [--skip <part of a name>,...]
+"""console_tests.py <DemoConsole executable> <test, or start of the name of tests>[,...] [--alone <part of a name>,...] [--repeat N] [--one <part of a name>,...] [--skip <part of a name>,...] [--limit <seconds per test>]
 
 Runs tests of SpawnDev.ILGPU.DemoConsole, a process each, four at a time; those that measure times (--alone, default "Adaptive") one after
 another at the end, N times each; --one: one after another, too, but once (many threads that wait for each other). DemoConsole exits 0 also when a test fails, so its TEST line decides. Exit code 1: a test failed, gave no
@@ -7,6 +7,7 @@ result, or nothing ran.
 import argparse, concurrent.futures, json, pathlib, subprocess, sys, time
 
 p = argparse.ArgumentParser(); p.add_argument("exe"); p.add_argument("tests"); p.add_argument("--alone", default="Adaptive"); p.add_argument("--repeat", type=int, default=1); p.add_argument("--one", default=""); p.add_argument("--skip", default="")
+p.add_argument("--limit", type=int, default=600)     # seconds per test: what the slow ones allow themselves, [TestMethod(Timeout = 600000)]
 a = p.parse_args()
 exe = pathlib.Path(a.exe).resolve(); a.exe = str(exe if exe.is_file() else exe.with_name(exe.name + ".exe"))     # Windows starts only the full name
 want, alone = a.tests.split(","), [x for x in a.alone.split(",") if x]
@@ -16,13 +17,10 @@ if skip: print("NOT RUN here:", ", ".join(skip), flush=True)
 print(len(names), "tests known,", len(todo), "to run", flush=True)
 
 
-LIMIT = 600     # seconds: what the slow tests allow themselves, [TestMethod(Timeout = 600000)]
-
-
 def one(name):
     start = time.time()
-    try: r = subprocess.run([a.exe, name], capture_output=True, text=True, timeout=LIMIT)
-    except subprocess.TimeoutExpired: return name, "TIMEOUT", "", LIMIT
+    try: r = subprocess.run([a.exe, name], capture_output=True, text=True, timeout=a.limit)
+    except subprocess.TimeoutExpired: return name, "TIMEOUT", "", a.limit
     line = [l for l in r.stdout.splitlines() if l.startswith("TEST: ")]
     if not line: return name, f"NO RESULT, exit code {r.returncode}", (r.stdout + r.stderr)[-600:], time.time() - start
     d = json.loads(line[-1][6:])

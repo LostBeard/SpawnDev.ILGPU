@@ -78,7 +78,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 throw;
             }
             if (mustRefuse)
-                throw new Exception($"{accelerator.GetType().Name} ran a view chosen at run time it must refuse (UnsupportedKernelFeatureException)");
+                throw new Exception($"{accelerator.GetType().Name} ran a kernel it must refuse (UnsupportedKernelFeatureException)");
             return false;
         }
 

@@ -347,8 +347,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 // Velocity) all use .Empty for AddBackendOptimizations; .Transformed
                 // requires a prior pass to have already flagged the method, which a
                 // simple array kernel never gets, so LowerArrays would silently skip it.
+                // Arrays a kernel chooses between at run time become one array first: a chosen array has no length here.
                 builder.Add(Transformer.Create(
                     TransformerConfiguration.Empty,
+                    new MergeChosenArrays(),
                     new LowerArrays(MemoryAddressSpace.Local)));
 
                 // The Wasm generator emits nothing for assertions or debug output, so drop them and let the DCE remove
@@ -366,6 +368,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     new RemoveDebugOperations(),
                     new BrowserAcceleratorSpecializer(global::ILGPU.Runtime.AcceleratorType.Wasm, PointerType),
                     new UnreachableCodeElimination(),
+                    // `view[(long)u]` with a uint is indexed with 32 bits, as with an int (the SIMD code looks for that shape).
+                    new ShortenElementIndices(),
                     new DeadCodeElimination()));
             });
 

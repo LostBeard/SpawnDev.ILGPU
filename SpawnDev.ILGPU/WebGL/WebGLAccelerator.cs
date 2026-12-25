@@ -1163,6 +1163,7 @@ namespace SpawnDev.ILGPU.WebGL
                             sbyte => "int",
                             short => "int",
                             ushort => "int",
+                            char => "int",
                             long => "int",
                             ulong => "uint",
                             _ => null
@@ -1206,6 +1207,7 @@ namespace SpawnDev.ILGPU.WebGL
                                 sbyte sbVal => (int)sbVal,
                                 short sVal => (int)sVal,
                                 ushort usVal => (int)usVal,
+                                char chVal => (int)chVal,
                                 long lValFb => (int)lValFb,
                                 ulong ulVal => scalarType == "int" ? (object)(int)(uint)ulVal : (uint)ulVal,
                                 _ => throw new NotSupportedException($"Unsupported scalar: {arg?.GetType()}")
@@ -1244,7 +1246,7 @@ namespace SpawnDev.ILGPU.WebGL
                                     uint => "uint",
                                     float => "float",
                                     double => "float",
-                                    byte or sbyte or short or ushort => "int",
+                                    byte or sbyte or short or ushort or char => "int",
                                     long => "int",
                                     ulong => "uint",
                                     _ => "int"
@@ -1260,6 +1262,7 @@ namespace SpawnDev.ILGPU.WebGL
                                     sbyte sbvl => (int)sbvl,
                                     short svl => (int)svl,
                                     ushort usvl => (int)usvl,
+                                    char cvl => (int)cvl,
                                     long lvl => (int)lvl,
                                     ulong ulvl => st == "int" ? (object)(int)(uint)ulvl : (uint)ulvl,
                                     _ => fieldVal ?? 0
@@ -1595,7 +1598,7 @@ namespace SpawnDev.ILGPU.WebGL
                         float => "float",
                         double => "float",
                         bool => "bool",
-                        byte or sbyte or short or ushort or long => "int",
+                        byte or sbyte or short or ushort or char or long => "int",
                         ulong => "uint",
                         _ => "float"
                     };
@@ -1610,6 +1613,7 @@ namespace SpawnDev.ILGPU.WebGL
                         sbyte sbv => (int)sbv,
                         short sv => (int)sv,
                         ushort usv => (int)usv,
+                        char cv => (int)cv,
                         long lv => (int)lv,
                         ulong ulv => (uint)ulv,
                         _ => fieldVal ?? 0

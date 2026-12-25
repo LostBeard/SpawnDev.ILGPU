@@ -106,6 +106,16 @@ namespace ILGPU.Backends.OpenCL
                 CreateIntrinsic(
                     nameof(BarrierPopCount),
                     IntrinsicImplementationMode.Redirect));
+            manager.RegisterPredicateBarrier(
+                PredicateBarrierKind.And,
+                CreateIntrinsic(
+                    nameof(BarrierAnd),
+                    IntrinsicImplementationMode.Redirect));
+            manager.RegisterPredicateBarrier(
+                PredicateBarrierKind.Or,
+                CreateIntrinsic(
+                    nameof(BarrierOr),
+                    IntrinsicImplementationMode.Redirect));
 
             // IntrinsicMath
             RegisterBinaryLogMathIntrinsic(
@@ -274,8 +284,29 @@ namespace ILGPU.Backends.OpenCL
             if (predicate)
                 Atomic.Add(ref counter, 1);
             Group.Barrier();
-            return counter;
+            int result = counter;
+
+            // In a loop the first thread sets the counter back to zero for the next
+            // round: not before every thread has read it.
+            Group.Barrier();
+            return result;
         }
+
+        /// <summary>
+        /// A barrier that tells whether the predicate holds for all threads.
+        /// <c>work_group_all</c> and <c>work_group_any</c> are no barriers: they do not
+        /// order memory.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool BarrierAnd(bool predicate) =>
+            BarrierPopCount(!predicate) == 0;
+
+        /// <summary>
+        /// A barrier that tells whether the predicate holds for any thread.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool BarrierOr(bool predicate) =>
+            BarrierPopCount(predicate) != 0;
 
         #endregion
 

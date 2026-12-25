@@ -76,11 +76,6 @@ namespace ILGPU.Algorithms.FixedPrecision
         public const int DecimalPlaces = 2;
 
         /// <summary>
-        /// Returns the number of decimal places used to perform rounding.
-        /// </summary>
-        private const int RoundingDecimalPlaces = 2;
-
-        /// <summary>
         /// Returns the integer-based resolution radix.
         /// </summary>
         public const int Resolution = 100;
@@ -406,39 +401,39 @@ namespace ILGPU.Algorithms.FixedPrecision
                 result = (FixedInt2DP)Unsafe.As<TOther, double>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt2DP))
             {
-                result = (FixedInt2DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedInt2DP)Unsafe.As<TOther, FixedInt2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt4DP))
             {
-                result = (FixedInt2DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedInt2DP)Unsafe.As<TOther, FixedInt4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt6DP))
             {
-                result = (FixedInt2DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedInt2DP)Unsafe.As<TOther, FixedInt6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong2DP))
             {
-                result = (FixedInt2DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt2DP)Unsafe.As<TOther, FixedLong2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong4DP))
             {
-                result = (FixedInt2DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt2DP)Unsafe.As<TOther, FixedLong4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong6DP))
             {
-                result = (FixedInt2DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt2DP)Unsafe.As<TOther, FixedLong6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong8DP))
             {
-                result = (FixedInt2DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt2DP)Unsafe.As<TOther, FixedLong8DP>(ref value);
                 return true;
             }
 
@@ -601,7 +596,7 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)"/>
         public static bool TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out FixedInt2DP result) =>
-            TryParse(s, NumberStyles.Integer, provider, out result);
+            TryParse(s, DefaultParseStyle, provider, out result);
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(string?, NumberStyles, IFormatProvider? ,out TSelf)"/>
         public static bool TryParse(string? s, NumberStyles style, IFormatProvider? provider, out FixedInt2DP result)
@@ -612,54 +607,80 @@ namespace ILGPU.Algorithms.FixedPrecision
             return TryParse(s.AsSpan(), style, provider, out result);
         }
 
-        /// <inheritdoc cref="ISpanParsable{TSelf}.TryParse(ReadOnlySpan{char}, IFormatProvider?, out TSelf)" />
+        /// <summary>
+        /// The style of the overloads without one: an integer that may have a decimal separator.
+        /// </summary>
+        private const NumberStyles DefaultParseStyle = NumberStyles.Integer | NumberStyles.AllowDecimalPoint;
+
+        /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)" />
+        /// <remarks>
+        /// Reads what <see cref="decimal"/> reads in the given style. A number with more decimal places than
+        /// <see cref="DecimalPlaces"/> is rounded to the nearest value, a midpoint to the even one.
+        /// </remarks>
         public static bool TryParse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out FixedInt2DP result)
         {
             result = default;
+            return decimal.TryParse(s, style, provider, out decimal value) && TryFromDecimal(value, out result);
+        }
 
-            var separator = GetDecimalSeparator(provider);
-            int decimalSeparator = s.IndexOf(separator.AsSpan());
-            if (decimalSeparator < 0)
-            {
-                // Try parse mantissa part only
-                if (!int.TryParse(s, style, provider, out int mantissaOnly))
-                    return false;
-                result = new(mantissaOnly);
-                return true;
-            }
-
-            var mantissaPart = s[..decimalSeparator];
-            var remainderPart = s[decimalSeparator..];
-
-            if (!int.TryParse(mantissaPart, style, provider, out int mantissa) ||
-                !int.TryParse(remainderPart, style, provider, out int remainder))
-            {
+        /// <summary>
+        /// Converts a decimal number, if it is between <see cref="MinValue"/> and <see cref="MaxValue"/>.
+        /// </summary>
+        private static bool TryFromDecimal(decimal value, out FixedInt2DP result)
+        {
+            result = default;
+            if (Math.Abs(value) > int.MaxValue)
                 return false;
-            }
-
-            result = new(mantissa * Resolution + remainder);
+            decimal rawValue = Math.Round(value * Resolution);
+            if (rawValue < int.MinValue || rawValue > int.MaxValue)
+                return false;
+            result = new((int)rawValue);
             return true;
         }
 
         /// <inheritdoc cref="IParsable{TSelf}.Parse(string, IFormatProvider?)"/>
-        public static FixedInt2DP Parse(string s, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), provider);
+        public static FixedInt2DP Parse(string s, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), provider);
+        }
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(string, NumberStyles, System.IFormatProvider?)"/>
-        public static FixedInt2DP Parse(string s, NumberStyles style, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), style, provider);
+        public static FixedInt2DP Parse(string s, NumberStyles style, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), style, provider);
+        }
 
         /// <inheritdoc cref="ISpanParsable{TSelf}.Parse(ReadOnlySpan{char}, IFormatProvider?)" />
         public static FixedInt2DP Parse(ReadOnlySpan<char> s, IFormatProvider? provider) =>
-            Parse(s, NumberStyles.Integer, provider);
+            Parse(s, DefaultParseStyle, provider);
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(ReadOnlySpan{char}, NumberStyles, System.IFormatProvider?)"/>
         public static FixedInt2DP Parse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider)
         {
-            if (!TryParse(s, style, provider, out var result))
-                throw new FormatException();
+            if (!TryFromDecimal(decimal.Parse(s, style, provider), out var result))
+                throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt2DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 
@@ -686,45 +707,32 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         public override string ToString() => ToString(null, null);
 
-        /// <summary>
-        /// Returns the string representation of this value while taking the given separator into account.
-        /// </summary>
-        /// <param name="decimalSeparator">The decimal separator to use.</param>
-        private string ToString(string decimalSeparator) =>
-            $"{Mantissa}{decimalSeparator}{Remainder:00}";
-
-        /// <summary>
-        /// Helper function to get a number format provider instance.
-        /// </summary>
-        private static string GetDecimalSeparator(IFormatProvider? formatProvider) =>
-            NumberFormatInfo.GetInstance(formatProvider).NumberDecimalSeparator;
-
         /// <inheritdoc cref="IFormattable.ToString(string?,System.IFormatProvider?)"/>
-        public string ToString(string? format, IFormatProvider? formatProvider) =>
-            ToString(GetDecimalSeparator(formatProvider));
+        /// <remarks>
+        /// The number with all its decimal places. The sign and the separator are those of the format provider;
+        /// the format is ignored.
+        /// </remarks>
+        public string ToString(string? format, IFormatProvider? formatProvider)
+        {
+            var info = NumberFormatInfo.GetInstance(formatProvider);
+            // Mantissa and Remainder both have the sign of the raw value, and a value between -1 and 0 has a
+            // mantissa of 0. Neither can be the smallest integer, so Abs does not overflow.
+            var mantissa = Math.Abs(Mantissa).ToString(CultureInfo.InvariantCulture);
+            var remainder = Math.Abs(Remainder).ToString("00", CultureInfo.InvariantCulture);
+            return (RawValue < 0 ? info.NegativeSign : string.Empty) +
+                mantissa + info.NumberDecimalSeparator + remainder;
+        }
 
         /// <inheritdoc cref="ISpanFormattable.TryFormat(Span{char}, out int, ReadOnlySpan{char}, IFormatProvider?)"/>
+        /// <remarks>
+        /// Writes the text of <see cref="ToString(string?, IFormatProvider?)"/>.
+        /// </remarks>
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
         {
-            if (!Mantissa.TryFormat(destination, out charsWritten, format, provider))
-                return false;
-
-            var remainingTarget = destination[charsWritten..];
-            var separator = GetDecimalSeparator(provider);
-            if (separator.Length > remainingTarget.Length)
-                return false;
-
-            separator.CopyTo(remainingTarget);
-            charsWritten += separator.Length;
-
-            var decimalPlacesTarget = remainingTarget[separator.Length..];
-            bool result = Remainder.TryFormat(
-                decimalPlacesTarget,
-                out int remainderCharsWritten,
-                format,
-                provider);
-            charsWritten += remainderCharsWritten;
-            return result;
+            var text = ToString(null, provider);
+            bool written = text.AsSpan().TryCopyTo(destination);
+            charsWritten = written ? text.Length : 0;
+            return written;
         }
 
         #endregion
@@ -858,77 +866,77 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(char value) => new((int)value);
+        public static explicit operator FixedInt2DP(char value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(sbyte value) => new(value * Resolution);
+        public static explicit operator FixedInt2DP(sbyte value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(byte value) => new(value * Resolution);
+        public static explicit operator FixedInt2DP(byte value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(short value) => new(value * Resolution);
+        public static explicit operator FixedInt2DP(short value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(ushort value) => new(value * Resolution);
+        public static explicit operator FixedInt2DP(ushort value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(int value) => new(value);
+        public static explicit operator FixedInt2DP(int value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(uint value) => new((int)value);
+        public static explicit operator FixedInt2DP(uint value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(long value) => new((int)value);
+        public static explicit operator FixedInt2DP(long value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(Int128 value) => new((int)value);
+        public static explicit operator FixedInt2DP(Int128 value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(ulong value) => new((int)value);
+        public static explicit operator FixedInt2DP(ulong value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt2DP(UInt128 value) => new((int)value);
+        public static explicit operator FixedInt2DP(UInt128 value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
@@ -948,8 +956,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedInt2DP(float value)
         {
             int mantissa = (int)value;
-            int remainder = (int)(
-                MathF.Round(value - MathF.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            int remainder = (int)MathF.Round(
+                (value - MathF.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -962,8 +971,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedInt2DP(double value)
         {
             int mantissa = (int)value;
-            int remainder = (int)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            int remainder = (int)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -976,8 +986,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedInt2DP(decimal value)
         {
             int mantissa = (int)value;
-            int remainder = (int)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            int remainder = (int)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -1078,11 +1089,6 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// Returns the number of decimal places used.
         /// </summary>
         public const int DecimalPlaces = 4;
-
-        /// <summary>
-        /// Returns the number of decimal places used to perform rounding.
-        /// </summary>
-        private const int RoundingDecimalPlaces = 4;
 
         /// <summary>
         /// Returns the integer-based resolution radix.
@@ -1410,39 +1416,39 @@ namespace ILGPU.Algorithms.FixedPrecision
                 result = (FixedInt4DP)Unsafe.As<TOther, double>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt2DP))
             {
-                result = (FixedInt4DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedInt4DP)Unsafe.As<TOther, FixedInt2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt4DP))
             {
-                result = (FixedInt4DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedInt4DP)Unsafe.As<TOther, FixedInt4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt6DP))
             {
-                result = (FixedInt4DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedInt4DP)Unsafe.As<TOther, FixedInt6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong2DP))
             {
-                result = (FixedInt4DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt4DP)Unsafe.As<TOther, FixedLong2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong4DP))
             {
-                result = (FixedInt4DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt4DP)Unsafe.As<TOther, FixedLong4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong6DP))
             {
-                result = (FixedInt4DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt4DP)Unsafe.As<TOther, FixedLong6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong8DP))
             {
-                result = (FixedInt4DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt4DP)Unsafe.As<TOther, FixedLong8DP>(ref value);
                 return true;
             }
 
@@ -1605,7 +1611,7 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)"/>
         public static bool TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out FixedInt4DP result) =>
-            TryParse(s, NumberStyles.Integer, provider, out result);
+            TryParse(s, DefaultParseStyle, provider, out result);
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(string?, NumberStyles, IFormatProvider? ,out TSelf)"/>
         public static bool TryParse(string? s, NumberStyles style, IFormatProvider? provider, out FixedInt4DP result)
@@ -1616,54 +1622,80 @@ namespace ILGPU.Algorithms.FixedPrecision
             return TryParse(s.AsSpan(), style, provider, out result);
         }
 
-        /// <inheritdoc cref="ISpanParsable{TSelf}.TryParse(ReadOnlySpan{char}, IFormatProvider?, out TSelf)" />
+        /// <summary>
+        /// The style of the overloads without one: an integer that may have a decimal separator.
+        /// </summary>
+        private const NumberStyles DefaultParseStyle = NumberStyles.Integer | NumberStyles.AllowDecimalPoint;
+
+        /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)" />
+        /// <remarks>
+        /// Reads what <see cref="decimal"/> reads in the given style. A number with more decimal places than
+        /// <see cref="DecimalPlaces"/> is rounded to the nearest value, a midpoint to the even one.
+        /// </remarks>
         public static bool TryParse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out FixedInt4DP result)
         {
             result = default;
+            return decimal.TryParse(s, style, provider, out decimal value) && TryFromDecimal(value, out result);
+        }
 
-            var separator = GetDecimalSeparator(provider);
-            int decimalSeparator = s.IndexOf(separator.AsSpan());
-            if (decimalSeparator < 0)
-            {
-                // Try parse mantissa part only
-                if (!int.TryParse(s, style, provider, out int mantissaOnly))
-                    return false;
-                result = new(mantissaOnly);
-                return true;
-            }
-
-            var mantissaPart = s[..decimalSeparator];
-            var remainderPart = s[decimalSeparator..];
-
-            if (!int.TryParse(mantissaPart, style, provider, out int mantissa) ||
-                !int.TryParse(remainderPart, style, provider, out int remainder))
-            {
+        /// <summary>
+        /// Converts a decimal number, if it is between <see cref="MinValue"/> and <see cref="MaxValue"/>.
+        /// </summary>
+        private static bool TryFromDecimal(decimal value, out FixedInt4DP result)
+        {
+            result = default;
+            if (Math.Abs(value) > int.MaxValue)
                 return false;
-            }
-
-            result = new(mantissa * Resolution + remainder);
+            decimal rawValue = Math.Round(value * Resolution);
+            if (rawValue < int.MinValue || rawValue > int.MaxValue)
+                return false;
+            result = new((int)rawValue);
             return true;
         }
 
         /// <inheritdoc cref="IParsable{TSelf}.Parse(string, IFormatProvider?)"/>
-        public static FixedInt4DP Parse(string s, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), provider);
+        public static FixedInt4DP Parse(string s, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), provider);
+        }
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(string, NumberStyles, System.IFormatProvider?)"/>
-        public static FixedInt4DP Parse(string s, NumberStyles style, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), style, provider);
+        public static FixedInt4DP Parse(string s, NumberStyles style, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), style, provider);
+        }
 
         /// <inheritdoc cref="ISpanParsable{TSelf}.Parse(ReadOnlySpan{char}, IFormatProvider?)" />
         public static FixedInt4DP Parse(ReadOnlySpan<char> s, IFormatProvider? provider) =>
-            Parse(s, NumberStyles.Integer, provider);
+            Parse(s, DefaultParseStyle, provider);
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(ReadOnlySpan{char}, NumberStyles, System.IFormatProvider?)"/>
         public static FixedInt4DP Parse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider)
         {
-            if (!TryParse(s, style, provider, out var result))
-                throw new FormatException();
+            if (!TryFromDecimal(decimal.Parse(s, style, provider), out var result))
+                throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt4DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 
@@ -1690,45 +1722,32 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         public override string ToString() => ToString(null, null);
 
-        /// <summary>
-        /// Returns the string representation of this value while taking the given separator into account.
-        /// </summary>
-        /// <param name="decimalSeparator">The decimal separator to use.</param>
-        private string ToString(string decimalSeparator) =>
-            $"{Mantissa}{decimalSeparator}{Remainder:0000}";
-
-        /// <summary>
-        /// Helper function to get a number format provider instance.
-        /// </summary>
-        private static string GetDecimalSeparator(IFormatProvider? formatProvider) =>
-            NumberFormatInfo.GetInstance(formatProvider).NumberDecimalSeparator;
-
         /// <inheritdoc cref="IFormattable.ToString(string?,System.IFormatProvider?)"/>
-        public string ToString(string? format, IFormatProvider? formatProvider) =>
-            ToString(GetDecimalSeparator(formatProvider));
+        /// <remarks>
+        /// The number with all its decimal places. The sign and the separator are those of the format provider;
+        /// the format is ignored.
+        /// </remarks>
+        public string ToString(string? format, IFormatProvider? formatProvider)
+        {
+            var info = NumberFormatInfo.GetInstance(formatProvider);
+            // Mantissa and Remainder both have the sign of the raw value, and a value between -1 and 0 has a
+            // mantissa of 0. Neither can be the smallest integer, so Abs does not overflow.
+            var mantissa = Math.Abs(Mantissa).ToString(CultureInfo.InvariantCulture);
+            var remainder = Math.Abs(Remainder).ToString("0000", CultureInfo.InvariantCulture);
+            return (RawValue < 0 ? info.NegativeSign : string.Empty) +
+                mantissa + info.NumberDecimalSeparator + remainder;
+        }
 
         /// <inheritdoc cref="ISpanFormattable.TryFormat(Span{char}, out int, ReadOnlySpan{char}, IFormatProvider?)"/>
+        /// <remarks>
+        /// Writes the text of <see cref="ToString(string?, IFormatProvider?)"/>.
+        /// </remarks>
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
         {
-            if (!Mantissa.TryFormat(destination, out charsWritten, format, provider))
-                return false;
-
-            var remainingTarget = destination[charsWritten..];
-            var separator = GetDecimalSeparator(provider);
-            if (separator.Length > remainingTarget.Length)
-                return false;
-
-            separator.CopyTo(remainingTarget);
-            charsWritten += separator.Length;
-
-            var decimalPlacesTarget = remainingTarget[separator.Length..];
-            bool result = Remainder.TryFormat(
-                decimalPlacesTarget,
-                out int remainderCharsWritten,
-                format,
-                provider);
-            charsWritten += remainderCharsWritten;
-            return result;
+            var text = ToString(null, provider);
+            bool written = text.AsSpan().TryCopyTo(destination);
+            charsWritten = written ? text.Length : 0;
+            return written;
         }
 
         #endregion
@@ -1862,77 +1881,77 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(char value) => new((int)value);
+        public static explicit operator FixedInt4DP(char value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(sbyte value) => new(value * Resolution);
+        public static explicit operator FixedInt4DP(sbyte value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(byte value) => new(value * Resolution);
+        public static explicit operator FixedInt4DP(byte value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(short value) => new(value * Resolution);
+        public static explicit operator FixedInt4DP(short value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(ushort value) => new(value * Resolution);
+        public static explicit operator FixedInt4DP(ushort value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(int value) => new(value);
+        public static explicit operator FixedInt4DP(int value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(uint value) => new((int)value);
+        public static explicit operator FixedInt4DP(uint value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(long value) => new((int)value);
+        public static explicit operator FixedInt4DP(long value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(Int128 value) => new((int)value);
+        public static explicit operator FixedInt4DP(Int128 value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(ulong value) => new((int)value);
+        public static explicit operator FixedInt4DP(ulong value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt4DP(UInt128 value) => new((int)value);
+        public static explicit operator FixedInt4DP(UInt128 value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
@@ -1952,8 +1971,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedInt4DP(float value)
         {
             int mantissa = (int)value;
-            int remainder = (int)(
-                MathF.Round(value - MathF.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            int remainder = (int)MathF.Round(
+                (value - MathF.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -1966,8 +1986,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedInt4DP(double value)
         {
             int mantissa = (int)value;
-            int remainder = (int)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            int remainder = (int)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -1980,8 +2001,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedInt4DP(decimal value)
         {
             int mantissa = (int)value;
-            int remainder = (int)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            int remainder = (int)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -2082,11 +2104,6 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// Returns the number of decimal places used.
         /// </summary>
         public const int DecimalPlaces = 6;
-
-        /// <summary>
-        /// Returns the number of decimal places used to perform rounding.
-        /// </summary>
-        private const int RoundingDecimalPlaces = 6;
 
         /// <summary>
         /// Returns the integer-based resolution radix.
@@ -2414,39 +2431,39 @@ namespace ILGPU.Algorithms.FixedPrecision
                 result = (FixedInt6DP)Unsafe.As<TOther, double>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt2DP))
             {
-                result = (FixedInt6DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedInt6DP)Unsafe.As<TOther, FixedInt2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt4DP))
             {
-                result = (FixedInt6DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedInt6DP)Unsafe.As<TOther, FixedInt4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt6DP))
             {
-                result = (FixedInt6DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedInt6DP)Unsafe.As<TOther, FixedInt6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong2DP))
             {
-                result = (FixedInt6DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt6DP)Unsafe.As<TOther, FixedLong2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong4DP))
             {
-                result = (FixedInt6DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt6DP)Unsafe.As<TOther, FixedLong4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong6DP))
             {
-                result = (FixedInt6DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt6DP)Unsafe.As<TOther, FixedLong6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong8DP))
             {
-                result = (FixedInt6DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedInt6DP)Unsafe.As<TOther, FixedLong8DP>(ref value);
                 return true;
             }
 
@@ -2609,7 +2626,7 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)"/>
         public static bool TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out FixedInt6DP result) =>
-            TryParse(s, NumberStyles.Integer, provider, out result);
+            TryParse(s, DefaultParseStyle, provider, out result);
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(string?, NumberStyles, IFormatProvider? ,out TSelf)"/>
         public static bool TryParse(string? s, NumberStyles style, IFormatProvider? provider, out FixedInt6DP result)
@@ -2620,54 +2637,80 @@ namespace ILGPU.Algorithms.FixedPrecision
             return TryParse(s.AsSpan(), style, provider, out result);
         }
 
-        /// <inheritdoc cref="ISpanParsable{TSelf}.TryParse(ReadOnlySpan{char}, IFormatProvider?, out TSelf)" />
+        /// <summary>
+        /// The style of the overloads without one: an integer that may have a decimal separator.
+        /// </summary>
+        private const NumberStyles DefaultParseStyle = NumberStyles.Integer | NumberStyles.AllowDecimalPoint;
+
+        /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)" />
+        /// <remarks>
+        /// Reads what <see cref="decimal"/> reads in the given style. A number with more decimal places than
+        /// <see cref="DecimalPlaces"/> is rounded to the nearest value, a midpoint to the even one.
+        /// </remarks>
         public static bool TryParse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out FixedInt6DP result)
         {
             result = default;
+            return decimal.TryParse(s, style, provider, out decimal value) && TryFromDecimal(value, out result);
+        }
 
-            var separator = GetDecimalSeparator(provider);
-            int decimalSeparator = s.IndexOf(separator.AsSpan());
-            if (decimalSeparator < 0)
-            {
-                // Try parse mantissa part only
-                if (!int.TryParse(s, style, provider, out int mantissaOnly))
-                    return false;
-                result = new(mantissaOnly);
-                return true;
-            }
-
-            var mantissaPart = s[..decimalSeparator];
-            var remainderPart = s[decimalSeparator..];
-
-            if (!int.TryParse(mantissaPart, style, provider, out int mantissa) ||
-                !int.TryParse(remainderPart, style, provider, out int remainder))
-            {
+        /// <summary>
+        /// Converts a decimal number, if it is between <see cref="MinValue"/> and <see cref="MaxValue"/>.
+        /// </summary>
+        private static bool TryFromDecimal(decimal value, out FixedInt6DP result)
+        {
+            result = default;
+            if (Math.Abs(value) > int.MaxValue)
                 return false;
-            }
-
-            result = new(mantissa * Resolution + remainder);
+            decimal rawValue = Math.Round(value * Resolution);
+            if (rawValue < int.MinValue || rawValue > int.MaxValue)
+                return false;
+            result = new((int)rawValue);
             return true;
         }
 
         /// <inheritdoc cref="IParsable{TSelf}.Parse(string, IFormatProvider?)"/>
-        public static FixedInt6DP Parse(string s, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), provider);
+        public static FixedInt6DP Parse(string s, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), provider);
+        }
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(string, NumberStyles, System.IFormatProvider?)"/>
-        public static FixedInt6DP Parse(string s, NumberStyles style, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), style, provider);
+        public static FixedInt6DP Parse(string s, NumberStyles style, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), style, provider);
+        }
 
         /// <inheritdoc cref="ISpanParsable{TSelf}.Parse(ReadOnlySpan{char}, IFormatProvider?)" />
         public static FixedInt6DP Parse(ReadOnlySpan<char> s, IFormatProvider? provider) =>
-            Parse(s, NumberStyles.Integer, provider);
+            Parse(s, DefaultParseStyle, provider);
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(ReadOnlySpan{char}, NumberStyles, System.IFormatProvider?)"/>
         public static FixedInt6DP Parse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider)
         {
-            if (!TryParse(s, style, provider, out var result))
-                throw new FormatException();
+            if (!TryFromDecimal(decimal.Parse(s, style, provider), out var result))
+                throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedInt6DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 
@@ -2694,45 +2737,32 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         public override string ToString() => ToString(null, null);
 
-        /// <summary>
-        /// Returns the string representation of this value while taking the given separator into account.
-        /// </summary>
-        /// <param name="decimalSeparator">The decimal separator to use.</param>
-        private string ToString(string decimalSeparator) =>
-            $"{Mantissa}{decimalSeparator}{Remainder:000000}";
-
-        /// <summary>
-        /// Helper function to get a number format provider instance.
-        /// </summary>
-        private static string GetDecimalSeparator(IFormatProvider? formatProvider) =>
-            NumberFormatInfo.GetInstance(formatProvider).NumberDecimalSeparator;
-
         /// <inheritdoc cref="IFormattable.ToString(string?,System.IFormatProvider?)"/>
-        public string ToString(string? format, IFormatProvider? formatProvider) =>
-            ToString(GetDecimalSeparator(formatProvider));
+        /// <remarks>
+        /// The number with all its decimal places. The sign and the separator are those of the format provider;
+        /// the format is ignored.
+        /// </remarks>
+        public string ToString(string? format, IFormatProvider? formatProvider)
+        {
+            var info = NumberFormatInfo.GetInstance(formatProvider);
+            // Mantissa and Remainder both have the sign of the raw value, and a value between -1 and 0 has a
+            // mantissa of 0. Neither can be the smallest integer, so Abs does not overflow.
+            var mantissa = Math.Abs(Mantissa).ToString(CultureInfo.InvariantCulture);
+            var remainder = Math.Abs(Remainder).ToString("000000", CultureInfo.InvariantCulture);
+            return (RawValue < 0 ? info.NegativeSign : string.Empty) +
+                mantissa + info.NumberDecimalSeparator + remainder;
+        }
 
         /// <inheritdoc cref="ISpanFormattable.TryFormat(Span{char}, out int, ReadOnlySpan{char}, IFormatProvider?)"/>
+        /// <remarks>
+        /// Writes the text of <see cref="ToString(string?, IFormatProvider?)"/>.
+        /// </remarks>
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
         {
-            if (!Mantissa.TryFormat(destination, out charsWritten, format, provider))
-                return false;
-
-            var remainingTarget = destination[charsWritten..];
-            var separator = GetDecimalSeparator(provider);
-            if (separator.Length > remainingTarget.Length)
-                return false;
-
-            separator.CopyTo(remainingTarget);
-            charsWritten += separator.Length;
-
-            var decimalPlacesTarget = remainingTarget[separator.Length..];
-            bool result = Remainder.TryFormat(
-                decimalPlacesTarget,
-                out int remainderCharsWritten,
-                format,
-                provider);
-            charsWritten += remainderCharsWritten;
-            return result;
+            var text = ToString(null, provider);
+            bool written = text.AsSpan().TryCopyTo(destination);
+            charsWritten = written ? text.Length : 0;
+            return written;
         }
 
         #endregion
@@ -2866,77 +2896,77 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(char value) => new((int)value);
+        public static explicit operator FixedInt6DP(char value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(sbyte value) => new(value * Resolution);
+        public static explicit operator FixedInt6DP(sbyte value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(byte value) => new(value * Resolution);
+        public static explicit operator FixedInt6DP(byte value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(short value) => new(value * Resolution);
+        public static explicit operator FixedInt6DP(short value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(ushort value) => new(value * Resolution);
+        public static explicit operator FixedInt6DP(ushort value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(int value) => new(value);
+        public static explicit operator FixedInt6DP(int value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(uint value) => new((int)value);
+        public static explicit operator FixedInt6DP(uint value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(long value) => new((int)value);
+        public static explicit operator FixedInt6DP(long value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(Int128 value) => new((int)value);
+        public static explicit operator FixedInt6DP(Int128 value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(ulong value) => new((int)value);
+        public static explicit operator FixedInt6DP(ulong value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedInt6DP(UInt128 value) => new((int)value);
+        public static explicit operator FixedInt6DP(UInt128 value) => new((int)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
@@ -2956,8 +2986,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedInt6DP(float value)
         {
             int mantissa = (int)value;
-            int remainder = (int)(
-                MathF.Round(value - MathF.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            int remainder = (int)MathF.Round(
+                (value - MathF.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -2970,8 +3001,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedInt6DP(double value)
         {
             int mantissa = (int)value;
-            int remainder = (int)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            int remainder = (int)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -2984,8 +3016,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedInt6DP(decimal value)
         {
             int mantissa = (int)value;
-            int remainder = (int)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            int remainder = (int)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -3086,11 +3119,6 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// Returns the number of decimal places used.
         /// </summary>
         public const int DecimalPlaces = 2;
-
-        /// <summary>
-        /// Returns the number of decimal places used to perform rounding.
-        /// </summary>
-        private const int RoundingDecimalPlaces = 2;
 
         /// <summary>
         /// Returns the integer-based resolution radix.
@@ -3418,39 +3446,39 @@ namespace ILGPU.Algorithms.FixedPrecision
                 result = (FixedLong2DP)Unsafe.As<TOther, double>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt2DP))
             {
-                result = (FixedLong2DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong2DP)Unsafe.As<TOther, FixedInt2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt4DP))
             {
-                result = (FixedLong2DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong2DP)Unsafe.As<TOther, FixedInt4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt6DP))
             {
-                result = (FixedLong2DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong2DP)Unsafe.As<TOther, FixedInt6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong2DP))
             {
-                result = (FixedLong2DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong2DP)Unsafe.As<TOther, FixedLong2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong4DP))
             {
-                result = (FixedLong2DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong2DP)Unsafe.As<TOther, FixedLong4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong6DP))
             {
-                result = (FixedLong2DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong2DP)Unsafe.As<TOther, FixedLong6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong8DP))
             {
-                result = (FixedLong2DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong2DP)Unsafe.As<TOther, FixedLong8DP>(ref value);
                 return true;
             }
 
@@ -3613,7 +3641,7 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)"/>
         public static bool TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out FixedLong2DP result) =>
-            TryParse(s, NumberStyles.Integer, provider, out result);
+            TryParse(s, DefaultParseStyle, provider, out result);
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(string?, NumberStyles, IFormatProvider? ,out TSelf)"/>
         public static bool TryParse(string? s, NumberStyles style, IFormatProvider? provider, out FixedLong2DP result)
@@ -3624,54 +3652,80 @@ namespace ILGPU.Algorithms.FixedPrecision
             return TryParse(s.AsSpan(), style, provider, out result);
         }
 
-        /// <inheritdoc cref="ISpanParsable{TSelf}.TryParse(ReadOnlySpan{char}, IFormatProvider?, out TSelf)" />
+        /// <summary>
+        /// The style of the overloads without one: an integer that may have a decimal separator.
+        /// </summary>
+        private const NumberStyles DefaultParseStyle = NumberStyles.Integer | NumberStyles.AllowDecimalPoint;
+
+        /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)" />
+        /// <remarks>
+        /// Reads what <see cref="decimal"/> reads in the given style. A number with more decimal places than
+        /// <see cref="DecimalPlaces"/> is rounded to the nearest value, a midpoint to the even one.
+        /// </remarks>
         public static bool TryParse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out FixedLong2DP result)
         {
             result = default;
+            return decimal.TryParse(s, style, provider, out decimal value) && TryFromDecimal(value, out result);
+        }
 
-            var separator = GetDecimalSeparator(provider);
-            int decimalSeparator = s.IndexOf(separator.AsSpan());
-            if (decimalSeparator < 0)
-            {
-                // Try parse mantissa part only
-                if (!long.TryParse(s, style, provider, out long mantissaOnly))
-                    return false;
-                result = new(mantissaOnly);
-                return true;
-            }
-
-            var mantissaPart = s[..decimalSeparator];
-            var remainderPart = s[decimalSeparator..];
-
-            if (!long.TryParse(mantissaPart, style, provider, out long mantissa) ||
-                !long.TryParse(remainderPart, style, provider, out long remainder))
-            {
+        /// <summary>
+        /// Converts a decimal number, if it is between <see cref="MinValue"/> and <see cref="MaxValue"/>.
+        /// </summary>
+        private static bool TryFromDecimal(decimal value, out FixedLong2DP result)
+        {
+            result = default;
+            if (Math.Abs(value) > long.MaxValue)
                 return false;
-            }
-
-            result = new(mantissa * Resolution + remainder);
+            decimal rawValue = Math.Round(value * Resolution);
+            if (rawValue < long.MinValue || rawValue > long.MaxValue)
+                return false;
+            result = new((long)rawValue);
             return true;
         }
 
         /// <inheritdoc cref="IParsable{TSelf}.Parse(string, IFormatProvider?)"/>
-        public static FixedLong2DP Parse(string s, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), provider);
+        public static FixedLong2DP Parse(string s, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), provider);
+        }
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(string, NumberStyles, System.IFormatProvider?)"/>
-        public static FixedLong2DP Parse(string s, NumberStyles style, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), style, provider);
+        public static FixedLong2DP Parse(string s, NumberStyles style, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), style, provider);
+        }
 
         /// <inheritdoc cref="ISpanParsable{TSelf}.Parse(ReadOnlySpan{char}, IFormatProvider?)" />
         public static FixedLong2DP Parse(ReadOnlySpan<char> s, IFormatProvider? provider) =>
-            Parse(s, NumberStyles.Integer, provider);
+            Parse(s, DefaultParseStyle, provider);
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(ReadOnlySpan{char}, NumberStyles, System.IFormatProvider?)"/>
         public static FixedLong2DP Parse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider)
         {
-            if (!TryParse(s, style, provider, out var result))
-                throw new FormatException();
+            if (!TryFromDecimal(decimal.Parse(s, style, provider), out var result))
+                throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong2DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 
@@ -3698,45 +3752,32 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         public override string ToString() => ToString(null, null);
 
-        /// <summary>
-        /// Returns the string representation of this value while taking the given separator into account.
-        /// </summary>
-        /// <param name="decimalSeparator">The decimal separator to use.</param>
-        private string ToString(string decimalSeparator) =>
-            $"{Mantissa}{decimalSeparator}{Remainder:00}";
-
-        /// <summary>
-        /// Helper function to get a number format provider instance.
-        /// </summary>
-        private static string GetDecimalSeparator(IFormatProvider? formatProvider) =>
-            NumberFormatInfo.GetInstance(formatProvider).NumberDecimalSeparator;
-
         /// <inheritdoc cref="IFormattable.ToString(string?,System.IFormatProvider?)"/>
-        public string ToString(string? format, IFormatProvider? formatProvider) =>
-            ToString(GetDecimalSeparator(formatProvider));
+        /// <remarks>
+        /// The number with all its decimal places. The sign and the separator are those of the format provider;
+        /// the format is ignored.
+        /// </remarks>
+        public string ToString(string? format, IFormatProvider? formatProvider)
+        {
+            var info = NumberFormatInfo.GetInstance(formatProvider);
+            // Mantissa and Remainder both have the sign of the raw value, and a value between -1 and 0 has a
+            // mantissa of 0. Neither can be the smallest integer, so Abs does not overflow.
+            var mantissa = Math.Abs(Mantissa).ToString(CultureInfo.InvariantCulture);
+            var remainder = Math.Abs(Remainder).ToString("00", CultureInfo.InvariantCulture);
+            return (RawValue < 0 ? info.NegativeSign : string.Empty) +
+                mantissa + info.NumberDecimalSeparator + remainder;
+        }
 
         /// <inheritdoc cref="ISpanFormattable.TryFormat(Span{char}, out int, ReadOnlySpan{char}, IFormatProvider?)"/>
+        /// <remarks>
+        /// Writes the text of <see cref="ToString(string?, IFormatProvider?)"/>.
+        /// </remarks>
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
         {
-            if (!Mantissa.TryFormat(destination, out charsWritten, format, provider))
-                return false;
-
-            var remainingTarget = destination[charsWritten..];
-            var separator = GetDecimalSeparator(provider);
-            if (separator.Length > remainingTarget.Length)
-                return false;
-
-            separator.CopyTo(remainingTarget);
-            charsWritten += separator.Length;
-
-            var decimalPlacesTarget = remainingTarget[separator.Length..];
-            bool result = Remainder.TryFormat(
-                decimalPlacesTarget,
-                out int remainderCharsWritten,
-                format,
-                provider);
-            charsWritten += remainderCharsWritten;
-            return result;
+            var text = ToString(null, provider);
+            bool written = text.AsSpan().TryCopyTo(destination);
+            charsWritten = written ? text.Length : 0;
+            return written;
         }
 
         #endregion
@@ -3870,77 +3911,77 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(char value) => new((long)value);
+        public static explicit operator FixedLong2DP(char value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(sbyte value) => new(value * Resolution);
+        public static explicit operator FixedLong2DP(sbyte value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(byte value) => new(value * Resolution);
+        public static explicit operator FixedLong2DP(byte value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(short value) => new(value * Resolution);
+        public static explicit operator FixedLong2DP(short value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(ushort value) => new(value * Resolution);
+        public static explicit operator FixedLong2DP(ushort value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(int value) => new(value);
+        public static explicit operator FixedLong2DP(int value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(uint value) => new((long)value);
+        public static explicit operator FixedLong2DP(uint value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(long value) => new((long)value);
+        public static explicit operator FixedLong2DP(long value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(Int128 value) => new((long)value);
+        public static explicit operator FixedLong2DP(Int128 value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(ulong value) => new((long)value);
+        public static explicit operator FixedLong2DP(ulong value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong2DP(UInt128 value) => new((long)value);
+        public static explicit operator FixedLong2DP(UInt128 value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
@@ -3960,8 +4001,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong2DP(float value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                MathF.Round(value - MathF.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)MathF.Round(
+                (value - MathF.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -3974,8 +4016,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong2DP(double value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -3988,8 +4031,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong2DP(decimal value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -4090,11 +4134,6 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// Returns the number of decimal places used.
         /// </summary>
         public const int DecimalPlaces = 4;
-
-        /// <summary>
-        /// Returns the number of decimal places used to perform rounding.
-        /// </summary>
-        private const int RoundingDecimalPlaces = 4;
 
         /// <summary>
         /// Returns the integer-based resolution radix.
@@ -4422,39 +4461,39 @@ namespace ILGPU.Algorithms.FixedPrecision
                 result = (FixedLong4DP)Unsafe.As<TOther, double>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt2DP))
             {
-                result = (FixedLong4DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong4DP)Unsafe.As<TOther, FixedInt2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt4DP))
             {
-                result = (FixedLong4DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong4DP)Unsafe.As<TOther, FixedInt4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt6DP))
             {
-                result = (FixedLong4DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong4DP)Unsafe.As<TOther, FixedInt6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong2DP))
             {
-                result = (FixedLong4DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong4DP)Unsafe.As<TOther, FixedLong2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong4DP))
             {
-                result = (FixedLong4DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong4DP)Unsafe.As<TOther, FixedLong4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong6DP))
             {
-                result = (FixedLong4DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong4DP)Unsafe.As<TOther, FixedLong6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong8DP))
             {
-                result = (FixedLong4DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong4DP)Unsafe.As<TOther, FixedLong8DP>(ref value);
                 return true;
             }
 
@@ -4617,7 +4656,7 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)"/>
         public static bool TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out FixedLong4DP result) =>
-            TryParse(s, NumberStyles.Integer, provider, out result);
+            TryParse(s, DefaultParseStyle, provider, out result);
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(string?, NumberStyles, IFormatProvider? ,out TSelf)"/>
         public static bool TryParse(string? s, NumberStyles style, IFormatProvider? provider, out FixedLong4DP result)
@@ -4628,54 +4667,80 @@ namespace ILGPU.Algorithms.FixedPrecision
             return TryParse(s.AsSpan(), style, provider, out result);
         }
 
-        /// <inheritdoc cref="ISpanParsable{TSelf}.TryParse(ReadOnlySpan{char}, IFormatProvider?, out TSelf)" />
+        /// <summary>
+        /// The style of the overloads without one: an integer that may have a decimal separator.
+        /// </summary>
+        private const NumberStyles DefaultParseStyle = NumberStyles.Integer | NumberStyles.AllowDecimalPoint;
+
+        /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)" />
+        /// <remarks>
+        /// Reads what <see cref="decimal"/> reads in the given style. A number with more decimal places than
+        /// <see cref="DecimalPlaces"/> is rounded to the nearest value, a midpoint to the even one.
+        /// </remarks>
         public static bool TryParse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out FixedLong4DP result)
         {
             result = default;
+            return decimal.TryParse(s, style, provider, out decimal value) && TryFromDecimal(value, out result);
+        }
 
-            var separator = GetDecimalSeparator(provider);
-            int decimalSeparator = s.IndexOf(separator.AsSpan());
-            if (decimalSeparator < 0)
-            {
-                // Try parse mantissa part only
-                if (!long.TryParse(s, style, provider, out long mantissaOnly))
-                    return false;
-                result = new(mantissaOnly);
-                return true;
-            }
-
-            var mantissaPart = s[..decimalSeparator];
-            var remainderPart = s[decimalSeparator..];
-
-            if (!long.TryParse(mantissaPart, style, provider, out long mantissa) ||
-                !long.TryParse(remainderPart, style, provider, out long remainder))
-            {
+        /// <summary>
+        /// Converts a decimal number, if it is between <see cref="MinValue"/> and <see cref="MaxValue"/>.
+        /// </summary>
+        private static bool TryFromDecimal(decimal value, out FixedLong4DP result)
+        {
+            result = default;
+            if (Math.Abs(value) > long.MaxValue)
                 return false;
-            }
-
-            result = new(mantissa * Resolution + remainder);
+            decimal rawValue = Math.Round(value * Resolution);
+            if (rawValue < long.MinValue || rawValue > long.MaxValue)
+                return false;
+            result = new((long)rawValue);
             return true;
         }
 
         /// <inheritdoc cref="IParsable{TSelf}.Parse(string, IFormatProvider?)"/>
-        public static FixedLong4DP Parse(string s, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), provider);
+        public static FixedLong4DP Parse(string s, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), provider);
+        }
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(string, NumberStyles, System.IFormatProvider?)"/>
-        public static FixedLong4DP Parse(string s, NumberStyles style, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), style, provider);
+        public static FixedLong4DP Parse(string s, NumberStyles style, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), style, provider);
+        }
 
         /// <inheritdoc cref="ISpanParsable{TSelf}.Parse(ReadOnlySpan{char}, IFormatProvider?)" />
         public static FixedLong4DP Parse(ReadOnlySpan<char> s, IFormatProvider? provider) =>
-            Parse(s, NumberStyles.Integer, provider);
+            Parse(s, DefaultParseStyle, provider);
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(ReadOnlySpan{char}, NumberStyles, System.IFormatProvider?)"/>
         public static FixedLong4DP Parse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider)
         {
-            if (!TryParse(s, style, provider, out var result))
-                throw new FormatException();
+            if (!TryFromDecimal(decimal.Parse(s, style, provider), out var result))
+                throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong4DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 
@@ -4702,45 +4767,32 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         public override string ToString() => ToString(null, null);
 
-        /// <summary>
-        /// Returns the string representation of this value while taking the given separator into account.
-        /// </summary>
-        /// <param name="decimalSeparator">The decimal separator to use.</param>
-        private string ToString(string decimalSeparator) =>
-            $"{Mantissa}{decimalSeparator}{Remainder:0000}";
-
-        /// <summary>
-        /// Helper function to get a number format provider instance.
-        /// </summary>
-        private static string GetDecimalSeparator(IFormatProvider? formatProvider) =>
-            NumberFormatInfo.GetInstance(formatProvider).NumberDecimalSeparator;
-
         /// <inheritdoc cref="IFormattable.ToString(string?,System.IFormatProvider?)"/>
-        public string ToString(string? format, IFormatProvider? formatProvider) =>
-            ToString(GetDecimalSeparator(formatProvider));
+        /// <remarks>
+        /// The number with all its decimal places. The sign and the separator are those of the format provider;
+        /// the format is ignored.
+        /// </remarks>
+        public string ToString(string? format, IFormatProvider? formatProvider)
+        {
+            var info = NumberFormatInfo.GetInstance(formatProvider);
+            // Mantissa and Remainder both have the sign of the raw value, and a value between -1 and 0 has a
+            // mantissa of 0. Neither can be the smallest integer, so Abs does not overflow.
+            var mantissa = Math.Abs(Mantissa).ToString(CultureInfo.InvariantCulture);
+            var remainder = Math.Abs(Remainder).ToString("0000", CultureInfo.InvariantCulture);
+            return (RawValue < 0 ? info.NegativeSign : string.Empty) +
+                mantissa + info.NumberDecimalSeparator + remainder;
+        }
 
         /// <inheritdoc cref="ISpanFormattable.TryFormat(Span{char}, out int, ReadOnlySpan{char}, IFormatProvider?)"/>
+        /// <remarks>
+        /// Writes the text of <see cref="ToString(string?, IFormatProvider?)"/>.
+        /// </remarks>
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
         {
-            if (!Mantissa.TryFormat(destination, out charsWritten, format, provider))
-                return false;
-
-            var remainingTarget = destination[charsWritten..];
-            var separator = GetDecimalSeparator(provider);
-            if (separator.Length > remainingTarget.Length)
-                return false;
-
-            separator.CopyTo(remainingTarget);
-            charsWritten += separator.Length;
-
-            var decimalPlacesTarget = remainingTarget[separator.Length..];
-            bool result = Remainder.TryFormat(
-                decimalPlacesTarget,
-                out int remainderCharsWritten,
-                format,
-                provider);
-            charsWritten += remainderCharsWritten;
-            return result;
+            var text = ToString(null, provider);
+            bool written = text.AsSpan().TryCopyTo(destination);
+            charsWritten = written ? text.Length : 0;
+            return written;
         }
 
         #endregion
@@ -4874,77 +4926,77 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(char value) => new((long)value);
+        public static explicit operator FixedLong4DP(char value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(sbyte value) => new(value * Resolution);
+        public static explicit operator FixedLong4DP(sbyte value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(byte value) => new(value * Resolution);
+        public static explicit operator FixedLong4DP(byte value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(short value) => new(value * Resolution);
+        public static explicit operator FixedLong4DP(short value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(ushort value) => new(value * Resolution);
+        public static explicit operator FixedLong4DP(ushort value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(int value) => new(value);
+        public static explicit operator FixedLong4DP(int value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(uint value) => new((long)value);
+        public static explicit operator FixedLong4DP(uint value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(long value) => new((long)value);
+        public static explicit operator FixedLong4DP(long value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(Int128 value) => new((long)value);
+        public static explicit operator FixedLong4DP(Int128 value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(ulong value) => new((long)value);
+        public static explicit operator FixedLong4DP(ulong value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong4DP(UInt128 value) => new((long)value);
+        public static explicit operator FixedLong4DP(UInt128 value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
@@ -4964,8 +5016,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong4DP(float value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                MathF.Round(value - MathF.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)MathF.Round(
+                (value - MathF.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -4978,8 +5031,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong4DP(double value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -4992,8 +5046,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong4DP(decimal value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -5094,11 +5149,6 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// Returns the number of decimal places used.
         /// </summary>
         public const int DecimalPlaces = 6;
-
-        /// <summary>
-        /// Returns the number of decimal places used to perform rounding.
-        /// </summary>
-        private const int RoundingDecimalPlaces = 6;
 
         /// <summary>
         /// Returns the integer-based resolution radix.
@@ -5426,39 +5476,39 @@ namespace ILGPU.Algorithms.FixedPrecision
                 result = (FixedLong6DP)Unsafe.As<TOther, double>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt2DP))
             {
-                result = (FixedLong6DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong6DP)Unsafe.As<TOther, FixedInt2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt4DP))
             {
-                result = (FixedLong6DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong6DP)Unsafe.As<TOther, FixedInt4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt6DP))
             {
-                result = (FixedLong6DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong6DP)Unsafe.As<TOther, FixedInt6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong2DP))
             {
-                result = (FixedLong6DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong6DP)Unsafe.As<TOther, FixedLong2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong4DP))
             {
-                result = (FixedLong6DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong6DP)Unsafe.As<TOther, FixedLong4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong6DP))
             {
-                result = (FixedLong6DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong6DP)Unsafe.As<TOther, FixedLong6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong8DP))
             {
-                result = (FixedLong6DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong6DP)Unsafe.As<TOther, FixedLong8DP>(ref value);
                 return true;
             }
 
@@ -5621,7 +5671,7 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)"/>
         public static bool TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out FixedLong6DP result) =>
-            TryParse(s, NumberStyles.Integer, provider, out result);
+            TryParse(s, DefaultParseStyle, provider, out result);
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(string?, NumberStyles, IFormatProvider? ,out TSelf)"/>
         public static bool TryParse(string? s, NumberStyles style, IFormatProvider? provider, out FixedLong6DP result)
@@ -5632,54 +5682,80 @@ namespace ILGPU.Algorithms.FixedPrecision
             return TryParse(s.AsSpan(), style, provider, out result);
         }
 
-        /// <inheritdoc cref="ISpanParsable{TSelf}.TryParse(ReadOnlySpan{char}, IFormatProvider?, out TSelf)" />
+        /// <summary>
+        /// The style of the overloads without one: an integer that may have a decimal separator.
+        /// </summary>
+        private const NumberStyles DefaultParseStyle = NumberStyles.Integer | NumberStyles.AllowDecimalPoint;
+
+        /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)" />
+        /// <remarks>
+        /// Reads what <see cref="decimal"/> reads in the given style. A number with more decimal places than
+        /// <see cref="DecimalPlaces"/> is rounded to the nearest value, a midpoint to the even one.
+        /// </remarks>
         public static bool TryParse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out FixedLong6DP result)
         {
             result = default;
+            return decimal.TryParse(s, style, provider, out decimal value) && TryFromDecimal(value, out result);
+        }
 
-            var separator = GetDecimalSeparator(provider);
-            int decimalSeparator = s.IndexOf(separator.AsSpan());
-            if (decimalSeparator < 0)
-            {
-                // Try parse mantissa part only
-                if (!long.TryParse(s, style, provider, out long mantissaOnly))
-                    return false;
-                result = new(mantissaOnly);
-                return true;
-            }
-
-            var mantissaPart = s[..decimalSeparator];
-            var remainderPart = s[decimalSeparator..];
-
-            if (!long.TryParse(mantissaPart, style, provider, out long mantissa) ||
-                !long.TryParse(remainderPart, style, provider, out long remainder))
-            {
+        /// <summary>
+        /// Converts a decimal number, if it is between <see cref="MinValue"/> and <see cref="MaxValue"/>.
+        /// </summary>
+        private static bool TryFromDecimal(decimal value, out FixedLong6DP result)
+        {
+            result = default;
+            if (Math.Abs(value) > long.MaxValue)
                 return false;
-            }
-
-            result = new(mantissa * Resolution + remainder);
+            decimal rawValue = Math.Round(value * Resolution);
+            if (rawValue < long.MinValue || rawValue > long.MaxValue)
+                return false;
+            result = new((long)rawValue);
             return true;
         }
 
         /// <inheritdoc cref="IParsable{TSelf}.Parse(string, IFormatProvider?)"/>
-        public static FixedLong6DP Parse(string s, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), provider);
+        public static FixedLong6DP Parse(string s, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), provider);
+        }
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(string, NumberStyles, System.IFormatProvider?)"/>
-        public static FixedLong6DP Parse(string s, NumberStyles style, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), style, provider);
+        public static FixedLong6DP Parse(string s, NumberStyles style, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), style, provider);
+        }
 
         /// <inheritdoc cref="ISpanParsable{TSelf}.Parse(ReadOnlySpan{char}, IFormatProvider?)" />
         public static FixedLong6DP Parse(ReadOnlySpan<char> s, IFormatProvider? provider) =>
-            Parse(s, NumberStyles.Integer, provider);
+            Parse(s, DefaultParseStyle, provider);
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(ReadOnlySpan{char}, NumberStyles, System.IFormatProvider?)"/>
         public static FixedLong6DP Parse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider)
         {
-            if (!TryParse(s, style, provider, out var result))
-                throw new FormatException();
+            if (!TryFromDecimal(decimal.Parse(s, style, provider), out var result))
+                throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong6DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 
@@ -5706,45 +5782,32 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         public override string ToString() => ToString(null, null);
 
-        /// <summary>
-        /// Returns the string representation of this value while taking the given separator into account.
-        /// </summary>
-        /// <param name="decimalSeparator">The decimal separator to use.</param>
-        private string ToString(string decimalSeparator) =>
-            $"{Mantissa}{decimalSeparator}{Remainder:000000}";
-
-        /// <summary>
-        /// Helper function to get a number format provider instance.
-        /// </summary>
-        private static string GetDecimalSeparator(IFormatProvider? formatProvider) =>
-            NumberFormatInfo.GetInstance(formatProvider).NumberDecimalSeparator;
-
         /// <inheritdoc cref="IFormattable.ToString(string?,System.IFormatProvider?)"/>
-        public string ToString(string? format, IFormatProvider? formatProvider) =>
-            ToString(GetDecimalSeparator(formatProvider));
+        /// <remarks>
+        /// The number with all its decimal places. The sign and the separator are those of the format provider;
+        /// the format is ignored.
+        /// </remarks>
+        public string ToString(string? format, IFormatProvider? formatProvider)
+        {
+            var info = NumberFormatInfo.GetInstance(formatProvider);
+            // Mantissa and Remainder both have the sign of the raw value, and a value between -1 and 0 has a
+            // mantissa of 0. Neither can be the smallest integer, so Abs does not overflow.
+            var mantissa = Math.Abs(Mantissa).ToString(CultureInfo.InvariantCulture);
+            var remainder = Math.Abs(Remainder).ToString("000000", CultureInfo.InvariantCulture);
+            return (RawValue < 0 ? info.NegativeSign : string.Empty) +
+                mantissa + info.NumberDecimalSeparator + remainder;
+        }
 
         /// <inheritdoc cref="ISpanFormattable.TryFormat(Span{char}, out int, ReadOnlySpan{char}, IFormatProvider?)"/>
+        /// <remarks>
+        /// Writes the text of <see cref="ToString(string?, IFormatProvider?)"/>.
+        /// </remarks>
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
         {
-            if (!Mantissa.TryFormat(destination, out charsWritten, format, provider))
-                return false;
-
-            var remainingTarget = destination[charsWritten..];
-            var separator = GetDecimalSeparator(provider);
-            if (separator.Length > remainingTarget.Length)
-                return false;
-
-            separator.CopyTo(remainingTarget);
-            charsWritten += separator.Length;
-
-            var decimalPlacesTarget = remainingTarget[separator.Length..];
-            bool result = Remainder.TryFormat(
-                decimalPlacesTarget,
-                out int remainderCharsWritten,
-                format,
-                provider);
-            charsWritten += remainderCharsWritten;
-            return result;
+            var text = ToString(null, provider);
+            bool written = text.AsSpan().TryCopyTo(destination);
+            charsWritten = written ? text.Length : 0;
+            return written;
         }
 
         #endregion
@@ -5878,77 +5941,77 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(char value) => new((long)value);
+        public static explicit operator FixedLong6DP(char value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(sbyte value) => new(value * Resolution);
+        public static explicit operator FixedLong6DP(sbyte value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(byte value) => new(value * Resolution);
+        public static explicit operator FixedLong6DP(byte value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(short value) => new(value * Resolution);
+        public static explicit operator FixedLong6DP(short value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(ushort value) => new(value * Resolution);
+        public static explicit operator FixedLong6DP(ushort value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(int value) => new(value);
+        public static explicit operator FixedLong6DP(int value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(uint value) => new((long)value);
+        public static explicit operator FixedLong6DP(uint value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(long value) => new((long)value);
+        public static explicit operator FixedLong6DP(long value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(Int128 value) => new((long)value);
+        public static explicit operator FixedLong6DP(Int128 value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(ulong value) => new((long)value);
+        public static explicit operator FixedLong6DP(ulong value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong6DP(UInt128 value) => new((long)value);
+        public static explicit operator FixedLong6DP(UInt128 value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
@@ -5968,8 +6031,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong6DP(float value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                MathF.Round(value - MathF.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)MathF.Round(
+                (value - MathF.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -5982,8 +6046,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong6DP(double value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -5996,8 +6061,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong6DP(decimal value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -6098,11 +6164,6 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// Returns the number of decimal places used.
         /// </summary>
         public const int DecimalPlaces = 8;
-
-        /// <summary>
-        /// Returns the number of decimal places used to perform rounding.
-        /// </summary>
-        private const int RoundingDecimalPlaces = 6;
 
         /// <summary>
         /// Returns the integer-based resolution radix.
@@ -6430,39 +6491,39 @@ namespace ILGPU.Algorithms.FixedPrecision
                 result = (FixedLong8DP)Unsafe.As<TOther, double>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt2DP))
             {
-                result = (FixedLong8DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong8DP)Unsafe.As<TOther, FixedInt2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt4DP))
             {
-                result = (FixedLong8DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong8DP)Unsafe.As<TOther, FixedInt4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(int))
+            if (typeof(TOther) == typeof(FixedInt6DP))
             {
-                result = (FixedLong8DP)Unsafe.As<TOther, int>(ref value);
+                result = (FixedLong8DP)Unsafe.As<TOther, FixedInt6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong2DP))
             {
-                result = (FixedLong8DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong8DP)Unsafe.As<TOther, FixedLong2DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong4DP))
             {
-                result = (FixedLong8DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong8DP)Unsafe.As<TOther, FixedLong4DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong6DP))
             {
-                result = (FixedLong8DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong8DP)Unsafe.As<TOther, FixedLong6DP>(ref value);
                 return true;
             }
-            if (typeof(TOther) == typeof(long))
+            if (typeof(TOther) == typeof(FixedLong8DP))
             {
-                result = (FixedLong8DP)Unsafe.As<TOther, long>(ref value);
+                result = (FixedLong8DP)Unsafe.As<TOther, FixedLong8DP>(ref value);
                 return true;
             }
 
@@ -6625,7 +6686,7 @@ namespace ILGPU.Algorithms.FixedPrecision
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)"/>
         public static bool TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out FixedLong8DP result) =>
-            TryParse(s, NumberStyles.Integer, provider, out result);
+            TryParse(s, DefaultParseStyle, provider, out result);
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(string?, NumberStyles, IFormatProvider? ,out TSelf)"/>
         public static bool TryParse(string? s, NumberStyles style, IFormatProvider? provider, out FixedLong8DP result)
@@ -6636,54 +6697,80 @@ namespace ILGPU.Algorithms.FixedPrecision
             return TryParse(s.AsSpan(), style, provider, out result);
         }
 
-        /// <inheritdoc cref="ISpanParsable{TSelf}.TryParse(ReadOnlySpan{char}, IFormatProvider?, out TSelf)" />
+        /// <summary>
+        /// The style of the overloads without one: an integer that may have a decimal separator.
+        /// </summary>
+        private const NumberStyles DefaultParseStyle = NumberStyles.Integer | NumberStyles.AllowDecimalPoint;
+
+        /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf)" />
+        /// <remarks>
+        /// Reads what <see cref="decimal"/> reads in the given style. A number with more decimal places than
+        /// <see cref="DecimalPlaces"/> is rounded to the nearest value, a midpoint to the even one.
+        /// </remarks>
         public static bool TryParse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out FixedLong8DP result)
         {
             result = default;
+            return decimal.TryParse(s, style, provider, out decimal value) && TryFromDecimal(value, out result);
+        }
 
-            var separator = GetDecimalSeparator(provider);
-            int decimalSeparator = s.IndexOf(separator.AsSpan());
-            if (decimalSeparator < 0)
-            {
-                // Try parse mantissa part only
-                if (!long.TryParse(s, style, provider, out long mantissaOnly))
-                    return false;
-                result = new(mantissaOnly);
-                return true;
-            }
-
-            var mantissaPart = s[..decimalSeparator];
-            var remainderPart = s[decimalSeparator..];
-
-            if (!long.TryParse(mantissaPart, style, provider, out long mantissa) ||
-                !long.TryParse(remainderPart, style, provider, out long remainder))
-            {
+        /// <summary>
+        /// Converts a decimal number, if it is between <see cref="MinValue"/> and <see cref="MaxValue"/>.
+        /// </summary>
+        private static bool TryFromDecimal(decimal value, out FixedLong8DP result)
+        {
+            result = default;
+            if (Math.Abs(value) > long.MaxValue)
                 return false;
-            }
-
-            result = new(mantissa * Resolution + remainder);
+            decimal rawValue = Math.Round(value * Resolution);
+            if (rawValue < long.MinValue || rawValue > long.MaxValue)
+                return false;
+            result = new((long)rawValue);
             return true;
         }
 
         /// <inheritdoc cref="IParsable{TSelf}.Parse(string, IFormatProvider?)"/>
-        public static FixedLong8DP Parse(string s, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), provider);
+        public static FixedLong8DP Parse(string s, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), provider);
+        }
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(string, NumberStyles, System.IFormatProvider?)"/>
-        public static FixedLong8DP Parse(string s, NumberStyles style, IFormatProvider? provider) =>
-            Parse(s.AsSpan(), style, provider);
+        public static FixedLong8DP Parse(string s, NumberStyles style, IFormatProvider? provider)
+        {
+            ArgumentNullException.ThrowIfNull(s);
+            return Parse(s.AsSpan(), style, provider);
+        }
 
         /// <inheritdoc cref="ISpanParsable{TSelf}.Parse(ReadOnlySpan{char}, IFormatProvider?)" />
         public static FixedLong8DP Parse(ReadOnlySpan<char> s, IFormatProvider? provider) =>
-            Parse(s, NumberStyles.Integer, provider);
+            Parse(s, DefaultParseStyle, provider);
 
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(ReadOnlySpan{char}, NumberStyles, System.IFormatProvider?)"/>
         public static FixedLong8DP Parse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider)
         {
-            if (!TryParse(s, style, provider, out var result))
-                throw new FormatException();
+            if (!TryFromDecimal(decimal.Parse(s, style, provider), out var result))
+                throw new OverflowException();
             return result;
         }
+
+        #endregion
+
+        #region IEquatable
+
+        /// <summary>
+        /// Returns true if both numbers are equal.
+        /// </summary>
+        /// <remarks>
+        /// Written out, since the equality of a record uses EqualityComparer, which kernels cannot use.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FixedLong8DP other) => RawValue == other.RawValue;
+
+        /// <summary>
+        /// Returns the hash code of the raw value.
+        /// </summary>
+        public override int GetHashCode() => RawValue.GetHashCode();
 
         #endregion
 
@@ -6710,45 +6797,32 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         public override string ToString() => ToString(null, null);
 
-        /// <summary>
-        /// Returns the string representation of this value while taking the given separator into account.
-        /// </summary>
-        /// <param name="decimalSeparator">The decimal separator to use.</param>
-        private string ToString(string decimalSeparator) =>
-            $"{Mantissa}{decimalSeparator}{Remainder:00000000}";
-
-        /// <summary>
-        /// Helper function to get a number format provider instance.
-        /// </summary>
-        private static string GetDecimalSeparator(IFormatProvider? formatProvider) =>
-            NumberFormatInfo.GetInstance(formatProvider).NumberDecimalSeparator;
-
         /// <inheritdoc cref="IFormattable.ToString(string?,System.IFormatProvider?)"/>
-        public string ToString(string? format, IFormatProvider? formatProvider) =>
-            ToString(GetDecimalSeparator(formatProvider));
+        /// <remarks>
+        /// The number with all its decimal places. The sign and the separator are those of the format provider;
+        /// the format is ignored.
+        /// </remarks>
+        public string ToString(string? format, IFormatProvider? formatProvider)
+        {
+            var info = NumberFormatInfo.GetInstance(formatProvider);
+            // Mantissa and Remainder both have the sign of the raw value, and a value between -1 and 0 has a
+            // mantissa of 0. Neither can be the smallest integer, so Abs does not overflow.
+            var mantissa = Math.Abs(Mantissa).ToString(CultureInfo.InvariantCulture);
+            var remainder = Math.Abs(Remainder).ToString("00000000", CultureInfo.InvariantCulture);
+            return (RawValue < 0 ? info.NegativeSign : string.Empty) +
+                mantissa + info.NumberDecimalSeparator + remainder;
+        }
 
         /// <inheritdoc cref="ISpanFormattable.TryFormat(Span{char}, out int, ReadOnlySpan{char}, IFormatProvider?)"/>
+        /// <remarks>
+        /// Writes the text of <see cref="ToString(string?, IFormatProvider?)"/>.
+        /// </remarks>
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
         {
-            if (!Mantissa.TryFormat(destination, out charsWritten, format, provider))
-                return false;
-
-            var remainingTarget = destination[charsWritten..];
-            var separator = GetDecimalSeparator(provider);
-            if (separator.Length > remainingTarget.Length)
-                return false;
-
-            separator.CopyTo(remainingTarget);
-            charsWritten += separator.Length;
-
-            var decimalPlacesTarget = remainingTarget[separator.Length..];
-            bool result = Remainder.TryFormat(
-                decimalPlacesTarget,
-                out int remainderCharsWritten,
-                format,
-                provider);
-            charsWritten += remainderCharsWritten;
-            return result;
+            var text = ToString(null, provider);
+            bool written = text.AsSpan().TryCopyTo(destination);
+            charsWritten = written ? text.Length : 0;
+            return written;
         }
 
         #endregion
@@ -6882,77 +6956,77 @@ namespace ILGPU.Algorithms.FixedPrecision
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(char value) => new((long)value);
+        public static explicit operator FixedLong8DP(char value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(sbyte value) => new(value * Resolution);
+        public static explicit operator FixedLong8DP(sbyte value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(byte value) => new(value * Resolution);
+        public static explicit operator FixedLong8DP(byte value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(short value) => new(value * Resolution);
+        public static explicit operator FixedLong8DP(short value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(ushort value) => new(value * Resolution);
+        public static explicit operator FixedLong8DP(ushort value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(int value) => new(value);
+        public static explicit operator FixedLong8DP(int value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(uint value) => new((long)value);
+        public static explicit operator FixedLong8DP(uint value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(long value) => new((long)value);
+        public static explicit operator FixedLong8DP(long value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(Int128 value) => new((long)value);
+        public static explicit operator FixedLong8DP(Int128 value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(ulong value) => new((long)value);
+        public static explicit operator FixedLong8DP(ulong value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
         /// </summary>
         /// <param name="value">The value to convert.</param>
         /// <returns>The converted fixed point value.</returns>
-        public static explicit operator FixedLong8DP(UInt128 value) => new((long)value);
+        public static explicit operator FixedLong8DP(UInt128 value) => new((long)value * Resolution);
 
         /// <summary>
         /// Converts the given value into its fixed-point value equivalent.
@@ -6972,8 +7046,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong8DP(float value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                MathF.Round(value - MathF.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)MathF.Round(
+                (value - MathF.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -6986,8 +7061,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong8DP(double value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
@@ -7000,8 +7076,9 @@ namespace ILGPU.Algorithms.FixedPrecision
         public static explicit operator FixedLong8DP(decimal value)
         {
             long mantissa = (long)value;
-            long remainder = (long)(
-                Math.Round(value - Math.Truncate(value), RoundingDecimalPlaces) * Resolution);
+            // Rounded after the multiplication: 0.29 * 100 is 28.999999999999996 in double
+            long remainder = (long)Math.Round(
+                (value - Math.Truncate(value)) * Resolution);
             return new(mantissa * Resolution + remainder);
         }
 
