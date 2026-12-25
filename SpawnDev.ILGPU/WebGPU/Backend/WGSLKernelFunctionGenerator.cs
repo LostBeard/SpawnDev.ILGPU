@@ -173,9 +173,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         // Tracks `let` bindings already emitted (e.g. shared memory pointers from NewView).
         // SEPARATE from declaredVariables to avoid poisoning Declare() — see NV1080 audit.
         private readonly HashSet<string> _emittedLetBindings = new HashSet<string>();
-        // Counter for unique inlining namespaces — each inlining gets a unique offset
-        // to avoid variable name collisions with kernel-scope declarations.
-        private int _inlineCounter = 0;
         // Scalar packing manifest — populated during GenerateHeader(), used by SetupParameterBindings()
         private List<ScalarPackingEntry> _scalarManifest = new List<ScalarPackingEntry>();
         // View offset scalar slots — maps param.Index → slot index in _scalar_params
@@ -3371,10 +3368,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             _usesSubgroups = false;
             _usesBarriers = false;
 
-            // Scan the kernel method, all inlined helper methods, AND all non-inlined
-            // (standalone fn def) helpers for subgroup/barrier usage. Inlined helpers
-            // become part of the main shader so their IR affects uniformity directly;
-            // non-inlined helpers also affect feature flags because the kernel still
+            // Scan the kernel method AND all helpers that became functions for
+            // subgroup/barrier usage: they affect feature flags because the kernel
             // calls them and any subgroup/broadcast use inside them must be visible
             // to enable-subgroups + uniformity decisions. (rc.16 Bug D follow-up.)
             var methodsToScan = new List<Method> { Method };
@@ -3418,13 +3413,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// Override MethodCall to inline helper functions (e.g., scan/reduce algorithm helpers)
-        /// directly into the kernel. Helper functions that use workgroupBarrier() cannot be
-        /// called as separate WGSL functions because WGSL requires all threads to reach barriers
-        /// uniformly. Calling a barrier-using function from conditional code causes GPU deadlock.
-        /// 
-        /// This mirrors the Wasm backend's inlining approach: instead of emitting a function call,
-        /// we walk the helper method's IR blocks and emit their code inline at the call site.
+        /// A call that <see cref="global::ILGPU.IR.Transformations.InlineAddressParameterCalls"/> kept: to a function for each
+        /// tuple of bindings when it takes views, or to a plain function.
         /// </summary>
         public override void GenerateCode(MethodCall methodCall)
         {
@@ -3434,144 +3424,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (TryEmitMonomorphizedHelperCall(methodCall))
                 return;
 
-            // Check if this is a helper function we should inline
-            if (_generatorArgs.HelperMethods.TryGetValue(targetMethod, out var helperAllocas))
-            {
-                if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Inline] Inlining helper: {targetMethod.Name} (id={targetMethod.Id}, {targetMethod.Parameters.Count} params, {methodCall.Nodes.Length} args)");
-
-                // Step 1: Map call arguments to helper's parameters in valueVariables.
-                // This ensures that when the inlined code calls Load(param), it resolves
-                // to the caller's argument variable.
-                for (int i = 0; i < targetMethod.Parameters.Count && i < methodCall.Nodes.Length; i++)
-                {
-                    var param = targetMethod.Parameters[i];
-                    var arg = methodCall.Nodes[i].Resolve();
-
-                    // Load the argument to get its Variable, then register the parameter
-                    // to point to the same Variable
-                    var argVar = Load(arg);
-                    valueVariables[param] = argVar;
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Inline]   param[{i}] '{param}' -> {argVar.Name}");
-                }
-
-                // Step 2: Allocate result variable if the call has a non-void return
-                Variable? resultVar = null;
-                if (!methodCall.Type.IsVoidType)
-                {
-                    resultVar = Load(methodCall);
-                    Declare(resultVar);
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Inline]   result -> {resultVar.Name}");
-                }
-
-                // Step 2.5: Set up the helper's local allocations (accumulators, loop counters, etc.)
-                // Without this, the helper's local variables would not be registered in valueVariables,
-                // causing the inlined code to create fresh variables instead of using the correct ones.
-                if (helperAllocas.LocalAllocations.Length > 0)
-                {
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Inline]   Setting up {helperAllocas.LocalAllocations.Length} local allocations");
-                    SetupAllocations(helperAllocas.LocalAllocations, MemoryAddressSpace.Local);
-                }
-
-                // Step 2.6: Register helper's shared memory alloca references via SharedMemoryResolver.
-                // The helper's IR may reference shared Alloca nodes that are different object
-                // instances from those in the resolver. Pre-register them here so that
-                // Load() finds the correct module-scope variable without relying on the fallback.
-                _generatorArgs.SharedMemoryResolver.RegisterHelperAllocas(
-                    helperAllocas.SharedAllocations,
-                    TypeGenerator,
-                    (allocaNode, varName, wgslType) =>
-                    {
-                        valueVariables[allocaNode] = new Variable(varName, wgslType);
-                    });
-
-                // Step 3: Walk the helper's IR blocks and emit their code inline.
-                // We handle single-block helpers directly, and multi-block helpers
-                // using the same GenerateStructuredCode approach as the kernel.
-                var blocks = targetMethod.Blocks;
-                var blockList = blocks.ToList();
-
-                // CRITICAL: Disable state machine mode during inlining.
-                // When IsStateMachineActive=true, Declare() defers vars to VariableBuilder.
-                // But the kernel's hoisting pass already flushed VariableBuilder, so new vars
-                // added during inlining would be lost (never emitted in WGSL).
-                // Setting to false makes Declare() emit 'var' declarations inline.
-                var savedStateMachineActive = IsStateMachineActive;
-                IsStateMachineActive = false;
-
-                // CRITICAL FIX: Save declaredVariables state before inlining.
-                // When a helper is inlined multiple times in the same kernel, the { } block-
-                // scoped `var` declarations from the first inlining are invisible to later blocks.
-                // But declaredVariables persists across inlinings, so Declare() skips the `var`
-                // on the 2nd+ inlining → "unresolved value" errors (v_199, v_64, v_195).
-                // Fix: snapshot declaredVariables before each inlining and restore after,
-                // so scoped `var` declarations can be re-emitted in subsequent inlinings.
-                var savedDeclaredVariables = new HashSet<string>(declaredVariables);
-                var savedEmittedLetBindings = new HashSet<string>(_emittedLetBindings);
-
-                // Variable names: varCounter only ever grows, so an inlined helper's names never repeat one the kernel's
-                // hoisting pass pre-declared at function scope (e.g. `var v_214 : bool` then an i32 `v_214` inside the
-                // { } block: type mismatch). It used to jump to 10000 x (inlining count) and drop back afterwards, which
-                // collided as soon as a body passed 10,000 values (SpawnDev.Codecs' VP9 InverseTransformAdd emitted as a
-                // function: two `v_30002` of different types in one fn, 2026-11-09).
-                _inlineCounter++;
-
-                // Also remove helper's IR values from valueVariables so Load() allocates
-                // fresh variable names for each inlining (avoids name collisions in { } scopes).
-                foreach (var block in blockList)
-                    foreach (var valueEntry in block)
-                        valueVariables.Remove(valueEntry.Value);
-
-                AppendLine($"// --- BEGIN inlined helper: {targetMethod.Name} ---");
-                AppendLine("{"); // Block-scope all let bindings to prevent redeclaration
-
-                if (blockList.Count <= 1)
-                {
-                    // Single block: emit values inline
-                    if (blockList.Count == 1)
-                    {
-                        var block = blockList[0];
-                        foreach (var valueEntry in block)
-                        {
-                            GenerateCodeFor(valueEntry.Value);
-                        }
-                        // Handle terminator separately (not in enumeration)
-                        if (block.Terminator is ReturnTerminator ret)
-                        {
-                            if (resultVar != null && !ret.IsVoidReturn)
-                            {
-                                var retVal = Load(ret.ReturnValue.Resolve());
-                                AppendLine($"{resultVar} = {retVal};");
-                            }
-                            // Don't emit the actual return — we're inlining, not returning
-                        }
-                    }
-                }
-                else
-                {
-                    // Multi-block helper: use post-dominator-based structured code generation.
-                    // This maintains uniform control flow for barriers.
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Inline] Multi-block helper with {blockList.Count} blocks");
-
-                    // Save the current Method context — GenerateStructuredCode uses Method
-                    // internally, but we need to process the helper's blocks, not the kernel's.
-                    // Since GenerateStructuredCode takes explicit block parameters, we
-                    // generate code by walking blocks directly with the same approach.
-                    InlineMultiBlockHelper(targetMethod, blockList, resultVar);
-                }
-
-                AppendLine("}"); // End block scope for inlined helper
-                AppendLine($"// --- END inlined helper: {targetMethod.Name} ---");
-
-                // Restore state machine mode
-                IsStateMachineActive = savedStateMachineActive;
-
-                // Restore declaredVariables and _emittedLetBindings so the next inlining
-                // of the same helper can re-emit { }-scoped var/let declarations.
-                // Both are readonly, so we remove entries added during inlining.
-                declaredVariables.ExceptWith(declaredVariables.Except(savedDeclaredVariables).ToList());
-                _emittedLetBindings.ExceptWith(_emittedLetBindings.Except(savedEmittedLetBindings).ToList());
-                return;
-            }
+            if (_generatorArgs.HelperMethods.ContainsKey(targetMethod))
+                throw new InvalidOperationException(
+                    $"WGSL: the call to '{targetMethod.Name}' in kernel '{Method.Name}' was not inlined (InlineAddressParameterCalls)");
 
             // rc.16 work-in-progress: re-activating the rc.14 fn-call branch.
             // For methods that the IR Inliner skipped (NoInlining / body-size
@@ -3657,78 +3512,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine($"{target} = {fnName}({argList});");
         }
 
-        /// <summary>
-        /// Inline a multi-block helper method using STRUCTURED control flow.
-        /// 
-        /// CRITICAL: We CANNOT use a loop/switch state machine here because it violates
-        /// WGSL's barrier uniformity requirement. Different threads would reach
-        /// workgroupBarrier() at different loop iterations (e.g., thread 0 doing a 
-        /// sequential reduction loop vs threads 1-63 skipping to the final barrier).
-        /// 
-        /// Instead, we use the same recursive structured code generation approach as 
-        /// the kernel's GenerateStructuredCode: build post-dominators for the helper's
-        /// CFG, then recursively emit if/else for IfBranch terminators, 
-        /// loop { } for back-edges, and flat code for UnconditionalBranch.
-        /// This ensures barriers appear at the SAME textual depth for ALL threads.
-        /// </summary>
-        private void InlineMultiBlockHelper(Method helperMethod, List<BasicBlock> blockList, Variable? resultVar)
-        {
-            // Build post-dominators from the helper's blocks to find merge points
-            var helperCfg = helperMethod.Blocks.CreateCFG();
-            var helperPostDom = helperCfg.Blocks.CreatePostDominators();
-            
-            // Track which blocks have been visited to avoid double-emission
-            var helperVisited = new HashSet<BasicBlock>();
-            
-            // Track loop headers: a back-edge from B→A where A dominates B means A is a loop header
-            var loopHeaders = new HashSet<BasicBlock>();
-            foreach (var block in blockList)
-            {
-                if (block.Terminator is UnconditionalBranch ub && blockList.IndexOf(ub.Target) <= blockList.IndexOf(block))
-                    loopHeaders.Add(ub.Target);
-                if (block.Terminator is IfBranch ifb)
-                {
-                    if (blockList.IndexOf(ifb.TrueTarget) <= blockList.IndexOf(block))
-                        loopHeaders.Add(ifb.TrueTarget);
-                    if (blockList.IndexOf(ifb.FalseTarget) <= blockList.IndexOf(block))
-                        loopHeaders.Add(ifb.FalseTarget);
-                }
-            }
-            
-            // Pre-declare ALL phi variables from the helper's blocks.
-            // CRITICAL: Phi variables are shared across branches (e.g., used in both
-            // if and else sides of a structured if/else). If we rely on lazy declaration
-            // inside PushPhiValues, the var may be declared inside one branch scope
-            // but referenced from the other branch or after the merge — a WGSL scoping
-            // violation. Pre-declaring them here ensures they're at the correct outer scope.
-            foreach (var block in blockList)
-            {
-                foreach (var valueEntry in block)
-                {
-                    if (valueEntry.Value is PhiValue phi)
-                    {
-                        var phiVar = Load(phi);
-                        Declare(phiVar);
-                    }
-                    else break; // Phis are always at the start of a block
-                }
-            }
-            
-            // Recursively emit structured code starting from the entry block
-            InlineStructuredBlock(blockList[0], null, helperPostDom, helperVisited, loopHeaders, resultVar);
-        }
-        
-        /// <summary>
-        /// Recursively generates structured WGSL code for an inlined helper block.
-        /// This mirrors the kernel's GenerateStructuredCode pattern.
-        /// </summary>
-        /// <summary>
-        /// Stack of loop exit targets. When inside a loop, any unconditional branch
-        /// to the loop's exit block should emit "break;" instead of recursing.
-        /// Pushed when entering a loop header, popped when exiting.
-        /// </summary>
-        private readonly Stack<BasicBlock> _loopExitStack = new();
-
         /// <summary>Return-aware if/else merges for the kernel walker (reachability cached per kernel).</summary>
         private SpawnDev.ILGPU.CodeGen.StructuredReturnMerge? _returnMerge;
 
@@ -3746,14 +3529,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 _joins[block.Method] = joins = new SpawnDev.ILGPU.CodeGen.StructuredJoins(block.Method);
             return joins;
         }
-
-        /// <summary>
-        /// The current loop's header exit target. Set by GenerateLoopConstruct so that
-        /// EmitIntermediateBlocksToExit can distinguish body-break-specific blocks from
-        /// the shared merge block. Body-break exit chain blocks whose code is NOT the
-        /// header exit target get emitted inside the break scope and marked visited.
-        /// </summary>
-        private BasicBlock? _currentLoopHeaderExitTarget;
 
         /// <summary>
         /// Per emitted loop: its normal exit (the header's exit target, where post-loop code starts) and the
@@ -3776,274 +3551,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
         private readonly Dictionary<Loops<ReversePostOrder, Forwards>.Node, LoopExitInfo> _loopExitInfo = new();
         private int _loopExitFlagCounter;
-
-        private void InlineStructuredBlock(
-            BasicBlock current,
-            BasicBlock? stop,
-            global::ILGPU.IR.Analyses.Dominators<global::ILGPU.IR.Analyses.ControlFlowDirection.Backwards> postDom,
-            HashSet<BasicBlock> visited,
-            HashSet<BasicBlock> loopHeaders,
-            Variable? resultVar)
-        {
-            if (current == null || current == stop || visited.Contains(current)) return;
-            visited.Add(current);
-            
-            // If this is a loop header, wrap in a WGSL loop
-            bool isLoopHeader = loopHeaders.Contains(current);
-            if (isLoopHeader)
-            {
-                AppendLine("loop {");
-                PushIndent();
-            }
-            
-            // Emit the block's non-terminator values
-            foreach (var valueEntry in current)
-            {
-                GenerateCodeFor(valueEntry.Value);
-            }
-            
-            // Handle the block's terminator
-            var terminator = current.Terminator;
-            
-            if (terminator is ReturnTerminator ret)
-            {
-                if (resultVar != null && !ret.IsVoidReturn)
-                {
-                    var retVal = Load(ret.ReturnValue.Resolve());
-                    AppendLine($"{resultVar} = {retVal};");
-                }
-                // No code needed after return — structured flow naturally ends
-                if (isLoopHeader)
-                {
-                    AppendLine("break;");
-                    PopIndent();
-                    AppendLine("}");
-                }
-            }
-            else if (terminator is UnconditionalBranch ub)
-            {
-                PushPhiValues(ub);
-
-                // Check if this branch exits a loop (targets a loop exit block).
-                // This handles "break from inside if-block within a loop" — the PHI
-                // values were pushed above, now we need to emit the actual "break;".
-                bool isLoopExit = _loopExitStack.Count > 0 && _loopExitStack.Contains(ub.Target);
-
-                if (isLoopExit)
-                {
-                    // Branch exits the enclosing loop — emit break
-                    AppendLine("break;");
-                    if (isLoopHeader)
-                    {
-                        PopIndent();
-                        AppendLine("}");
-                    }
-                }
-                else if (visited.Contains(ub.Target))
-                {
-                    // Back-edge: continue the loop (implicit in WGSL loop)
-                    AppendLine("// loop continue (back-edge)");
-                    if (isLoopHeader)
-                    {
-                        PopIndent();
-                        AppendLine("}");
-                    }
-                }
-                else
-                {
-                    // Forward edge: continue structured flow
-                    if (isLoopHeader)
-                    {
-                        PopIndent();
-                        AppendLine("}");
-                    }
-                    InlineStructuredBlock(ub.Target, stop, postDom, visited, loopHeaders, resultVar);
-                }
-            }
-            else if (terminator is IfBranch ifb)
-            {
-                var trueTarget = ifb.TrueTarget;
-                var falseTarget = ifb.FalseTarget;
-                
-                // Find the merge point where both branches converge
-                var merge = postDom.GetImmediateDominator(current);
-                
-                var cond = Load(ifb.Condition.Resolve());
-                
-                // LOOP HEADER with IfBranch: one branch is the loop body (back-edge),
-                // the other exits the loop. Emit as: if(!exitCond){break;} bodyCode;
-                if (isLoopHeader)
-                {
-                    bool trueIsBackEdge = visited.Contains(trueTarget) || loopHeaders.Contains(trueTarget);
-                    bool falseIsBackEdge = visited.Contains(falseTarget) || loopHeaders.Contains(falseTarget);
-                    
-                    BasicBlock bodyTarget, exitTarget;
-                    string breakCond;
-                    
-                    if (!trueIsBackEdge && falseIsBackEdge)
-                    {
-                        // True exits, false continues → break if condition is true
-                        bodyTarget = falseTarget;
-                        exitTarget = trueTarget;
-                        breakCond = $"{cond}";
-                    }
-                    else if (trueIsBackEdge && !falseIsBackEdge)
-                    {
-                        // False exits, true continues → break if condition is false
-                        bodyTarget = trueTarget;
-                        exitTarget = falseTarget;
-                        breakCond = $"!{cond}";
-                    }
-                    else
-                    {
-                        // Both or neither are back-edges (unusual) — figure out by
-                        // checking which target has already been visited
-                        // Default: treat true as body
-                        bodyTarget = trueTarget;
-                        exitTarget = falseTarget;
-                        breakCond = $"!{cond}";
-                    }
-                    
-                    // Emit break condition
-                    PushPhiValues(ifb, exitTarget);
-                    AppendLine($"if ({breakCond}) {{ break; }}");
-                    
-                    // Emit phi values for loop body
-                    PushPhiValues(ifb, bodyTarget);
-                    
-                    // Track loop exit so inner unconditional branches to it emit "break;"
-                    _loopExitStack.Push(exitTarget);
-
-                    // Emit loop body (recurse into body target, stop at this loop header)
-                    if (!visited.Contains(bodyTarget))
-                    {
-                        InlineStructuredBlock(bodyTarget, current, postDom, visited, loopHeaders, resultVar);
-                    }
-
-                    _loopExitStack.Pop();
-
-                    // Close the loop
-                    PopIndent();
-                    AppendLine("}"); // end loop { }
-                    
-                    // Emit exit path code AFTER the loop
-                    if (!visited.Contains(exitTarget))
-                    {
-                        InlineStructuredBlock(exitTarget, stop, postDom, visited, loopHeaders, resultVar);
-                    }
-                    
-                    // Continue from merge point (if different from exit target)
-                    if (merge != null && merge != stop && !visited.Contains(merge))
-                    {
-                        InlineStructuredBlock(merge, stop, postDom, visited, loopHeaders, resultVar);
-                    }
-                }
-                else
-                {
-                    // Non-loop IfBranch: standard structured if/else
-                    // Save visited state before true branch for short-circuit patterns
-                    var visitedBeforeTrueBranch = new HashSet<BasicBlock>(visited);
-                    
-                    // Push phi values for true branch
-                    PushPhiValues(ifb, trueTarget);
-                    AppendLine($"if ({cond}) {{");
-                    PushIndent();
-                    
-                    // Check if true target is a back-edge
-                    if (visited.Contains(trueTarget))
-                    {
-                        AppendLine("// loop continue (true branch back-edge)");
-                    }
-                    else
-                    {
-                        InlineStructuredBlock(trueTarget, merge, postDom, visited, loopHeaders, resultVar);
-                    }
-                    
-                    PopIndent();
-                    AppendLine("} else {");
-                    PushIndent();
-                    
-                    // Push phi values for false branch
-                    PushPhiValues(ifb, falseTarget);
-                    
-                    // Restore visited state for false branch
-                    visited.IntersectWith(visitedBeforeTrueBranch);
-                    
-                    // Check if false target is a back-edge
-                    if (visited.Contains(falseTarget))
-                    {
-                        AppendLine("// loop continue (false branch back-edge)");
-                    }
-                    else
-                    {
-                        InlineStructuredBlock(falseTarget, merge, postDom, visited, loopHeaders, resultVar);
-                    }
-                    
-                    PopIndent();
-                    AppendLine("}");
-                    
-                    // Continue from merge point
-                    if (merge != null && merge != stop)
-                    {
-                        InlineStructuredBlock(merge, stop, postDom, visited, loopHeaders, resultVar);
-                    }
-                }
-            }
-            else if (terminator is SwitchBranch sb)
-            {
-                var selector = Load(sb.Condition.Resolve());
-                var merge = postDom.GetImmediateDominator(current);
-                
-                AppendLine($"switch (i32({selector})) {{");
-                PushIndent();
-                
-                for (int i = 0; i < sb.NumCasesWithoutDefault; i++)
-                {
-                    AppendLine($"case {i}: {{");
-                    PushIndent();
-                    var caseTarget = sb.GetCaseTarget(i);
-                    if (!visited.Contains(caseTarget))
-                    {
-                        InlineStructuredBlock(caseTarget, merge, postDom, visited, loopHeaders, resultVar);
-                    }
-                    PopIndent();
-                    AppendLine("}");
-                }
-                
-                AppendLine("default: {");
-                PushIndent();
-                if (!visited.Contains(sb.DefaultBlock))
-                {
-                    InlineStructuredBlock(sb.DefaultBlock, merge, postDom, visited, loopHeaders, resultVar);
-                }
-                PopIndent();
-                AppendLine("}");
-                
-                PopIndent();
-                AppendLine("}");
-                
-                if (isLoopHeader)
-                {
-                    PopIndent();
-                    AppendLine("}");
-                }
-                
-                if (merge != null && merge != stop)
-                {
-                    InlineStructuredBlock(merge, stop, postDom, visited, loopHeaders, resultVar);
-                }
-            }
-            else if (terminator != null)
-            {
-                // Fallback
-                GenerateCodeFor(terminator);
-                if (isLoopHeader)
-                {
-                    PopIndent();
-                    AppendLine("}");
-                }
-            }
-        }
 
         /// <summary>
         /// Push phi values for a branch terminator (unconditional branch).
@@ -10276,7 +9783,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // that the header's normal exit leads to. Used for post-loop
                 // continuation (not body-break-specific intermediate blocks).
                 headerExitTarget = trueIsExit ? trueTarget : (falseIsExit ? falseTarget : null);
-                _currentLoopHeaderExitTarget = headerExitTarget;
                 exitInfo.HeaderExit = headerExitTarget;
                 if (headerExitTarget != null) exitInfo.NormalExit = headerExitTarget;
 
@@ -10553,7 +10059,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     + $"var {exitInfo.Flag} : i32 = 0;" + Environment.NewLine
                 : "");
 
-            _currentLoopHeaderExitTarget = null;
             return headerExitTarget;
         }
 

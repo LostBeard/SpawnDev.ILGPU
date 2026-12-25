@@ -41,6 +41,7 @@ namespace ILGPU.Frontend
         {
             if (RemoveTypeTests(instructions) | RemoveTexts(instructions))
                 RemoveUnreachableCode(instructions);
+            RemoveSpansOfCopies(instructions);
             HashSet<int>? targets = null;
             for (int i = 1; i < instructions.Count; ++i)
             {
@@ -48,6 +49,45 @@ namespace ILGPU.Frontend
                 {
                     targets ??= FindTargets(instructions);
                     RemoveException(instructions, targets, i);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Removes the spans that only give the address of the constants of a copy.
+        /// </summary>
+        /// <remarks>
+        /// C# writes <c>stackalloc int[] { 1, 2, 3 }</c> as a copy from the first element of
+        /// a constant span. The token of the constants is enough to store them
+        /// (<see cref="CodeGenerator"/>), and nothing else uses the span.
+        /// </remarks>
+        private static void RemoveSpansOfCopies(
+            ImmutableArray<ILInstruction>.Builder instructions)
+        {
+            // ldtoken, call CreateSpan, stloc, ldloca, ldc 0, call get_Item, ldc size, cpblk
+            for (int i = 7; i < instructions.Count; ++i)
+            {
+                if (instructions[i].InstructionType != ILInstructionType.Cpblk ||
+                    instructions[i - 7] is not
+                    {
+                        InstructionType: ILInstructionType.LdToken,
+                        Argument: FieldInfo
+                    } ||
+                    instructions[i - 6].Argument is not MethodInfo
+                    {
+                        Name: nameof(RuntimeHelpers.CreateSpan)
+                    } ||
+                    instructions[i - 5].InstructionType != ILInstructionType.Stloc ||
+                    instructions[i - 4].InstructionType != ILInstructionType.Ldloca ||
+                    !Equals(instructions[i - 5].Argument, instructions[i - 4].Argument) ||
+                    instructions[i - 2].Argument is not MethodInfo { Name: "get_Item" })
+                {
+                    continue;
+                }
+                for (int j = i - 6; j < i - 1; ++j)
+                {
+                    instructions[j] =
+                        Create(instructions[j], ILInstructionType.Nop, 0, 0);
                 }
             }
         }

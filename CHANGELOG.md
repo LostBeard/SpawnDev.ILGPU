@@ -30,6 +30,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `IndexOf`, `Contains` and `SequenceEqual` compile, too. Not yet: `[a, b, 3]` with values that are not constant (C# makes an inline array of it), and `CopyTo`.
 - **Fixed: the prefix `unaligned.` in the code of a kernel** (C# writes it in front of the copy for `stackalloc int[] { 1, 2, 3 }`, .NET in `Unsafe.ReadUnaligned`): its alignment was read as an instruction, a 4 as "load argument 2". Such a kernel
   did not compile, or loaded a value too many. An error of the original ILGPU, too.
+- **WebGPU, fixed: functions with shared memory of their own** (reductions, scans, your own helpers) took a field of one of their parameters for a field of the kernel's parameter with the same number: a shader the browser refuses
+  (`Optimizer`), or a wrong value. And an early `return` out of nested loops in such a function ran the code behind the loops. They are inlined like all other functions now, with one array for all calls as before.
 - **WebGPU:** the message about a shader the browser refuses shows the lines around the error.
 - **Velocity: `Warp.Barrier()` waits for the threads of its warp only.** It waited for the whole group, so warps that take different numbers of steps passed each other's barriers, and a `Group.Barrier()` behind them let threads
   read shared memory too early. It costs nothing now, which makes random numbers (`RNGView.Next`) faster. Test `GroupModel_WarpsWithDifferentSteps`.

@@ -920,10 +920,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // A helper taking a pointer/view must never survive as a call: the fn-def generator cannot
                 // marshal addresses (it typed a LocalMemory view ptr<storage> and Tint rejected the shader -
                 // InlineAddressParameterCalls). Inline them past the Inliner's budget, then tidy the CFG.
-                // Budget survivors too: this generator would inline them at emission time anyway, through a
-                // structurizer that mis-emits early exits; IR inlining sends them through the kernel walker -
-                // except helpers that allocate shared memory, which the emission inliner maps onto ONE workgroup
-                // array per helper (IR copies each get their own and blew radix sort past 32 KB).
+                // Budget survivors too, and the implementations of reductions and scans, with ONE workgroup array per
+                // helper for all its copies (a copy for each blew radix sort past 32 KB).
                 // .Empty: run on every method, not only ones an earlier pass flagged.
                 builder.Add(Transformer.Create(
                     TransformerConfiguration.Empty,
@@ -1707,7 +1705,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // emission path with body-codegen fixes for cross-scope identifier
             // resolution. Methods marked [MethodImpl(NoInlining)] (no IR Inline
             // flag) get emitted as standalone WGSL `fn` definitions; methods
-            // with the Inline flag stay on the codegen-time inline path.
+            // with the Inline flag that are still called take views, and the
+            // kernel generator writes them (WGSLKernelFunctionGenerator.ViewHelpers.cs).
             // Tracks `Plans/rc16-fn-def-codegen-harden.md`.
             data.FunctionAllocas[method] = allocas;
             if (method.HasFlags(MethodFlags.Inline))

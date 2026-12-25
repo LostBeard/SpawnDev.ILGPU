@@ -416,38 +416,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
         }
 
-        /// <summary>
-        /// Registers a helper function's shared memory allocas before inlining.
-        /// Tries direct lookup only — relies on Load()'s TryResolve fallback for mismatches.
-        /// </summary>
-        /// <param name="helperSharedAllocations">The helper method's shared allocations.</param>
-        /// <param name="typeGenerator">Type generator for WGSL type names.</param>
-        /// <param name="registerVariable">
-        /// Callback to register (Alloca Value, variable name, WGSL type) in valueVariables.
-        /// </param>
-        public void RegisterHelperAllocas(
-            AllocaKindInformation helperSharedAllocations,
-            WGSLTypeGenerator typeGenerator,
-            Action<Value, string, string> registerVariable)
-        {
-            foreach (var sharedAlloca in helperSharedAllocations)
-            {
-                if (_entries.TryGetValue(sharedAlloca.Alloca, out var preAssigned))
-                {
-                    var wgslType = typeGenerator[sharedAlloca.Alloca.Type];
-                    registerVariable(sharedAlloca.Alloca, preAssigned.Name, wgslType);
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log(
-                        $"[SharedMemoryResolver] Registered helper alloca -> {preAssigned.Name}");
-                }
-                else
-                {
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log(
-                        $"[SharedMemoryResolver] WARNING: helper alloca not found " +
-                        $"(hash={sharedAlloca.Alloca.GetHashCode()})");
-                }
-            }
-        }
-
         /// <summary>The override constant holding the number of elements of a dynamic shared array.</summary>
         /// <param name="index">The array's index in the kernel's list of dynamic shared allocations.</param>
         internal static string DynamicLengthName(int index) => $"DYNAMIC_SHARED_SIZE_{index}";
