@@ -473,7 +473,8 @@ namespace ILGPU.IR.Types
                 var fieldType = CreateType_Sync(typeInfo.FieldTypes[i], addressSpace);
                 if (!typeInfo.ByteOffsets.IsDefault)
                     builder.PadTo(typeInfo.ByteOffsets[i], fieldType.Alignment);
-                builder.Add(fieldType);
+                for (int j = 0; j < typeInfo.NumElements; ++j)
+                    builder.Add(fieldType);
             }
         }
 

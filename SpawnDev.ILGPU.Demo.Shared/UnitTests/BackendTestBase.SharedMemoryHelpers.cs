@@ -163,7 +163,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static int SharedInAFunction(int v, int me, int size)
         {
             ref int sum = ref SharedMemory.Allocate<int>();
-            var table = SharedMemory.AllocateDynamic<int>();
+            var table = SharedMemory.GetDynamic<int>();
             if (me == 0) sum = 5;
             table[me] = v;
             Group.Barrier();

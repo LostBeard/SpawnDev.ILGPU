@@ -111,6 +111,14 @@ namespace ILGPU.Frontend.Intrinsic
                 self = MemoryMarshal.CreateReadOnlySpan(ref array[0], array.Length);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Construct<T>(ref Span<T> self, ref T reference) =>
+                self = MemoryMarshal.CreateSpan(ref reference, 1);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Construct<T>(ref ReadOnlySpan<T> self, ref T reference) =>
+                self = MemoryMarshal.CreateReadOnlySpan(ref reference, 1);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Construct<T>(
                 ref Span<T> self,
                 T[] array,

@@ -34,7 +34,7 @@ namespace ILGPU.IR.Transformations
     public sealed class LowerPointerArithmetic : UnorderedTransformation
     {
         /// <summary>The place an address goes back to.</summary>
-        private readonly struct Root
+        internal readonly struct Root
         {
             public Root(Value source, TypeNode elementType)
             {
@@ -71,7 +71,7 @@ namespace ILGPU.IR.Transformations
         }
 
         /// <summary>A number of bytes from the start of a root.</summary>
-        private sealed class Form
+        internal sealed class Form
         {
             /// <summary>Sums of sums are taken apart this far.</summary>
             private const int MaxDepth = 4;
@@ -204,7 +204,7 @@ namespace ILGPU.IR.Transformations
         private static bool IsArrayAllocation(Value value) =>
             value is Alloca alloca && !alloca.IsSimpleAllocation;
 
-        private static bool IsChosen(Value value) =>
+        internal static bool IsChosen(Value value) =>
             value.Type is PointerType && (value is Predicate || value is PhiValue);
 
         /// <summary>The address the given one is computed from, or null.</summary>
@@ -218,10 +218,10 @@ namespace ILGPU.IR.Transformations
             _ => null,
         };
 
-        private static int SizeOf(TypeNode type) =>
+        internal static int SizeOf(TypeNode type) =>
             type.IsVoidType || type.Size < 1 ? 1 : type.Size;
 
-        private static TypeNode ElementTypeOf(Value address) =>
+        internal static TypeNode ElementTypeOf(Value address) =>
             ((PointerType)address.Type).ElementType;
 
         /// <summary>The bytes of an address that is not computed from another one.</summary>
@@ -295,7 +295,7 @@ namespace ILGPU.IR.Transformations
             return moved && new Lowering(builder).Perform();
         }
 
-        private sealed class Lowering
+        internal sealed class Lowering
         {
             private readonly Method.Builder builder;
             private readonly Dictionary<Value, Form?> forms = new Dictionary<Value, Form?>();
@@ -586,7 +586,7 @@ namespace ILGPU.IR.Transformations
             }
 
             /// <summary>The sum of the terms (an Int32), each factor divided by a size.</summary>
-            private static Value CreateSum(
+            internal static Value CreateSum(
                 IRBuilder block,
                 Location location,
                 IEnumerable<(Value Value, long Factor)> terms,

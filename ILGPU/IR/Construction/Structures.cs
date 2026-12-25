@@ -83,6 +83,25 @@ namespace ILGPU.IR.Construction
                     : CreateNull(location, type);
             }
             var instanceBuilder = CreateStructure(location, structureType);
+            if (typeInfo.NumElements > 1)
+            {
+                for (int i = 0; i < typeInfo.NumElements; ++i)
+                {
+                    Value element = CreateObjectValue(
+                        location,
+                        typeInfo.GetElement(instance, i));
+                    if (element.Type is StructureType elementType)
+                    {
+                        foreach (var (_, access) in elementType)
+                            instanceBuilder.Add(CreateGetField(location, element, access));
+                    }
+                    else
+                    {
+                        instanceBuilder.Add(element);
+                    }
+                }
+                return instanceBuilder.Seal();
+            }
             for (int i = 0, e = typeInfo.NumFields; i < e; ++i)
             {
                 AddUnusedFields(ref instanceBuilder, location);

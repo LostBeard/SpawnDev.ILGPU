@@ -207,6 +207,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     // undeclared view value with its field loads left out (StructViewMethod_LeftACall_MatchesHost).
                     new SSAConstruction(),
                     new RedundantPhiElimination(),
+                    // `fixed int V[4]` and inline arrays in a local structure, with an index: they become arrays of the kernel.
+                    new LowerStructureArrays(),
                     new LowerStructures(),
                     // A call inlined above can turn a branch condition into a constant (SSA of a getter on
                     // `default(T)`); fold it before codegen, which refuses warp operations even in a dead branch

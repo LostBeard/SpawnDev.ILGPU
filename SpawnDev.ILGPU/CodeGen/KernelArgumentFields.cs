@@ -140,7 +140,8 @@ public static class KernelArgumentFields
         private readonly Node[] _structNodes = Array.Empty<Node>();
         private readonly Type? _enumType;
         private readonly int _fillers;                  // fields behind the struct's own, for its fixed size
-        private readonly Type? _fixedElement;           // the element of a fixed buffer: the fillers are its further elements
+        private readonly Type? _fixedElement;           // the type of the fillers behind a single field, null for bytes
+        private readonly TypeInformationManager.TypeInformation? _array;    // a fixed buffer or an inline array
 
         internal Node(Type type)
         {
@@ -188,7 +189,15 @@ public static class KernelArgumentFields
                     });
                 }
             }
-            if (fields.Count == 0)
+            if (info.NumElements > 1)
+            {
+                _array = info;
+                var element = _structNodes[0].Fields;
+                fields.Clear();
+                for (int i = 0; i < info.NumElements; i++)
+                    foreach (var f in element) fields.Add(f with { Name = f.Name.Length == 0 ? $"[{i}]" : $"[{i}].{f.Name}" });
+            }
+            else if (fields.Count == 0)
                 fields.Add(new KernelArgumentField(string.Empty, KernelArgumentFieldKind.Padding, typeof(byte)));
             else if (info.Size > 0 && !holdsViews)
             {
@@ -221,6 +230,11 @@ public static class KernelArgumentFields
                 for (int i = 1; i < Fields.Length; i++) values.Add(null);   // a dense view's length and stride
                 return;
             }
+            if (_array != null)
+            {
+                for (int i = 0; i < _array.NumElements; i++) _structNodes[0].AddValues(value == null ? null : _array.GetElement(value, i), values);
+                return;
+            }
             for (int i = 0; i < _structFields.Length; i++)
                 _structNodes[i].AddValues(value == null ? null : _structFields[i].GetValue(value), values);
             if (_structFields.Length == 0) values.Add(null);
@@ -249,6 +263,7 @@ public static class KernelArgumentFields
             offset = (offset + align - 1) / align * align + size;
             alignment = Math.Max(alignment, align);
         }
+        offset *= s_types.GetTypeInfo(type).NumElements;
         return ((offset + alignment - 1) / alignment * alignment, alignment);
     }
 

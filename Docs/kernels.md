@@ -676,9 +676,31 @@ WebGPU and WebGL have no pointers. ILGPU turns each address into the index of th
 
 - a pointer chosen at run time must point into ONE view in all cases;
 - a part of a number can be read everywhere, but written in local variables only: in a buffer, another thread could write the rest of the same number at the same time;
-- a position within a structure must be known when the kernel is compiled (a field is; `((int*)&s)[k]` with a variable `k` is not), so fixed buffers (`fixed int V[4]`) do not work there.
+- a position within a structure in a buffer must be known when the kernel is compiled: a field is, `data[i].V[3]` is (a fixed buffer or an inline array), `data[i].V[k]` with a variable `k` is not. Copy the structure into a variable first (see below).
 
 What is not possible is refused when the kernel is compiled (`UnsupportedKernelFeatureException`).
+
+## Arrays in Structures (5.4.99+)
+
+Fixed buffers (`fixed int V[4]`) and inline arrays (`[InlineArray(4)]`) work on all backends: as variables, arguments, static readonly values and elements of a buffer, also inside other structures. C# makes inline arrays of collection expressions, so
+these work, too:
+
+```csharp
+[InlineArray(4)] public struct Four { int element; }
+public unsafe struct Block { public fixed int V[4]; public Four W; }
+
+static unsafe void Kernel(Index1D i, ArrayView<Block> data, ArrayView<int> output)
+{
+    var block = data[i];                    // a copy: with an index that is not a constant, WebGPU and WebGL need one
+    block.V[i % 4]++;
+    foreach (ref int w in block.W[1..3]) w = 0;
+    data[i] = block;
+    Span<int> sums = [block.V[0], i, 7];    // an inline array of three
+    output[i] = sums[i % 3] + data[i].W[2]; // a constant index needs no copy
+}
+```
+
+An inline array cannot have views as its elements.
 
 ## Generic Code (5.4.98+)
 

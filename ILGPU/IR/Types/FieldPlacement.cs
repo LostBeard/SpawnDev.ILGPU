@@ -84,6 +84,41 @@ namespace ILGPU.IR.Types
             return offsets;
         }
 
+        private static readonly MethodInfo ReadElementMethod =
+            typeof(FieldPlacement).GetMethod(
+                nameof(ReadElement),
+                BindingFlags.NonPublic | BindingFlags.Static)
+            .ThrowIfNull();
+
+        /// <summary>
+        /// Returns an element of a fixed buffer or an inline array.
+        /// </summary>
+        /// <param name="instance">The fixed buffer or inline array.</param>
+        /// <param name="elementType">The type of its elements.</param>
+        /// <param name="index">The index of the element.</param>
+        /// <returns>The value of the element.</returns>
+        [UnconditionalSuppressMessage("Trimming", "IL2060",
+            Justification = TrimmingAnnotations.UnconstrainedGeneric)]
+        public static object GetElement(object instance, Type elementType, int index) =>
+            ReadElementMethod
+                .MakeGenericMethod(elementType)
+                .Invoke(null, new object[] { instance, index })
+                .AsNotNull();
+
+        private static object ReadElement<T>(object instance, int index)
+            where T : struct =>
+            Unsafe.ReadUnaligned<T>(ref Unsafe.Add(
+                ref Unsafe.As<Box>(instance).FirstByte,
+                index * Unsafe.SizeOf<T>()));
+
+        /// <summary>The memory of a structure that is an object.</summary>
+        private sealed class Box
+        {
+#pragma warning disable CS0649 // never assigned
+            public byte FirstByte;
+#pragma warning restore CS0649
+        }
+
         /// <summary>
         /// Creates a value of the given type in which every byte is one.
         /// </summary>

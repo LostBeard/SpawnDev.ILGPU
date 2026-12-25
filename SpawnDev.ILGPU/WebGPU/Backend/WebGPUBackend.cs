@@ -942,6 +942,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // 2026-10-29, Codecs CELT band decode with CeltModeGpu.EBandsOf calls past the inlining budget).
                     new SSAConstruction(),
                     new RedundantPhiElimination(),
+                    // `fixed int V[4]` and inline arrays in a local structure, with an index: they become arrays of the kernel.
+                    new LowerStructureArrays(),
                     new LowerStructures(),
                     // A call inlined above can turn a branch condition into a constant (SSA of a getter on
                     // `default(T)`); fold it before codegen (Tuvok's `if (default(TStruct).Flag)`, 2026-11-09).
