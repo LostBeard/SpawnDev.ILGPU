@@ -583,7 +583,7 @@ namespace ILGPU.Resources {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to A function does not have an intrinsic implementation for this backend. &apos;EnableAlgorithms&apos; from the Algorithms library not invoked?.
+        ///   Looks up a localized string similar to A function does not have an intrinsic implementation for this backend. &apos;EnableAlgorithms&apos; from the Algorithms library (in a browser also &apos;EnableWebGPUAlgorithms&apos; or &apos;EnableWasmAlgorithms&apos;) not invoked?.
         /// </summary>
         internal static string NotSupportedIntrinsicImplementation0 {
             get {
@@ -592,7 +592,7 @@ namespace ILGPU.Resources {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to The function &apos;{0}&apos; does not have an intrinsic implementation for this backend. &apos;EnableAlgorithms&apos; from the Algorithms library not invoked?.
+        ///   Looks up a localized string similar to The function &apos;{0}&apos; does not have an intrinsic implementation for this backend. &apos;EnableAlgorithms&apos; from the Algorithms library (in a browser also &apos;EnableWebGPUAlgorithms&apos; or &apos;EnableWasmAlgorithms&apos;) not invoked?.
         /// </summary>
         internal static string NotSupportedIntrinsicImplementation1 {
             get {

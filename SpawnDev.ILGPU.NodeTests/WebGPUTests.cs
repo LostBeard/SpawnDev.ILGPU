@@ -1,4 +1,6 @@
 using ILGPU;
+using ILGPU.Algorithms;
+using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.Runtime;
 using SpawnDev.UnitTesting;
 using SpawnDev.ILGPU.Demo.Shared.UnitTests;
@@ -57,6 +59,32 @@ namespace SpawnDev.ILGPU.NodeTests
             if (size != 8) throw new Exception($"Interop.SizeOf(KeyValuePair<int,float>) returned {size}, expected 8");
             if (Interop.SizeOf(typeof(int)) != 4) throw new Exception("Interop.SizeOf(int) != 4");
             return Task.CompletedTask;
+        }
+
+        /// <summary>The kernel of <see cref="Scan_WithoutEnabledAlgorithms_NamesTheCall"/>.</summary>
+        public static void ScanWithoutAlgorithmsKernel(ArrayView<int> data) =>
+            data[Grid.GlobalIndex.X] = GroupExtensions.ExclusiveScan<int, AddInt32>(data[Grid.GlobalIndex.X]);
+
+        /// <summary>A scan in a context without EnableWebGPUAlgorithms fails, and the message says what to call (it said "report the missing intrinsic").</summary>
+        [TestMethod]
+        public async Task Scan_WithoutEnabledAlgorithms_NamesTheCall()
+        {
+            var builder = Context.Create();
+            await builder.WebGPU();
+            using var context = builder.ToContext();
+            var devices = context.GetWebGPUDevices();
+            if (devices.Count == 0) throw new UnsupportedTestException("No WebGPU devices found");
+            using var accelerator = await devices[0].CreateAcceleratorAsync(context, new WebGPUBackendOptions());
+            using var buffer = accelerator.Allocate1D(new int[32]);
+            Exception? error = null;
+            try
+            {
+                accelerator.LoadStreamKernel<ArrayView<int>>(ScanWithoutAlgorithmsKernel)(new KernelConfig(1, 32), buffer.View);
+                await accelerator.SynchronizeAsync();
+            }
+            catch (Exception e) { error = e; }
+            if (error == null) throw new Exception("a scan without the algorithms compiled and ran");
+            if (!error.ToString().Contains("EnableWebGPUAlgorithms()")) throw new Exception($"the message does not name EnableWebGPUAlgorithms(): {error.Message}");
         }
 
         /// <summary>WebGPU accelerator init + buffer round trip, WebGPU-specific API path.</summary>

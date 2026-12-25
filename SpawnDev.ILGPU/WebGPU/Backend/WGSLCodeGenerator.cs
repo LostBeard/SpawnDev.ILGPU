@@ -4021,10 +4021,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // MathF.Cbrt came out 0 on WebGPU instead of failing to compile like on every other backend (Data
             // 2026-11-18). No suite kernel reached it (kernel-dump --all-browser, 829 kernels). Fail loudly.
             // Test: Kernel_CallingAMethodWithoutBody_FailsLoudly.
+            bool isAlgorithm = methodCall.Target.Source?.DeclaringType?.Assembly == typeof(global::ILGPU.Algorithms.GroupExtensions).Assembly;
             throw new SpawnDev.ILGPU.UnsupportedKernelFeatureException(
                 feature: $"call to '{methodCall.Target.Name}'",
                 backend: global::ILGPU.Runtime.AcceleratorType.WebGPU,
-                remediation: "The method has no IL body and no intrinsic or remapping implements it, so no device can run it. Use a method with "
+                remediation: isAlgorithm
+                    ? "It belongs to ILGPU.Algorithms, which this context has not enabled for WebGPU: call EnableAlgorithms() and "
+                        + "EnableWebGPUAlgorithms() on the context's builder (AllAcceleratorsAsync() does both)."
+                    : "The method has no IL body and no intrinsic or remapping implements it, so no device can run it. Use a method with "
                         + "a body, or report the missing intrinsic / remap (System.Math / MathF members are remapped: see "
                         + "RemappedIntrinsics). Velocity, Wasm, CUDA and OpenCL refuse such a kernel too.");
         }
