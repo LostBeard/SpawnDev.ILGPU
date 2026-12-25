@@ -3375,7 +3375,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             var mi = method.Source as System.Reflection.MethodInfo;
             var t = mi == null ? null
                 : (mi.ReturnType == typeof(int) && mi.GetParameters().Length > 0 ? mi.GetParameters()[0].ParameterType : mi.ReturnType);
-            return t == typeof(byte) || t == typeof(ushort) || t == typeof(uint) || t == typeof(ulong);
+            return t == typeof(byte) || t == typeof(ushort) || t == typeof(char) || t == typeof(uint) || t == typeof(ulong);
         }
 
         private void EmitZeroConst(byte wasmType)

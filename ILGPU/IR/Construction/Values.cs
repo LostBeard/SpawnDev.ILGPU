@@ -86,7 +86,9 @@ namespace ILGPU.IR.Construction
                 ArithmeticBasicValueType.UInt8 =>
                     CreatePrimitiveValue(location, (byte)value),
                 ArithmeticBasicValueType.UInt16 =>
-                    CreatePrimitiveValue(location, (ushort)value),
+                    CreatePrimitiveValue(
+                        location,
+                        value is char character ? character : (ushort)value),
                 ArithmeticBasicValueType.UInt32 =>
                     CreatePrimitiveValue(location, (uint)value),
                 ArithmeticBasicValueType.UInt64 =>

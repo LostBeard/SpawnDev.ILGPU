@@ -143,7 +143,9 @@ namespace ILGPU.Frontend
         /// </summary>
         /// <param name="field">The field.</param>
         private void MakeLoadStaticField(FieldInfo field) =>
-            Block.Push(CreateLoadStaticFieldValue(field));
+            Block.Push(LoadOntoEvaluationStack(
+                CreateLoadStaticFieldValue(field),
+                field.FieldType.ToTargetUnsignedFlags()));
 
         /// <summary>
         /// Loads the address of a static field specified by the given metadata token.

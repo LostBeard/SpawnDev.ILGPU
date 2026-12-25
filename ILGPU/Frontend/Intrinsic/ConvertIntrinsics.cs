@@ -101,12 +101,13 @@ namespace ILGPU.Frontend.Intrinsic
         }
 
         /// <summary>
-        /// Returns true for the unsigned integer primitives byte, ushort, uint and ulong.
+        /// Returns true for the unsigned integer primitives byte, ushort, char, uint and
+        /// ulong.
         /// </summary>
         private static bool IsUnsignedIntegerPrimitive(Type type) =>
             Type.GetTypeCode(type) switch
             {
-                TypeCode.Byte or TypeCode.UInt16 or
+                TypeCode.Byte or TypeCode.UInt16 or TypeCode.Char or
                 TypeCode.UInt32 or TypeCode.UInt64 => true,
                 _ => false,
             };

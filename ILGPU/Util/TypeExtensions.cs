@@ -328,6 +328,7 @@ namespace ILGPU.Util
                     return BasicValueType.Int8;
                 case TypeCode.Int16:
                 case TypeCode.UInt16:
+                case TypeCode.Char:
                     return BasicValueType.Int16;
                 case TypeCode.Int32:
                 case TypeCode.UInt32:
@@ -372,6 +373,7 @@ namespace ILGPU.Util
                 TypeCode.Byte => ArithmeticBasicValueType.UInt8,
                 TypeCode.Int16 => ArithmeticBasicValueType.Int16,
                 TypeCode.UInt16 => ArithmeticBasicValueType.UInt16,
+                TypeCode.Char => ArithmeticBasicValueType.UInt16,
                 TypeCode.Int32 => ArithmeticBasicValueType.Int32,
                 TypeCode.UInt32 => ArithmeticBasicValueType.UInt32,
                 TypeCode.Int64 => ArithmeticBasicValueType.Int64,

@@ -1260,6 +1260,7 @@ namespace SpawnDev.ILGPU.WebGL
                                     sbyte sbvl => (int)sbvl,
                                     short svl => (int)svl,
                                     ushort usvl => (int)usvl,
+                                    char cvl => (int)cvl,
                                     long lvl => (int)lvl,
                                     ulong ulvl => st == "int" ? (object)(int)(uint)ulvl : (uint)ulvl,
                                     _ => fieldVal ?? 0
@@ -1610,6 +1611,7 @@ namespace SpawnDev.ILGPU.WebGL
                         sbyte sbv => (int)sbv,
                         short sv => (int)sv,
                         ushort usv => (int)usv,
+                        char cv => (int)cv,
                         long lv => (int)lv,
                         ulong ulv => (uint)ulv,
                         _ => fieldVal ?? 0
