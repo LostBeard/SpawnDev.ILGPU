@@ -213,7 +213,7 @@ namespace ILGPU.Frontend
                 }
             }
 
-            TypeTests.Fold(instructions);
+            DeadCode.Remove(instructions);
 
             return new DisassembledMethod(
                 MethodBase,

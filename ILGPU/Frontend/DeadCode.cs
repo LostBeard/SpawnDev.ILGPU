@@ -3,7 +3,7 @@
 //                           Copyright (c) 2026 ILGPU Project
 //                                    www.ilgpu.net
 //
-// File: TypeTests.cs
+// File: DeadCode.cs
 //
 // This file is part of ILGPU and is distributed under the University of Illinois Open
 // Source License. See LICENSE.txt for details.
@@ -19,22 +19,190 @@ using System.Runtime.CompilerServices;
 namespace ILGPU.Frontend
 {
     /// <summary>
-    /// Decides the type tests of generic code while a kernel is compiled.
+    /// Removes code that a kernel cannot have and does not need: the branches of generic
+    /// code for other types, and the creation of exceptions.
     /// </summary>
     /// <remarks>
     /// Generic code asks for its type with <c>typeof(T) == typeof(int)</c> or
     /// <c>value is int</c>, above all the generic numbers of .NET
     /// (<c>T.CreateChecked(x)</c>). The answer is known here, as T is. The branches for all
     /// other types are removed before any code is generated for them: they use types that
-    /// kernels do not have.
+    /// kernels do not have. An exception, with its text, is an object that no kernel can
+    /// create; only the place where it is thrown remains.
     /// </remarks>
-    static class TypeTests
+    static class DeadCode
     {
         /// <summary>
-        /// Replaces type tests by their results and removes the code that never runs.
+        /// Replaces type tests by their results, and removes the code that never runs and
+        /// the code that creates exceptions.
         /// </summary>
         /// <param name="instructions">The instructions of a method.</param>
-        public static void Fold(ImmutableArray<ILInstruction>.Builder instructions)
+        public static void Remove(ImmutableArray<ILInstruction>.Builder instructions)
+        {
+            if (RemoveTypeTests(instructions) | RemoveTexts(instructions))
+                RemoveUnreachableCode(instructions);
+            HashSet<int>? targets = null;
+            for (int i = 1; i < instructions.Count; ++i)
+            {
+                if (instructions[i].InstructionType == ILInstructionType.Throw)
+                {
+                    targets ??= FindTargets(instructions);
+                    RemoveException(instructions, targets, i);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Removes the code that creates the exception of a throw instruction.
+        /// </summary>
+        private static void RemoveException(
+            ImmutableArray<ILInstruction>.Builder instructions,
+            HashSet<int> targets,
+            int end)
+        {
+            int start = FindStart(
+                instructions,
+                targets,
+                end,
+                instructions[end].PopCount);
+            // Something else decides which exception it is
+            if (start < 0 || start == end)
+                return;
+            instructions[end] =
+                CreateThrow(instructions[end], FindExceptionType(instructions, end));
+            for (int i = start; i < end; ++i)
+                instructions[i] = Create(instructions[i], ILInstructionType.Nop, 0, 0);
+        }
+
+        /// <summary>
+        /// Removes the interpolated strings of exceptions.
+        /// </summary>
+        /// <remarks>
+        /// C# puts such a text together in statements of their own, which can have branches,
+        /// before it creates the exception. When every way from there ends with a throw, it
+        /// can as well be thrown where the text begins.
+        /// </remarks>
+        /// <returns>True if a text was removed.</returns>
+        private static bool RemoveTexts(ImmutableArray<ILInstruction>.Builder instructions)
+        {
+            HashSet<int>? targets = null;
+            bool[]? returns = null;
+            bool removed = false;
+            for (int i = 0; i < instructions.Count; ++i)
+            {
+                if (instructions[i].Argument is not ConstructorInfo constructor ||
+                    constructor.DeclaringType != typeof(DefaultInterpolatedStringHandler))
+                {
+                    continue;
+                }
+                targets ??= FindTargets(instructions);
+                returns ??= FindReturns(instructions);
+                int start = returns[i]
+                    ? -1
+                    : FindStart(instructions, targets, i, instructions[i].PopCount);
+                if (start < 0)
+                    continue;
+                int end = i;
+                while (end < instructions.Count &&
+                    instructions[end].InstructionType != ILInstructionType.Throw)
+                {
+                    ++end;
+                }
+                instructions[start] = CreateThrow(
+                    instructions[start],
+                    end < instructions.Count
+                        ? FindExceptionType(instructions, end)
+                        : null);
+                removed = true;
+            }
+            return removed;
+        }
+
+        /// <summary>
+        /// Returns the type of the exception that is created in front of a throw instruction,
+        /// or null if it comes from elsewhere.
+        /// </summary>
+        private static Type? FindExceptionType(
+            ImmutableArray<ILInstruction>.Builder instructions,
+            int end) =>
+            end > 0 && instructions[end - 1] is
+            {
+                InstructionType: ILInstructionType.Newobj,
+                Argument: MethodBase constructor
+            }
+                ? constructor.DeclaringType
+                : null;
+
+        /// <summary>
+        /// Creates a throw instruction that takes nothing from the evaluation stack.
+        /// </summary>
+        private static ILInstruction CreateThrow(ILInstruction original, Type? type) =>
+            Create(original, ILInstructionType.Throw, 0, 0, type);
+
+        /// <summary>
+        /// Finds out from which instructions the method can still return.
+        /// </summary>
+        private static bool[] FindReturns(
+            ImmutableArray<ILInstruction>.Builder instructions)
+        {
+            var indices = FindIndices(instructions);
+            var returns = new bool[instructions.Count];
+            for (bool changed = true; changed; )
+            {
+                changed = false;
+                for (int i = instructions.Count - 1; i >= 0; --i)
+                {
+                    if (returns[i])
+                        continue;
+                    var instruction = instructions[i];
+                    if (instruction.Argument is ILInstructionBranchTargets branch)
+                    {
+                        foreach (int offset in branch.GetTargetOffsets())
+                            returns[i] |= returns[indices[offset]];
+                    }
+                    else
+                    {
+                        returns[i] = instruction.IsTerminator
+                            ? instruction.InstructionType == ILInstructionType.Ret
+                            : i + 1 < instructions.Count && returns[i + 1];
+                    }
+                    changed |= returns[i];
+                }
+            }
+            return returns;
+        }
+
+        /// <summary>
+        /// Finds the first instruction of the code that pushes the last values onto the
+        /// evaluation stack that an instruction takes from it.
+        /// </summary>
+        /// <returns>Its index, or -1 if they come from several blocks.</returns>
+        private static int FindStart(
+            ImmutableArray<ILInstruction>.Builder instructions,
+            HashSet<int> targets,
+            int index,
+            int numValues)
+        {
+            while (numValues > 0)
+            {
+                if (index < 1 || targets.Contains(instructions[index].Offset))
+                    return -1;
+                var instruction = instructions[--index];
+                if (instruction.IsTerminator)
+                    return -1;
+                // A dup leaves a second value that is not needed here
+                numValues = Math.Max(numValues - instruction.PushCount, 0) +
+                    instruction.PopCount;
+            }
+            return index;
+        }
+
+        /// <summary>
+        /// Replaces type tests by their results.
+        /// </summary>
+        /// <returns>True if there was one.</returns>
+        private static bool RemoveTypeTests(
+            ImmutableArray<ILInstruction>.Builder instructions)
         {
             HashSet<int>? targets = null;
             bool folded = false;
@@ -49,8 +217,7 @@ namespace ILGPU.Frontend
                     folded = true;
                 }
             }
-            if (folded)
-                RemoveDeadCode(instructions);
+            return folded;
         }
 
         /// <summary>
@@ -85,18 +252,20 @@ namespace ILGPU.Frontend
             name.StartsWith("System.Runtime.Intrinsics", StringComparison.Ordinal));
 
         /// <summary>
-        /// Collects all offsets to which the method jumps.
+        /// Collects the offsets of all instructions to which the method jumps. A jump to an
+        /// instruction with a prefix leads to the offset of the prefix.
         /// </summary>
         private static HashSet<int> FindTargets(
             ImmutableArray<ILInstruction>.Builder instructions)
         {
+            var indices = FindIndices(instructions);
             var targets = new HashSet<int>();
             foreach (var instruction in instructions)
             {
                 if (instruction.Argument is ILInstructionBranchTargets branch)
                 {
                     foreach (int offset in branch.GetTargetOffsets())
-                        targets.Add(offset);
+                        targets.Add(instructions[indices[offset]].Offset);
                 }
             }
             return targets;
@@ -308,16 +477,10 @@ namespace ILGPU.Frontend
         /// <summary>
         /// Removes all instructions that cannot be reached any more.
         /// </summary>
-        private static void RemoveDeadCode(
+        private static void RemoveUnreachableCode(
             ImmutableArray<ILInstruction>.Builder instructions)
         {
-            var indices = new OffsetMapping(new Dictionary<int, int>());
-            for (int i = 0; i < instructions.Count; ++i)
-            {
-                indices.Index = i;
-                instructions[i].ForEachOffset(indices);
-            }
-
+            var indices = FindIndices(instructions);
             var reached = new bool[instructions.Count];
             var toVisit = new Stack<int>();
             toVisit.Push(0);
@@ -332,7 +495,7 @@ namespace ILGPU.Frontend
                     if (instruction.Argument is ILInstructionBranchTargets branch)
                     {
                         foreach (int offset in branch.GetTargetOffsets())
-                            toVisit.Push(indices.Indices[offset]);
+                            toVisit.Push(indices[offset]);
                     }
                     break;
                 }
@@ -343,6 +506,21 @@ namespace ILGPU.Frontend
                 if (!reached[i])
                     instructions[i] = Create(instructions[i], ILInstructionType.Nop, 0, 0);
             }
+        }
+
+        /// <summary>
+        /// Returns the index of the instruction at each offset.
+        /// </summary>
+        private static Dictionary<int, int> FindIndices(
+            ImmutableArray<ILInstruction>.Builder instructions)
+        {
+            var mapping = new OffsetMapping(new Dictionary<int, int>());
+            for (int i = 0; i < instructions.Count; ++i)
+            {
+                mapping.Index = i;
+                instructions[i].ForEachOffset(mapping);
+            }
+            return mapping.Indices;
         }
 
         /// <summary>

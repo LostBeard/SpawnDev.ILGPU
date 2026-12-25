@@ -94,7 +94,7 @@ kernel(length, aView, bView, prdView, new DelegateSpecialization<Func<float, flo
 
 - **Target method must be `static`.** Instance methods cannot be specialized.
 - **No captured locals.** A lambda that captures variables (`(x) => x + capturedScalar`) won't work — `DelegateSpecialization` resolves the target method by reflection and bakes that method's body in. There's no closure to carry the captured value. If you need a captured scalar, pass it as an explicit kernel parameter alongside the delegate.
-- **Target body follows kernel rules.** No `throw`, no `ref`/`out` on the delegate's signature itself, value types only. Helper methods called from the target body still follow `[MethodImpl(NoInlining)]` rules described above.
+- **Target body follows kernel rules.** No `try`, no `ref`/`out` on the delegate's signature itself, value types only. Helper methods called from the target body still follow `[MethodImpl(NoInlining)]` rules described above.
 
 ## Kernel Rules
 
@@ -106,7 +106,7 @@ These rules apply to all kernel code — they come from ILGPU's design and the c
 | Must return `void` | Kernels don't return values — use output buffers |
 | First parameter is the index | `Index1D`, `Index2D`, or `Index3D` |
 | Value types only | No classes, no `string`, no reference types. `System.Numerics` vectors and matrices are fine (5.4.98+) |
-| No `throw` | No backend supports exception handling in kernels |
+| No `try`, `catch`, `finally` | No backend supports exception handling in kernels. A `throw` ends the method: [see below](#exceptions-in-kernels-5498) |
 | No recursion | GPU hardware doesn't support call stacks |
 | No heap allocation | No `new` of classes or strings inside kernels. Structs are fine, and so is a device-local array with a compile-time-constant length (`var acc = new float[16];`, `new float[3, 5]`), indexed by constants or runtime values, on all 6 backends (4.16.0+; several dimensions, `Length` and arrays created in a loop: 5.4.96+). It starts at zero every time it is created |
 
@@ -679,6 +679,37 @@ WebGPU and WebGL have no pointers. ILGPU turns each address into the index of th
 - a position within a structure must be known when the kernel is compiled (a field is; `((int*)&s)[k]` with a variable `k` is not), so fixed buffers (`fixed int V[4]`) do not work there.
 
 What is not possible is refused when the kernel is compiled (`UnsupportedKernelFeatureException`).
+
+## Generic Code (5.4.98+)
+
+A kernel or helper can ask for its type, as on the host. The compiler knows the answer and removes the branches for other types, whatever they contain:
+
+```csharp
+static float Load<T>(T value) where T : unmanaged
+{
+    if (typeof(T) == typeof(Half)) return (float)(Half)(object)value;
+    if (value is int i) return i * (1f / 65536);
+    return value is float f ? f : throw new NotSupportedException($"{typeof(T)}");
+}
+```
+
+`typeof(T) == typeof(X)`, `value is X x`, `switch` over types, `(X)(object)value`, `typeof(T).IsEnum` / `IsValueType` / `IsPrimitive`, `flags.HasFlag(x)` and the type tests inside .NET's own generic code work, as in `T.CreateChecked(x)` of the generic
+numbers. An object that is kept, passed to a method or stored is refused: kernels have no objects.
+
+## Exceptions in Kernels (5.4.98+)
+
+No exception leaves a kernel. **A method that throws ends there and returns the default value of its type**; its caller goes on:
+
+```csharp
+static int Checked(int v)
+{
+    if (v < 0) throw new ArgumentOutOfRangeException(nameof(v), $"{v} is negative");   // returns 0 in a kernel
+    return v * 2;
+}
+```
+
+So code shared with the host keeps its checks, and has to handle such a value where it can occur in a kernel. `ArgumentOutOfRangeException.ThrowIfNegative(v)` and the other `ThrowIf...` methods do nothing in a kernel. While you look for a fault, create the context
+with `Context.Builder.Assertions()`: a `throw` is then a failed assertion with the name of the exception and the method, on the backends that have assertions.
 
 ## Checks That Run on the Host and in Kernels
 

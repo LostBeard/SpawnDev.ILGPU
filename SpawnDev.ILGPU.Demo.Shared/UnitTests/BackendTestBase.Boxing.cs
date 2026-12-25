@@ -38,12 +38,55 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         static int BoxTupleHash(int v) => (v, v * 0.5f, (byte)v).GetHashCode() ^ HashCode.Combine(v, 3L * v);
 
+        // Exceptions in kernels: the method that throws ends with the default value of its type, everything before it has happened
+        static int ThrowChecked(int v, ref int log)
+        {
+            log |= 1;
+            if (v % 5 == 0) { log |= 2; throw new ArgumentOutOfRangeException(nameof(v), $"{v} of {log:X} is {(v > 10 ? "large" : "small")}"); }
+            if (v % 5 == 1) { log |= 4; throw new InvalidOperationException($"{v} is wrong"); }
+            log |= 8;
+            return v % 7 == 0 ? throw new ArgumentException("seven") : v * 3;
+        }
+
+        static float ThrowGeneric<T>(T value) where T : unmanaged => typeof(T) == typeof(int) ? (int)(object)value : typeof(T) == typeof(float) ? (float)(object)value : throw new NotSupportedException($"{typeof(T)} is not supported");
+
+        static void ThrowVoid(int v, ref int sum)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(v);
+            if (v % 3 == 1) throw new NotSupportedException();
+            sum += v;
+        }
+
+        static void ThrowKernel(Index1D i, ArrayView<int> o, int n)
+        {
+            int log = 0, sum = 0;
+            int value = ThrowChecked(i, ref log);
+            for (int k = 0; k < n; ++k) ThrowVoid(i + k, ref sum);
+            o[i] = value + (log << 10) + (sum << 16) + (int)(ThrowGeneric(i.X) + ThrowGeneric(i * 2f) + ThrowGeneric((long)i));
+        }
+
+        static int ThrowExpected(int i)
+        {
+            int log = 1 | (i % 5 == 0 ? 2 : i % 5 == 1 ? 4 : 8), sum = 0;
+            int value = i % 5 < 2 || i % 7 == 0 ? 0 : i * 3;
+            for (int k = 0; k < 4; ++k) sum += (i + k) % 3 == 1 ? 0 : i + k;
+            return value + (log << 10) + (sum << 16) + i * 3;
+        }
+
         static void BoxTypesKernel(Index1D i, ArrayView<int> o, int n) => o[i] = BoxTypes(i);
         static void BoxFlagsKernel(Index1D i, ArrayView<int> o, int n) => o[i] = BoxFlagTests(i);
         static void BoxTupleHashKernel(Index1D i, ArrayView<int> o, int n) => o[i] = BoxTupleHash(i);
 
         [TestMethod]
         public async Task Boxing_TypeTestsInGenericCode() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, BoxTypesKernel, 100, 1, BoxTypes, "types of"));
+
+        [TestMethod]
+        public async Task Boxing_ThrowEndsTheMethod() => await RunTest(async accelerator =>
+        {
+            // With assertions a throw is one that fails
+            if (accelerator.Context.Properties.EnableAssertions) throw new UnsupportedTestException("The context has assertions.");
+            await RecordsAgainstDotNet(accelerator, ThrowKernel, 60, 4, ThrowExpected, "throw at");
+        });
 
         [TestMethod]
         public async Task Boxing_EnumHasFlag() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, BoxFlagsKernel, 100, 1, BoxFlagTests, "flags of"));
