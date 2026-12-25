@@ -137,6 +137,42 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
+        // An address in an array of the kernel, a variable or a buffer, read and written; the view it comes from is chosen, too
+        static void ChosenMemoryAddressKernel(Index1D i, ArrayView<int> a, ArrayView<int> b, ArrayView<int> o)
+        {
+            var own = new int[4];
+            for (int k = 0; k < 4; k++) own[k] = i * 10 + k;
+            int number = i * 1000;
+            ref int address = ref own[i & 3];
+            if (i % 3 == 1) address = ref number;
+            address += 7;
+            var view = i % 5 < 3 ? a.SubView(2) : b;
+            ref int read = ref (i % 7 < 3 ? ref own[(i + 1) & 3] : ref view[i]);
+            o[i] = own[0] + own[1] * 3 + own[2] * 5 + own[3] * 7 + number + read;
+        }
+
+        [TestMethod]
+        public async Task ChosenMemory_AddressInAnArrayAVariableOrABuffer() => await RunTest(async accelerator =>
+        {
+            const int n = 105;
+            int[] a = Enumerable.Range(0, n + 2).Select(i => i * 11).ToArray(), b = Enumerable.Range(0, n).Select(i => -i * 13).ToArray();
+            using var da = accelerator.Allocate1D(a);
+            using var db = accelerator.Allocate1D(b);
+            using var o = accelerator.Allocate1D<int>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>>(ChosenMemoryAddressKernel)(n, da.View, db.View, o.View);
+            await accelerator.SynchronizeAsync();
+            var got = await o.CopyToHostAsync<int>();
+            for (int i = 0; i < n; i++)
+            {
+                int[] own = Enumerable.Range(0, 4).Select(k => i * 10 + k).ToArray();
+                int number = i * 1000;
+                if (i % 3 == 1) number += 7; else own[i & 3] += 7;
+                int read = i % 7 < 3 ? own[(i + 1) & 3] : i % 5 < 3 ? a[i + 2] : b[i];
+                int want = own[0] + own[1] * 3 + own[2] * 5 + own[3] * 7 + number + read;
+                if (got[i] != want) throw new Exception($"thread {i}: {got[i]}, expected {want}");
+            }
+        });
+
         // Atomics on the chosen memory, with and without the old value; shared memory, a local array and a buffer
         static void ChosenMemoryAtomicKernel(ArrayView<int> a, ArrayView<int> b, ArrayView<int> o)
         {

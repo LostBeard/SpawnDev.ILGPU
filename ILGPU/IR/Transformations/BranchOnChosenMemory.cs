@@ -769,6 +769,21 @@ namespace ILGPU.IR.Transformations
             var component = places[last].Component;
             var reachable = new List<int>(places[last].Reachable);
 
+            if (reachable.Count < 2)
+            {
+                // parts of one view: only the start is chosen
+                foreach (var access in run)
+                {
+                    var block = builder[access.BasicBlock];
+                    block.SetupInsertPosition(access);
+                    var replacement = CreateAccess(block, access, component.Roots[reachable[0]], places[access]);
+                    if (!(access is Store))
+                        access.Replace(replacement);
+                    block.Remove(access);
+                }
+                return;
+            }
+
             // The last access leaves its block with the split. A removed value counts as undefined: it is replaced first.
             var first = builder[last.BasicBlock];
             if (accesses.Moved.Count > 0)
