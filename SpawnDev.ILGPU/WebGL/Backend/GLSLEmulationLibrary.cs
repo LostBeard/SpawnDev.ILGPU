@@ -77,13 +77,13 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 return false;
             }
             bool log = Calls("_f32_log") || Calls("_f32_log2") || Calls("_f32_log10");
-            bool used = log || Calls("_f32_div_rn") || Calls("_f32_sqrt_rn");
+            bool used = Calls("_f32_div_rn") || Calls("_f32_sqrt_rn");
             bool trig = Calls("_f32_sin") || Calls("_f32_cos") || Calls("_f32_tan");
             bool powAtan2 = Calls("_f32_pow") || Calls("_f32_atan2");
             // _f32_pow calls _f32_log2, _f32_atan2 calls _f32_div_rn
             log |= powAtan2;
             used |= powAtan2;
-            // GLSL declares before use: the log functions call _f32_div_rn, so they come after it, and pow / atan2 last
+            // GLSL declares before use: pow calls _f32_log2 and atan2 _f32_div_rn, so they come last
             return glsl.Replace(F32CorrectlyRoundedPlaceholder,
                 (used ? F32CorrectlyRoundedFunctions : "") + (trig ? F32TrigFunctions : "") + (log ? F32LogFunctions : "") + (powAtan2 ? F32PowAtan2Functions : ""));
         }
@@ -189,33 +189,24 @@ float _f32_atan2(float y, float x) {
         public const string F32LogFunctions = @"
 // log / log2 / log10: see GLSLEmulationLibrary.F32LogFunctions
 float _f32_klog1p(float f) {
-    float s = _f32_div_rn(f, 2.0 + f);
-    float z = s * s;
-    float w = z * z;
-    float t1 = w * (0.40000972151756287 + w * 0.24279078841209412);
-    float t2 = z * (0.6666666269302368 + w * 0.2849878668785095);
-    float hfsq = 0.5 * f * f;
-    return s * (hfsq + (t2 + t1));
+    // log(1 + f) - f + f^2 / 2 = f^3 q
+    float q = 0.14220361411571503 + f * (-0.12406203895807266 + f * (0.11883486807346344 + f * (-0.11670244485139847 + f * 0.06749583780765533)));
+    return f * f * f * (0.3333331346511841 + f * (-0.25000008940696716 + f * (0.2000207155942917 + f * (-0.16667990386486053 + f * q))));
 }
 // (f, k, 1) with x = 2^k (1 + f), 1 + f in [sqrt(2)/2, sqrt(2)); (result, 0, 0) for zero, negative, Inf and NaN
-vec3 _f32_log_reduce(float x0) {
-    float x = x0;
+vec3 _f32_log_reduce(float x) {
     uint hx = floatBitsToUint(x);
-    int k = 0;
-    if (hx < 0x00800000u || (hx >> 31u) != 0u) {
+    float k = -127.0;
+    if (hx - 0x00800000u >= 0x7f000000u) {
         if ((hx & 0x7fffffffu) == 0u) { return vec3(uintBitsToFloat(0xFF800000u), 0.0, 0.0); }
-        if ((hx >> 31u) != 0u) { return vec3(uintBitsToFloat(0x7FC00000u), 0.0, 0.0); }
-        k = -25;
-        x = x * 33554432.0;
-        hx = floatBitsToUint(x);
-        if (hx < 0x00800000u) { return vec3(uintBitsToFloat(0xFF800000u), 0.0, 0.0); }
+        if (hx > 0x80000000u && hx <= 0xff800000u) { return vec3(uintBitsToFloat(0x7FC00000u), 0.0, 0.0); }
+        if (hx >= 0x7f800000u) { return vec3(x + x, 0.0, 0.0); }
+        // subnormal: hx units of 2^-149
+        hx = floatBitsToUint(float(hx));
+        k = -276.0;
     }
-    if (hx >= 0x7f800000u) { return vec3(x + x, 0.0, 0.0); }
-    k = k + int(hx >> 23u) - 127;
-    hx = hx & 0x007fffffu;
-    uint i = (hx + 0x4afb0du) & 0x800000u;
-    k = k + int(i >> 23u);
-    return vec3(uintBitsToFloat(hx | (i ^ 0x3f800000u)) - 1.0, float(k), 1.0);
+    hx = hx + 0x004afb0du;
+    return vec3(uintBitsToFloat((hx & 0x007fffffu) + 0x3f3504f3u) - 1.0, k + float(hx >> 23u), 1.0);
 }
 float _f32_log(float x) {
     vec3 r = _f32_log_reduce(x);
@@ -375,75 +366,72 @@ float _f32_div_rn(float a, float b) {
     uint ua = floatBitsToUint(a);
     uint ub = floatBitsToUint(b);
     uint sgn = (ua ^ ub) & 0x80000000u;
-    int ea = int((ua >> 23u) & 0xFFu);
-    int eb = int((ub >> 23u) & 0xFFu);
+    uint ea = ua & 0x7F800000u;
+    uint eb = ub & 0x7F800000u;
     uint ma = ua & 0x7FFFFFu;
     uint mb = ub & 0x7FFFFFu;
-    if (uint(ea - 1) > 253u || uint(eb - 1) > 253u) {
+    if (ea - 0x800000u > 0x7E800000u || eb - 0x800000u > 0x7E800000u) {
         uint na = ua & 0x7FFFFFFFu;
         uint nb = ub & 0x7FFFFFFFu;
-        if (na == 0u || nb == 0u || ea == 255 || eb == 255) {
+        if (na == 0u || nb == 0u || na >= 0x7F800000u || nb >= 0x7F800000u) {
             if (na > 0x7F800000u) { return _f32_bits(ua | 0x400000u); }
             if (nb > 0x7F800000u) { return _f32_bits(ub | 0x400000u); }
             if (na == nb) { return _f32_bits(0xFFC00000u); } // 0 / 0, inf / inf
-            return _f32_bits(sgn | (ea == 255 || nb == 0u ? 0x7F800000u : 0u));
+            return _f32_bits(sgn | (na > nb ? 0x7F800000u : 0u));
         }
-        // subnormal: shift the leading 1 to bit 23
-        if (ea == 0) { uint z = _f32_clz(ma) - 8u; ma = ma << z; ea = 1 - int(z); }
-        if (eb == 0) { uint z = _f32_clz(mb) - 8u; mb = mb << z; eb = 1 - int(z); }
+        // subnormal: shift the leading 1 to bit 23, the exponent may be below 0
+        if (ea == 0u) { uint z = _f32_clz(ma) - 8u; ma = (ma << z) & 0x7FFFFFu; ea = 0x800000u - (z << 23u); }
+        if (eb == 0u) { uint z = _f32_clz(mb) - 8u; mb = (mb << z) & 0x7FFFFFu; eb = 0x800000u - (z << 23u); }
     }
-    // a / b = 2^(ex - 127) ma / mb with 1 <= ma / mb < 2
-    uint fa = ma & 0x7FFFFFu;
-    ma = ma | 0x800000u;
-    mb = mb | 0x800000u;
+    // the quotient of the significands in [1, 2) as the device divides, a few units of 2^-23 off
     uint less = (ma < mb ? 1u : 0u);
-    int ex = ea - eb + 127 - int(less);
-    // n = 2^23 ma / mb as the device divides, a few units off; the rest is small, so 32 bits hold it exactly
-    float r = 1.0 / uintBitsToFloat(0x3F800000u | mb);
-    int n = int(uintBitsToFloat(fa | (0x3F800000u + (less << 23u))) * r * 8388608.0);
-    int im = int(mb);
-    int rest = int((ma << less) << 23u) - n * im;
-    int d = int(round(float(rest) * (r * 1.1920928955078125e-7)));
-    rest = rest - d * im;
-    // |rest / mb| <= 1/2 rounds to nearest; a tie is not possible
-    int c = (2 * rest > im ? 1 : 0) - (2 * rest < -im ? 1 : 0);
-    n = n + d + c;
-    if (ex > 0) {
-        if (ex > 254) { return _f32_bits(sgn | 0x7F800000u); }
-        return _f32_bits(sgn | ((uint(ex - 1) << 23u) + uint(n)));
-    }
-    // subnormal: n with one more bit for the side the quotient is on, then round to nearest even
+    uint fb = mb | 0x3F800000u;
+    float r = 1.0 / uintBitsToFloat(fb);
+    float q = uintBitsToFloat((ma | 0x3F800000u) + (less << 23u)) * r;
+    // n: that in units, less 16, so the rest is above 0; it is small, so 32 bits hold it exactly
+    uint n = floatBitsToUint(q) - 0x3F000010u;
+    mb = mb | 0x800000u;
+    uint rest = (ma << (23u + less)) - n * mb;
+    // d: rest / mb rounded, sometimes 1 too small, never too large. A tie is not possible
+    uint d = floatBitsToUint(float(rest) * (r * 1.19209170341e-7) + 8388608.0) - 0x4B000000u;
+    int last = int(rest - d * mb);
+    uint m = n + d + (2 * last > int(mb) ? 1u : 0u);
+    uint e = ea - eb + 0x3F000000u - (less << 23u);
+    if (e <= 0x7E800000u) { return _f32_bits(sgn | (e + m)); }
+    int ex = (int(ea) >> 23u) - (int(eb) >> 23u) + 127 - int(less);
+    if (ex > 0) { return _f32_bits(sgn | 0x7F800000u); }
+    // subnormal: m with one more bit for the side the quotient is on, then round to nearest even
     uint s = uint(2 - ex);
     if (s > 26u) { return _f32_bits(sgn); }
-    uint t = uint(2 * n + sign(rest - c * im));
+    int side = last - int(m - n - d) * int(mb);
+    uint t = 2u * m + (side > 0 ? 1u : 0u) - (side < 0 ? 1u : 0u);
     return _f32_bits(sgn | ((t + (1u << (s - 1u)) - 1u + ((t >> s) & 1u)) >> s));
 }
 
 float _f32_sqrt_rn(float x) {
     uint ux = floatBitsToUint(x);
-    int e = int(ux >> 23u);
-    uint m = ux & 0x7FFFFFu;
-    if (uint(e - 1) > 253u) {
+    uint half_ = 0u;
+    if (ux - 0x800000u >= 0x7F000000u) {
         uint nx = ux & 0x7FFFFFFFu;
         if (nx > 0x7F800000u) { return _f32_bits(ux | 0x400000u); }
         if (nx == 0u || ux == 0x7F800000u) { return x; }
         if (ux != nx) { return _f32_bits(0xFFC00000u); }
-        // subnormal: shift the leading 1 to bit 23
-        uint z = _f32_clz(m) - 8u; m = m << z; e = 1 - int(z);
+        // subnormal: the root of 2^24 x, less 12 in the exponent
+        uint z = _f32_clz(ux) - 8u;
+        ux = ((ux << z) & 0x7FFFFFu) + ((25u - z) << 23u);
+        half_ = 0x6000000u;
     }
-    // x = 2^(e - 127 - odd) f with an even power and 1 <= f < 4
-    uint odd = uint(e & 1) ^ 1u;
-    float f = uintBitsToFloat((m & 0x7FFFFFu) | (0x3F800000u + (odd << 23u)));
-    // n = 2^23 sqrt(f) as the device computes it, a few units off; the rest is small, so 32 bits hold it exactly
+    // x = f times an even power of 2, 1 <= f < 4; its root as the device computes it, a few units of 2^-23 off
+    float f = uintBitsToFloat(((ux & 0xFFFFFFu) ^ 0x800000u) + 0x3F800000u);
     float y = inversesqrt(f);
-    int n = int(f * y * 8388608.0);
-    int rest = int(((m | 0x800000u) << odd) << 23u) - n * n;
-    int d = int(round(float(rest) * (y * 5.9604644775390625e-8)));
-    rest = rest - d * (2 * n + d);
-    n = n + d;
-    // (n - 1/2)^2 < 2^46 f < (n + 1/2)^2 rounds to nearest; a tie is not possible
-    n = n + (rest > n ? 1 : 0) - (rest <= -n ? 1 : 0);
-    return _f32_bits((((uint(e + 127 - int(odd)) >> 1u) - 1u) << 23u) + uint(n));
+    // n: that in units, less 16, so the rest is above 0; it is small, so 32 bits hold it exactly
+    uint n = floatBitsToUint(f * y) - 0x3F000010u;
+    uint rest = (ux << (24u - ((ux >> 23u) & 1u))) - n * n;
+    // d: rest / 2n rounded, sometimes 1 too small, never too large. A tie is not possible
+    uint d = floatBitsToUint(float(rest) * (y * 5.9604406e-8) + 8388608.0) - 0x4B000000u;
+    int last = int(rest - d * (2u * n + d));
+    uint m = n + d;
+    return _f32_bits((((ux + 0x3F800000u) >> 1u) & 0x7F800000u) - 0x800000u - half_ + m + (last > int(m) ? 1u : 0u));
 }
 ";
 

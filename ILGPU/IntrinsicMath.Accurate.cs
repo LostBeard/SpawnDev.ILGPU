@@ -42,10 +42,6 @@ namespace ILGPU
         {
             #region Logarithms
 
-            private const float LogLg1 = 0.6666666269302368f;     // 0x3f2aaaaa
-            private const float LogLg2 = 0.40000972151756287f;    // 0x3eccce13
-            private const float LogLg3 = 0.2849878668785095f;     // 0x3e91e9ee
-            private const float LogLg4 = 0.24279078841209412f;    // 0x3e789e26
             private const float LogLn2Hi = 0.6931381225585938f;   // 0x3f317180
             private const float LogLn2Lo = 9.05800061445916e-06f; // 0x3717f7d1
             private const float LogIvLn2Hi = 1.44287109375f;      // 0x3fb8b000
@@ -56,55 +52,52 @@ namespace ILGPU
             private const float LogLog10Of2Lo = 7.903415166765626e-07f; // 0x355427db
 
             /// <summary>
-            /// Splits a positive finite x into 2^k (1 + f) with sqrt(2)/2 &lt; 1 + f &lt; sqrt(2)
-            /// and evaluates the shared kernel: s = f / (2 + f), R(s^2), hfsq = f^2 / 2.
+            /// Splits a positive finite x into 2^k (1 + f) with sqrt(2)/2 &lt;= 1 + f &lt; sqrt(2):
+            /// log(1 + f) = f - hfsq + tail, hfsq = f^2 / 2.
             /// Returns false (with the result in <paramref name="special"/>) for zero, negative
             /// numbers, infinity and NaN.
             /// </summary>
             private static bool LogReduce(
                 float x,
-                out int k,
+                out float k,
                 out float f,
-                out float s,
                 out float hfsq,
-                out float r,
+                out float tail,
                 out float special)
             {
                 uint ix = Interop.FloatAsInt(x);
-                k = 0;
-                f = s = hfsq = r = special = 0.0f;
-                if (ix < 0x00800000u || (ix >> 31) != 0)
+                k = -127.0f;
+                f = hfsq = tail = special = 0.0f;
+                if (ix - 0x00800000u >= 0x7f000000u)
                 {
                     if ((ix << 1) == 0)
                     {
                         special = float.NegativeInfinity;   // log(+-0) = -inf
                         return false;
                     }
-                    if ((ix >> 31) != 0)
+                    if (ix > 0x80000000u && ix <= 0xff800000u)
                     {
                         special = float.NaN;                // log(negative) = NaN
                         return false;
                     }
-                    // a subnormal number: scale it up
-                    k = -25;
-                    ix = Interop.FloatAsInt(x * 33554432.0f);
-                }
-                else if (ix >= 0x7f800000u)
-                {
-                    special = x;                            // +inf or NaN
-                    return false;
+                    if (ix >= 0x7f800000u)
+                    {
+                        special = x;                        // +inf or NaN
+                        return false;
+                    }
+                    // a subnormal number: ix units of 2^-149
+                    ix = Interop.FloatAsInt((float)(int)ix);
+                    k = -127.0f - 149.0f;
                 }
 
                 // reduce x into [sqrt(2)/2, sqrt(2)]
                 ix += 0x3f800000u - 0x3f3504f3u;
-                k += (int)(ix >> 23) - 0x7f;
-                ix = (ix & 0x007fffffu) + 0x3f3504f3u;
-                f = Interop.IntAsFloat(ix) - 1.0f;
-                s = f / (2.0f + f);
-                float z = s * s;
-                float w = z * z;
-                r = z * (LogLg1 + w * LogLg3) + w * (LogLg2 + w * LogLg4);
-                hfsq = 0.5f * f * f;
+                k += (int)(ix >> 23);
+                f = Interop.IntAsFloat((ix & 0x007fffffu) + 0x3f3504f3u) - 1.0f;
+                float t = f * f;
+                hfsq = 0.5f * t;
+                float q = 0.14220361411571503f + f * (-0.12406203895807266f + f * (0.11883486807346344f + f * (-0.11670244485139847f + f * 0.06749583780765533f)));
+                tail = f * t * (0.3333331346511841f + f * (-0.25000008940696716f + f * (0.2000207155942917f + f * (-0.16667990386486053f + f * q))));
                 return true;
             }
 
@@ -113,10 +106,9 @@ namespace ILGPU
             /// </summary>
             public static float Log(float x)
             {
-                if (!LogReduce(x, out int k, out float f, out float s, out float hfsq, out float r, out float special))
+                if (!LogReduce(x, out float k, out float f, out float hfsq, out float tail, out float special))
                     return special;
-                float dk = k;
-                return s * (hfsq + r) + dk * LogLn2Lo - hfsq + f + dk * LogLn2Hi;
+                return tail + k * LogLn2Lo - hfsq + f + k * LogLn2Hi;
             }
 
             /// <summary>
@@ -125,11 +117,11 @@ namespace ILGPU
             /// </summary>
             public static float Log2(float x)
             {
-                if (!LogReduce(x, out int k, out float f, out float s, out float hfsq, out float r, out float special))
+                if (!LogReduce(x, out float k, out float f, out float hfsq, out float tail, out float special))
                     return special;
                 // f - hfsq in a high part with 12 trailing zero bits (its products below are exact) and a low part
                 float hi = Interop.IntAsFloat(Interop.FloatAsInt(f - hfsq) & 0xfffff000u);
-                float lo = f - hi - hfsq + s * (hfsq + r);
+                float lo = f - hi - hfsq + tail;
                 return (lo + hi) * LogIvLn2Lo + lo * LogIvLn2Hi + hi * LogIvLn2Hi + k;
             }
 
@@ -138,12 +130,11 @@ namespace ILGPU
             /// </summary>
             public static float Log10(float x)
             {
-                if (!LogReduce(x, out int k, out float f, out float s, out float hfsq, out float r, out float special))
+                if (!LogReduce(x, out float k, out float f, out float hfsq, out float tail, out float special))
                     return special;
                 float hi = Interop.IntAsFloat(Interop.FloatAsInt(f - hfsq) & 0xfffff000u);
-                float lo = f - hi - hfsq + s * (hfsq + r);
-                float dk = k;
-                return dk * LogLog10Of2Lo + (lo + hi) * LogIvLn10Lo + lo * LogIvLn10Hi + hi * LogIvLn10Hi + dk * LogLog10Of2Hi;
+                float lo = f - hi - hfsq + tail;
+                return k * LogLog10Of2Lo + (lo + hi) * LogIvLn10Lo + lo * LogIvLn10Hi + hi * LogIvLn10Hi + k * LogLog10Of2Hi;
             }
 
             private const double LogLn2HiD = 6.93147180369123816490e-01;     // 0x3fe62e42 fee00000
@@ -156,8 +147,8 @@ namespace ILGPU
             private const double LogLog10Of2LoD = 3.69423907715893078616e-13; // 0x3d59fef3 11f12b36
 
             /// <summary>
-            /// The double version of <see cref="LogReduce(float, out int, out float, out float,
-            /// out float, out float, out float)"/> (musl log.c): Lg1 to Lg7.
+            /// Splits a positive finite x into 2^k (1 + f) with sqrt(2)/2 &lt; 1 + f &lt; sqrt(2) and evaluates
+            /// s = f / (2 + f), R(s^2) and hfsq = f^2 / 2 (musl log.c, Lg1 to Lg7).
             /// </summary>
             private static bool LogReduce(
                 double x,
