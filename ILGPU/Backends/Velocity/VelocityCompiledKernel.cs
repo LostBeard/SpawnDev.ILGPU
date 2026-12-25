@@ -49,10 +49,12 @@ namespace ILGPU.Backends.Velocity
             ImmutableArray<FieldInfo> parameterFields,
             int allocatedSharedMemorySize,
             bool usesGroupSynchronization,
+            bool usesWarpBarriers,
             bool mayThrow)
             : base(context, entryPoint, null)
         {
             UsesGroupSynchronization = usesGroupSynchronization;
+            UsesWarpBarriers = usesWarpBarriers;
             MayThrow = mayThrow;
             KernelMethod = kernelMethod;
             ParametersType = parametersType;
@@ -94,6 +96,12 @@ namespace ILGPU.Backends.Velocity
         /// True if the kernel contains barriers (its groups are limited to one warp).
         /// </summary>
         internal bool UsesGroupSynchronization { get; }
+
+        /// <summary>
+        /// True if the kernel contains barriers of a warp. They cost nothing in Velocity's
+        /// code; as .NET code each of them stops every thread of the warp.
+        /// </summary>
+        internal bool UsesWarpBarriers { get; }
 
         /// <summary>
         /// True if the kernel throws exceptions in .NET. It never runs as .NET code then: it

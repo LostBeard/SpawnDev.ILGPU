@@ -223,6 +223,7 @@ namespace ILGPU.Backends.Velocity
                 module.ParameterFields,
                 module.SharedAllocationSize,
                 module.UsesGroupSynchronization,
+                module.UsesWarpBarriers,
                 module.MayThrow);
         }
     }

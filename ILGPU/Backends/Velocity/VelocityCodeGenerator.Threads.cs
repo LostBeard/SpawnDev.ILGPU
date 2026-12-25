@@ -305,6 +305,15 @@ namespace ILGPU.Backends.Velocity
         /// <inheritdoc />
         public void GenerateCode(Barrier barrier)
         {
+            // The lanes of a warp are one vector of one thread: they are always at the
+            // same place, and see what the others stored before. As a barrier of the
+            // group it met another barrier of a warp with a different number of steps
+            if (barrier.Kind == BarrierKind.WarpLevel)
+            {
+                Module.UsesWarpBarriers = true;
+                return;
+            }
+
             Module.UsesGroupSynchronization = true;
             Specializer.Barrier(Emitter);
         }

@@ -25,6 +25,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `Algorithms_Optimizer`.
 - **Wasm: warps that take different numbers of steps.** A thread that had ended while another warp of its group went on never came back from its next call, so `RNG.FillUniform` and `CreatePermutation` hung until the
   dispatcher gave up after two minutes; and a warp with fewer `Warp.Barrier()` steps than the others passed the next `Group.Barrier()` without waiting for them. Test `GroupModel_WarpsWithDifferentSteps`.
+- **Velocity: `Warp.Barrier()` waits for the threads of its warp only.** It waited for the whole group, so warps that take different numbers of steps passed each other's barriers, and a `Group.Barrier()` behind them let threads
+  read shared memory too early. It costs nothing now, which makes random numbers (`RNGView.Next`) faster. Test `GroupModel_WarpsWithDifferentSteps`.
 - **Wasm:** `LongIndex2D` and `LongIndex3D` as kernel arguments. Test `GroupModel_ExplicitLaunch_FirstArgumentOfAnyType`.
 - **WebGPU: the same view for several parameters.** `multiply(n, target, source, source)` and kernels that work in place, `scale(n, data, data)`, were refused ("Storage buffer aliasing detected"), because WebGPU does not
   take one buffer for two bindings that may be written. Such a launch gets a variant of the shader in which the two are one binding. Overlapping parts of a buffer are fine, too, when the kernel only reads them. Only a

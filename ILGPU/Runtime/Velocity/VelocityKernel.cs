@@ -99,7 +99,7 @@ namespace ILGPU.Runtime.Velocity
             : base(accelerator, kernel, launcher)
         {
             KernelEntryPoint = kernel.CreateKernelEntryPoint();
-            hostEligible = !kernel.UsesGroupSynchronization && !kernel.MayThrow && !kernel.EntryPoint.SharedMemory.HasSharedMemory;
+            hostEligible = !kernel.UsesGroupSynchronization && !kernel.UsesWarpBarriers && !kernel.MayThrow && !kernel.EntryPoint.SharedMemory.HasSharedMemory;
             CustomGroupSize = 0;
         }
 
