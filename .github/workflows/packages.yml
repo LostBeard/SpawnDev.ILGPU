@@ -46,3 +46,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: packages, path: packages }
       - run: python .github/scripts/use_packages.py packages ${{ needs.pack.outputs.version }}
+
+  # The console tests, built: a machine with a GPU runs them without building anything (Scripts/ConsoleTests/console_tests.py <folder>/SpawnDev.ILGPU.DemoConsole CudaTests.)
+  console:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
+      - run: git rev-parse HEAD > SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/commit.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: console, path: SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0, retention-days: 7 }
