@@ -80,12 +80,17 @@ namespace ILGPU.Algorithms.ScanReduceOperations
         #region Properties
 
         /// <summary>
-        /// The left boundary.
+        /// The left boundary: the value of the first thread of the group.
         /// </summary>
         public T LeftBoundary { get; }
 
         /// <summary>
-        /// The right boundary.
+        /// The right boundary. After an inclusive scan it is the result of the scan of all
+        /// values. After an exclusive scan it is what
+        /// <see cref="GroupExtensions.ExclusiveScanNextIteration{T, TScanOperation}(T, T, T)"/>
+        /// takes, with or without the value of the last thread, depending on the backend: use
+        /// <see cref="GroupExtensions.ExclusiveScanWithTotal{T, TScanOperation}(T, out T)"/>
+        /// for the result of all values.
         /// </summary>
         public T RightBoundary { get; }
 

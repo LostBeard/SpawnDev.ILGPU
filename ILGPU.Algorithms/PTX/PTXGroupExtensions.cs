@@ -258,11 +258,16 @@ namespace ILGPU.Algorithms.PTX
             where TScanOperation : struct, IScanReduceOperation<T>
             where TScanImplementation : struct, IScanImplementation<T, TScanOperation>
         {
+            // The shared memory of the scan has the right boundary of each warp only
+            var first = SharedMemory.Allocate<T>(1);
+            if (Group.LinearIndex == 0)
+                first[0] = value;
+
             var result = ComputeScan<T, TScanOperation, TScanImplementation>(
                 value,
                 out var sharedMemory);
             boundaries = new ScanBoundaries<T>(
-                sharedMemory[0],
+                first[0],
                 sharedMemory[(Group.Dimension.Size - 1) / Warp.WarpSize]);
             Group.Barrier();
             return result;
@@ -334,10 +339,14 @@ namespace ILGPU.Algorithms.PTX
             where TScanOperation : struct, IScanReduceOperation<T>
         {
             // The right boundary of this backend's exclusive scan is the total
-            T result = ExclusiveScanWithBoundaries<T, TScanOperation>(
-                value,
-                out var boundaries);
-            total = boundaries.RightBoundary;
+            var result = ComputeScan<
+                T,
+                TScanOperation,
+                ExclusiveScanImplementation<T, TScanOperation>>(
+                    value,
+                    out var sharedMemory);
+            total = sharedMemory[(Group.Dimension.Size - 1) / Warp.WarpSize];
+            Group.Barrier();
             return result;
         }
 
