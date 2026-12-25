@@ -167,7 +167,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task GlobalInclusiveScanHighTrialTest() => await RunTest(async accelerator =>
         {
             const int n = 16384;       // 64 tiles at groupDim=256 — many cross-tile boundary carries
-            const int iterations = 300;
+            // The race this looks for is one of Wasm's workers. The CPU accelerator switches threads of the operating system at every barrier: 0.8 to
+            // 2 s a scan, 250 to over 600 s for all of them. With 40 a run that takes its whole time hangs and is not just on a slow machine.
+            int iterations = accelerator.AcceleratorType == AcceleratorType.CPU ? 40 : 300;
             var input = new int[n];
             for (int i = 0; i < n; i++) input[i] = 1; // all-1s => output[i] == i+1 (trivial CPU oracle)
 

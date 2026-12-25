@@ -32,10 +32,9 @@ jobs:
     - uses: actions/setup-dotnet@v5
       with: { dotnet-version: 10.0.x }
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
-    # The Windows machine needs more than the 600 s which GlobalInclusiveScanHighTrialTest allows itself on the CPU accelerator (518 s on Linux here, 253 s on 12 threads)
     # Two scalar lanes need 100 to 530 s for each of the sorts with millions of keys (four cores): the other Velocity lanes run them, small sorts run here
     - run: |
-        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ matrix.tests }}" --repeat ${{ inputs.repeat || 3 }} --one RadixSort,ScanHighTrial ${{ matrix.os == 'windows-latest' && matrix.tests == 'CPUTests.' && '--skip ScanHighTrial' || '' }} ${{ matrix.tests == 'VelocityScalar2Tests.' && '--skip 1_4MTest,2MTest,4MTest,DescendingOddCountTest,WithSentinelsTest,RepeatedResortTest,HeavyDuplicateKeysTest,ThresholdProbeTest,SpawnSceneSimulationTest' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ matrix.tests }}" --repeat ${{ inputs.repeat || 3 }} --one RadixSort,ScanHighTrial ${{ matrix.tests == 'VelocityScalar2Tests.' && '--skip 1_4MTest,2MTest,4MTest,DescendingOddCountTest,WithSentinelsTest,RepeatedResortTest,HeavyDuplicateKeysTest,ThresholdProbeTest,SpawnSceneSimulationTest' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
 
   opencl:
     if: "!inputs.tests || startsWith(inputs.tests, 'OpenCLTests')"
