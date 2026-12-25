@@ -12,7 +12,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     {
         const int AlignToLength = 50, AlignToElements = 64 / sizeof(int);
 
-        static void AlignToCopyKernel(Index1D i, ArrayView<int> prefix, ArrayView<int> main, ArrayView<int> o) => o[i] = i < prefix.Length ? prefix[i] : main[i - prefix.Length];
+        static void AlignToCopyKernel(Index1D i, ArrayView<int> part, ArrayView<int> o, int at) => o[at + i] = part[i];
 
         static void AlignToKernel(Index1D i, ArrayView<int> values, ArrayView<int> o)
         {
@@ -25,15 +25,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task Views_AlignTo_OfASubViewOnTheHost() => await RunTest(async accelerator =>
         {
             using var values = accelerator.Allocate1D(Enumerable.Range(0, 100).ToArray()); using var o = accelerator.Allocate1D<int>(AlignToLength);
-            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>>(AlignToCopyKernel); long aligned = -1;
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(AlignToCopyKernel); long aligned = -1;
             for (int start = 0; start < 20; start++)
             {
                 var (prefix, main) = values.View.AsContiguous().SubView(start, AlignToLength).AlignTo(64);
                 if (prefix.Length < 0 || prefix.Length >= AlignToElements || prefix.Length + main.Length != AlignToLength) throw new Exception($"start {start}: {prefix.Length} and {main.Length} elements");
                 long at = (start + prefix.Length) % AlignToElements; if (aligned < 0) aligned = at;
                 if (at != aligned) throw new Exception($"start {start}: the aligned part begins at element {start + prefix.Length}, which is not aligned like the one of start 0");
-                if (prefix.Length == 0) continue;     // an empty view cannot be passed on every backend
-                kernel(AlignToLength, prefix, main, o.View); await accelerator.SynchronizeAsync();
+                if (prefix.Length > 0) kernel(prefix.IntLength, prefix, o.View, 0);
+                kernel(main.IntLength, main, o.View, prefix.IntLength); await accelerator.SynchronizeAsync();
                 var got = await o.CopyToHostAsync<int>();
                 for (int i = 0; i < got.Length; i++) if (got[i] != start + i) throw new Exception($"start {start}: element {i} is {got[i]}, expected {start + i}");
             }

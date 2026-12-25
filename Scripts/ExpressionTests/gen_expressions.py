@@ -241,11 +241,13 @@ o.append('''
                 accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>>(FloatExpressionKernel<T>)(n * n, values.View, result.View);
                 await accelerator.SynchronizeAsync();
                 var got = await result.CopyToHostAsync<float>();
-                int wrong = 0; string first = "";
+                int wrong = 0; string first = ""; bool shader = accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL;
                 for (int i = 0; i < got.Length; i++)
                 {
                     float x = FloatOperands[i / n], y = FloatOperands[i % n], want = default(T).Get(x, y);
                     bool same = float.IsNaN(want) ? float.IsNaN(got[i]) : BitConverter.SingleToInt32Bits(got[i]) == BitConverter.SingleToInt32Bits(want);
+                    // a shader may leave out the sign of zero, NaN and infinity, and may regroup additions and multiplications
+                    if (shader) same = float.IsSubnormal(want) || x - x != 0f || y - y != 0f || want - want != 0f || MathF.Abs(got[i] - want) <= 2e-7f * MathF.Abs(want);
                     if (!same && wrong++ == 0) first = $"x = {x:R}, y = {y:R} gives {got[i]:R}, .NET {want:R}";
                 }
                 return wrong == 0 ? "" : $"[{text}]: {wrong} of {got.Length} wrong, {first}\\n";

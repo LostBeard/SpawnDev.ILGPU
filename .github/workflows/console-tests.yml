@@ -39,3 +39,26 @@ jobs:
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
         for t in CPUTests.LongBuffer_UnsignedIndex VelocityTests.LongBuffer_UnsignedIndex; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
+  shaders:
+    name: shaders of some kernels
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-dotnet@v4
+      with: { dotnet-version: 10.0.x }
+    - run: |
+        echo '{"sdk":{"version":"10.0.100","rollForward":"latestFeature"}}' > ../global.json
+        dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
+        mkdir -p ../s/refs && cp SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/*.dll ../s/refs/
+        dotnet build Scripts/WgslScreen/Screen/Screen.csproj -c Release --nologo -v q -clp:ErrorsOnly -o ../s/tool -p:RefsDir="$(cygpath -w "$PWD/../s/refs")" -p:BaseIntermediateOutputPath="$(cygpath -m "$PWD/../obj")/"
+        set +e
+        for k in wgsl: subgroups:--subgroups glsl:--webgl; do
+          ../s/tool/Screen.exe ../s/refs/SpawnDev.ILGPU.Demo.Shared.dll BackendTestBase "LayoutSizedKernel|LayoutPackedAnywayKernel|SwapLocalArraysKernel|WgRoundsKernel|Interlocked32Kernel|SmallStaticsKernel" shaders/${k%%:*} --refs ../s/refs ${k#*:} 2>&1 | tail -4
+        done
+        ls -R shaders | head -60
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with: { name: shaders, path: shaders }

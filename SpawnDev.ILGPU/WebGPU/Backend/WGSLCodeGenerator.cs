@@ -4453,7 +4453,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
 
-        /// <summary>Emits <c>atomicCompareExchangeWeak(...).old_value</c> for 32-bit values.</summary>
+        /// <summary>
+        /// Emits a compare-exchange of 32-bit values. WGSL has only the weak one, which may fail without a reason and then returns the
+        /// compared value as if it had stored the new one: it is repeated until it stored the value or read another one.
+        /// </summary>
         /// <param name="value">The IR value.</param>
         /// <exception cref="NotSupportedException">The value is a 64-bit integer (WGSL has no 64-bit CAS).</exception>
         public virtual void GenerateCode(AtomicCAS value)
@@ -4476,7 +4479,20 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
 
             Declare(target);
-            AppendLine($"{target} = atomicCompareExchangeWeak({ptr}, {cmp}, {val}).old_value;");
+            // the memory of uint and float atomics is atomic<u32>
+            bool isWord = targetType == "f32" || IsUnsignedAtomicTarget(value.Target);
+            string compare = isWord ? BitcastToU32($"{cmp}", cmp.Type) : $"{cmp}";
+            string stored = isWord ? BitcastToU32($"{val}", val.Type) : $"{val}";
+            string result = $"_cas_{target.Name}", old = $"_cas_old_{target.Name}";
+            AppendLine($"var {old} = {compare};");
+            AppendLine("loop {");
+            PushIndent();
+            AppendLine($"let {result} = atomicCompareExchangeWeak({ptr}, {compare}, {stored});");
+            AppendLine($"{old} = {result}.old_value;");
+            AppendLine($"if ({result}.exchanged || {old} != {compare}) {{ break; }}");
+            PopIndent();
+            AppendLine("}");
+            AppendLine($"{target} = {(isWord ? BitcastFromU32(old, target.Type) : old)};");
         }
 
 

@@ -70,6 +70,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Atomic_Interlocked64_LikeTheHost() => await RunEmulatedTest(async accelerator =>
         {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGPU) throw new UnsupportedTestException("WGSL has no 64-bit compare-exchange (the backend refuses it with an error)");
             const int n = 40; var a = Enumerable.Range(0, n * InterlockedCells).Select(x => (long)x).ToArray(); var u = a.Select(x => (ulong)x).ToArray(); var r = new long[a.Length]; var ru = new ulong[a.Length];
             using var da = accelerator.Allocate1D(a); using var dr = accelerator.Allocate1D(r); using var du = accelerator.Allocate1D(u); using var dru = accelerator.Allocate1D(ru);
             accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<long>, ArrayView<long>, ArrayView<ulong>, ArrayView<ulong>>(Interlocked64Kernel)(n, da.View, dr.View, du.View, dru.View);

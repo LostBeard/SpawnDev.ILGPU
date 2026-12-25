@@ -53,6 +53,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             {
                 int a = v[i / n], b = v[i % n], want = (a == b ? 1 | 8 : 4) | (Interop.IntAsFloat((uint)a).Equals(Interop.IntAsFloat((uint)b)) ? 2 : 0) | (a == 0 && b == 0 ? 16 : 0) | 32; // two NaNs are equal here
                 if (VectorEqualityValue(a, b) != want) throw new Exception($"host: {a}, {b} gives {VectorEqualityValue(a, b)}, expected {want}");
+                bool tiny = accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL && (float.IsSubnormal(Interop.IntAsFloat((uint)a)) || float.IsSubnormal(Interop.IntAsFloat((uint)b)));
+                if (tiny) { got[i] &= ~2; want &= ~2; }     // a shader may take the smallest floats for zero
                 if (got[i] != want) throw new Exception($"{a}, {b} gives {got[i]}, expected {want}");
             }
         });
