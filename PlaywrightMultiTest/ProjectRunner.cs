@@ -1515,8 +1515,8 @@ namespace PlaywrightMultiTest
             else if (blazor?.Page != null)
             {
                 var nonWasm = blazor.Tests.Where(t => t.TestTypeName != null && !IsWasm(t) && !IsDeviceExclusive(t)).ToList();
-                LogStatus($"Phase A browser non-Wasm lane: {nonWasm.Count} tests (sequential on shared page)");
-                phaseA.Add(RunLaneSequentialAsync(nonWasm, blazor));
+                LogStatus($"Phase A browser non-Wasm lanes: {nonWasm.Count} tests (sequential, each test class on a page of its own)");
+                phaseA.Add(RunBrowserLanesAsync(nonWasm, blazor));
             }
 
             await Task.WhenAll(phaseA).ConfigureAwait(false);
@@ -1536,8 +1536,8 @@ namespace PlaywrightMultiTest
                 // run: 671 Wasm tests all failed with that exact message once the crash hit).
                 // A fresh page for the isolated, memory-heavy Wasm phase gives it a clean heap.
                 //
-                // ONLY recycle here, at this one natural quiescent point (all of Phase A's work
-                // is fully drained) - NOT periodically mid-lane. A first attempt recycled every
+                // ONLY recycle here and between two test classes (RunBrowserLanesAsync), where all of the
+                // page's work is drained - NOT periodically mid-lane. A first attempt recycled every
                 // 500 tests DURING Phase A and that made things categorically worse: recycling
                 // while WebGPU resources from the immediately-preceding dispatches are still
                 // live crashed the browser CONTEXT itself (not just the page), and because that
@@ -1615,6 +1615,22 @@ namespace PlaywrightMultiTest
             catch (Exception ex)
             {
                 LogStatus($"Per-test durations not written: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Runs the browser tests class by class, each on a fresh page. A page's .NET heap never shrinks and ends at 2 GB: WebGPUTests, WebGPUNoSubgroupsTests
+        /// and WebGLTests shared one, the first two left it at 2 GB, and six large WebGL tests failed with OutOfMemoryException (gate of 5.4.99,
+        /// 2026-12-25). WebGLTests alone needs 775 MB.
+        /// </summary>
+        private async Task RunBrowserLanesAsync(List<ProjectTest> tests, TestableBlazorWasm blazor)
+        {
+            bool first = true;
+            foreach (var lane in tests.GroupBy(t => t.TestTypeName))
+            {
+                if (!first) await RecyclePageAsync(blazor).ConfigureAwait(false);
+                first = false;
+                await RunLaneSequentialAsync(lane.ToList(), blazor).ConfigureAwait(false);
             }
         }
 
