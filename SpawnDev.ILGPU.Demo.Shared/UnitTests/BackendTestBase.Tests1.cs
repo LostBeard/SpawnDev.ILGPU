@@ -67,6 +67,39 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             dst[i] = (x == float.PositiveInfinity || x == float.NegativeInfinity) ? 1f : 0f;
         }
 
+        // Constants of a kernel come out bit for bit. The largest float arrived as infinity on WebGL: nine decimal digits of it are more than it
+        private static void FloatLiteralsKernel(Index1D i, ArrayView<float> o)
+        {
+            float x = 7;
+            switch (i.X)
+            {
+                case 0: x = float.MaxValue; break;
+                case 1: x = float.MinValue; break;
+                case 2: x = 3.40282326E+38f; break;
+                case 3: x = 1.17549435E-38f; break;
+                case 4: x = 0.1f; break;
+                case 5: x = -1f / 3; break;
+                case 6: x = 16777215f; break;
+                case 7: x = -0f; break;
+                case 8: x = 1.00000012f; break;
+                case 9: x = 0.99999994f; break;
+                case 10: x = -8.589935E+09f; break;
+                case 11: x = 1E-30f; break;
+            }
+            o[i] = x;
+        }
+
+        [TestMethod]
+        public async Task FloatLiterals_BitForBit() => await RunTest(async accelerator =>
+        {
+            float[] expected = { float.MaxValue, float.MinValue, 3.40282326E+38f, 1.17549435E-38f, 0.1f, -1f / 3, 16777215f, -0f, 1.00000012f, 0.99999994f, -8.589935E+09f, 1E-30f, 7 };
+            using var o = accelerator.Allocate1D<float>(expected.Length);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>>(FloatLiteralsKernel)(expected.Length, o.View); await accelerator.SynchronizeAsync();
+            var got = await o.CopyToHostAsync<float>(); string wrong = "";
+            for (int i = 0; i < expected.Length; i++) if (BitConverter.SingleToInt32Bits(got[i]) != BitConverter.SingleToInt32Bits(expected[i])) wrong += $" {expected[i]:G9} arrives as {got[i]:G9};";
+            if (wrong != "") throw new Exception(wrong);
+        });
+
         [TestMethod]
         public async Task DoubleInfinityLiteralTest() => await RunTest(async accelerator =>
         {
