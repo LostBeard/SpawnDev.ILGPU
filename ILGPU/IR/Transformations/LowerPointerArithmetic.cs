@@ -338,16 +338,15 @@ namespace ILGPU.IR.Transformations
                         Resolve(value);
                     else if (value is PointerAsIntCast cast)
                         Resolve(cast.Value.Resolve());
-                    else if (value is CompareValue { Left: var left, Right: var right } &&
-                        left.Type is PointerType && right.Type is PointerType)
-                    {
-                        Resolve(left.Resolve());
-                        Resolve(right.Resolve());
-                    }
                 }
                 CompletePhis();
 
                 bool result = false;
+                foreach (var value in values)
+                {
+                    if (value is CompareValue compare)
+                        result |= Lower(compare);
+                }
                 foreach (var value in values)
                 {
                     result |= value switch
@@ -356,7 +355,6 @@ namespace ILGPU.IR.Transformations
                         Store store when moved.Contains(store.Target.Resolve()) =>
                             Lower(store),
                         PointerAsIntCast cast => Lower(cast),
-                        CompareValue compare => Lower(compare),
                         _ => false,
                     };
                 }
@@ -1125,11 +1123,13 @@ namespace ILGPU.IR.Transformations
                 return true;
             }
 
+            /// <summary>Two addresses of one view: their indices are compared.</summary>
             private bool Lower(CompareValue compare)
             {
-                if (!(compare.Left.Type is PointerType) || !(compare.Right.Type is PointerType) ||
-                    forms[compare.Left.Resolve()] is not { } left ||
-                    forms[compare.Right.Resolve()] is not { } right ||
+                if (compare.Left.Resolve() is not PointerAsIntCast leftAddress ||
+                    compare.Right.Resolve() is not PointerAsIntCast rightAddress ||
+                    forms[leftAddress.Value.Resolve()] is not { } left ||
+                    forms[rightAddress.Value.Resolve()] is not { } right ||
                     !left.Root.Matches(right.Root))
                 {
                     return false;

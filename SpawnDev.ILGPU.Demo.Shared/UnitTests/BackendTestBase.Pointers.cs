@@ -44,6 +44,17 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
         static unsafe void PtrChosen(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { fixed (int* p = &v[0]) { int* q = i.X % 3 == 1 ? p + 5 : p + i; o[i] = q[2] + 3 * *(short*)(q + 1); } }
         static unsafe void PtrBool(Index1D i, ArrayView<int> v, ArrayView<PointerFields> s, ArrayView<int> o) { bool x = v[i] > 0, y = false; *(byte*)&y = (byte)(i.X % 2); o[i] = *(byte*)&x + (y ? 10 : 20); }
+        // The example of Docs/kernels.md
+        static unsafe void PtrDocs(Index1D i, ArrayView<int> data, ArrayView<PointerFields> s, ArrayView<int> output)
+        {
+            fixed (int* p = &data[0])
+            {
+                int sum = 0;
+                for (int* q = p; q < p + 4; q++) sum += *q;
+                byte second = ((byte*)(p + i))[1];
+                output[i] = sum + second;
+            }
+        }
 
         // What the kernels have to give, from the C# meaning of the expressions
         static byte PtrByte(int[] v, int at) => (byte)(v[at / 4] >> (at % 4 * 8));
@@ -100,6 +111,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await PointerCase(accelerator, "stackalloc", PtrStack, PointerStack, r);
                 await PointerCase(accelerator, "a chosen pointer", PtrChosen, (i, v, s) => v[(i % 3 == 1 ? 5 : i) + 2] + 3 * (short)v[(i % 3 == 1 ? 5 : i) + 1], r);
                 await PointerCase(accelerator, "a bool as a byte", PtrBool, (i, v, s) => (v[i] > 0 ? 1 : 0) + (i % 2 == 1 ? 10 : 20), r);
+                await PointerCase(accelerator, "a loop that compares pointers", PtrDocs, (i, v, s) => v[0] + v[1] + v[2] + v[3] + (byte)(v[i] >> 8), r);
             }
             if (r.Length > 0) throw new Exception(r.ToString());
         });

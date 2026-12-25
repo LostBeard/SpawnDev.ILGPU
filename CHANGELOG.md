@@ -28,6 +28,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   stay debug assertions. `HostCheck` is public for your own code that runs in both places. `view.SubView(view.Length)`, the empty rest, is allowed, as with a span. Test `HostChecks_ThrowInsteadOfEndingTheProgram`.
 - **A launch with a negative size, or one over the range of an int, is refused by every backend.** In the browser it was not: `kernel(-5000000)` on WebGPU became a launch of thousands of millions of threads, and one over 2^32 + 16
   threads ran the first 16. `new KernelConfig(new Index2D(-2, -3), ..)` was taken as 6 groups. Test `ImpossibleLaunch_Throws`.
+- **FIX (Velocity): a `bool` that a kernel stored was the byte 255, not 1.** `if (buffer[i])` was right on the host, but `buffer[i] == true`, comparing arrays and counting the bytes were not. Test `Bools_InMemory_AreOne`.
+- **FIX: `ReconstructFromElementIndex` of the general strides.** It ignored the stride in 1D, divided the wrong coordinate in 2D and multiplied the strides in 3D. Test `Strides_General_ElementBackToIndex`.
 
 ## 5.4.97 (forks 2.4.53) - unreleased
 

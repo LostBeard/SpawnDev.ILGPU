@@ -614,6 +614,12 @@ namespace ILGPU.Backends.Velocity
             switch (basicValueType)
             {
                 case BasicValueType.Int1:
+                    // All bits of a lane are set for true (see Load): in memory it is 1, as .NET and every other backend have it
+                    emitter.Emit(OpCodes.Ldc_I4_1);
+                    ConvertScalarTo32(emitter, VelocityWarpOperationMode.I);
+                    BinaryOperation32(emitter, BinaryArithmeticKind.And, VelocityWarpOperationMode.U);
+                    Store8(emitter);
+                    break;
                 case BasicValueType.Int8:
                     Store8(emitter);
                     break;

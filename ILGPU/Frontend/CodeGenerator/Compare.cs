@@ -89,6 +89,13 @@ namespace ILGPU.Frontend
                 convertFlags = ConvertFlags.SourceUnsigned;
             }
 
+            // Addresses and native integers are compared as numbers
+            if (left.Type.IsPointerType || right.Type.IsPointerType)
+            {
+                left = PointerArithmetic.ToInt64(Builder, Location, left);
+                right = PointerArithmetic.ToInt64(Builder, Location, right);
+            }
+
             // In IL a bool is the integer 0 or 1. It stays a bool here if the other
             // operand is a bool or the constant 0 or 1. Any other integer must not become
             // one: `(flag ? 1 : 0) < 2`, for which optimized IL compares the flag itself

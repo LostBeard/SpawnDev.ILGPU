@@ -432,47 +432,38 @@ namespace ILGPU
             public <#= indexName #> ReconstructFromElementIndex(int elementIndex)
             {
 <#      if (def.Dimension == 1) { #>
-                return new <#= indexName #>(elementIndex);
+                return new <#= indexName #>(elementIndex / <#= IndexDimensions[0] #>Stride);
 <#      } else if (def.Dimension == 2) { #>
-                bool prefer1st =
-                    <#= IndexDimensions[0] #>Stride >
-                    <#= IndexDimensions[1] #>Stride;
-                var index = prefer1st
-                    ? new DenseY(<#= IndexDimensions[0] #>Stride)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseX(<#= IndexDimensions[1] #>Stride)
-                        .ReconstructFromElementIndex(elementIndex);
-                int minDimension = Utilities.Select(
-                    prefer1st,
-                    <#= IndexDimensions[1] #>Stride,
-                    <#= IndexDimensions[0] #>Stride);
-                return new <#= indexName #>(index.X, index.Y / minDimension);
+                // The larger stride first, the rest belongs to the other dimension
+                return <#= IndexDimensions[0] #>Stride > <#= IndexDimensions[1] #>Stride
+                    ? new <#= indexName #>(
+                        elementIndex / <#= IndexDimensions[0] #>Stride,
+                        elementIndex % <#= IndexDimensions[0] #>Stride / <#= IndexDimensions[1] #>Stride)
+                    : new <#= indexName #>(
+                        elementIndex % <#= IndexDimensions[1] #>Stride / <#= IndexDimensions[0] #>Stride,
+                        elementIndex / <#= IndexDimensions[1] #>Stride);
 <#      } else if (def.Dimension == 3) { #>
+                // The largest stride first, the rest belongs to the other dimensions
                 bool prefer1st =
                     <#= IndexDimensions[0] #>Stride >
                     <#= IndexDimensions[2] #>Stride;
                 HostCheck.AssertOperation(
                     !prefer1st &
-                    <#= IndexDimensions[2] #>Stride >
-                    <#= IndexDimensions[1] #>Stride |
+                    <#= IndexDimensions[2] #>Stride >= <#= IndexDimensions[1] #>Stride &
+                    <#= IndexDimensions[1] #>Stride >= <#= IndexDimensions[0] #>Stride |
                     prefer1st &
-                    <#= IndexDimensions[1] #>Stride >
-                    <#= IndexDimensions[2] #>Stride,
-                    "Reconstruction of general 3D strides is not supported");
-                int mainDim = Utilities.Select(
-                    prefer1st,
-                    <#= IndexDimensions[2] #>Stride,
-                    <#= IndexDimensions[0] #>Stride);
-                var index = prefer1st
-                    ? new DenseZY(
-                        <#= IndexDimensions[0] #>Stride * mainDim,
-                        <#= IndexDimensions[1] #>Stride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseXY(
-                        <#= IndexDimensions[1] #>Stride * mainDim,
-                        <#= IndexDimensions[2] #>Stride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex);
-                return index;
+                    <#= IndexDimensions[0] #>Stride >= <#= IndexDimensions[1] #>Stride &
+                    <#= IndexDimensions[1] #>Stride >= <#= IndexDimensions[2] #>Stride,
+                    "The strides of Y have to be between those of X and Z");
+                return prefer1st
+                    ? new <#= indexName #>(
+                        elementIndex / <#= IndexDimensions[0] #>Stride,
+                        elementIndex % <#= IndexDimensions[0] #>Stride / <#= IndexDimensions[1] #>Stride,
+                        elementIndex % <#= IndexDimensions[0] #>Stride % <#= IndexDimensions[1] #>Stride / <#= IndexDimensions[2] #>Stride)
+                    : new <#= indexName #>(
+                        elementIndex % <#= IndexDimensions[2] #>Stride % <#= IndexDimensions[1] #>Stride / <#= IndexDimensions[0] #>Stride,
+                        elementIndex % <#= IndexDimensions[2] #>Stride / <#= IndexDimensions[1] #>Stride,
+                        elementIndex / <#= IndexDimensions[2] #>Stride);
 <#      } else { #>
                 HostCheck.AssertOperation(
                     false,
@@ -490,47 +481,38 @@ namespace ILGPU
             public <#= longIndexName #> ReconstructFromElementIndex(long elementIndex)
             {
 <#      if (def.Dimension == 1) { #>
-                return new <#= longIndexName #>(elementIndex);
+                return new <#= longIndexName #>(elementIndex / <#= IndexDimensions[0] #>Stride);
 <#      } else if (def.Dimension == 2) { #>
-                bool prefer1st =
-                    <#= IndexDimensions[0] #>Stride >
-                    <#= IndexDimensions[1] #>Stride;
-                var index = prefer1st
-                    ? new DenseY(<#= IndexDimensions[0] #>Stride)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseX(<#= IndexDimensions[1] #>Stride)
-                        .ReconstructFromElementIndex(elementIndex);
-                int minDimension = Utilities.Select(
-                    prefer1st,
-                    <#= IndexDimensions[1] #>Stride,
-                    <#= IndexDimensions[0] #>Stride);
-                return new <#= longIndexName #>(index.X, index.Y / minDimension);
+                // The larger stride first, the rest belongs to the other dimension
+                return <#= IndexDimensions[0] #>Stride > <#= IndexDimensions[1] #>Stride
+                    ? new <#= longIndexName #>(
+                        elementIndex / <#= IndexDimensions[0] #>Stride,
+                        elementIndex % <#= IndexDimensions[0] #>Stride / <#= IndexDimensions[1] #>Stride)
+                    : new <#= longIndexName #>(
+                        elementIndex % <#= IndexDimensions[1] #>Stride / <#= IndexDimensions[0] #>Stride,
+                        elementIndex / <#= IndexDimensions[1] #>Stride);
 <#      } else if (def.Dimension == 3) { #>
+                // The largest stride first, the rest belongs to the other dimensions
                 bool prefer1st =
                     <#= IndexDimensions[0] #>Stride >
                     <#= IndexDimensions[2] #>Stride;
                 HostCheck.AssertOperation(
                     !prefer1st &
-                    <#= IndexDimensions[2] #>Stride >
-                    <#= IndexDimensions[1] #>Stride |
+                    <#= IndexDimensions[2] #>Stride >= <#= IndexDimensions[1] #>Stride &
+                    <#= IndexDimensions[1] #>Stride >= <#= IndexDimensions[0] #>Stride |
                     prefer1st &
-                    <#= IndexDimensions[1] #>Stride >
-                    <#= IndexDimensions[2] #>Stride,
-                    "Reconstruction of general 3D strides is not supported");
-                int mainDim = Utilities.Select(
-                    prefer1st,
-                    <#= IndexDimensions[2] #>Stride,
-                    <#= IndexDimensions[0] #>Stride);
-                var index = prefer1st
-                    ? new DenseZY(
-                        <#= IndexDimensions[0] #>Stride * mainDim,
-                        <#= IndexDimensions[1] #>Stride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseXY(
-                        <#= IndexDimensions[1] #>Stride * mainDim,
-                        <#= IndexDimensions[2] #>Stride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex);
-                return index;
+                    <#= IndexDimensions[0] #>Stride >= <#= IndexDimensions[1] #>Stride &
+                    <#= IndexDimensions[1] #>Stride >= <#= IndexDimensions[2] #>Stride,
+                    "The strides of Y have to be between those of X and Z");
+                return prefer1st
+                    ? new <#= longIndexName #>(
+                        elementIndex / <#= IndexDimensions[0] #>Stride,
+                        elementIndex % <#= IndexDimensions[0] #>Stride / <#= IndexDimensions[1] #>Stride,
+                        elementIndex % <#= IndexDimensions[0] #>Stride % <#= IndexDimensions[1] #>Stride / <#= IndexDimensions[2] #>Stride)
+                    : new <#= longIndexName #>(
+                        elementIndex % <#= IndexDimensions[2] #>Stride % <#= IndexDimensions[1] #>Stride / <#= IndexDimensions[0] #>Stride,
+                        elementIndex % <#= IndexDimensions[2] #>Stride / <#= IndexDimensions[1] #>Stride,
+                        elementIndex / <#= IndexDimensions[2] #>Stride);
 <#      } else { #>
                 HostCheck.AssertOperation(
                     false,

@@ -403,7 +403,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public Index1D ReconstructFromElementIndex(int elementIndex)
             {
-                return new Index1D(elementIndex);
+                return new Index1D(elementIndex / XStride);
             }
 
             /// <summary>
@@ -414,7 +414,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public LongIndex1D ReconstructFromElementIndex(long elementIndex)
             {
-                return new LongIndex1D(elementIndex);
+                return new LongIndex1D(elementIndex / XStride);
             }
 
             /// <summary>
@@ -857,19 +857,14 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public Index2D ReconstructFromElementIndex(int elementIndex)
             {
-                bool prefer1st =
-                    XStride >
-                    YStride;
-                var index = prefer1st
-                    ? new DenseY(XStride)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseX(YStride)
-                        .ReconstructFromElementIndex(elementIndex);
-                int minDimension = Utilities.Select(
-                    prefer1st,
-                    YStride,
-                    XStride);
-                return new Index2D(index.X, index.Y / minDimension);
+                // The larger stride first, the rest belongs to the other dimension
+                return XStride > YStride
+                    ? new Index2D(
+                        elementIndex / XStride,
+                        elementIndex % XStride / YStride)
+                    : new Index2D(
+                        elementIndex % YStride / XStride,
+                        elementIndex / YStride);
             }
 
             /// <summary>
@@ -880,19 +875,14 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public LongIndex2D ReconstructFromElementIndex(long elementIndex)
             {
-                bool prefer1st =
-                    XStride >
-                    YStride;
-                var index = prefer1st
-                    ? new DenseY(XStride)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseX(YStride)
-                        .ReconstructFromElementIndex(elementIndex);
-                int minDimension = Utilities.Select(
-                    prefer1st,
-                    YStride,
-                    XStride);
-                return new LongIndex2D(index.X, index.Y / minDimension);
+                // The larger stride first, the rest belongs to the other dimension
+                return XStride > YStride
+                    ? new LongIndex2D(
+                        elementIndex / XStride,
+                        elementIndex % XStride / YStride)
+                    : new LongIndex2D(
+                        elementIndex % YStride / XStride,
+                        elementIndex / YStride);
             }
 
             /// <summary>
@@ -1374,31 +1364,27 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public Index3D ReconstructFromElementIndex(int elementIndex)
             {
+                // The largest stride first, the rest belongs to the other dimensions
                 bool prefer1st =
                     XStride >
                     ZStride;
                 HostCheck.AssertOperation(
                     !prefer1st &
-                    ZStride >
-                    YStride |
+                    ZStride >= YStride &
+                    YStride >= XStride |
                     prefer1st &
-                    YStride >
-                    ZStride,
-                    "Reconstruction of general 3D strides is not supported");
-                int mainDim = Utilities.Select(
-                    prefer1st,
-                    ZStride,
-                    XStride);
-                var index = prefer1st
-                    ? new DenseZY(
-                        XStride * mainDim,
-                        YStride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseXY(
-                        YStride * mainDim,
-                        ZStride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex);
-                return index;
+                    XStride >= YStride &
+                    YStride >= ZStride,
+                    "The strides of Y have to be between those of X and Z");
+                return prefer1st
+                    ? new Index3D(
+                        elementIndex / XStride,
+                        elementIndex % XStride / YStride,
+                        elementIndex % XStride % YStride / ZStride)
+                    : new Index3D(
+                        elementIndex % ZStride % YStride / XStride,
+                        elementIndex % ZStride / YStride,
+                        elementIndex / ZStride);
             }
 
             /// <summary>
@@ -1409,31 +1395,27 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public LongIndex3D ReconstructFromElementIndex(long elementIndex)
             {
+                // The largest stride first, the rest belongs to the other dimensions
                 bool prefer1st =
                     XStride >
                     ZStride;
                 HostCheck.AssertOperation(
                     !prefer1st &
-                    ZStride >
-                    YStride |
+                    ZStride >= YStride &
+                    YStride >= XStride |
                     prefer1st &
-                    YStride >
-                    ZStride,
-                    "Reconstruction of general 3D strides is not supported");
-                int mainDim = Utilities.Select(
-                    prefer1st,
-                    ZStride,
-                    XStride);
-                var index = prefer1st
-                    ? new DenseZY(
-                        XStride * mainDim,
-                        YStride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseXY(
-                        YStride * mainDim,
-                        ZStride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex);
-                return index;
+                    XStride >= YStride &
+                    YStride >= ZStride,
+                    "The strides of Y have to be between those of X and Z");
+                return prefer1st
+                    ? new LongIndex3D(
+                        elementIndex / XStride,
+                        elementIndex % XStride / YStride,
+                        elementIndex % XStride % YStride / ZStride)
+                    : new LongIndex3D(
+                        elementIndex % ZStride % YStride / XStride,
+                        elementIndex % ZStride / YStride,
+                        elementIndex / ZStride);
             }
 
             /// <summary>

@@ -35,7 +35,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Throws<IndexOutOfRangeException>("2D SubView", () => plane.View.SubView(new Index2D(2, 1), new Index2D(3, 1)));
             Throws<OverflowException>("ToIntIndex", () => new LongIndex1D(5_000_000_000).ToIntIndex());
             Throws<ArgumentOutOfRangeException>("a stride of 0", () => new Stride2D.DenseX(0));
-            Throws<InvalidOperationException>("a general stride", () => new Stride1D.General(new Index1D(2)).ReconstructFromElementIndex(3));
+            Throws<InvalidOperationException>("a general stride", () => new Stride2D.General(new Index2D(1, 8)).ReconstructFromElementIndex(3));
             Throws<ArgumentOutOfRangeException>("XorShift32(0)", () => new XorShift32(0));
             if (accelerator.AcceleratorType is AcceleratorType.CPU or AcceleratorType.Velocity)
             {

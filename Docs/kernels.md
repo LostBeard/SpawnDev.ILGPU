@@ -619,6 +619,38 @@ var config = SharedMemoryConfig.RequestDynamic<int>(groupSize);
 kernel((gridDim, groupDim, config), data.View);
 ```
 
+## Pointers and `stackalloc` (5.4.98+)
+
+An `unsafe` kernel can use pointers as in C#, and `System.Runtime.CompilerServices.Unsafe` without them:
+
+```csharp
+static unsafe void PointerKernel(Index1D i, ArrayView<int> data, ArrayView<int> output)
+{
+    fixed (int* p = &data[0])
+    {
+        int sum = 0;
+        for (int* q = p; q < p + 4; q++) sum += *q;     // moved in a loop
+        byte second = ((byte*)(p + i))[1];              // a part of a number
+        output[i] = sum + second;
+    }
+    int* a = stackalloc int[8];                         // the same as new int[8], with a constant length
+}
+```
+
+`p + i`, `p[-1]`, `q - p`, pointers to structures and their fields, `Unsafe.Add`, `Subtract`, `AddByteOffset`, `SubtractByteOffset` and `ByteOffset` count as they do in .NET.
+
+WebGPU and WebGL have no pointers. ILGPU turns each address into the index of the view (or array, or local variable) it goes back to, so there:
+
+- a pointer chosen at run time must point into ONE view in all cases;
+- a part of a number can be read everywhere, but written in local variables only: in a buffer, another thread could write the rest of the same number at the same time;
+- a position within a structure must be known when the kernel is compiled (a field is; `((int*)&s)[k]` with a variable `k` is not).
+
+What is not possible is refused when the kernel is compiled (`UnsupportedKernelFeatureException`).
+
+## Checks That Run on the Host and in Kernels
+
+`Trace.Assert` in code shared by both ends the whole process when it fails on the host, in release builds, too: .NET does that. `HostCheck.Assert(condition, message)` (5.4.98+) throws an exception there instead; in a kernel it is the same debug assertion, checked with `Context.Builder.Assertions()`.
+
 ## Control Flow
 
 Standard C# control flow works in kernels:
