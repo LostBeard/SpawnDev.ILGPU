@@ -17,17 +17,33 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace ILGPU.IR.Intrinsics
 {
+    /// <summary>
+    /// A store of compiled intrinsic implementations that belongs to a context.
+    /// </summary>
+    internal interface IIntrinsicImplementationStore
+    {
+        /// <summary>
+        /// Forgets all compiled implementations. No kernel compile of the context may run.
+        /// </summary>
+        void ReleaseImplementations();
+    }
+
     /// <summary>
     /// Represents an intrinsic provider that caches intrinsic remappings and
     /// implementations.
     /// </summary>
     /// <typeparam name="TDelegate">The backend-specific delegate type.</typeparam>
-    public sealed class IntrinsicImplementationProvider<TDelegate> : DisposeBase, ICache
+    public sealed class IntrinsicImplementationProvider<TDelegate> :
+        DisposeBase,
+        ICache,
+        IIntrinsicImplementationStore
         where TDelegate : Delegate
     {
         #region Nested Types
@@ -58,6 +74,11 @@ namespace ILGPU.IR.Intrinsics
             /// Returns the associated backend.
             /// </summary>
             public Backend Backend { get; }
+
+            /// <summary>
+            /// Returns all mappings created so far.
+            /// </summary>
+            public IEnumerable<IntrinsicMapping<TDelegate>> Mappings => mappings.Values;
 
             /// <summary cref="IIntrinsicImplementationTransformer{TFirst, TSecond}.
             /// Transform(TFirst)"/>
@@ -257,17 +278,26 @@ namespace ILGPU.IR.Intrinsics
             /// <summary>
             /// Ends the current specialization phase.
             /// </summary>
+            /// <remarks>
+            /// Throws what went wrong if an implementation did not compile (5.4.99). It stored null for it before, and
+            /// the kernel failed later with an exception that said nothing about the reason.
+            /// </remarks>
             public void Dispose()
             {
-                codeGenerationPhase.Dispose();
                 try
                 {
-                    contextCodeGenerationPhase.Optimize();
-                }
-                catch
-                {
-                    codeGenerationPhase.RemoveCreatedMethods();
-                    throw;
+                    codeGenerationPhase.Dispose();
+                    if (codeGenerationPhase.FirstException is Exception failure)
+                        ExceptionDispatchInfo.Capture(failure).Throw();
+                    try
+                    {
+                        contextCodeGenerationPhase.Optimize();
+                    }
+                    catch
+                    {
+                        codeGenerationPhase.RemoveCreatedMethods();
+                        throw;
+                    }
                 }
                 finally
                 {
@@ -353,6 +383,7 @@ namespace ILGPU.IR.Intrinsics
         private readonly BaseIntrinsicValueMatcher<
             IntrinsicMapping<TDelegate>>[] valueMatchers;
         private readonly IRContext intrinsicContext;
+        private readonly IntrinsicMapping<TDelegate>[] allMappings;
 
         /// <summary>
         /// Constructs a new intrinsic implementation mapping.
@@ -370,7 +401,9 @@ namespace ILGPU.IR.Intrinsics
 
             var allMatchers = IntrinsicMatcher.CreateMatchers<
                 IntrinsicMapping<TDelegate>>();
-            container.TransformTo(new ImplementationTransformer(backend), allMatchers);
+            var transformer = new ImplementationTransformer(backend);
+            container.TransformTo(transformer, allMatchers);
+            allMappings = transformer.Mappings.ToArray();
             methodMatcher = (allMatchers[(int)IntrinsicMatcher.MatcherKind.Method]
                 as IntrinsicMethodMatcher<IntrinsicMapping<TDelegate>>)
                 .AsNotNull();
@@ -386,6 +419,8 @@ namespace ILGPU.IR.Intrinsics
                     valueMatchers[(int)valueMatcher.ValueKind] = valueMatcher;
                 }
             }
+
+            Context.RegisterIntrinsicStore(this);
         }
 
         #endregion
@@ -549,6 +584,14 @@ namespace ILGPU.IR.Intrinsics
         public void ClearCache(ClearCacheMode mode) =>
             intrinsicContext.ClearCache(mode);
 
+        /// <summary cref="IIntrinsicImplementationStore.ReleaseImplementations"/>
+        void IIntrinsicImplementationStore.ReleaseImplementations()
+        {
+            intrinsicContext.ClearCache(ClearCacheMode.Default);
+            foreach (var mapping in allMappings)
+                mapping.ReleaseImplementations();
+        }
+
         #endregion
 
         #region IDisposable
@@ -557,7 +600,10 @@ namespace ILGPU.IR.Intrinsics
         protected override void Dispose(bool disposing)
         {
             if (disposing)
+            {
+                Context.UnregisterIntrinsicStore(this);
                 intrinsicContext.Dispose();
+            }
             base.Dispose(disposing);
         }
 

@@ -547,7 +547,8 @@ exp / tanh / sinh / cosh / asin / acos / atan are GLSL's own, which on D3D are p
 GLSL versions replace them.
 
 **OpenCL** uses the driver's own functions, whose error differs from device to device: `MathF.Pow` was up to 2.3 ulp off on an RTX 2060, where CUDA and
-WebGPU, with ILGPU's own function, stay below 0.8 (5.4.99+). The OpenCL specification allows 16 ulp for `pow`.
+WebGPU, with ILGPU's own function, stay below 0.8 (5.4.99+). The OpenCL specification allows 16 ulp for `pow`
+and 5 for `tanh`, where Intel's CPU driver was 4 ulp off on one processor (AMD EPYC 7763) and within 3 on others.
 
 **`Min`, `Max` and `Clamp` with NaN.** On CUDA, OpenCL, WebGPU and WebGL they are the device's own instructions, and these leave a NaN out: `Math.Max(float.NaN, 1f)`
 is 1 on CUDA and OpenCL, and either on WebGPU and WebGL. .NET, and with it the CPU backend, Velocity and Wasm, returns NaN. Which of `0f` and `-0f` is the larger one

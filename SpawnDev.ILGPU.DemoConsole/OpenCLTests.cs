@@ -11,6 +11,10 @@ public class OpenCLTests : BackendTestBase
     public OpenCLTests(IPortableCrypto crypto, SpawnDev.WebTorrent.WebTorrentClient webTorrentClient) : base(crypto, webTorrentClient) { }
     protected override string BackendName => "OpenCL";
 
+    // Tanh is the driver's own function, and OpenCL allows it 5 ulp (plus 1 for the reference): Intel's CPU driver is 4 ulp off on
+    // an EPYC 7763 and stayed within 3 on processors with AVX-512. The other functions keep the stricter common limits.
+    protected override int AccuracyFloatLimit(int f) => f == 8 ? 6 : base.AccuracyFloatLimit(f);
+
     protected override Task<(Context context, Accelerator accelerator)> CreateAcceleratorAsync()
     {
         // what NVIDIA's driver is like, on a driver that has sub-groups (console-tests.yml)

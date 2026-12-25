@@ -166,6 +166,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   and the double has the precision of a float. Which steps it regroups changes with the rest of the shader: 5.4.97 was right in our tests, and a new logarithm in the same shader was enough to make `Acosh` and `Log1P` wrong. Now no step is left to the compiler or
   the driver, as on Apple GPUs since 5.4.78. One heavy kernel with doubles took 33 s to compile instead of 26 (RTX 2060). Test `MathFunctions_WithoutILBody_Double_MatchHost` counts the right bits now, `F64Arithmetic_RandomOperands_KeepTheLowHalf` is new, and `browser-lanes.yml` runs WebGL's
   tests with D3D's compiler, too.
+- **Fixed: kernels with scans, reductions and warp functions after `ReleaseCompilerCaches`.** After a release, a kernel with such a function did not compile if the function was new to the program, and the exception said nothing about the reason (a
+  `NullReferenceException`, or an `ArgumentNullException` for `key`). WebGPU, Wasm, OpenCL and Velocity did so, since 5.4.44. In a browser SpawnDev.ILGPU.ML releases the caches after the first run of a model, and SpawnDev.Codecs after loading its
+  kernels, so a second model or another kernel could fail there. The release forgets a backend's own compiled functions now, too: they refer to types that it drops. And an error in one of these functions is the error that a kernel's load throws.
+  Tests `Context_ClearCacheDefault_GroupAndWarpFunctionsCompileAfter` and `_SpecializedKernelWithGroupFunctions`.
 - **Shader schema version 14** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
 - Depends on SpawnDev.SpawnJS 3.0.22 (was 3.0.14). The demo runs on ASP.NET Core 10.0.16 and SpawnDev.WebTorrent 4.2.27, which have security fixes.

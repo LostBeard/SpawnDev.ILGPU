@@ -1517,8 +1517,8 @@ namespace PlaywrightMultiTest
             else if (blazor?.Page != null)
             {
                 var nonWasm = blazor.Tests.Where(t => t.TestTypeName != null && !IsWasm(t) && !IsDeviceExclusive(t)).ToList();
-                LogStatus($"Phase A browser non-Wasm lane: {nonWasm.Count} tests (sequential on shared page)");
-                phaseA.Add(RunLaneSequentialAsync(nonWasm, blazor));
+                LogStatus($"Phase A browser non-Wasm lanes: {nonWasm.Count} tests (sequential, each test class on a page of its own)");
+                phaseA.Add(RunBrowserLanesAsync(nonWasm, blazor));
             }
 
             await Task.WhenAll(phaseA).ConfigureAwait(false);
@@ -1538,8 +1538,8 @@ namespace PlaywrightMultiTest
                 // run: 671 Wasm tests all failed with that exact message once the crash hit).
                 // A fresh page for the isolated, memory-heavy Wasm phase gives it a clean heap.
                 //
-                // ONLY recycle here, at this one natural quiescent point (all of Phase A's work
-                // is fully drained) - NOT periodically mid-lane. A first attempt recycled every
+                // ONLY recycle here and between two test classes (RunBrowserLanesAsync), where all of the
+                // page's work is drained - NOT periodically mid-lane. A first attempt recycled every
                 // 500 tests DURING Phase A and that made things categorically worse: recycling
                 // while WebGPU resources from the immediately-preceding dispatches are still
                 // live crashed the browser CONTEXT itself (not just the page), and because that
@@ -1620,6 +1620,22 @@ namespace PlaywrightMultiTest
             }
         }
 
+        /// <summary>
+        /// Runs the browser tests class by class, each on a fresh page. A page's .NET heap never shrinks and ends at 2 GB: WebGPUTests, WebGPUNoSubgroupsTests
+        /// and WebGLTests shared one, the first two left it at 2 GB, and six large WebGL tests failed with OutOfMemoryException (gate of 5.4.99,
+        /// 2026-12-25). WebGLTests alone needs 775 MB.
+        /// </summary>
+        private async Task RunBrowserLanesAsync(List<ProjectTest> tests, TestableBlazorWasm blazor)
+        {
+            bool first = true;
+            foreach (var lane in tests.GroupBy(t => t.TestTypeName))
+            {
+                if (!first) await RecyclePageAsync(blazor).ConfigureAwait(false);
+                first = false;
+                await RunLaneSequentialAsync(lane.ToList(), blazor).ConfigureAwait(false);
+            }
+        }
+
         private async Task RunLaneSequentialAsync(List<ProjectTest> tests, TestableBlazorWasm blazor)
         {
             // Hard cap per browser test. A page whose JS thread is wedged never answers a Playwright evaluate (no timeout of
@@ -1663,9 +1679,7 @@ namespace PlaywrightMultiTest
             {
                 var bytes = await blazor.Page.EvaluateAsync<double>(PageHeapScript).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                 if (bytes <= before) return before;
-                var used = await blazor.Page.EvaluateAsync<double>("() => globalThis.pageMemoryInUse?.() ?? -1")
-                    .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                LogStatus($"Page memory: .NET heap {before / (1024 * 1024):0} -> {bytes / (1024 * 1024):0} MB in {test}, in use after a collection {used / (1024 * 1024):0} MB");
+                LogStatus($"Page memory: .NET heap {before / (1024 * 1024):0} -> {bytes / (1024 * 1024):0} MB in {test}, in use after a collection {await PageMemoryInUseAsync(blazor).ConfigureAwait(false):0} MB");
                 return bytes;
             }
             catch
@@ -1673,6 +1687,10 @@ namespace PlaywrightMultiTest
                 return before; // the page is gone or busy: the test's own result says so
             }
         }
+
+        private static async Task<double> PageMemoryInUseAsync(TestableBlazorWasm blazor) =>
+            await blazor.Page.EvaluateAsync<double>("() => (globalThis.pageMemoryInUse?.() ?? -1) / (1024 * 1024)")
+                .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
         /// <summary>
         /// Logs how large the page's .NET heap has become. All tests of a lane share one page, and the heap only grows (up to
@@ -1683,7 +1701,7 @@ namespace PlaywrightMultiTest
             try
             {
                 var bytes = await blazor.Page.EvaluateAsync<double>(PageHeapScript).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                LogStatus($"Page memory: .NET heap {bytes / (1024 * 1024):0} MB ({when})");
+                LogStatus($"Page memory: .NET heap {bytes / (1024 * 1024):0} MB, in use after a collection {await PageMemoryInUseAsync(blazor).ConfigureAwait(false):0} MB ({when})");
                 return bytes;
             }
             catch (Exception ex)
