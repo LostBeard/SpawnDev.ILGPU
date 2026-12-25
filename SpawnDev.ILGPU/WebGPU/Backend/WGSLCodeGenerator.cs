@@ -1266,6 +1266,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     GenerateCode(v);
                     break;
                 case global::ILGPU.IR.Values.LoadElementAddress v:
+                    GenerateCode(v);
                     break;
                 case global::ILGPU.IR.Values.LoadFieldAddress v:
                     GenerateCode(v);
