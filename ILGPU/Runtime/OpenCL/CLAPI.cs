@@ -801,7 +801,7 @@ namespace ILGPU.Runtime.OpenCL
 
             result |= EnqueueBarrierIfNeeded(stream);
             var measurement = stream.Accelerator.CurrentLaunchMeasurement;
-            var start = measurement?.Begin(stream);
+            IntPtr* launchEvent = stackalloc IntPtr[1];
             result |= clEnqueueNDRangeKernel(
                 stream.CommandQueue,
                 kernel.KernelPtr,
@@ -811,11 +811,15 @@ namespace ILGPU.Runtime.OpenCL
                 localWorkSizes,
                 0,
                 null,
-                null);
-            if (start != null && result == CLError.CL_SUCCESS)
-                measurement.AsNotNull().End(stream, kernel, gridDim, blockDim, start);
-            else
-                start?.Dispose();
+                measurement is null ? null : launchEvent);
+            if (measurement != null && result == CLError.CL_SUCCESS)
+            {
+                measurement.Add(
+                    kernel,
+                    gridDim,
+                    blockDim,
+                    new CLProfilingMarker(stream.Accelerator, *launchEvent));
+            }
 
             binding.Recover();
             return result;
