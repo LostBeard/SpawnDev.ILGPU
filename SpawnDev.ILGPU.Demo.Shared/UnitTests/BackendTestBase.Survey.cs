@@ -164,7 +164,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 var got = await o.CopyToHostAsync<int>(); for (int i = 0; i < 32; i++) if (got[i] != want[i]) return $"{name}: WRONG at {i}: {got[i]}, .NET {want[i]}";
                 return $"{name}: works";
             }
-            catch (Exception e) { var x = e; while (x.InnerException != null) x = x.InnerException; return $"{name}: REFUSED {x.GetType().Name}: {x.Message.ReplaceLineEndings(" ")}"[..Math.Min(420, $"{name}: REFUSED {x.GetType().Name}: {x.Message.ReplaceLineEndings(" ")}".Length)]; }
+            catch (Exception e) { var x = e; while (x.InnerException != null) x = x.InnerException; if (x is NullReferenceException or InvalidCastException or IndexOutOfRangeException) return $"{name}: REFUSED {x.GetType().Name} " + string.Join(" < ", (x.StackTrace ?? "").Split((char)10).Take(5).Select(l => l.Trim().Split((char)40)[0].Split((char)46).Last())); return $"{name}: REFUSED {x.GetType().Name}: {x.Message.ReplaceLineEndings(" ")}"[..Math.Min(420, $"{name}: REFUSED {x.GetType().Name}: {x.Message.ReplaceLineEndings(" ")}".Length)]; }
         }
         [TestMethod]
         public async Task Survey_CSharp() => await RunTest(async accelerator =>
