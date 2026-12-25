@@ -39,7 +39,7 @@ public static unsafe class Kernels
 ''')
 write('App/App.csproj', '''<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup>
 <ItemGroup><ProjectReference Include="../Kernels/Kernels.csproj" /></ItemGroup></Project>''')
-write('App/App.cs', '''using ILGPU; using ILGPU.Algorithms; using ILGPU.Runtime; using ILGPU.Runtime.CPU; using ILGPU.Runtime.Velocity; using Library; using SpawnDev.ILGPU.CodeGen; using System; using System.Linq; using System.Numerics;
+write('App/App.cs', '''using ILGPU; using ILGPU.Algorithms; using ILGPU.Runtime; using ILGPU.Runtime.CPU; using ILGPU.Runtime.Velocity; using Library; using SpawnDev.ILGPU; using System; using System.Linq; using System.Numerics;
 int failed = 0;
 void Check(bool good, string what) { Console.WriteLine((good ? "PASS " : "FAIL ") + what); if (!good) failed++; }
 using var context = Context.Create(b => b.CPU().Velocity().EnableAlgorithms());
