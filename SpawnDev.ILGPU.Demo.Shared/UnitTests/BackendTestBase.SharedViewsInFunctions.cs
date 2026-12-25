@@ -98,19 +98,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             output[i] = SharedViewSum(a, 0, SharedViewGroup) * 7 + SharedViewSum(global, me, SharedViewGroup);
         }
 
-        // Shader languages have no pointer that changes: the browser backends may refuse a chosen view, with their own exception
-        static async Task SharedViewsRun(Accelerator accelerator, Func<Task> run)
-        {
-            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no shared memory");
-            try { await run(); }
-            catch (Exception ex) when (accelerator.AcceleratorType == AcceleratorType.WebGPU)
-            {
-                for (var e = ex; e != null; e = e.InnerException)
-                    if (e is UnsupportedKernelFeatureException) throw new UnsupportedTestException(e.Message);
-                throw;
-            }
-        }
-
         static void SharedViewsCompare(int[] got, Func<int, int> expected, string what)
         {
             for (int i = 0; i < got.Length; i++)
@@ -122,13 +109,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task SharedViews_InAFunction_ChangePlaces() => await RunTest(async accelerator =>
         {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no shared memory");
             const int threads = SharedViewGroup * SharedViewGroups, passes = 3;
             using var output = accelerator.Allocate1D<int>(threads * 2);
-            await SharedViewsRun(accelerator, async () =>
-            {
-                accelerator.LoadStreamKernel<ArrayView<int>, int>(SharedViewsTwoSharedKernel)(new KernelConfig(SharedViewGroups, SharedViewGroup), output.View, passes);
-                await accelerator.SynchronizeAsync();
-            });
+            accelerator.LoadStreamKernel<ArrayView<int>, int>(SharedViewsTwoSharedKernel)(new KernelConfig(SharedViewGroups, SharedViewGroup), output.View, passes);
+            await accelerator.SynchronizeAsync();
             var swapped = new int[threads];
             for (int g = 0; g < SharedViewGroups; g++)
             {
@@ -152,17 +137,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task SharedViews_InAFunction_SharedOrGlobal() => await RunTest(async accelerator =>
         {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no shared memory");
             const int threads = SharedViewGroup * SharedViewGroups, passes = 4;
             var values = ChosenViewInput(SharedViewGroup * 2);
             using var global = accelerator.Allocate1D(values);
             using var count = accelerator.Allocate1D(new int[1]);
             using var output = accelerator.Allocate1D<int>(threads * 3);
-            await SharedViewsRun(accelerator, async () =>
-            {
-                accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>, ArrayView<int>, int>(SharedViewsSharedOrGlobalKernel)(
-                    new KernelConfig(SharedViewGroups, SharedViewGroup), output.View, global.View, count.View, passes);
-                await accelerator.SynchronizeAsync();
-            });
+            accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>, ArrayView<int>, int>(SharedViewsSharedOrGlobalKernel)(
+                new KernelConfig(SharedViewGroups, SharedViewGroup), output.View, global.View, count.View, passes);
+            await accelerator.SynchronizeAsync();
             SharedViewsCompare(await output.CopyToHostAsync<int>(), n =>
             {
                 int i = n / 3, me = i % SharedViewGroup;
@@ -182,15 +165,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task SharedViews_OneFunctionForSharedAndGlobal() => await RunTest(async accelerator =>
         {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no shared memory");
             const int threads = SharedViewGroup * SharedViewGroups;
             var values = ChosenViewInput(SharedViewGroup * 2);
             using var global = accelerator.Allocate1D(values);
             using var output = accelerator.Allocate1D<int>(threads);
-            await SharedViewsRun(accelerator, async () =>
-            {
-                accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(SharedViewsOneFunctionKernel)(new KernelConfig(SharedViewGroups, SharedViewGroup), output.View, global.View);
-                await accelerator.SynchronizeAsync();
-            });
+            accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(SharedViewsOneFunctionKernel)(new KernelConfig(SharedViewGroups, SharedViewGroup), output.View, global.View);
+            await accelerator.SynchronizeAsync();
             SharedViewsCompare(await output.CopyToHostAsync<int>(), i =>
             {
                 int shared = 0, own = 0;

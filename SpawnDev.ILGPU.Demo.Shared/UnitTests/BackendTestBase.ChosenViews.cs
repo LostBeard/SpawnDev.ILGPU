@@ -11,10 +11,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     //
     // WGSL has no pointer variables and no select() of pointers, and a sub-view there is an alias of its root binding
     // whose offset is applied where it is indexed, so the WGSL of all three failed shader creation ("unexpected argument
-    // type for `select` call", "cannot convert ptr to i32"). WebGPU now lowers a chosen view to an element offset (and a
-    // length) into its one root view. A choice between two DIFFERENT buffers cannot be expressed in WGSL and is refused
-    // with UnsupportedKernelFeatureException. WebGL (whose GLSL had the same gaps) refuses every chosen view the same way;
-    // CUDA, OpenCL, Wasm, Velocity and the CPU run all of them.
+    // type for `select` call", "cannot convert ptr to i32"). WebGPU lowers a chosen view to an element offset (and a
+    // length) into its one root view; a choice between DIFFERENT buffers becomes a branch for each where the view is used
+    // (BranchOnChosenMemory, more tests in ChosenMemory.cs), and so does every chosen view on WebGL. Until 5.4.99 both
+    // refused those with UnsupportedKernelFeatureException.
     public abstract partial class BackendTestBase
     {
         static void ChosenView_SelectOfSubViewsKernel(Index1D idx, ArrayView<int> output, ArrayView<int> input)
@@ -96,12 +96,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var input = ChosenViewInput(n);
             using var dIn = accelerator.Allocate1D(input);
             using var dOut = accelerator.Allocate1D<int>(n);
-            if (await ChosenViewRunOrRefused(accelerator, accelerator is WebGLAccelerator, async () =>
-            {
-                var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(ChosenView_SelectOfSubViewsKernel);
-                kernel((Index1D)n, dOut.View, dIn.View);
-                await accelerator.SynchronizeAsync();
-            })) return;
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(ChosenView_SelectOfSubViewsKernel);
+            kernel((Index1D)n, dOut.View, dIn.View);
+            await accelerator.SynchronizeAsync();
             var got = await dOut.CopyToHostAsync<int>();
             for (int i = 0; i < n; i++)
                 if (got[i] != input[i] * 3 + 1)
@@ -115,12 +112,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var input = ChosenViewInput(n);
             using var dIn = accelerator.Allocate1D(input);
             using var dOut = accelerator.Allocate1D<int>(n);
-            if (await ChosenViewRunOrRefused(accelerator, accelerator is WebGLAccelerator, async () =>
-            {
-                var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(ChosenView_PhiOfSubViewsKernel);
-                kernel((Index1D)n, dOut.View, dIn.View);
-                await accelerator.SynchronizeAsync();
-            })) return;
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(ChosenView_PhiOfSubViewsKernel);
+            kernel((Index1D)n, dOut.View, dIn.View);
+            await accelerator.SynchronizeAsync();
             var got = await dOut.CopyToHostAsync<int>();
             for (int i = 0; i < n; i++)
             {
@@ -139,12 +133,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var input = ChosenViewInput(16);
             using var dIn = accelerator.Allocate1D(input);
             using var dOut = accelerator.Allocate1D<int>(n);
-            if (await ChosenViewRunOrRefused(accelerator, accelerator is WebGLAccelerator, async () =>
-            {
-                var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(ChosenView_LengthKernel);
-                kernel((Index1D)n, dOut.View, dIn.View);
-                await accelerator.SynchronizeAsync();
-            })) return;
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>>(ChosenView_LengthKernel);
+            kernel((Index1D)n, dOut.View, dIn.View);
+            await accelerator.SynchronizeAsync();
             var got = await dOut.CopyToHostAsync<int>();
             for (int i = 0; i < n; i++)
             {
@@ -155,19 +146,16 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         [TestMethod]
-        public async Task ChosenView_TwoBuffers_RunsOrIsRefusedOnWebGPUAndWebGL() => await RunEmulatedTest(async accelerator =>
+        public async Task ChosenView_TwoBuffers() => await RunEmulatedTest(async accelerator =>
         {
             const int n = 128;
             var input = ChosenViewInput(n);
             using var dIn = accelerator.Allocate1D(input);
             using var dA = accelerator.Allocate1D<int>(n);
             using var dB = accelerator.Allocate1D<int>(n);
-            if (await ChosenViewRunOrRefused(accelerator, accelerator is WebGPUAccelerator || accelerator is WebGLAccelerator, async () =>
-            {
-                var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>>(ChosenView_TwoBuffersKernel);
-                kernel((Index1D)n, dA.View, dB.View, dIn.View);
-                await accelerator.SynchronizeAsync();
-            })) return;
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>>(ChosenView_TwoBuffersKernel);
+            kernel((Index1D)n, dA.View, dB.View, dIn.View);
+            await accelerator.SynchronizeAsync();
             var a = await dA.CopyToHostAsync<int>();
             var b = await dB.CopyToHostAsync<int>();
             for (int i = 0; i < n; i++)

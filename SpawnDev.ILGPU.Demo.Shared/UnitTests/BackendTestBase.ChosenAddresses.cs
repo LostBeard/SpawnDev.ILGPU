@@ -11,7 +11,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 {
     // An address chosen at run time: `ref var e = ref (c ? ref items[i] : ref items[j]);`, or `e = ref items[k];` in a loop. WGSL and
     // GLSL have no pointer variables: the shader did not compile on WebGPU, and on WebGL the kernel read the element's INDEX as its
-    // value. Within one view the index is chosen now (ChooseElementIndices); other addresses are refused there.
+    // value. Within one view the index is chosen now (ChooseElementIndices); for others there is a branch for each memory (BranchOnChosenMemory).
     public abstract partial class BackendTestBase
     {
         private const int ChosenAddressCount = 256;
@@ -513,22 +513,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         [TestMethod]
-        public async Task ChosenAddress_OfDifferentBuffersOrLocals_RunsOrIsRefused() => await RunTest(async accelerator =>
+        public async Task ChosenAddress_OfDifferentBuffersOrLocals() => await RunTest(async accelerator =>
         {
             const int N = ChosenAddressCount;
-            bool refuses = accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL;
             var (a, b) = (Enumerable.Range(0, N).Select(i => i * 5).ToArray(), Enumerable.Range(0, N).Select(i => ~i).ToArray());
             using var da = accelerator.Allocate1D(a);
             using var db = accelerator.Allocate1D(b);
             using var output = accelerator.Allocate1D<int>(N);
             foreach (bool locals in new[] { false, true })
             {
-                if (await ChosenViewRunOrRefused(accelerator, refuses, async () =>
-                {
-                    accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>>(
-                        locals ? ChosenAddressLocalsKernel : ChosenAddressBuffersKernel)(N, da.View, db.View, output.View);
-                    await accelerator.SynchronizeAsync();
-                })) continue;
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>>(
+                    locals ? ChosenAddressLocalsKernel : ChosenAddressBuffersKernel)(N, da.View, db.View, output.View);
+                await accelerator.SynchronizeAsync();
                 var got = await output.CopyToHostAsync<int>();
                 for (int i = 0; i < N; i++)
                 {

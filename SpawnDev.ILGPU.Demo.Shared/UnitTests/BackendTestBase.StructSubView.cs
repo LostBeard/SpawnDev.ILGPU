@@ -344,28 +344,24 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             const int n = 40, len = 20;
             using var src = accelerator.Allocate1D(StructSubViewData());
             using var o = accelerator.Allocate1D<float>(n * 4);
-            // WebGL has no form for a view chosen at run time and says so
-            await ChosenViewRunOrRefused(accelerator, accelerator.AcceleratorType == AcceleratorType.WebGL, async () =>
+            var run = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<AsAlignedF4>, ArrayView<float>>(AlignedViewChosenKernel);
+            foreach (int at in StructSubViewStarts4)
             {
-                var run = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<AsAlignedF4>, ArrayView<float>>(AlignedViewChosenKernel);
-                foreach (int at in StructSubViewStarts4)
+                run(n, src.View.BaseView.SubView(at, len * 4).Cast<AsAlignedF4>(), o.View);
+                var got = await o.CopyToHostAsync<float>();
+                for (int i = 0; i < n; i++)
                 {
-                    run(n, src.View.BaseView.SubView(at, len * 4).Cast<AsAlignedF4>(), o.View);
-                    var got = await o.CopyToHostAsync<float>();
-                    for (int i = 0; i < n; i++)
+                    float[] want =
                     {
-                        float[] want =
-                        {
-                            at + (((i & 1) == 0 ? 1 : 5) + i % 6) * 4 + 3,
-                            (i & 1) == 0 ? 6 : 7,
-                            at + (((i & 2) == 0 ? 0 : 3) + i % 4) * 4,
-                            (i & 2) == 0 ? len : 4,
-                        };
-                        for (int k = 0; k < 4; k++)
-                            if (got[i * 4 + k] != want[k]) throw new Exception($"chosen view, value {k}, view at float {at} on {BackendName}: o[{i}] = {got[i * 4 + k]}, expected {want[k]}");
-                    }
+                        at + (((i & 1) == 0 ? 1 : 5) + i % 6) * 4 + 3,
+                        (i & 1) == 0 ? 6 : 7,
+                        at + (((i & 2) == 0 ? 0 : 3) + i % 4) * 4,
+                        (i & 2) == 0 ? len : 4,
+                    };
+                    for (int k = 0; k < 4; k++)
+                        if (got[i * 4 + k] != want[k]) throw new Exception($"chosen view, value {k}, view at float {at} on {BackendName}: o[{i}] = {got[i * 4 + k]}, expected {want[k]}");
                 }
-            });
+            }
         });
 
         // Two stores with the same index through two aligned sub-views of one buffer: two elements, not one

@@ -957,6 +957,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     new LowerPointerArithmetic(),
                     // `ref (c ? ref a[i] : ref a[j])`: WGSL has no pointer variables; the index is chosen instead.
                     new ChooseElementIndices(),
+                    // `v = c ? a : b` with different buffers or shared arrays: a branch for each of them where v is used. The
+                    // code generator has a way of its own for parts of one view (_chosenViewRoots).
+                    new BranchOnChosenMemory(minimum: 2),
                     // `view[(long)u]` with a uint is indexed with 32 bits, as with an int.
                     new ShortenElementIndices(),
                     // 64-bit integers are emulated here (a library function per operation, inlined by the D3D shader

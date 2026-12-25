@@ -326,21 +326,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             using var d = accelerator.Allocate1D(data);
             using var lengths = accelerator.Allocate1D<int>(n);
             using var firsts = accelerator.Allocate1D<int>(n);
-            Exception? error = null;
-            try
-            {
-                var k = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>, int>(GmChosenSubViewLengthKernel);
-                k(n, d.View, lengths.View, firsts.View, 1);
-                await accelerator.SynchronizeAsync();
-            }
-            catch (Exception e) { error = e; }
-            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
-            {
-                // WebGL has no runtime-chosen view (a sub view exists only inside the element address that indexes it)
-                if (error is UnsupportedKernelFeatureException) return;
-                if (error != null) throw new Exception($"WebGL: expected UnsupportedKernelFeatureException, got {error}");
-            }
-            else if (error != null) throw new Exception($"{accelerator.AcceleratorType}: {error}");
+            var k = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>, int>(GmChosenSubViewLengthKernel);
+            k(n, d.View, lengths.View, firsts.View, 1);
+            await accelerator.SynchronizeAsync();
             var gotLengths = await lengths.CopyToHostAsync<int>();
             var gotFirsts = await firsts.CopyToHostAsync<int>();
             for (int i = 0; i < n; i++)

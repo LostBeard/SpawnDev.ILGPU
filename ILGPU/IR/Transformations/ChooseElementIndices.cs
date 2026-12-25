@@ -209,7 +209,7 @@ namespace ILGPU.IR.Transformations
         }
 
         /// <summary>The block builder positioned right after <paramref name="value"/> (after the phis for a phi).</summary>
-        private static BasicBlock.Builder PositionAfter(Method.Builder builder, Value value)
+        internal static BasicBlock.Builder PositionAfter(Method.Builder builder, Value value)
         {
             var blockBuilder = builder[value.BasicBlock];
             if (value is PhiValue)
