@@ -150,8 +150,15 @@ namespace PlaywrightMultiTest
 
             // Use event-based async reads to avoid pipe buffer deadlocks; every line resets the idle clock.
             long lastOutputTicks = Environment.TickCount64;
-            p.OutputDataReceived += (_, e) => { if (e.Data != null) Interlocked.Exchange(ref lastOutputTicks, Environment.TickCount64); };
-            p.ErrorDataReceived += (_, e) => { if (e.Data != null) Interlocked.Exchange(ref lastOutputTicks, Environment.TickCount64); };
+            var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            void OnLine(string? text)
+            {
+                if (text == null) return;
+                Interlocked.Exchange(ref lastOutputTicks, Environment.TickCount64);
+                if (text.Contains("error", StringComparison.OrdinalIgnoreCase) && !text.Contains(" 0 Error") && errors.Count < 20 && !errors.Contains(text.Trim())) errors.Enqueue(text.Trim());
+            }
+            p.OutputDataReceived += (_, e) => OnLine(e.Data);
+            p.ErrorDataReceived += (_, e) => OnLine(e.Data);
 
             var exitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             p.Exited += (_, _) => exitTcs.TrySetResult(true);
@@ -182,6 +189,9 @@ namespace PlaywrightMultiTest
                 // redirected stream handles. Use a short timed wait instead.
                 p.WaitForExit(5000);
                 LogStatus($"RunDotnetAsync: done PID={p.Id} exit={p.ExitCode}");
+                // Without them a failed publish was only "exit=1"
+                if (p.ExitCode != 0)
+                    foreach (var error in errors) LogStatus($"  {error}");
                 return p.ExitCode;
             }
             else
