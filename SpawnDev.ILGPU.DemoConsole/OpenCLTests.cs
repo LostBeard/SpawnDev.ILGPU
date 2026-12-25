@@ -176,6 +176,10 @@ public class OpenCLTests : BackendTestBase
         }
     }
 
+    [TestMethod]
+    public async Task OpenCL_Flush_StartsTheWork() => await RunTest(async accelerator =>
+        Console.WriteLine($"[report] OpenCL {accelerator.Name}: {await FlushCheck.Run(accelerator)}"));
+
     static void TimesThreePlusOneKernel(Index1D i, ArrayView<int> from, ArrayView<int> to) => to[i] = from[i] * 3 + 1;
 
     /// <summary>

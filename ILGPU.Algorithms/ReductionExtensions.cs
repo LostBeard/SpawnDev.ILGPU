@@ -372,7 +372,7 @@ namespace ILGPU.Algorithms
             // compute pass against the widen writes; on Wasm dispatch is serialized; on desktop the
             // stream orders it. Flush is fire-and-forget so it is valid synchronously on every backend
             // — NOT the sync Synchronize(), which is async-only on browser (sync/async contract).
-            accelerator.Flush();
+            ScanExtensions.SubmitPass(accelerator, accelerator.DefaultStream);
 
             // 3. Reduce the f32 view with the widened reduction op.
             accelerator.CreateReduction<float, Stride1D.Dense, TFloatReduction>()(
@@ -380,7 +380,7 @@ namespace ILGPU.Algorithms
                 f32Input.View,
                 f32Output.View);
             // Flush (submit) before the narrow kernel reads the reduced f32 — same barrier rationale.
-            accelerator.Flush();
+            ScanExtensions.SubmitPass(accelerator, accelerator.DefaultStream);
 
             // 4. Convert final f32 result back to Half in the user's output slot.
             var narrowKernel = accelerator.LoadAutoGroupedStreamKernel<

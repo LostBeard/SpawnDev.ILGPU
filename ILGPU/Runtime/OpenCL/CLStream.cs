@@ -84,6 +84,10 @@ namespace ILGPU.Runtime.OpenCL
             Accelerator.ReleaseFinalizedObjects();
         }
 
+        /// <summary cref="AcceleratorStream.Flush"/>
+        public override void Flush() =>
+            CLException.ThrowIfFailed(CurrentAPI.FlushCommandQueue(queuePtr));
+
         /// <inheritdoc/>
         protected unsafe override ProfilingMarker AddProfilingMarkerInternal()
         {

@@ -86,6 +86,23 @@ namespace ILGPU.Runtime.Cuda
             Accelerator.ReleaseFinalizedObjects();
         }
 
+        /// <summary cref="AcceleratorStream.Flush"/>
+        /// <remarks>
+        /// On Windows the driver collects launches, and a query of the stream has it submit
+        /// them. Does nothing while a stream of the accelerator is being captured: nothing
+        /// waits to be submitted then, and to query a stream that is captured (or the default
+        /// stream meanwhile) makes the captured graph invalid.
+        /// </remarks>
+        public override void Flush()
+        {
+            if (Volatile.Read(ref Accelerator.ActiveStreamCaptures) > 0)
+                return;
+            using var binding = Accelerator.BindScoped();
+            // Busy or not does not matter here, and an error of the work itself is reported
+            // by the next call that waits for it
+            _ = CudaGraphNativeMethods.StreamIsBusy(StreamPtr);
+        }
+
         /// <inheritdoc/>
         protected override ProfilingMarker AddProfilingMarkerInternal()
         {

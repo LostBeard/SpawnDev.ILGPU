@@ -459,8 +459,8 @@ namespace ILGPU.Runtime
 
         /// <summary>
         /// Backend hook for <see cref="Flush"/>. The default submits the default stream's
-        /// pending work (a no-op on desktop streams, the encoder/queue submit on browser
-        /// streams). All current backends submit synchronously.
+        /// pending work (<see cref="AcceleratorStream.Flush"/>). All current backends submit
+        /// synchronously.
         /// </summary>
         protected virtual void FlushInternal() => DefaultStream.Flush();
 

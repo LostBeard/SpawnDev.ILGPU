@@ -147,6 +147,21 @@ namespace ILGPU.Algorithms
     /// </summary>
     public static partial class ScanExtensions
     {
+        /// <summary>
+        /// Ends a pass of an algorithm where passes would share a command buffer. The queues
+        /// of the desktop backends keep the order of their launches by themselves, and a
+        /// submission for each pass would only cost time there.
+        /// </summary>
+        internal static void SubmitPass(Accelerator accelerator, AcceleratorStream stream)
+        {
+            if (accelerator.AcceleratorType is not (
+                AcceleratorType.CPU or AcceleratorType.Velocity or
+                AcceleratorType.Cuda or AcceleratorType.OpenCL))
+            {
+                stream.Flush();
+            }
+        }
+
         #region Scan Helpers
 
         /// <summary>
@@ -940,7 +955,7 @@ namespace ILGPU.Algorithms
                         // scan), so it bypasses the browser sync-copy guard the public CopyFrom now
                         // raises. stream.Flush() below completes the pipeline flush.
                         resultBuffer.View.BaseView.CopyFromUnchecked(stream, tempView);
-                        stream.Flush();
+                        SubmitPass(accelerator, stream);
                     }
                 }
 
@@ -961,7 +976,7 @@ namespace ILGPU.Algorithms
                 // non-deterministic data races.  An explicit Flush() forces a
                 // command-buffer boundary on WebGPU (submit without waiting),
                 // giving the queue explicit ordering guarantees.
-                stream.Flush();
+                SubmitPass(accelerator, stream);
             };
         }
 
@@ -1217,7 +1232,7 @@ namespace ILGPU.Algorithms
                         // scan), so it bypasses the browser sync-copy guard the public CopyFrom now
                         // raises. stream.Flush() below completes the pipeline flush.
                         resultBuffer.View.BaseView.CopyFromUnchecked(stream, tempView);
-                        stream.Flush();
+                        SubmitPass(accelerator, stream);
                     }
                 }
 
@@ -1238,7 +1253,7 @@ namespace ILGPU.Algorithms
                 // non-deterministic data races.  An explicit Flush() forces a
                 // command-buffer boundary on WebGPU (submit without waiting),
                 // giving the queue explicit ordering guarantees.
-                stream.Flush();
+                SubmitPass(accelerator, stream);
             };
         }
 

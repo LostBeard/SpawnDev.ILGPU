@@ -317,6 +317,49 @@ public class CudaTests : BackendTestBase
     // out wrong). A capture must record all of them: first without the stream's scratch buffer (it cannot be allocated mid-capture),
     // then with it (a copy before the capture allocated it).
     [TestMethod]
+    public async Task Cuda_Flush_StartsTheWork() => await RunTest(async accelerator =>
+        Console.WriteLine($"[report] CUDA {accelerator.Name}: {await FlushCheck.Run(accelerator)}"));
+
+    static void FlushAddKernel(Index1D i, ArrayView<int> data) => data[i] += i + 1;
+
+    // CUDA: a query of a stream that is captured, or of the default stream meanwhile, makes the captured graph invalid.
+    // Flush has to leave both alone then, and has to work again afterwards.
+    [TestMethod]
+    public async Task CudaGraph_FlushDuringACapture_LeavesTheGraphValid() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture)
+            throw new UnsupportedTestException("The CUDA driver has no graph API");
+        const int length = 1000, replays = 3;
+        using var data = accelerator.Allocate1D<int>(length);
+        using var stream = (CudaStream)accelerator.CreateStream();
+        data.MemSetToZero(stream);
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>>(FlushAddKernel);
+        kernel(stream, (Index1D)length, data.View);   // compiled and run once before the capture
+        stream.Synchronize();
+        foreach (var mode in new[] { CudaStreamCaptureMode.ThreadLocal, CudaStreamCaptureMode.Global })
+        {
+            data.MemSetToZero(stream);
+            stream.Flush();
+            stream.Synchronize();
+            stream.BeginCapture(mode);
+            kernel(stream, (Index1D)length, data.View);
+            stream.Flush();
+            accelerator.DefaultStream.Flush();
+            accelerator.Flush();
+            kernel(stream, (Index1D)length, data.View);
+            using var graph = stream.EndCapture();   // throws when the graph is invalid
+            using var exec = graph.Instantiate();
+            for (int r = 0; r < replays; r++) exec.Launch(stream);
+            stream.Flush();
+            stream.Synchronize();
+            var got = data.GetAsArray1D();
+            for (int i = 0; i < length; i++)
+                if (got[i] != 2 * replays * (i + 1)) throw new Exception($"{mode}: element {i} = {got[i]}, expected {2 * replays * (i + 1)}");
+        }
+        await Task.CompletedTask;
+    });
+
+    [TestMethod]
     public async Task CudaGraph_OverlappingCopies_ReplayLikeMemmove() => await RunTest(async accelerator =>
     {
         if (!CudaStream.SupportsGraphCapture)
