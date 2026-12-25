@@ -518,11 +518,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 catch (Exception e) { wrong.Append($" {what}: {e.GetType().Name} {e.Message.Split('\n')[0]};"); }
             }
             await Check("LongIndex1D", 5000, data => accelerator.LoadStreamKernel<LongIndex1D, ArrayView<int>>(GmFirstLongIndex1)(config, new LongIndex1D(40000), data));
-            if (accelerator.AcceleratorType != AcceleratorType.Wasm) // refused there, with a message
-            {
-                await Check("LongIndex2D", 709, data => accelerator.LoadStreamKernel<LongIndex2D, ArrayView<int>>(GmFirstLongIndex2)(config, new LongIndex2D(7, 9), data));
-                await Check("LongIndex3D", 70911, data => accelerator.LoadStreamKernel<LongIndex3D, ArrayView<int>>(GmFirstLongIndex3)(config, new LongIndex3D(7, 9, 11), data));
-            }
+            await Check("LongIndex2D", 709, data => accelerator.LoadStreamKernel<LongIndex2D, ArrayView<int>>(GmFirstLongIndex2)(config, new LongIndex2D(7, 9), data));
+            await Check("LongIndex3D", 70911, data => accelerator.LoadStreamKernel<LongIndex3D, ArrayView<int>>(GmFirstLongIndex3)(config, new LongIndex3D(7, 9, 11), data));
             await Check("long", 77, data => accelerator.LoadStreamKernel<long, ArrayView<int>>(GmFirstLong)(config, (77L << 32) + 5, data));
             await Check("float", 9, data => accelerator.LoadStreamKernel<float, ArrayView<int>>(GmFirstFloat)(config, 2.25f, data));
             await Check("double", 9, data => accelerator.LoadStreamKernel<double, ArrayView<int>>(GmFirstDouble)(config, 2.25, data));

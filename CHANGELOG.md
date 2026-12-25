@@ -13,6 +13,18 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Random integers from large ranges reach every value.** `RandomExtensions.Next` took a `float` (24 bits) for `long` and `ulong` ranges beyond 2^23 and a `double` for the small ones, the wrong way round; `int` ranges beyond
   2^23 had the same gaps, and a range wider than the type's positive half overflowed. 64-bit ranges use no `double` any more. Ranges up to 2^23 give the numbers they gave before. Test `Algorithms_RandomRanges`.
 - `ComputeRadixSortPairsTempStorageSize` is right for more than 268 million pairs (an `int` overflowed), and the sizes of working memory for nothing are answered instead of refused.
+- **Views with a stride in the algorithms.** `Initialize`, `Sequence`, `Transform`, `Reduce` and the scans took the length of the memory behind a view with a stride for its number of elements: with every third element in the view
+  they read and wrote two thirds past its end, and a scan refused a dense target that was long enough. Test `Algorithms_ViewsWithAStride`.
+- **One shared value: `ref var x = ref SharedMemory.Allocate<T>();`** made an invalid shader on WebGPU. It is an array of length 1 for every backend now. Test `GroupModel_OneSharedValue`.
+- **Sparse matrices:** `CreateSparseMatrixShapeConverter` gave a longest row of 0 or never ended when the number of rows was no multiple of the group size, because the threads without a row left before a barrier.
+  Test `Algorithms_SparseMatrix`.
+- **Random numbers in warps of more than 128 threads** (OpenCL on processors, where a whole group is one warp): a third of the threads had the state of another thread, and gave the same numbers. Smaller warps give the numbers they gave
+  before. Test `Algorithms_RandomNumbers`.
+- **`ConcurrentStreamProcessor`** uses as many streams as it is told to: it took one per processor instead when that was more, and with one processor (as in a browser) it had none and threw. Test `Algorithms_ConcurrentStreams`.
+- **`AllocatePageLocked1D/2D/3D` and `CreatePageLockFromPinned` work in browsers**, as ordinary memory: a browser has no page locks. With them the particle swarm optimizer (`PSO`) runs there. Tests `Memory_PageLockedArrays_ToTheDevice`,
+  `Algorithms_Optimizer`.
+- **Wasm:** `LongIndex2D` and `LongIndex3D` as kernel arguments. Test `GroupModel_ExplicitLaunch_FirstArgumentOfAnyType`.
+- **Shader schema version 12** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
 
 ## 5.4.98 (forks 2.4.54) - unreleased

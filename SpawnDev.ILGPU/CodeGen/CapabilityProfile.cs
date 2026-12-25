@@ -55,8 +55,9 @@ public sealed record CapabilityProfile
     /// 10 (5.4.97): a comparison that becomes a float was 1.4e-45 instead of 1, and an array created in a loop kept its old values in Chrome
     /// on Android and Linux.
     /// 11 (5.4.98): <c>Asin</c>, <c>Acos</c> and <c>Atan</c> were WGSL's inaccurate ones; <c>Min</c>, <c>Max</c> and <c>Clamp</c> of <c>ulong</c> compared
-    /// signed numbers in functions that are not inlined; literals of <c>bool[]</c> and moved pointers read wrong elements.</remarks>
-    public const int CurrentSchemaVersion = 11;
+    /// signed numbers in functions that are not inlined; literals of <c>bool[]</c> and moved pointers read wrong elements.
+    /// 12 (5.4.99): fills, sequences, transforms, reductions and scans of views with a stride read and wrote past the end of the view.</remarks>
+    public const int CurrentSchemaVersion = 12;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's
