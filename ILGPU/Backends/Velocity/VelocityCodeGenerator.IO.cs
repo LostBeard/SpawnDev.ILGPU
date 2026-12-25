@@ -46,12 +46,18 @@ namespace ILGPU.Backends.Velocity
                         primitiveType.BasicValueType,
                         nibbleAddress);
                     break;
+                case PaddingType paddingType:
+                    Specializer.Load(
+                        Emitter,
+                        paddingType.BasicValueType,
+                        nibbleAddress);
+                    break;
                 case PointerType _:
                     Specializer.Load(Emitter, BasicValueType.Int64);
                     break;
                 default:
                     throw typeNode.GetNotSupportedException(
-                        ErrorMessages.NotSupportedType);
+                        ErrorMessages.NotSupportedType, typeNode);
             }
         }
 

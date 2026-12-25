@@ -51,7 +51,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var got = await o.CopyToHostAsync<int>();
             for (int i = 0; i < got.Length; i++)
             {
-                int a = v[i / n], b = v[i % n], want = (a == b ? 1 | 2 | 8 : 4) | (a == 0 && b == 0 ? 16 : 0) | 32;
+                int a = v[i / n], b = v[i % n], want = (a == b ? 1 | 8 : 4) | (Interop.IntAsFloat((uint)a).Equals(Interop.IntAsFloat((uint)b)) ? 2 : 0) | (a == 0 && b == 0 ? 16 : 0) | 32; // two NaNs are equal here
                 if (VectorEqualityValue(a, b) != want) throw new Exception($"host: {a}, {b} gives {VectorEqualityValue(a, b)}, expected {want}");
                 if (got[i] != want) throw new Exception($"{a}, {b} gives {got[i]}, expected {want}");
             }

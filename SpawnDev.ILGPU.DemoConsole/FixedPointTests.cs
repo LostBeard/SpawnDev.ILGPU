@@ -41,6 +41,9 @@ public class FixedPointTests
 
     static decimal AsDecimal(long raw, int places) { decimal d = raw; for (int i = 0; i < places; i++) d /= 10; return d; }
 
+    // T.Parse(string) of an INumber<T> is the one for spans, which has no null
+    static T ParseText<T>(string text, IFormatProvider provider) where T : IParsable<T> => T.Parse(text, provider);
+
     sealed class Text : IEach
     {
         public void Run<T>(Func<long, T> make, Func<T, long> raw, int places, int bits) where T : struct, INumber<T>, IMinMaxValue<T>
@@ -63,7 +66,7 @@ public class FixedPointTests
             string half = "0." + new string('0', places); Same(raw(T.Parse(half + "5", inv)), 0, t + "a midpoint goes to the even neighbour"); Same(raw(T.Parse(half + "51", inv)), 1, t + "more than a midpoint goes up"); Same(raw(T.Parse("-" + half + "6", inv)), -1, t + "rounding a negative number");
             foreach (var wrong in new[] { "", " ", "-", "1.2.3", "1-", "x" }) { Same(T.TryParse(wrong, inv, out _), false, $"{t}TryParse '{wrong}'"); Fails<FormatException>(() => T.Parse(wrong, inv), $"{t}Parse '{wrong}'"); }
             foreach (var big in new[] { "99999999999999999999", "-99999999999999999999", AsDecimal(raw(T.MaxValue), places).ToString(inv) + "9", "1" + new string('0', 40) }) { Same(T.TryParse(big, inv, out _), false, $"{t}TryParse {big}"); Fails<OverflowException>(() => T.Parse(big, inv), $"{t}Parse {big}"); }
-            Fails<ArgumentNullException>(() => T.Parse((string)null!, inv), t + "Parse null"); Same(T.TryParse((string?)null, inv, out _), false, t + "TryParse null");
+            Fails<ArgumentNullException>(() => ParseText<T>(null!, inv), t + "Parse null"); Same(T.TryParse((string?)null, inv, out _), false, t + "TryParse null");
         }
     }
 

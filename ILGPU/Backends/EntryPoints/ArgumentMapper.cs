@@ -1074,7 +1074,7 @@ namespace ILGPU.Backends.EntryPoints
                     // ONE byte (the CLR's in-memory bool) and every backend declares a 1-byte parameter for it and
                     // tests it against 0 (SpawnDev, 2026-10-01 - BoolScalarParam_TrueAndFalse_Arrive). A bool
                     // inside a struct stays rejected (the struct's device layout is not 1-byte-bool everywhere).
-                    if (paramType != typeof(bool)
+                    if (paramType != typeof(bool) && paramType != typeof(char)
                         && !TypeContext.GetTypeInfo(paramType).IsValidKernelParameter)
                     {
                         throw new NotSupportedException(
@@ -1202,7 +1202,7 @@ namespace ILGPU.Backends.EntryPoints
                     // ONE byte (the CLR's in-memory bool) and every backend declares a 1-byte parameter for it and
                     // tests it against 0 (SpawnDev, 2026-10-01 - BoolScalarParam_TrueAndFalse_Arrive). A bool
                     // inside a struct stays rejected (the struct's device layout is not 1-byte-bool everywhere).
-                    if (paramType != typeof(bool)
+                    if (paramType != typeof(bool) && paramType != typeof(char)
                         && !TypeContext.GetTypeInfo(paramType).IsValidKernelParameter)
                     {
                         throw new NotSupportedException(
@@ -1221,13 +1221,19 @@ namespace ILGPU.Backends.EntryPoints
                     // The size of the arguments is taken from Marshal.OffsetOf, which counts a
                     // bool as the 4-byte BOOL of Windows unless it is told otherwise. In memory
                     // and in the kernel it is one byte, so an argument behind (byte, bool) gave
-                    // CUDA a size it refused ("too many resources requested for launch").
-                    if (mappedType == typeof(bool))
+                    // CUDA a size it refused ("too many resources requested for launch"). A char
+                    // counts as one byte of ANSI text unless it is told otherwise.
+                    if (mappedType == typeof(bool) || mappedType == typeof(char))
                     {
                         field.SetCustomAttribute(new CustomAttributeBuilder(
                             typeof(MarshalAsAttribute).GetConstructor(
                                 new[] { typeof(UnmanagedType) }).AsNotNull(),
-                            new object[] { UnmanagedType.U1 }));
+                            new object[]
+                            {
+                                mappedType == typeof(bool)
+                                    ? UnmanagedType.U1
+                                    : UnmanagedType.U2
+                            }));
                     }
                 }
                 catch (NotSupportedException nse)

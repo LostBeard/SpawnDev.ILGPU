@@ -10,7 +10,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     // The runtime chooses the layout of value tuples: it sorts the fields and aligns nested tuples to 8 bytes, (11, (12, 13)) is 11, a gap, 12, 13. A kernel has to read and write the same places.
     public abstract partial class BackendTestBase
     {
-        struct TupleHolder { public int A; public (int X, int Y) T; public short S; public (byte B, int I) U; }
+        public struct TupleHolder { public int A; public (int X, int Y) T; public short S; public (byte B, int I) U; }
 
         static (int, (int, int)) TupleNested(int i) => (i + 11, (i + 12, i + 13));
         static (byte, int, short) TupleSorted(int i) => ((byte)(i + 200), i + 100000, (short)(i - 300));
@@ -62,7 +62,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Tuples_InStructuresInBuffers() => await RunTest(async accelerator => await TupleCheck(accelerator, "a structure with tuples", Enumerable.Range(0, 30).Select(TupleHeld).ToArray(), TupleHolderKernel));
 
-        struct SwapPair { public int A; public float B; }
+        public struct SwapPair { public int A; public float B; }
 
         // two local arrays that change places in a loop: the arrays of the next round are chosen by a phi
         static void SwapLocalArraysKernel(Index1D i, ArrayView<int> o)

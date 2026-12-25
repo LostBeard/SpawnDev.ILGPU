@@ -258,7 +258,7 @@ public static class KernelArgumentFields
         try
         {
             IntPtr at = pin.AddrOfPinnedObject() + index * NaturalLayout(element).Size;
-            return element == typeof(bool) ? Marshal.ReadByte(at) != 0 : Marshal.PtrToStructure(at, element)!;
+            return element == typeof(bool) ? Marshal.ReadByte(at) != 0 : element == typeof(char) ? (char)Marshal.ReadInt16(at) : Marshal.PtrToStructure(at, element)!;
         }
         finally
         {

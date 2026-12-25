@@ -9,7 +9,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     // Static readonly fields smaller than 32 bits. A byte or ushort came onto the stack without zero extension (200 was -56 in the next sum), and a char did not compile: the IR had no type for it.
     public abstract partial class BackendTestBase
     {
-        struct SmallStaticsPair { public byte B; public char C; public sbyte S; public ushort U; }
+        public struct SmallStaticsPair { public byte B; public char C; public sbyte S; public ushort U; }
 
         static class SmallStatics
         {
@@ -23,7 +23,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             public static readonly SmallStaticsPair Pair = new() { B = byte.Parse("201"), C = (char)int.Parse("65533"), S = sbyte.Parse("-3"), U = ushort.Parse("50000") };
         }
 
-        struct SmallStaticsResult { public int B, SB, U, S, C, Flags, PairBC, PairSU, Parameter; }
+        public struct SmallStaticsResult { public int B, SB, U, S, C, Flags, PairBC, PairSU, Parameter; }
 
         static SmallStaticsResult SmallStaticsCompute(int a, char c) => new()
         {

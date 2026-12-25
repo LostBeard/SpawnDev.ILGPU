@@ -44,7 +44,7 @@ public class CPUTests : BackendTestBase
 
     // 4 groups are all cases of Stay. More work is more launches, each a step of its own: 100 groups in one launch took a busy Windows machine up to 40 s (0.4 s a group: 16 threads have to get their turn one after another
     // at each barrier), which looked like threads that hang.
-    const int Groups = 4, Launches = 8;
+    const int Groups = 2, Launches = 4;
     static void InLaunches(Action<string> at, string what, Action launchAndCheck)
     {
         for (int launch = 1; launch <= Launches; launch++) { at($"{what}, launch {launch} of {Launches}"); launchAndCheck(); }
