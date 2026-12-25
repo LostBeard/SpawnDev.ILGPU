@@ -3282,6 +3282,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 // What goes to WebGPU: the same, or all groups and those of a portion, with Z = 0 (webgpuDispatchPlan.js "launch")
                 var (sendX, sendY, sendZ) = compiledKernel.HasI64Spinlocks
                     ? (checked(workX * workY * workZ), GroupsPerPortion(compiledKernel.CompiledWorkgroupSize), 0u)
+                    : workZ == 0u ? (0u, 0u, 1u)      // no layers, no threads: Z = 0 would say portions
                     : (workX, workY, workZ);
 
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU] Dispatching: ({workX}, {workY}, {workZ})");
