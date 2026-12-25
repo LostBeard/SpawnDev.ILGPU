@@ -1,7 +1,7 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.97 (forks 2.4.53) - unreleased
+## 5.4.97 (forks 2.4.53) - 2026-12-25
 
 - **WebGPU: captured plans that stop on the device and go on where they stopped** (`WebGPUAccelerator.EnableStoppablePlansAsync`,
   `WebGPUDispatchPlan.MakeStoppableAsync`, `WebGPUStoppablePlan`). For work that rarely needs something only the host can bring, such as an expert of a
