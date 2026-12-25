@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -45,6 +46,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 int lets = Regex.Matches(wgsl, @"(?m)^\s*let v_").Count;
                 if (lets < 100 || vars * 10 > lets)
                     throw new Exception($"WgslLetValues: generated WGSL has {vars} `var v_` and {lets} `let v_` declarations; single-assignment values must be lets (5.4.5: 168 vars, 11 lets).");
+                // each constant is written once (WgslLiterals): the browser reads and compiles a fifth less in SpawnDev.Codecs' kernels
+                var twice = Regex.Matches(wgsl, @"(?m)^\s*let \w+ : (\w+ = \w+\(-?\d[\w.]*\));").GroupBy(m => m.Groups[1].Value).Where(g => g.Count() > 1).Select(g => $"{g.Key} ({g.Count()} times)").ToArray();
+                if (twice.Length > 0) throw new Exception("constants written more than once: " + string.Join(", ", twice));
             }
 
             // The results: every backend against a CPU oracle (the WebGPU lane runs the converted WGSL).

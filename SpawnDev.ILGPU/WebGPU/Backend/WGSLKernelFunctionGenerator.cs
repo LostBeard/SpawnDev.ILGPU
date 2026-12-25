@@ -3776,21 +3776,18 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
 
             // PHASE 5: single-assignment hoisted vars become lets at their assignment (Tint's module step costs vars x
-            // branches; see ConvertSingleAssignmentVarsToLet).
+            // branches; see ConvertSingleAssignmentVarsToLet). PHASE 6: each constant is written once, behind the signature.
             {
                 var lines = Builder.ToString(signatureInsertPosition, Builder.Length - signatureInsertPosition).Split('\n');
                 int converted = ConvertSingleAssignmentVarsToLet(lines);
-                if (converted > 0)
+                string constants = WgslLiterals.Merge(lines);
+                if (converted > 0 || constants.Length > 0)
                 {
                     Builder.Remove(signatureInsertPosition, Builder.Length - signatureInsertPosition);
-                    bool first = true;
-                    foreach (var l in lines)
-                    {
-                        if (l == null) continue;
-                        if (!first) Builder.Append('\n');
-                        Builder.Append(l);
-                        first = false;
-                    }
+                    Builder.Append(lines[0]); // the placeholder of the signature
+                    if (constants.Length > 0) Builder.Append('\n').Append(constants, 0, constants.Length - 1);
+                    for (int l = 1; l < lines.Length; l++)
+                        if (lines[l] != null) Builder.Append('\n').Append(lines[l]);
                     if (WebGPUBackend.VerboseLogging)
                         WebGPUBackend.Log($"[VarToLet] {converted} single-assignment vars became lets");
                 }

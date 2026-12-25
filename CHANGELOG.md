@@ -27,6 +27,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   three. The results are the same bit for bit (compared for all floats and 300 million doubles). New lines in `MathCost_Report`.
 - **`Atan2` divides once, not up to twice, takes a third less time on Macs (WebGPU: 3.0 ms instead of 4.4 for 67 million calls), and is more exact.** It compares the coordinates first, chooses what to divide, and adds up all parts of the angle in one step. The largest error is as before (1.5 ulp), but 5.6 % of the results are not
   the float nearest to the exact angle, before 12.5 % (400 million points in all quadrants and sizes); for `double` 4.8 % and before 14.1 %. Test `Atan2_PairsOfSpecialNumbers_MatchHost`.
+- **WebGPU: each constant is written once in a kernel's shader, not each time the code uses it.** Unrolled and inlined code has thousands of `let v_41 : i32 = i32(1);`. The shaders of 60 kernels of SpawnDev.Codecs have
+  19 % less text, and a browser builds their pipelines in 16 % less time with Direct3D 12 (19.4 s, now 16.3), 12 % less with Vulkan, 6 % less with Metal. Test `WgslLetValues_BranchySteps_MatchOracle_AndWgslUsesLets`.
 - **WebGPU, WebGL: products and quotients of `double` with a factor above 8.3e34 were NaN.** An emulated `double` has the range of a `float`, up to 3.4e38, but a factor was split into its upper and lower half with
   4097 times the factor, and that overflowed. The halves are taken from its bits now: the same results everywhere else (30 million products compared), and a multiplication and two subtractions less for each factor.
   Test `F64Emulation_LargeFactors`.

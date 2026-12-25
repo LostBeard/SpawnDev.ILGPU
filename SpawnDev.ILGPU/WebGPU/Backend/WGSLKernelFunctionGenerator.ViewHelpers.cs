@@ -419,10 +419,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 AppendLine($"return {TypeGenerator[callee.ReturnType]}();");
             FixStructuredBodyScoping(codeGenStartPosition, blockList.Count > 1);
 
-            // PHASE 4 / 5 of the kernel body: unused hoisted declarations go, single-assignment vars become lets
+            // PHASE 4 to 6 of the kernel body: unused hoisted declarations go, single-assignment vars become lets, each constant is written once
             var bodyLines = fn.ToString().Split('\n');
             EliminateDeadVarDeclarations(bodyLines);
             ConvertSingleAssignmentVarsToLet(bodyLines);
+            string constants = WgslLiterals.Merge(bodyLines);
             string body = string.Join("\n", bodyLines.Where(l => l != null));
             if (!body.EndsWith('\n')) body += "\n";
 
@@ -431,7 +432,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             string scalarLets = HoistScalarParamLoads(ref body);
             _monomorphizedHelperFns.Add(
                 $"// view helper {callee.Name} for bindings {string.Join(", ", roots.Where(r => r != null).Select(r => ViewRootKeyString(r!)))}\n" +
-                $"fn {fnName}({string.Join(", ", signature)}){returnType} {{\n{scalarLets}{body}}}\n");
+                $"fn {fnName}({string.Join(", ", signature)}){returnType} {{\n{scalarLets}{constants}{body}}}\n");
 
             foreach (var param in helperViewParams)
             {
