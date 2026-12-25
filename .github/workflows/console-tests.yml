@@ -15,4 +15,4 @@ jobs:
       with: { dotnet-version: 10.0.x }
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     - run: |
-        for t in CPUTests VelocityTests; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t.IfConversion_LoopInsideABranch 2>&1 | cut -c1-3000 | tail -30 || echo "no result"; done
+        for t in CPUTests.Expressions_Integers_LikeDotNet CPUTests.Expressions_Floats_LikeDotNet VelocityTests.Expressions_Integers_LikeDotNet VelocityTests.Expressions_Floats_LikeDotNet; do echo "== $t"; timeout 300 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole $t 2>&1 | tail -80 || echo "no result"; done
