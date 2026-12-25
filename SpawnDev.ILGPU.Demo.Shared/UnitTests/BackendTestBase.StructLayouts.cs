@@ -84,6 +84,48 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (wrong != "") throw new Exception(wrong);
         });
 
+        [StructLayout(LayoutKind.Sequential, Size = 12)] public struct LayoutOne { public int A; }
+        public struct LayoutHoldsOne { public short S; public LayoutOne In; public int C; }
+        static void LayoutOneKernel(Index1D i, ArrayView<LayoutHoldsOne> v, ArrayView<LayoutOne> s, ArrayView<int> o)
+        {
+            var x = v[i]; var inner = x.In; s[i] = inner; o[i] = x.S + 100 * inner.A + 10000 * x.C;
+            inner.A += 5; x.In = inner; x.C = -x.C; v[i] = x;
+        }
+        static void LayoutParametersKernel(Index1D i, ArrayView<int> o, LayoutOne one, int a, LayoutHoldsOne holds, LayoutSized sized, int b) =>
+            o[i] = i + one.A * 2 + a * 3 + holds.S * 5 + holds.In.A * 7 + holds.C * 11 + sized.A * 13 + sized.B * 17 + b * 19;
+
+        /// <summary>A structure of one field that is larger than the field, as a value inside of another one.</summary>
+        [TestMethod]
+        public async Task Structures_OneFieldAndASize() => await RunTest(async accelerator =>
+        {
+            const int n = 7; var a = Enumerable.Range(0, n).Select(i => new LayoutHoldsOne { S = (short)(i + 1), In = new LayoutOne { A = i + 2 }, C = i + 4 }).ToArray();
+            using var v = accelerator.Allocate1D(a); using var s = accelerator.Allocate1D<LayoutOne>(n); using var o = accelerator.Allocate1D<int>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<LayoutHoldsOne>, ArrayView<LayoutOne>, ArrayView<int>>(LayoutOneKernel)(n, v.View, s.View, o.View);
+            await accelerator.SynchronizeAsync();
+            var gv = await v.CopyToHostAsync<LayoutHoldsOne>(); var gs = await s.CopyToHostAsync<LayoutOne>(); var go = await o.CopyToHostAsync<int>();
+            for (int i = 0; i < n; i++)
+            {
+                if (go[i] != i + 1 + 100 * (i + 2) + 10000 * (i + 4)) throw new Exception($"value {i}: {go[i]}, expected {i + 1 + 100 * (i + 2) + 10000 * (i + 4)}");
+                if (gs[i].A != i + 2) throw new Exception($"copy {i}: {gs[i].A}, expected {i + 2}");
+                if (gv[i].S != i + 1 || gv[i].In.A != i + 7 || gv[i].C != -(i + 4)) throw new Exception($"changed structure {i}: {gv[i].S}, {gv[i].In.A}, {gv[i].C}, expected {i + 1}, {i + 7}, {-(i + 4)}");
+            }
+        });
+
+        /// <summary>Structures with unused bytes as parameters of a kernel, between others.</summary>
+        [TestMethod]
+        public async Task Structures_WithASize_AsParameters() => await RunTest(async accelerator =>
+        {
+            const int n = 5; using var o = accelerator.Allocate1D<int>(n);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, LayoutOne, int, LayoutHoldsOne, LayoutSized, int>(LayoutParametersKernel)(n, o.View, new LayoutOne { A = 101 }, 202,
+                new LayoutHoldsOne { S = 303, In = new LayoutOne { A = 404 }, C = 505 }, new LayoutSized { A = 606, B = -707 }, 808);
+            await accelerator.SynchronizeAsync(); var got = await o.CopyToHostAsync<int>();
+            for (int i = 0; i < n; i++)
+            {
+                int want = i + 101 * 2 + 202 * 3 + 303 * 5 + 404 * 7 + 505 * 11 + 606 * 13 - 707 * 17 + 808 * 19;
+                if (got[i] != want) throw new Exception($"item {i}: {got[i]}, expected {want}");
+            }
+        });
+
         [TestMethod]
         public async Task Structures_WithASizeOrPacking() => await RunTest(async accelerator =>
         {

@@ -51,7 +51,7 @@ The same kernel language as the other backends:
 - **Shared memory, barriers, group predicates** (`Group.Barrier`, `BarrierAnd/Or/PopCount`), `Group.Broadcast`, warp shuffles (`WarpSize` is 4 on `Vector128`), atomics, `[NoInlining]` helpers, early returns and loops with several exits.
 - **ILGPU.Algorithms:** RadixSort, Scan, Reduce, Histogram and the group/warp operations (the Algorithms mapping registers Velocity implementations).
 - **Types:** `Int8` through `Int64`, `float`, `double`, and the low-precision tier: `Half`, `BFloat16`, FP8 (`Float8E4M3`, `Float8E5M2`), FP4 (`Float4E2M1`) and the packed 4-bit integers `QInt4` / `QUInt4`, with in-kernel loads **and stores**. See [data-type-support.md](data-type-support.md).
-- **Buffers are zero-initialized**, like on every other backend.
+- **Buffers are zero-initialized**, as on the CPU backend and in the browser. On CUDA and OpenCL a new buffer holds whatever was in that memory: write it, or call `MemSetToZero`, before a kernel reads it.
 
 ### How the low-precision types work
 

@@ -1,56 +1,53 @@
-name: Console tests of the loop fix (throwaway)
+name: Console tests
+
+# Tests of SpawnDev.ILGPU.DemoConsole on GitHub's machines, which have no GPU: what needs only a processor. The Velocity and the CPU backend on
+# Windows and Linux, and OpenCL with PoCL on Linux. (VelocityTests runs small launches as the kernel's own .NET code; VelocityVector256Tests and VelocityScalar2Tests always run Velocity's.) Start it by hand, or push to the branch data/console-tests. Not the release gate (PlaywrightMultiTest: every backend, on real GPUs).
 on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: tests, or the start of their names, separated by commas
+        default: VelocityTests.
+        required: true
+      repeat:
+        description: how often the tests that measure times run
+        default: '1'
   push:
-    branches: [data/loop-in-branch]
-permissions: { contents: read }
+    branches: [data/console-tests, data/cl-page-locks, data/velocity-trial]
+
 jobs:
-  fixes:
-    name: loop in a branch
-    if: "!contains(github.event.head_commit.message, '[skip ci]')"
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  console:
+    if: "!startsWith(inputs.tests, 'OpenCLTests')"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["VelocityTests.", "CPUTests.", "VelocityVector256Tests.", "VelocityScalar2Tests."]') }}
+    name: ${{ matrix.os }} ${{ matrix.tests }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     defaults: { run: { shell: bash } }
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-dotnet@v4
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
       with: { dotnet-version: 10.0.x }
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
+    # The Windows machine needs more than the 600 s which GlobalInclusiveScanHighTrialTest allows itself on the CPU accelerator (518 s on Linux here, 253 s on 12 threads)
     - run: |
-        for c in CPUTests VelocityVector256Tests VelocityScalar2Tests; do for n in Atomic_Interlocked32_LikeTheHost Atomic_Interlocked64_LikeTheHost CountedLoops_LikeCSharp Expressions_Floats_LikeDotNet Expressions_Integers_LikeDotNet FixedPoint_ConversionsInKernels IfConversion_LoopInsideABranch LocalArrays_ChosenByACondition LocalArrays_SwappedInALoop LongBuffer_UnsignedIndex StaticReadonly_SmallTypes Structures_AsStaticReadonlyValues Structures_WithASizeOrPacking Structures_WithASize_NestedAsValues Tuples_AsParameters Tuples_InStructuresInBuffers Tuples_NestedInBuffers Tuples_SortedInBuffers Vectors_EqualityInKernels Views_AlignTo_InKernels WarpGroupOperations_AllReduceInALoop WarpGroupOperations_WarpReduceInALoop WarpGroupOperations_WarpExclusiveScanInALoop PredicateBarrier_InALoop PredicateBarrier_PopCountAndOr_MatchesReferenceTest GroupBarrier_SeveralWarps_SharedMemoryReductionPredicatesBroadcast; do echo "$c.$n"; done; done | xargs -P 4 -I{} bash -c 'timeout 400 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole {} > out-{}.txt 2>&1 || true'
-        for f in out-*.txt; do echo "== $f"; tail -60 "$f"; done
+        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ matrix.tests }}" --repeat ${{ inputs.repeat || 3 }} --one RadixSort,ScanHighTrial ${{ matrix.os == 'windows-latest' && matrix.tests == 'CPUTests.' && '--skip ScanHighTrial' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+
   opencl:
-    name: OpenCL on the processor (PoCL)
-    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    if: "!inputs.tests || startsWith(inputs.tests, 'OpenCLTests')"
+    name: ubuntu-latest ${{ inputs.tests || 'OpenCLTests.' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     defaults: { run: { shell: bash } }
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-dotnet@v4
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
       with: { dotnet-version: 10.0.x }
-    - run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q pocl-opencl-icd ocl-icd-libopencl1 ocl-icd-opencl-dev clinfo > /dev/null; clinfo | grep -i "platform name\|device name\|device version\|OpenCL C version\|generic address\|extensions\|max work group size\|sub-group" | cut -c1-600 | head -30
+    - run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q pocl-opencl-icd ocl-icd-opencl-dev clinfo > /dev/null; clinfo | grep "Device Name\|Device Version" | head -2
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
-    - run: python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole OpenCLTests. --limit 100 --skip InALoop
-  shaders:
-    name: shaders of some kernels
-    if: "!contains(github.event.head_commit.message, '[skip ci]')"
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults: { run: { shell: bash } }
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-dotnet@v4
-      with: { dotnet-version: 10.0.x }
+    # Left out because of PoCL 5: it does not end reductions of groups and warps in a loop, and misses __pocl_work_group_alloca for the broadcast. MathCost_Report measures times.
     - run: |
-        echo '{"sdk":{"version":"10.0.100","rollForward":"latestFeature"}}' > ../global.json
-        dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
-        mkdir -p ../s/refs && cp SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/*.dll ../s/refs/
-        dotnet build Scripts/WgslScreen/Screen/Screen.csproj -c Release --nologo -v q -clp:ErrorsOnly -o ../s/tool -p:RefsDir="$(cygpath -w "$PWD/../s/refs")" -p:BaseIntermediateOutputPath="$(cygpath -m "$PWD/../obj")/"
-        set +e
-        for k in wgsl: subgroups:--subgroups glsl:--webgl "grouped:--grouped --subgroups"; do
-          ../s/tool/Screen.exe ../s/refs/SpawnDev.ILGPU.Demo.Shared.dll BackendTestBase "LayoutSizedKernel|LayoutNestedValuesKernel|ChooseLocalArraysKernel|SwapLocalArraysKernel|WgRoundsKernel|Interlocked32Kernel|SmallStaticsKernel" shaders/${k%%:*} --refs ../s/refs ${k#*:} 2>&1 | tail -4
-        done
-        ls -R shaders | head -60
-    - uses: actions/upload-artifact@v4
-      if: always()
-      with: { name: shaders, path: shaders }
+        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ inputs.tests || 'OpenCLTests.' }}" --limit 200 --skip AllReduceInALoop,WarpReduceInALoop,WarpInclusiveScanInALoop,WarpExclusiveScanInALoop,GroupModel_GroupBroadcast_,MathCost_Report | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}

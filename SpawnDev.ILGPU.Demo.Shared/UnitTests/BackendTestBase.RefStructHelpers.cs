@@ -72,7 +72,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             for (int k = 0; k < 16; k++) probs[k] = 20 + k * 13;
             using var dTokens = accelerator.Allocate1D(tokens);
             using var dProbs = accelerator.Allocate1D(probs);
-            using var dOut = accelerator.Allocate1D<int>(n * 64);
+            using var dOut = accelerator.Allocate1D<int>(n * 64); dOut.MemSetToZero();     // a new buffer holds anything on CUDA and OpenCL
             using var dLens = accelerator.Allocate1D<int>(n);
             accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>, ArrayView<int>>(RefStructHelpersKernel)(
                 (Index1D)n, dTokens.View, dProbs.View, dOut.View, dLens.View);

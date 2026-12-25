@@ -187,7 +187,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var got1 = await dSt1.CopyToHostAsync<int>();
 
             // The token loop shape: four blocks per lane, each with its own end of block
-            using var dOut2 = accelerator.Allocate1D<byte>(512);
+            using var dOut2 = accelerator.Allocate1D<byte>(512); dOut2.MemSetToZero();     // a new buffer holds anything on CUDA and OpenCL
             using var dSt2 = accelerator.Allocate1D<int>(8);
             accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<byte>, ArrayView<int>, ArrayView<byte>, ArrayView<int>>(
                 LoopExit_TokenKernel)((Index1D)2, dC.View, dP.View, dE.View, dOut2.View, dSt2.View);

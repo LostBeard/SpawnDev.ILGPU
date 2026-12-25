@@ -40,7 +40,9 @@ namespace ILGPU.Frontend
             // The padding of a nested structure (an explicit size, a fixed buffer) is
             // made of fields as well: without them its type was cut off.
             int span = typeInfo.NumFlattendedFields;
-            if (span > 1)
+            bool isStructure = field.FieldType.IsValueType &&
+                !field.FieldType.IsPrimitive && !field.FieldType.IsEnum;
+            if (span > 0 && isStructure)
                 span = StructureType.GetNumFields(Builder.CreateType(field.FieldType));
             return new FieldSpan(fieldIndex, span);
         }
