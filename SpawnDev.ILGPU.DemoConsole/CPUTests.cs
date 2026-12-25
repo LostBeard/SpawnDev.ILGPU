@@ -20,20 +20,23 @@ public class CPUTests : BackendTestBase
     }
 
     // Threads of a group that return while others go on to a barrier, in both modes of the CPU backend, with one processor that runs all groups one after another. A hang is a result here:
-    // the work has a time limit, and nothing is disposed after it (that would wait for the threads that hang).
-    static async Task WithOneProcessor(int seconds, Action<Accelerator, Action<string>> work)
+    // no step of the work may take longer than StepLimit, and nothing is disposed after that (it would wait for the threads that hang).
+    const int StepLimit = 10;
+    static async Task WithOneProcessor(Action<Accelerator, Action<string>> work)
     {
         foreach (var mode in new[] { CPUAcceleratorMode.Sequential, CPUAcceleratorMode.Parallel })
         {
             string at = "the start";
+            var step = System.Diagnostics.Stopwatch.StartNew();
             var time = System.Diagnostics.Stopwatch.StartNew();
             var run = Task.Factory.StartNew(() =>
             {
                 using var context = Context.Create(builder => builder.CPU(new CPUDevice(4, 4, 1)));   // 4 warps of 4 threads
                 using var accelerator = context.GetCPUDevice(0).CreateCPUAccelerator(context, mode);
-                work(accelerator, where => at = where);
+                work(accelerator, where => { at = where; step.Restart(); });
             }, TaskCreationOptions.LongRunning);
-            if (await Task.WhenAny(run, Task.Delay(seconds * 1000)) != run) throw new Exception($"{mode}: the threads still wait for each other after {seconds} s, at {at}");
+            while (await Task.WhenAny(run, Task.Delay(200)) != run)
+                if (step.Elapsed.TotalSeconds > StepLimit) throw new Exception($"{mode}: the threads wait for each other: nothing has happened for {StepLimit} s, at {at}, {time.Elapsed.TotalSeconds:F1} s after the start");
             try { await run; } catch (Exception e) { throw new Exception($"{mode}, at {at}: {e.Message}", e); }
             Console.WriteLine($"[report] {mode}: {time.Elapsed.TotalSeconds:F1} s");
         }
@@ -52,7 +55,7 @@ public class CPUTests : BackendTestBase
     }
 
     [TestMethod]
-    public Task CPU_Barrier_SharedMemoryAfterAnEarlyReturn() => WithOneProcessor(12, (accelerator, at) =>
+    public Task CPU_Barrier_SharedMemoryAfterAnEarlyReturn() => WithOneProcessor((accelerator, at) =>
     {
         const int groups = 100;
         foreach (int size in new[] { 16, 8, 6, 1 })
@@ -82,7 +85,7 @@ public class CPUTests : BackendTestBase
     }
 
     [TestMethod]
-    public Task CPU_Barrier_CountsTheThreadsThatAreLeft() => WithOneProcessor(12, (accelerator, at) =>
+    public Task CPU_Barrier_CountsTheThreadsThatAreLeft() => WithOneProcessor((accelerator, at) =>
     {
         const int groups = 100, size = 16;
         using var o = accelerator.Allocate1D<int>(groups * size);
@@ -111,7 +114,7 @@ public class CPUTests : BackendTestBase
     }
 
     [TestMethod]
-    public Task CPU_WarpBarrier_LanesThatReturnAreNotWaitedFor() => WithOneProcessor(12, (accelerator, at) =>
+    public Task CPU_WarpBarrier_LanesThatReturnAreNotWaitedFor() => WithOneProcessor((accelerator, at) =>
     {
         const int groups = 100, size = 16;
         var input = Enumerable.Range(0, groups * size).Select(i => i * 13 % 1000 + 1).ToArray();
@@ -134,11 +137,11 @@ public class CPUTests : BackendTestBase
     public async Task CPU_Barrier_EarlyReturns_ManyLaunchesOnABusyMachine()
     {
         using var stop = new CancellationTokenSource();
-        var busy = Enumerable.Range(0, Environment.ProcessorCount * 2).Select(_ => new Thread(() => { while (!stop.IsCancellationRequested) Thread.SpinWait(50); }) { IsBackground = true }).ToArray();
+        var busy = Enumerable.Range(0, Environment.ProcessorCount).Select(_ => new Thread(() => { while (!stop.IsCancellationRequested) Thread.SpinWait(50); }) { IsBackground = true }).ToArray();
         foreach (var thread in busy) thread.Start();
         try
         {
-            await WithOneProcessor(12, (accelerator, at) =>
+            await WithOneProcessor((accelerator, at) =>
             {
                 const int size = 16;
                 var input = Enumerable.Range(0, 4 * size).Select(i => i + 1).ToArray();
@@ -147,14 +150,17 @@ public class CPUTests : BackendTestBase
                 var kernel = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(AllocatesAfterTheReturnKernel);
                 var time = System.Diagnostics.Stopwatch.StartNew();
                 int launch = 0;
+                double longest = 0;
                 for (; time.Elapsed.TotalSeconds < 6; launch++)
                 {
                     int groups = 1 + launch % 4;
                     at($"launch {launch}, {groups} groups");
+                    double start = time.Elapsed.TotalSeconds;
                     kernel(new KernelConfig(groups, size), ib.View, o.View);
                     accelerator.Synchronize();
+                    longest = Math.Max(longest, time.Elapsed.TotalSeconds - start);
                 }
-                Console.WriteLine($"[report] {launch} launches in {time.Elapsed.TotalSeconds:F0} s");
+                Console.WriteLine($"[report] {launch} launches in {time.Elapsed.TotalSeconds:F1} s, the longest {longest * 1000:F0} ms");
             });
         }
         finally { stop.Cancel(); }

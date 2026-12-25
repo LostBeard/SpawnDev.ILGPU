@@ -898,6 +898,8 @@ namespace ILGPU.Runtime.CPU
             /// </remarks>
             private sealed class ThreadBarrier
             {
+                private const int SpinCount = 35;
+
                 private readonly object syncRoot = new object();
                 private readonly Action? beforeOpening;
                 private int participants;
@@ -945,18 +947,22 @@ namespace ILGPU.Runtime.CPU
                         currentPhase = phase;
                     }
 
-                    // The others are often close behind
+                    // The next phase cannot end without this thread, so released stays what it is until then. Giving way to
+                    // the other threads a few times is much cheaper than sleeping: most groups have more threads than the
+                    // machine has processors, and the ones that are still missing run meanwhile.
                     var spinner = new SpinWait();
-                    while (phase == currentPhase && !spinner.NextSpinWillYield)
-                        spinner.SpinOnce();
-
-                    // The next phase cannot end without this thread, so released stays what it is
+                    for (int i = 0; i < SpinCount; ++i)
+                    {
+                        if (phase != currentPhase)
+                            return released;
+                        spinner.SpinOnce(sleep1Threshold: -1);
+                    }
                     lock (syncRoot)
                     {
                         while (phase == currentPhase)
                             Monitor.Wait(syncRoot);
-                        return released;
                     }
+                    return released;
                 }
 
                 /// <summary>
