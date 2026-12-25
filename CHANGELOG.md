@@ -3,9 +3,14 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.99 (forks 2.4.55) - unreleased
 
-- **Radix sort: one scan of the group per step instead of four, on all backends but the CPU debug backend and WebGL**, which sort in other ways. The counters of the four kinds of elements share one number (two in groups of more than
-  1,024 threads), and the shared memory shrinks from four numbers per thread to four per group.
-- **WebGPU: reductions and scans of a group take about 32 steps instead of 255 in a group of 256 threads.** One thread combined all values while the others waited. Now blocks of 16 threads combine theirs at the same time, and one
+- **Radix sort: four bits per pass instead of two, on all backends but the CPU debug backend and WebGL**, which sort in other ways. 32-bit keys take 8 passes instead of 16. A pass counts the 16 kinds of elements in each group, scans
+  the counters, and moves every element once: it is read three times and written once for four bits, before it was read and written twice for two. The groups sort small numbers in their shared memory, not the elements, so pairs and structures of
+  any size need no more of it. The working memory is a little larger: take its size from `ComputeRadixSortTempStorageSize` as before. From 524,288 elements on each pass is submitted on its own in browsers, so that no command buffer gets long.
+- **WebGPU: `Reduce`, scans, radix sorts and random fills use up to 65,536 threads instead of 4,096.** They launch as many threads as the device says it has, and WebGPU does not tell; the guess was 16 processors with one group each, so
+  most of a larger GPU had nothing to do. `Accelerator.NumMultiprocessors` is 64 and `MaxNumThreadsPerMultiprocessor` 1,024 now. `RNG` has more generators for it: the numbers of a seed are others than before on WebGPU.
+- **Scans take two launches and nothing else** on WebGPU, OpenCL and Velocity: between them they allocated a buffer, copied and submitted, for an order that launches of a stream have anyway.
+- **Fixed: an exclusive scan of several rounds in groups of one thread** (`ExclusiveScanWithBoundaries` and `ExclusiveScanNextIteration`) counted elements twice on the CPU and Velocity. Test `WarpGroupOperations_GroupOfOneThread`.
+- **WebGPU: reductions and scans of a group take about 32 steps instead of 255 in a group of 256 threads.** One thread combined all values while the others waited. Now blocks of 16 threads (32 in groups of more than 512) combine theirs at the same time, and one
   thread the results of the blocks. `Reduce`, all scans and the radix sort use them. Sums of floats can differ in their last bits from before, because they are added in another order. Test `WarpGroupOperations_GroupsOfManySizes`.
 - **The algorithms take views without elements.** Sorting, scanning, transforming or filling nothing does nothing, as `Array.Sort` does; a reduction of nothing is the identity of its operation (0 for a sum), and `Unique`
   finds 0 elements. Most of them threw an `ArgumentNullException`, and on WebGL some did not. A view without a buffer, such as that of a disposed buffer, still throws. Test `Algorithms_WithoutElements`.
@@ -18,7 +23,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   2^23 had the same gaps, and a range wider than the type's positive half overflowed. 64-bit ranges use no `double` any more. Ranges up to 2^23 give the numbers they gave before. Test `Algorithms_RandomRanges`.
 - `ComputeRadixSortPairsTempStorageSize` is right for more than 268 million pairs (an `int` overflowed), and the sizes of working memory for nothing are answered instead of refused.
 - **Views with a stride in the algorithms.** `Initialize`, `Sequence`, `Transform`, `Reduce`, the scans, the radix sorts and `CreatePermutation` took the length of the memory behind a view with a stride for its number of elements: with every third element in the view
-  they read and wrote two thirds past its end, and a scan refused a dense target that was long enough. Test `Algorithms_ViewsWithAStride`.
+  they read and wrote two thirds past its end, and a scan refused a dense target that was long enough. A radix sort of such a view failed with "Cannot bind to the target method" when it was created. Test `Algorithms_ViewsWithAStride`.
 - **One shared value: `ref var x = ref SharedMemory.Allocate<T>();`** made an invalid shader on WebGPU. It is an array of length 1 for every backend now. Test `GroupModel_OneSharedValue`.
 - **Sparse matrices:** `CreateSparseMatrixShapeConverter` gave a longest row of 0 or never ended when the number of rows was no multiple of the group size, because the threads without a row left before a barrier.
   Test `Algorithms_SparseMatrix`.

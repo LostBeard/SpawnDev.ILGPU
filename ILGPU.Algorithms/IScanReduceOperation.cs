@@ -50,6 +50,14 @@ namespace ILGPU.Algorithms.ScanReduceOperations
     /// <summary>
     /// Holds the left and the right boundary of a scan operation.
     /// </summary>
+    /// <remarks>
+    /// They are meant for <c>ExclusiveScanNextIteration</c> and
+    /// <c>InclusiveScanNextIteration</c> of the <see cref="GroupExtensions"/>, which
+    /// continue a scan with the next elements of a group. The right boundary of an
+    /// exclusive scan alone depends on the accelerator: some hold the last value of the
+    /// scan in it, others the result with the element of the last thread. Use
+    /// <c>AllReduce</c> for the sum of a group.
+    /// </remarks>
     /// <typeparam name="T">The element type.</typeparam>
     public readonly struct ScanBoundaries<T>
         where T : struct

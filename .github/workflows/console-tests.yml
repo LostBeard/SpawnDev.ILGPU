@@ -43,8 +43,8 @@ jobs:
       matrix:
         include:
         # PoCL 6.0: its compiler needs 0.2, 0.7, 25.7 and more than 150 s for one, two, three and four choices between seven group operations in a row in a loop (plain OpenCL C), and ILGPU
-        # unrolls the loop of ChosenInALoop; with groups of one thread it misses its own __pocl_work_group_alloca (GroupBroadcast). POCL_WORK_GROUP_METHOD=cbs misses it in 122 tests.
-        - { driver: pocl, package: pocl-opencl-icd, skip: "ChosenInALoop,GroupModel_GroupBroadcast_,Algorithms_SortInsideASmallGroup,Algorithms_PermuteInsideASmallGroup" }
+        # unrolls the loop of ChosenInALoop; with groups of one thread it misses its own __pocl_work_group_alloca (GroupBroadcast, GroupOfOneThread). POCL_WORK_GROUP_METHOD=cbs misses it in 122 tests.
+        - { driver: pocl, package: pocl-opencl-icd, skip: "ChosenInALoop,GroupModel_GroupBroadcast_,WarpGroupOperations_GroupOfOneThread,Algorithms_SortInsideASmallGroup,Algorithms_PermuteInsideASmallGroup" }
         # Intel's driver has sub-groups, and its compiler refuses what others take in silence. Its optimizer loses a store through an address chosen from two elements of an array of the kernel
         # (the first two tests) and computes a wrong number in the third: right with -cl-opt-disable. It crashes on the fourth.
         - { driver: intel, package: intel-oneapi-runtime-opencl, skip: "ChosenAddress_OfAFieldAndOfALocalArray,LocalArrays_ChosenByACondition,LowWordNarrowing_CastsAndFullWidthReaders,WarpGroupOperations_GroupBroadcast" }

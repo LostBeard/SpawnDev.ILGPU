@@ -104,11 +104,6 @@ namespace SpawnDev.ILGPU.WebGPU
 
             MaxNumThreadsPerGroup = device.MaxComputeInvocationsPerWorkgroup;
 
-            // WebGPU doesn't expose multiprocessor count directly
-            // Use a reasonable estimate based on workgroup capacity
-            NumMultiprocessors = 16; // Conservative estimate
-            MaxNumThreadsPerMultiprocessor = device.MaxComputeInvocationsPerWorkgroup;
-
             // Grid size (dispatch) limits
             MaxGridSize = new Index3D(
                 device.MaxComputeWorkgroupsPerDimension,
@@ -124,6 +119,7 @@ namespace SpawnDev.ILGPU.WebGPU
             MaxConstantMemory = 65536; // WebGPU uniform buffer limit
 
             CapGroupSizeForSharedMemory();
+            EstimateNumThreads();
 
             // Create basic capability context
             Capabilities = new WebGPUCapabilityContext();
@@ -175,8 +171,6 @@ namespace SpawnDev.ILGPU.WebGPU
 
             MaxGroupSize = new Index3D(maxWorkgroupSizeX, maxWorkgroupSizeY, maxWorkgroupSizeZ);
             MaxNumThreadsPerGroup = maxInvocations;
-            NumMultiprocessors = 16;
-            MaxNumThreadsPerMultiprocessor = maxInvocations;
             MaxGridSize = new Index3D(maxWorkgroups, maxWorkgroups, maxWorkgroups);
             MemorySize = maxBufferSize;
             MaxBufferLengthInBytes = WebGPUNativeAccelerator.MaxBindableBufferBytes(maxBufferSize, maxStorageBufferBindingSize);
@@ -184,26 +178,33 @@ namespace SpawnDev.ILGPU.WebGPU
             MaxConstantMemory = 65536;
 
             CapGroupSizeForSharedMemory();
+            EstimateNumThreads();
 
             Capabilities = new WebGPUCapabilityContext();
         }
 
         /// <summary>
-        /// Caps MaxNumThreadsPerGroup to avoid exceeding the device's workgroup storage
-        /// limit when kernels use GroupExtensions.ExclusiveScan (which is compiled via
-        /// ILGroupExtensions.InclusiveScanImplementation and always allocates a fixed
-        /// 2048-element shared memory array). RadixSortKernel1 additionally allocates
-        /// groupSize * UnrollFactor (4) elements. The total shared memory must fit within
-        /// MaxSharedMemoryPerGroup.
+        /// WebGPU does not tell how many processors a GPU has and how many threads they run. Reductions, scans, sorts and other
+        /// grid-stride kernels launch <see cref="Device.MaxNumThreads"/> threads, each of which loops over its share of the elements: with
+        /// too few of them most of the GPU has nothing to do, while a smaller GPU takes the groups one after the other at little cost.
+        /// So this is a large GPU: 64 processors with 1,024 threads. (It was 16 with one group each, 4,096 threads.)
+        /// </summary>
+        private void EstimateNumThreads()
+        {
+            NumMultiprocessors = 64;
+            MaxNumThreadsPerMultiprocessor = Math.Max(1024, MaxNumThreadsPerGroup);
+        }
+
+        /// <summary>
+        /// Caps MaxNumThreadsPerGroup where the device has little workgroup storage, so that a kernel can have
+        /// 16 bytes for each thread of a group and 8 KB besides.
         /// </summary>
         private void CapGroupSizeForSharedMemory()
         {
-            const int ScanFixedElements = 2048;
-            const int RadixSortUnrollFactor = 4;
-            const int ElementSize = sizeof(int); // 4 bytes
+            const int BytesPerThread = 16;
+            const int OtherBytes = 8192;
 
-            int scanOverheadBytes = ScanFixedElements * ElementSize;
-            int availableBytes = MaxSharedMemoryPerGroup - scanOverheadBytes;
+            int availableBytes = MaxSharedMemoryPerGroup - OtherBytes;
             if (availableBytes <= 0)
             {
                 MaxNumThreadsPerGroup = 64;
@@ -211,7 +212,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 return;
             }
 
-            int maxGroupForSharedMem = availableBytes / (RadixSortUnrollFactor * ElementSize);
+            int maxGroupForSharedMem = availableBytes / BytesPerThread;
             int original = MaxNumThreadsPerGroup;
             if (maxGroupForSharedMem < MaxNumThreadsPerGroup)
             {

@@ -26,8 +26,12 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
     /// </summary>
     static class WebGPUGroupExtensions
     {
-        /// <summary>The threads of a block: the square root of the usual size of a group, which needs the fewest steps.</summary>
-        private const int BlockSize = 16;
+        /// <summary>The threads of a block. The square root of the size of the group needs the fewest steps: groups have 256 threads, or 1,024.</summary>
+        private static int BlockSize
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Group.Dimension.Size > 512 ? 32 : 16;
+        }
 
         #region Reduce
 

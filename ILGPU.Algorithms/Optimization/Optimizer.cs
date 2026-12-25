@@ -461,7 +461,9 @@ namespace ILGPU.Algorithms.Optimization
             : base(accelerator, stream, maxNumParticles, random)
         {
             // Determine group size
-            GroupSize = accelerator.MaxNumThreadsPerMultiprocessor / 2;
+            GroupSize = Math.Min(
+                accelerator.MaxNumThreadsPerMultiprocessor / 2,
+                accelerator.MaxNumThreadsPerGroup);
             MaxGroupSize = accelerator.MaxNumThreadsPerGroup;
 
             // Allocate buffers

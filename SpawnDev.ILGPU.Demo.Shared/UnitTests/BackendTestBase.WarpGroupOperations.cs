@@ -363,7 +363,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             o[at] = GroupExtensions.InclusiveScanWithBoundaries<int, AddInt32>(v, out var inclusive);
             o[at + 1] = inclusive.LeftBoundary; o[at + 2] = inclusive.RightBoundary;
             o[at + 3] = GroupExtensions.ExclusiveScanWithBoundaries<int, AddInt32>(v, out var exclusive);
-            o[at + 4] = exclusive.RightBoundary;
+            o[at + 4] = GroupExtensions.ExclusiveScanNextIteration<int, AddInt32>(100, exclusive.RightBoundary, v);
             o[at + 5] = GroupExtensions.AllReduce<int, AddInt32>(v);
             o[at + 6] = GroupExtensions.AllReduce<int, MinInt32>(v);
             o[at + 7] = GroupExtensions.InclusiveScan<int, MaxInt32>(v);
@@ -371,12 +371,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         // Groups smaller than a warp or a block of the shared memory algorithms, and with a last one that is not full
         [TestMethod]
-        public async Task WarpGroupOperations_GroupsOfManySizes() => await RunTest(async accelerator =>
+        public async Task WarpGroupOperations_GroupsOfManySizes() => await WgSizesTest(2, 3, 15, 16, 17, 31, 33, 47, 48, 100);
+
+        // PoCL cannot run it: its compiler leaves out a function of its own for such groups
+        [TestMethod]
+        public async Task WarpGroupOperations_GroupOfOneThread() => await WgSizesTest(1);
+
+        async Task WgSizesTest(params int[] sizes) => await RunTest(async accelerator =>
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
             const int groups = 3;
             int limit = accelerator.AcceleratorType is AcceleratorType.CPU or AcceleratorType.Wasm ? 32 : 256;
-            foreach (int size in new[] { 1, 2, 3, 15, 16, 17, 31, 33, 47, 48, 100 })
+            foreach (int size in sizes)
             {
                 if (size > limit || size > accelerator.MaxNumThreadsPerGroup) continue;
                 using var o = accelerator.Allocate1D<int>(groups * size * 8);
@@ -389,7 +395,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     for (int t = 0; t < size; t++)
                     {
                         int before = v.Take(t).Sum();
-                        var want = new[] { before + v[t], v[0], sum, before, sum - v[^1], sum, v.Min(), v.Take(t + 1).Max() };
+                        var want = new[] { before + v[t], v[0], sum, before, 100 + sum, sum, v.Min(), v.Take(t + 1).Max() };
                         for (int k = 0; k < 8; k++)
                             if (got[(g * size + t) * 8 + k] != want[k]) throw new Exception($"group {g} of {size} threads, thread {t}, value {k}: {got[(g * size + t) * 8 + k]}, expected {want[k]}");
                     }

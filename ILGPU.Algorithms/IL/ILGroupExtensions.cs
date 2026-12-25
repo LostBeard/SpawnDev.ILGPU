@@ -110,11 +110,15 @@ namespace ILGPU.Algorithms.IL
             where TScanOperation : struct, IScanReduceOperation<T>
         {
             var sharedMemory = InclusiveScanImplementation<T, TScanOperation>(value);
+            T identity = default(TScanOperation).Identity;
+            // Nothing is before the only thread of a group of one
             boundaries = new ScanBoundaries<T>(
                 sharedMemory[0],
-                sharedMemory[Math.Max(0, Group.Dimension.Size - 2)]);
+                Group.Dimension.Size > 1
+                ? sharedMemory[Group.Dimension.Size - 2]
+                : identity);
             return Group.IsFirstThread
-                ? default(TScanOperation).Identity
+                ? identity
                 : sharedMemory[Group.LinearIndex - 1];
         }
 
