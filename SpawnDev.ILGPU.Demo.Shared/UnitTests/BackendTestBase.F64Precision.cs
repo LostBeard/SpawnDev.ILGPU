@@ -46,6 +46,56 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (errors.Count > 0) throw new Exception(string.Join("; ", errors));
         });
 
+        // Constants of the compiler beside the same numbers from memory
+        static void F64ConstantsKernel(Index1D i, ArrayView1D<double, Stride1D.Dense> v, ArrayView1D<double, Stride1D.Dense> outp)
+        {
+            double x = 0;
+            switch (i.X)
+            {
+                case 0: x = 0.1; break;
+                case 1: x = -1.0 / 3.0; break;
+                case 2: x = Math.PI; break;
+                case 3: x = 1e-14; break;
+                case 4: x = 33554431.0; break;
+                case 5: x = 9007199254740991.0; break;
+                case 6: x = 1.0000000000000002; break;
+                case 7: x = -0.0; break;
+                case 8: x = 6.5e-30; break;
+                case 9: x = -1.7014118346046923e38; break;
+                case 10: x = 0.5; break;
+                case 11: x = -12345.678901234567; break;
+                case 12: x = double.PositiveInfinity; break;
+                case 13: x = double.NegativeInfinity; break;
+                case 14: x = double.NaN; break;
+                case 15: x = 1.401298464324817E-45; break;
+                case 16: x = 1e300; break;
+                case 17: x = 3.4028235677973366e38; break;
+                case 18: x = 3e-39; break;
+            }
+            outp[i * 3] = x;
+            outp[i * 3 + 1] = v[i];
+            outp[i * 3 + 2] = x * v[i.X % 3] + 1.0;
+        }
+
+        [TestMethod]
+        public async Task F64_Constants_LikeLoadedValues() => await RunTest(async accelerator =>
+        {
+            var input = new[] { 0.1, -1.0 / 3.0, Math.PI, 1e-14, 33554431.0, 9007199254740991.0, 1.0000000000000002, -0.0, 6.5e-30, -1.7014118346046923e38, 0.5, -12345.678901234567,
+                double.PositiveInfinity, double.NegativeInfinity, double.NaN, 1.401298464324817E-45, 1e300, 3.4028235677973366e38, 3e-39 };
+            using var v = accelerator.Allocate1D(input); using var outp = accelerator.Allocate1D<double>(input.Length * 3);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView1D<double, Stride1D.Dense>, ArrayView1D<double, Stride1D.Dense>>(F64ConstantsKernel)(input.Length, v.View, outp.View);
+            await accelerator.SynchronizeAsync();
+            var got = await outp.CopyToHostAsync<double>();
+            var errors = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < input.Length; i++)
+            {
+                if (BitConverter.DoubleToInt64Bits(got[i * 3]) != BitConverter.DoubleToInt64Bits(got[i * 3 + 1])) errors.Add($"constant {input[i]:R}: {got[i * 3]:R}, the loaded one {got[i * 3 + 1]:R}");
+                double want = input[i] * input[i % 3] + 1.0;
+                if (double.IsFinite(want) && Math.Abs(want) < 1e38 && !(Math.Abs(got[i * 3 + 2] - want) <= Math.Abs(want) * 1e-12)) errors.Add($"{input[i]:R} * {input[i % 3]:R} + 1: {got[i * 3 + 2]:R}, expected {want:R}");
+            }
+            if (errors.Count > 0) throw new Exception(string.Join("; ", errors));
+        });
+
         // A constant assigned in a branch (a phi), after the same constant was compared against.
         static void F64BranchConstantKernel(Index1D i, ArrayView1D<double, Stride1D.Dense> v, ArrayView1D<double, Stride1D.Dense> outp)
         {

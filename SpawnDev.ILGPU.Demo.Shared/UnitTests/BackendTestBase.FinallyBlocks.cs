@@ -128,6 +128,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         // The finally block runs before the kernel goes on to its last store, and with memory of the device
         static void FinallyMemoryKernel(Index1D i, ArrayView<int> o, int n)
         {
+            o[i] = 100;
             try { if (i % 2 == 0) return; o[i] = i; }
             finally { o[i] += 5; }
             o[i] *= 2;
@@ -158,7 +159,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         [TestMethod]
         public async Task FinallyBlocks_StoreToMemory() => await RunTest(async accelerator =>
-            await RecordsAgainstDotNet(accelerator, FinallyMemoryKernel, 1000, 1, v => v % 2 == 0 ? 5 : (v + 5) * 2, "stores in a finally block at"));
+            await RecordsAgainstDotNet(accelerator, FinallyMemoryKernel, 1000, 1, v => v % 2 == 0 ? 105 : (v + 5) * 2, "stores in a finally block at"));
 
         [TestMethod]
         public async Task FinallyBlocks_CatchIsRefused() => await RunTest(async accelerator =>

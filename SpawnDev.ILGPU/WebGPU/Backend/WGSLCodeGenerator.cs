@@ -3192,7 +3192,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         // Constants
         /// <summary>
-        /// Emits a constant. Emulated f64 constants use <c>f64_from_ieee754_bits(lo, hi)</c>, emulated i64
+        /// Emits a constant. Emulated f64 constants are the components the shader works with, computed here, emulated i64
         /// constants reference a deduplicated module-scope <c>_c_i64_N</c> const, and Inf/NaN go through
         /// runtime helper functions since WGSL cannot const-evaluate non-finite values.
         /// </summary>
@@ -3209,14 +3209,20 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
             if (isEmulatedF64)
             {
-                // CRITICAL FIX: Use IEEE-754 bits to preserve full 64-bit precision!
-                // Casting to float loses precision (24-bit mantissa vs 52-bit)
-                // Instead, we pass the raw 64-bit representation as two u32 values
-                double doubleVal = value.Float64Value;
-                ulong bits = BitConverter.DoubleToUInt64Bits(doubleVal);
-                uint lo = (uint)(bits & 0xFFFFFFFF);
-                uint hi = (uint)(bits >> 32);
-                AppendLine($"{target} = f64_from_ieee754_bits({lo}u, {hi}u);");
+                // The numbers that f64_from_ieee754_bits would give, computed here: a shader computed them each time it ran.
+                // That function where WGSL has no literal (NaN) or a compiler may make 0 of it (below the normal range),
+                // and where a double is its bits.
+                ulong bits = BitConverter.DoubleToUInt64Bits(value.Float64Value);
+                if (!Backend.UseIeeeF64Emulation)
+                {
+                    var parts = SpawnDev.ILGPU.CodeGen.DoubleConstants.Components(value.Float64Value, Backend.UseOzakiF64Emulation);
+                    if (parts.All(x => !float.IsNaN(x) && !float.IsSubnormal(x)))
+                    {
+                        AppendLine($"{target} = emu_f64({string.Join(", ", parts.Select(FormatFloat))});");
+                        return;
+                    }
+                }
+                AppendLine($"{target} = f64_from_ieee754_bits({(uint)bits}u, {(uint)(bits >> 32)}u);");
                 return;
             }
 
