@@ -366,13 +366,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int8x2 value) =>
-            true;
+            value.X != 0 & value.Y != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int8x2 value) =>
-            true;
+            sbyte.IsOddInteger(value.X) & sbyte.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -940,13 +940,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int8x4 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int8x4 value) =>
-            true;
+            sbyte.IsOddInteger(value.X) & sbyte.IsOddInteger(value.Y) & sbyte.IsOddInteger(value.Z) & sbyte.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -1586,13 +1586,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int8x8 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0 & value.I != 0 & value.J != 0 & value.K != 0 & value.L != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int8x8 value) =>
-            true;
+            sbyte.IsOddInteger(value.X) & sbyte.IsOddInteger(value.Y) & sbyte.IsOddInteger(value.Z) & sbyte.IsOddInteger(value.W) & sbyte.IsOddInteger(value.I) & sbyte.IsOddInteger(value.J) & sbyte.IsOddInteger(value.K) & sbyte.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -2124,13 +2124,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int16x2 value) =>
-            true;
+            value.X != 0 & value.Y != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int16x2 value) =>
-            true;
+            short.IsOddInteger(value.X) & short.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -2698,13 +2698,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int16x4 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int16x4 value) =>
-            true;
+            short.IsOddInteger(value.X) & short.IsOddInteger(value.Y) & short.IsOddInteger(value.Z) & short.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -3344,13 +3344,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int16x8 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0 & value.I != 0 & value.J != 0 & value.K != 0 & value.L != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int16x8 value) =>
-            true;
+            short.IsOddInteger(value.X) & short.IsOddInteger(value.Y) & short.IsOddInteger(value.Z) & short.IsOddInteger(value.W) & short.IsOddInteger(value.I) & short.IsOddInteger(value.J) & short.IsOddInteger(value.K) & short.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -4629,13 +4629,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int32x2 value) =>
-            true;
+            value.X != 0 & value.Y != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int32x2 value) =>
-            true;
+            int.IsOddInteger(value.X) & int.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -5960,13 +5960,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int32x4 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int32x4 value) =>
-            true;
+            int.IsOddInteger(value.X) & int.IsOddInteger(value.Y) & int.IsOddInteger(value.Z) & int.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -7383,13 +7383,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int32x8 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0 & value.I != 0 & value.J != 0 & value.K != 0 & value.L != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int32x8 value) =>
-            true;
+            int.IsOddInteger(value.X) & int.IsOddInteger(value.Y) & int.IsOddInteger(value.Z) & int.IsOddInteger(value.W) & int.IsOddInteger(value.I) & int.IsOddInteger(value.J) & int.IsOddInteger(value.K) & int.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -8831,13 +8831,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int64x2 value) =>
-            true;
+            value.X != 0 & value.Y != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int64x2 value) =>
-            true;
+            long.IsOddInteger(value.X) & long.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -10325,13 +10325,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int64x4 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int64x4 value) =>
-            true;
+            long.IsOddInteger(value.X) & long.IsOddInteger(value.Y) & long.IsOddInteger(value.Z) & long.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -11911,13 +11911,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(Int64x8 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0 & value.I != 0 & value.J != 0 & value.K != 0 & value.L != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(Int64x8 value) =>
-            true;
+            long.IsOddInteger(value.X) & long.IsOddInteger(value.Y) & long.IsOddInteger(value.Z) & long.IsOddInteger(value.W) & long.IsOddInteger(value.I) & long.IsOddInteger(value.J) & long.IsOddInteger(value.K) & long.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -12449,13 +12449,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt8x2 value) =>
-            true;
+            value.X != 0 & value.Y != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt8x2 value) =>
-            true;
+            byte.IsOddInteger(value.X) & byte.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -13024,13 +13024,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt8x4 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt8x4 value) =>
-            true;
+            byte.IsOddInteger(value.X) & byte.IsOddInteger(value.Y) & byte.IsOddInteger(value.Z) & byte.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -13671,13 +13671,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt8x8 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0 & value.I != 0 & value.J != 0 & value.K != 0 & value.L != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt8x8 value) =>
-            true;
+            byte.IsOddInteger(value.X) & byte.IsOddInteger(value.Y) & byte.IsOddInteger(value.Z) & byte.IsOddInteger(value.W) & byte.IsOddInteger(value.I) & byte.IsOddInteger(value.J) & byte.IsOddInteger(value.K) & byte.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -14210,13 +14210,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt16x2 value) =>
-            true;
+            value.X != 0 & value.Y != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt16x2 value) =>
-            true;
+            ushort.IsOddInteger(value.X) & ushort.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -14785,13 +14785,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt16x4 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt16x4 value) =>
-            true;
+            ushort.IsOddInteger(value.X) & ushort.IsOddInteger(value.Y) & ushort.IsOddInteger(value.Z) & ushort.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -15432,13 +15432,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt16x8 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0 & value.I != 0 & value.J != 0 & value.K != 0 & value.L != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt16x8 value) =>
-            true;
+            ushort.IsOddInteger(value.X) & ushort.IsOddInteger(value.Y) & ushort.IsOddInteger(value.Z) & ushort.IsOddInteger(value.W) & ushort.IsOddInteger(value.I) & ushort.IsOddInteger(value.J) & ushort.IsOddInteger(value.K) & ushort.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -16498,13 +16498,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt32x2 value) =>
-            true;
+            value.X != 0 & value.Y != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt32x2 value) =>
-            true;
+            uint.IsOddInteger(value.X) & uint.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -17610,13 +17610,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt32x4 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt32x4 value) =>
-            true;
+            uint.IsOddInteger(value.X) & uint.IsOddInteger(value.Y) & uint.IsOddInteger(value.Z) & uint.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -18814,13 +18814,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt32x8 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0 & value.I != 0 & value.J != 0 & value.K != 0 & value.L != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt32x8 value) =>
-            true;
+            uint.IsOddInteger(value.X) & uint.IsOddInteger(value.Y) & uint.IsOddInteger(value.Z) & uint.IsOddInteger(value.W) & uint.IsOddInteger(value.I) & uint.IsOddInteger(value.J) & uint.IsOddInteger(value.K) & uint.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -19990,13 +19990,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt64x2 value) =>
-            true;
+            value.X != 0 & value.Y != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt64x2 value) =>
-            true;
+            ulong.IsOddInteger(value.X) & ulong.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -21212,13 +21212,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt64x4 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt64x4 value) =>
-            true;
+            ulong.IsOddInteger(value.X) & ulong.IsOddInteger(value.Y) & ulong.IsOddInteger(value.Z) & ulong.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -22526,13 +22526,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(UInt64x8 value) =>
-            true;
+            value.X != 0 & value.Y != 0 & value.Z != 0 & value.W != 0 & value.I != 0 & value.J != 0 & value.K != 0 & value.L != 0;
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(UInt64x8 value) =>
-            true;
+            ulong.IsOddInteger(value.X) & ulong.IsOddInteger(value.Y) & ulong.IsOddInteger(value.Z) & ulong.IsOddInteger(value.W) & ulong.IsOddInteger(value.I) & ulong.IsOddInteger(value.J) & ulong.IsOddInteger(value.K) & ulong.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -32518,7 +32518,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt2DPx2 Min(
             FixedInt2DPx2 first,
             FixedInt2DPx2 second) =>
-            new FixedInt2DPx2((FixedInt2DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedInt2DP)Math.Min(first.Y.RawValue, second.Y.RawValue));
+            new FixedInt2DPx2(new FixedInt2DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedInt2DP(Math.Min(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -32530,7 +32530,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt2DPx2 Max(
             FixedInt2DPx2 first,
             FixedInt2DPx2 second) =>
-            new FixedInt2DPx2((FixedInt2DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedInt2DP)Math.Max(first.Y.RawValue, second.Y.RawValue));
+            new FixedInt2DPx2(new FixedInt2DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedInt2DP(Math.Max(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -32721,7 +32721,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedInt2DPx2 value) =>
-            true;
+            FixedInt2DP.IsInteger(value.X) & FixedInt2DP.IsInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -32745,13 +32745,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedInt2DPx2 value) =>
-            true;
+            FixedInt2DP.IsNormal(value.X) & FixedInt2DP.IsNormal(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedInt2DPx2 value) =>
-            true;
+            FixedInt2DP.IsOddInteger(value.X) & FixedInt2DP.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -32787,7 +32787,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedInt2DPx2 Abs(FixedInt2DPx2 value) =>
-            new FixedInt2DPx2((FixedInt2DP)Math.Abs(value.X.RawValue), (FixedInt2DP)Math.Abs(value.Y.RawValue));
+            new FixedInt2DPx2(new FixedInt2DP(Math.Abs(value.X.RawValue)), new FixedInt2DP(Math.Abs(value.Y.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -33078,7 +33078,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt2DPx4 Min(
             FixedInt2DPx4 first,
             FixedInt2DPx4 second) =>
-            new FixedInt2DPx4((FixedInt2DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedInt2DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedInt2DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedInt2DP)Math.Min(first.W.RawValue, second.W.RawValue));
+            new FixedInt2DPx4(new FixedInt2DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedInt2DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedInt2DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedInt2DP(Math.Min(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -33090,7 +33090,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt2DPx4 Max(
             FixedInt2DPx4 first,
             FixedInt2DPx4 second) =>
-            new FixedInt2DPx4((FixedInt2DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedInt2DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedInt2DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedInt2DP)Math.Max(first.W.RawValue, second.W.RawValue));
+            new FixedInt2DPx4(new FixedInt2DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedInt2DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedInt2DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedInt2DP(Math.Max(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -33295,7 +33295,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedInt2DPx4 value) =>
-            true;
+            FixedInt2DP.IsInteger(value.X) & FixedInt2DP.IsInteger(value.Y) & FixedInt2DP.IsInteger(value.Z) & FixedInt2DP.IsInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -33319,13 +33319,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedInt2DPx4 value) =>
-            true;
+            FixedInt2DP.IsNormal(value.X) & FixedInt2DP.IsNormal(value.Y) & FixedInt2DP.IsNormal(value.Z) & FixedInt2DP.IsNormal(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedInt2DPx4 value) =>
-            true;
+            FixedInt2DP.IsOddInteger(value.X) & FixedInt2DP.IsOddInteger(value.Y) & FixedInt2DP.IsOddInteger(value.Z) & FixedInt2DP.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -33361,7 +33361,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedInt2DPx4 Abs(FixedInt2DPx4 value) =>
-            new FixedInt2DPx4((FixedInt2DP)Math.Abs(value.X.RawValue), (FixedInt2DP)Math.Abs(value.Y.RawValue), (FixedInt2DP)Math.Abs(value.Z.RawValue), (FixedInt2DP)Math.Abs(value.W.RawValue));
+            new FixedInt2DPx4(new FixedInt2DP(Math.Abs(value.X.RawValue)), new FixedInt2DP(Math.Abs(value.Y.RawValue)), new FixedInt2DP(Math.Abs(value.Z.RawValue)), new FixedInt2DP(Math.Abs(value.W.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -33696,7 +33696,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt2DPx8 Min(
             FixedInt2DPx8 first,
             FixedInt2DPx8 second) =>
-            new FixedInt2DPx8((FixedInt2DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedInt2DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedInt2DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedInt2DP)Math.Min(first.W.RawValue, second.W.RawValue), (FixedInt2DP)Math.Min(first.I.RawValue, second.I.RawValue), (FixedInt2DP)Math.Min(first.J.RawValue, second.J.RawValue), (FixedInt2DP)Math.Min(first.K.RawValue, second.K.RawValue), (FixedInt2DP)Math.Min(first.L.RawValue, second.L.RawValue));
+            new FixedInt2DPx8(new FixedInt2DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedInt2DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedInt2DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedInt2DP(Math.Min(first.W.RawValue, second.W.RawValue)), new FixedInt2DP(Math.Min(first.I.RawValue, second.I.RawValue)), new FixedInt2DP(Math.Min(first.J.RawValue, second.J.RawValue)), new FixedInt2DP(Math.Min(first.K.RawValue, second.K.RawValue)), new FixedInt2DP(Math.Min(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -33708,7 +33708,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt2DPx8 Max(
             FixedInt2DPx8 first,
             FixedInt2DPx8 second) =>
-            new FixedInt2DPx8((FixedInt2DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedInt2DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedInt2DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedInt2DP)Math.Max(first.W.RawValue, second.W.RawValue), (FixedInt2DP)Math.Max(first.I.RawValue, second.I.RawValue), (FixedInt2DP)Math.Max(first.J.RawValue, second.J.RawValue), (FixedInt2DP)Math.Max(first.K.RawValue, second.K.RawValue), (FixedInt2DP)Math.Max(first.L.RawValue, second.L.RawValue));
+            new FixedInt2DPx8(new FixedInt2DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedInt2DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedInt2DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedInt2DP(Math.Max(first.W.RawValue, second.W.RawValue)), new FixedInt2DP(Math.Max(first.I.RawValue, second.I.RawValue)), new FixedInt2DP(Math.Max(first.J.RawValue, second.J.RawValue)), new FixedInt2DP(Math.Max(first.K.RawValue, second.K.RawValue)), new FixedInt2DP(Math.Max(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -33941,7 +33941,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedInt2DPx8 value) =>
-            true;
+            FixedInt2DP.IsInteger(value.X) & FixedInt2DP.IsInteger(value.Y) & FixedInt2DP.IsInteger(value.Z) & FixedInt2DP.IsInteger(value.W) & FixedInt2DP.IsInteger(value.I) & FixedInt2DP.IsInteger(value.J) & FixedInt2DP.IsInteger(value.K) & FixedInt2DP.IsInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -33965,13 +33965,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedInt2DPx8 value) =>
-            true;
+            FixedInt2DP.IsNormal(value.X) & FixedInt2DP.IsNormal(value.Y) & FixedInt2DP.IsNormal(value.Z) & FixedInt2DP.IsNormal(value.W) & FixedInt2DP.IsNormal(value.I) & FixedInt2DP.IsNormal(value.J) & FixedInt2DP.IsNormal(value.K) & FixedInt2DP.IsNormal(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedInt2DPx8 value) =>
-            true;
+            FixedInt2DP.IsOddInteger(value.X) & FixedInt2DP.IsOddInteger(value.Y) & FixedInt2DP.IsOddInteger(value.Z) & FixedInt2DP.IsOddInteger(value.W) & FixedInt2DP.IsOddInteger(value.I) & FixedInt2DP.IsOddInteger(value.J) & FixedInt2DP.IsOddInteger(value.K) & FixedInt2DP.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -34007,7 +34007,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedInt2DPx8 Abs(FixedInt2DPx8 value) =>
-            new FixedInt2DPx8((FixedInt2DP)Math.Abs(value.X.RawValue), (FixedInt2DP)Math.Abs(value.Y.RawValue), (FixedInt2DP)Math.Abs(value.Z.RawValue), (FixedInt2DP)Math.Abs(value.W.RawValue), (FixedInt2DP)Math.Abs(value.I.RawValue), (FixedInt2DP)Math.Abs(value.J.RawValue), (FixedInt2DP)Math.Abs(value.K.RawValue), (FixedInt2DP)Math.Abs(value.L.RawValue));
+            new FixedInt2DPx8(new FixedInt2DP(Math.Abs(value.X.RawValue)), new FixedInt2DP(Math.Abs(value.Y.RawValue)), new FixedInt2DP(Math.Abs(value.Z.RawValue)), new FixedInt2DP(Math.Abs(value.W.RawValue)), new FixedInt2DP(Math.Abs(value.I.RawValue)), new FixedInt2DP(Math.Abs(value.J.RawValue)), new FixedInt2DP(Math.Abs(value.K.RawValue)), new FixedInt2DP(Math.Abs(value.L.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -34276,7 +34276,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt4DPx2 Min(
             FixedInt4DPx2 first,
             FixedInt4DPx2 second) =>
-            new FixedInt4DPx2((FixedInt4DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedInt4DP)Math.Min(first.Y.RawValue, second.Y.RawValue));
+            new FixedInt4DPx2(new FixedInt4DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedInt4DP(Math.Min(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -34288,7 +34288,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt4DPx2 Max(
             FixedInt4DPx2 first,
             FixedInt4DPx2 second) =>
-            new FixedInt4DPx2((FixedInt4DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedInt4DP)Math.Max(first.Y.RawValue, second.Y.RawValue));
+            new FixedInt4DPx2(new FixedInt4DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedInt4DP(Math.Max(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -34479,7 +34479,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedInt4DPx2 value) =>
-            true;
+            FixedInt4DP.IsInteger(value.X) & FixedInt4DP.IsInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -34503,13 +34503,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedInt4DPx2 value) =>
-            true;
+            FixedInt4DP.IsNormal(value.X) & FixedInt4DP.IsNormal(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedInt4DPx2 value) =>
-            true;
+            FixedInt4DP.IsOddInteger(value.X) & FixedInt4DP.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -34545,7 +34545,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedInt4DPx2 Abs(FixedInt4DPx2 value) =>
-            new FixedInt4DPx2((FixedInt4DP)Math.Abs(value.X.RawValue), (FixedInt4DP)Math.Abs(value.Y.RawValue));
+            new FixedInt4DPx2(new FixedInt4DP(Math.Abs(value.X.RawValue)), new FixedInt4DP(Math.Abs(value.Y.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -34836,7 +34836,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt4DPx4 Min(
             FixedInt4DPx4 first,
             FixedInt4DPx4 second) =>
-            new FixedInt4DPx4((FixedInt4DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedInt4DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedInt4DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedInt4DP)Math.Min(first.W.RawValue, second.W.RawValue));
+            new FixedInt4DPx4(new FixedInt4DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedInt4DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedInt4DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedInt4DP(Math.Min(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -34848,7 +34848,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt4DPx4 Max(
             FixedInt4DPx4 first,
             FixedInt4DPx4 second) =>
-            new FixedInt4DPx4((FixedInt4DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedInt4DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedInt4DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedInt4DP)Math.Max(first.W.RawValue, second.W.RawValue));
+            new FixedInt4DPx4(new FixedInt4DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedInt4DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedInt4DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedInt4DP(Math.Max(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -35053,7 +35053,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedInt4DPx4 value) =>
-            true;
+            FixedInt4DP.IsInteger(value.X) & FixedInt4DP.IsInteger(value.Y) & FixedInt4DP.IsInteger(value.Z) & FixedInt4DP.IsInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -35077,13 +35077,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedInt4DPx4 value) =>
-            true;
+            FixedInt4DP.IsNormal(value.X) & FixedInt4DP.IsNormal(value.Y) & FixedInt4DP.IsNormal(value.Z) & FixedInt4DP.IsNormal(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedInt4DPx4 value) =>
-            true;
+            FixedInt4DP.IsOddInteger(value.X) & FixedInt4DP.IsOddInteger(value.Y) & FixedInt4DP.IsOddInteger(value.Z) & FixedInt4DP.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -35119,7 +35119,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedInt4DPx4 Abs(FixedInt4DPx4 value) =>
-            new FixedInt4DPx4((FixedInt4DP)Math.Abs(value.X.RawValue), (FixedInt4DP)Math.Abs(value.Y.RawValue), (FixedInt4DP)Math.Abs(value.Z.RawValue), (FixedInt4DP)Math.Abs(value.W.RawValue));
+            new FixedInt4DPx4(new FixedInt4DP(Math.Abs(value.X.RawValue)), new FixedInt4DP(Math.Abs(value.Y.RawValue)), new FixedInt4DP(Math.Abs(value.Z.RawValue)), new FixedInt4DP(Math.Abs(value.W.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -35454,7 +35454,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt4DPx8 Min(
             FixedInt4DPx8 first,
             FixedInt4DPx8 second) =>
-            new FixedInt4DPx8((FixedInt4DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedInt4DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedInt4DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedInt4DP)Math.Min(first.W.RawValue, second.W.RawValue), (FixedInt4DP)Math.Min(first.I.RawValue, second.I.RawValue), (FixedInt4DP)Math.Min(first.J.RawValue, second.J.RawValue), (FixedInt4DP)Math.Min(first.K.RawValue, second.K.RawValue), (FixedInt4DP)Math.Min(first.L.RawValue, second.L.RawValue));
+            new FixedInt4DPx8(new FixedInt4DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedInt4DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedInt4DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedInt4DP(Math.Min(first.W.RawValue, second.W.RawValue)), new FixedInt4DP(Math.Min(first.I.RawValue, second.I.RawValue)), new FixedInt4DP(Math.Min(first.J.RawValue, second.J.RawValue)), new FixedInt4DP(Math.Min(first.K.RawValue, second.K.RawValue)), new FixedInt4DP(Math.Min(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -35466,7 +35466,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt4DPx8 Max(
             FixedInt4DPx8 first,
             FixedInt4DPx8 second) =>
-            new FixedInt4DPx8((FixedInt4DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedInt4DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedInt4DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedInt4DP)Math.Max(first.W.RawValue, second.W.RawValue), (FixedInt4DP)Math.Max(first.I.RawValue, second.I.RawValue), (FixedInt4DP)Math.Max(first.J.RawValue, second.J.RawValue), (FixedInt4DP)Math.Max(first.K.RawValue, second.K.RawValue), (FixedInt4DP)Math.Max(first.L.RawValue, second.L.RawValue));
+            new FixedInt4DPx8(new FixedInt4DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedInt4DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedInt4DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedInt4DP(Math.Max(first.W.RawValue, second.W.RawValue)), new FixedInt4DP(Math.Max(first.I.RawValue, second.I.RawValue)), new FixedInt4DP(Math.Max(first.J.RawValue, second.J.RawValue)), new FixedInt4DP(Math.Max(first.K.RawValue, second.K.RawValue)), new FixedInt4DP(Math.Max(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -35699,7 +35699,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedInt4DPx8 value) =>
-            true;
+            FixedInt4DP.IsInteger(value.X) & FixedInt4DP.IsInteger(value.Y) & FixedInt4DP.IsInteger(value.Z) & FixedInt4DP.IsInteger(value.W) & FixedInt4DP.IsInteger(value.I) & FixedInt4DP.IsInteger(value.J) & FixedInt4DP.IsInteger(value.K) & FixedInt4DP.IsInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -35723,13 +35723,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedInt4DPx8 value) =>
-            true;
+            FixedInt4DP.IsNormal(value.X) & FixedInt4DP.IsNormal(value.Y) & FixedInt4DP.IsNormal(value.Z) & FixedInt4DP.IsNormal(value.W) & FixedInt4DP.IsNormal(value.I) & FixedInt4DP.IsNormal(value.J) & FixedInt4DP.IsNormal(value.K) & FixedInt4DP.IsNormal(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedInt4DPx8 value) =>
-            true;
+            FixedInt4DP.IsOddInteger(value.X) & FixedInt4DP.IsOddInteger(value.Y) & FixedInt4DP.IsOddInteger(value.Z) & FixedInt4DP.IsOddInteger(value.W) & FixedInt4DP.IsOddInteger(value.I) & FixedInt4DP.IsOddInteger(value.J) & FixedInt4DP.IsOddInteger(value.K) & FixedInt4DP.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -35765,7 +35765,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedInt4DPx8 Abs(FixedInt4DPx8 value) =>
-            new FixedInt4DPx8((FixedInt4DP)Math.Abs(value.X.RawValue), (FixedInt4DP)Math.Abs(value.Y.RawValue), (FixedInt4DP)Math.Abs(value.Z.RawValue), (FixedInt4DP)Math.Abs(value.W.RawValue), (FixedInt4DP)Math.Abs(value.I.RawValue), (FixedInt4DP)Math.Abs(value.J.RawValue), (FixedInt4DP)Math.Abs(value.K.RawValue), (FixedInt4DP)Math.Abs(value.L.RawValue));
+            new FixedInt4DPx8(new FixedInt4DP(Math.Abs(value.X.RawValue)), new FixedInt4DP(Math.Abs(value.Y.RawValue)), new FixedInt4DP(Math.Abs(value.Z.RawValue)), new FixedInt4DP(Math.Abs(value.W.RawValue)), new FixedInt4DP(Math.Abs(value.I.RawValue)), new FixedInt4DP(Math.Abs(value.J.RawValue)), new FixedInt4DP(Math.Abs(value.K.RawValue)), new FixedInt4DP(Math.Abs(value.L.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -36034,7 +36034,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt6DPx2 Min(
             FixedInt6DPx2 first,
             FixedInt6DPx2 second) =>
-            new FixedInt6DPx2((FixedInt6DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedInt6DP)Math.Min(first.Y.RawValue, second.Y.RawValue));
+            new FixedInt6DPx2(new FixedInt6DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedInt6DP(Math.Min(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -36046,7 +36046,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt6DPx2 Max(
             FixedInt6DPx2 first,
             FixedInt6DPx2 second) =>
-            new FixedInt6DPx2((FixedInt6DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedInt6DP)Math.Max(first.Y.RawValue, second.Y.RawValue));
+            new FixedInt6DPx2(new FixedInt6DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedInt6DP(Math.Max(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -36237,7 +36237,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedInt6DPx2 value) =>
-            true;
+            FixedInt6DP.IsInteger(value.X) & FixedInt6DP.IsInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -36261,13 +36261,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedInt6DPx2 value) =>
-            true;
+            FixedInt6DP.IsNormal(value.X) & FixedInt6DP.IsNormal(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedInt6DPx2 value) =>
-            true;
+            FixedInt6DP.IsOddInteger(value.X) & FixedInt6DP.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -36303,7 +36303,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedInt6DPx2 Abs(FixedInt6DPx2 value) =>
-            new FixedInt6DPx2((FixedInt6DP)Math.Abs(value.X.RawValue), (FixedInt6DP)Math.Abs(value.Y.RawValue));
+            new FixedInt6DPx2(new FixedInt6DP(Math.Abs(value.X.RawValue)), new FixedInt6DP(Math.Abs(value.Y.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -36594,7 +36594,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt6DPx4 Min(
             FixedInt6DPx4 first,
             FixedInt6DPx4 second) =>
-            new FixedInt6DPx4((FixedInt6DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedInt6DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedInt6DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedInt6DP)Math.Min(first.W.RawValue, second.W.RawValue));
+            new FixedInt6DPx4(new FixedInt6DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedInt6DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedInt6DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedInt6DP(Math.Min(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -36606,7 +36606,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt6DPx4 Max(
             FixedInt6DPx4 first,
             FixedInt6DPx4 second) =>
-            new FixedInt6DPx4((FixedInt6DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedInt6DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedInt6DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedInt6DP)Math.Max(first.W.RawValue, second.W.RawValue));
+            new FixedInt6DPx4(new FixedInt6DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedInt6DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedInt6DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedInt6DP(Math.Max(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -36811,7 +36811,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedInt6DPx4 value) =>
-            true;
+            FixedInt6DP.IsInteger(value.X) & FixedInt6DP.IsInteger(value.Y) & FixedInt6DP.IsInteger(value.Z) & FixedInt6DP.IsInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -36835,13 +36835,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedInt6DPx4 value) =>
-            true;
+            FixedInt6DP.IsNormal(value.X) & FixedInt6DP.IsNormal(value.Y) & FixedInt6DP.IsNormal(value.Z) & FixedInt6DP.IsNormal(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedInt6DPx4 value) =>
-            true;
+            FixedInt6DP.IsOddInteger(value.X) & FixedInt6DP.IsOddInteger(value.Y) & FixedInt6DP.IsOddInteger(value.Z) & FixedInt6DP.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -36877,7 +36877,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedInt6DPx4 Abs(FixedInt6DPx4 value) =>
-            new FixedInt6DPx4((FixedInt6DP)Math.Abs(value.X.RawValue), (FixedInt6DP)Math.Abs(value.Y.RawValue), (FixedInt6DP)Math.Abs(value.Z.RawValue), (FixedInt6DP)Math.Abs(value.W.RawValue));
+            new FixedInt6DPx4(new FixedInt6DP(Math.Abs(value.X.RawValue)), new FixedInt6DP(Math.Abs(value.Y.RawValue)), new FixedInt6DP(Math.Abs(value.Z.RawValue)), new FixedInt6DP(Math.Abs(value.W.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -37212,7 +37212,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt6DPx8 Min(
             FixedInt6DPx8 first,
             FixedInt6DPx8 second) =>
-            new FixedInt6DPx8((FixedInt6DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedInt6DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedInt6DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedInt6DP)Math.Min(first.W.RawValue, second.W.RawValue), (FixedInt6DP)Math.Min(first.I.RawValue, second.I.RawValue), (FixedInt6DP)Math.Min(first.J.RawValue, second.J.RawValue), (FixedInt6DP)Math.Min(first.K.RawValue, second.K.RawValue), (FixedInt6DP)Math.Min(first.L.RawValue, second.L.RawValue));
+            new FixedInt6DPx8(new FixedInt6DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedInt6DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedInt6DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedInt6DP(Math.Min(first.W.RawValue, second.W.RawValue)), new FixedInt6DP(Math.Min(first.I.RawValue, second.I.RawValue)), new FixedInt6DP(Math.Min(first.J.RawValue, second.J.RawValue)), new FixedInt6DP(Math.Min(first.K.RawValue, second.K.RawValue)), new FixedInt6DP(Math.Min(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -37224,7 +37224,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedInt6DPx8 Max(
             FixedInt6DPx8 first,
             FixedInt6DPx8 second) =>
-            new FixedInt6DPx8((FixedInt6DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedInt6DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedInt6DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedInt6DP)Math.Max(first.W.RawValue, second.W.RawValue), (FixedInt6DP)Math.Max(first.I.RawValue, second.I.RawValue), (FixedInt6DP)Math.Max(first.J.RawValue, second.J.RawValue), (FixedInt6DP)Math.Max(first.K.RawValue, second.K.RawValue), (FixedInt6DP)Math.Max(first.L.RawValue, second.L.RawValue));
+            new FixedInt6DPx8(new FixedInt6DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedInt6DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedInt6DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedInt6DP(Math.Max(first.W.RawValue, second.W.RawValue)), new FixedInt6DP(Math.Max(first.I.RawValue, second.I.RawValue)), new FixedInt6DP(Math.Max(first.J.RawValue, second.J.RawValue)), new FixedInt6DP(Math.Max(first.K.RawValue, second.K.RawValue)), new FixedInt6DP(Math.Max(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -37457,7 +37457,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedInt6DPx8 value) =>
-            true;
+            FixedInt6DP.IsInteger(value.X) & FixedInt6DP.IsInteger(value.Y) & FixedInt6DP.IsInteger(value.Z) & FixedInt6DP.IsInteger(value.W) & FixedInt6DP.IsInteger(value.I) & FixedInt6DP.IsInteger(value.J) & FixedInt6DP.IsInteger(value.K) & FixedInt6DP.IsInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -37481,13 +37481,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedInt6DPx8 value) =>
-            true;
+            FixedInt6DP.IsNormal(value.X) & FixedInt6DP.IsNormal(value.Y) & FixedInt6DP.IsNormal(value.Z) & FixedInt6DP.IsNormal(value.W) & FixedInt6DP.IsNormal(value.I) & FixedInt6DP.IsNormal(value.J) & FixedInt6DP.IsNormal(value.K) & FixedInt6DP.IsNormal(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedInt6DPx8 value) =>
-            true;
+            FixedInt6DP.IsOddInteger(value.X) & FixedInt6DP.IsOddInteger(value.Y) & FixedInt6DP.IsOddInteger(value.Z) & FixedInt6DP.IsOddInteger(value.W) & FixedInt6DP.IsOddInteger(value.I) & FixedInt6DP.IsOddInteger(value.J) & FixedInt6DP.IsOddInteger(value.K) & FixedInt6DP.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -37523,7 +37523,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedInt6DPx8 Abs(FixedInt6DPx8 value) =>
-            new FixedInt6DPx8((FixedInt6DP)Math.Abs(value.X.RawValue), (FixedInt6DP)Math.Abs(value.Y.RawValue), (FixedInt6DP)Math.Abs(value.Z.RawValue), (FixedInt6DP)Math.Abs(value.W.RawValue), (FixedInt6DP)Math.Abs(value.I.RawValue), (FixedInt6DP)Math.Abs(value.J.RawValue), (FixedInt6DP)Math.Abs(value.K.RawValue), (FixedInt6DP)Math.Abs(value.L.RawValue));
+            new FixedInt6DPx8(new FixedInt6DP(Math.Abs(value.X.RawValue)), new FixedInt6DP(Math.Abs(value.Y.RawValue)), new FixedInt6DP(Math.Abs(value.Z.RawValue)), new FixedInt6DP(Math.Abs(value.W.RawValue)), new FixedInt6DP(Math.Abs(value.I.RawValue)), new FixedInt6DP(Math.Abs(value.J.RawValue)), new FixedInt6DP(Math.Abs(value.K.RawValue)), new FixedInt6DP(Math.Abs(value.L.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -37792,7 +37792,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong2DPx2 Min(
             FixedLong2DPx2 first,
             FixedLong2DPx2 second) =>
-            new FixedLong2DPx2((FixedLong2DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong2DP)Math.Min(first.Y.RawValue, second.Y.RawValue));
+            new FixedLong2DPx2(new FixedLong2DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong2DP(Math.Min(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -37804,7 +37804,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong2DPx2 Max(
             FixedLong2DPx2 first,
             FixedLong2DPx2 second) =>
-            new FixedLong2DPx2((FixedLong2DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong2DP)Math.Max(first.Y.RawValue, second.Y.RawValue));
+            new FixedLong2DPx2(new FixedLong2DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong2DP(Math.Max(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -37995,7 +37995,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong2DPx2 value) =>
-            true;
+            FixedLong2DP.IsInteger(value.X) & FixedLong2DP.IsInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -38019,13 +38019,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong2DPx2 value) =>
-            true;
+            FixedLong2DP.IsNormal(value.X) & FixedLong2DP.IsNormal(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong2DPx2 value) =>
-            true;
+            FixedLong2DP.IsOddInteger(value.X) & FixedLong2DP.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -38061,7 +38061,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong2DPx2 Abs(FixedLong2DPx2 value) =>
-            new FixedLong2DPx2((FixedLong2DP)Math.Abs(value.X.RawValue), (FixedLong2DP)Math.Abs(value.Y.RawValue));
+            new FixedLong2DPx2(new FixedLong2DP(Math.Abs(value.X.RawValue)), new FixedLong2DP(Math.Abs(value.Y.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -38352,7 +38352,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong2DPx4 Min(
             FixedLong2DPx4 first,
             FixedLong2DPx4 second) =>
-            new FixedLong2DPx4((FixedLong2DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong2DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedLong2DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedLong2DP)Math.Min(first.W.RawValue, second.W.RawValue));
+            new FixedLong2DPx4(new FixedLong2DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong2DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedLong2DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedLong2DP(Math.Min(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -38364,7 +38364,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong2DPx4 Max(
             FixedLong2DPx4 first,
             FixedLong2DPx4 second) =>
-            new FixedLong2DPx4((FixedLong2DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong2DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedLong2DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedLong2DP)Math.Max(first.W.RawValue, second.W.RawValue));
+            new FixedLong2DPx4(new FixedLong2DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong2DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedLong2DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedLong2DP(Math.Max(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -38569,7 +38569,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong2DPx4 value) =>
-            true;
+            FixedLong2DP.IsInteger(value.X) & FixedLong2DP.IsInteger(value.Y) & FixedLong2DP.IsInteger(value.Z) & FixedLong2DP.IsInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -38593,13 +38593,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong2DPx4 value) =>
-            true;
+            FixedLong2DP.IsNormal(value.X) & FixedLong2DP.IsNormal(value.Y) & FixedLong2DP.IsNormal(value.Z) & FixedLong2DP.IsNormal(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong2DPx4 value) =>
-            true;
+            FixedLong2DP.IsOddInteger(value.X) & FixedLong2DP.IsOddInteger(value.Y) & FixedLong2DP.IsOddInteger(value.Z) & FixedLong2DP.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -38635,7 +38635,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong2DPx4 Abs(FixedLong2DPx4 value) =>
-            new FixedLong2DPx4((FixedLong2DP)Math.Abs(value.X.RawValue), (FixedLong2DP)Math.Abs(value.Y.RawValue), (FixedLong2DP)Math.Abs(value.Z.RawValue), (FixedLong2DP)Math.Abs(value.W.RawValue));
+            new FixedLong2DPx4(new FixedLong2DP(Math.Abs(value.X.RawValue)), new FixedLong2DP(Math.Abs(value.Y.RawValue)), new FixedLong2DP(Math.Abs(value.Z.RawValue)), new FixedLong2DP(Math.Abs(value.W.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -38970,7 +38970,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong2DPx8 Min(
             FixedLong2DPx8 first,
             FixedLong2DPx8 second) =>
-            new FixedLong2DPx8((FixedLong2DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong2DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedLong2DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedLong2DP)Math.Min(first.W.RawValue, second.W.RawValue), (FixedLong2DP)Math.Min(first.I.RawValue, second.I.RawValue), (FixedLong2DP)Math.Min(first.J.RawValue, second.J.RawValue), (FixedLong2DP)Math.Min(first.K.RawValue, second.K.RawValue), (FixedLong2DP)Math.Min(first.L.RawValue, second.L.RawValue));
+            new FixedLong2DPx8(new FixedLong2DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong2DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedLong2DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedLong2DP(Math.Min(first.W.RawValue, second.W.RawValue)), new FixedLong2DP(Math.Min(first.I.RawValue, second.I.RawValue)), new FixedLong2DP(Math.Min(first.J.RawValue, second.J.RawValue)), new FixedLong2DP(Math.Min(first.K.RawValue, second.K.RawValue)), new FixedLong2DP(Math.Min(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -38982,7 +38982,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong2DPx8 Max(
             FixedLong2DPx8 first,
             FixedLong2DPx8 second) =>
-            new FixedLong2DPx8((FixedLong2DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong2DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedLong2DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedLong2DP)Math.Max(first.W.RawValue, second.W.RawValue), (FixedLong2DP)Math.Max(first.I.RawValue, second.I.RawValue), (FixedLong2DP)Math.Max(first.J.RawValue, second.J.RawValue), (FixedLong2DP)Math.Max(first.K.RawValue, second.K.RawValue), (FixedLong2DP)Math.Max(first.L.RawValue, second.L.RawValue));
+            new FixedLong2DPx8(new FixedLong2DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong2DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedLong2DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedLong2DP(Math.Max(first.W.RawValue, second.W.RawValue)), new FixedLong2DP(Math.Max(first.I.RawValue, second.I.RawValue)), new FixedLong2DP(Math.Max(first.J.RawValue, second.J.RawValue)), new FixedLong2DP(Math.Max(first.K.RawValue, second.K.RawValue)), new FixedLong2DP(Math.Max(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -39215,7 +39215,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong2DPx8 value) =>
-            true;
+            FixedLong2DP.IsInteger(value.X) & FixedLong2DP.IsInteger(value.Y) & FixedLong2DP.IsInteger(value.Z) & FixedLong2DP.IsInteger(value.W) & FixedLong2DP.IsInteger(value.I) & FixedLong2DP.IsInteger(value.J) & FixedLong2DP.IsInteger(value.K) & FixedLong2DP.IsInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -39239,13 +39239,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong2DPx8 value) =>
-            true;
+            FixedLong2DP.IsNormal(value.X) & FixedLong2DP.IsNormal(value.Y) & FixedLong2DP.IsNormal(value.Z) & FixedLong2DP.IsNormal(value.W) & FixedLong2DP.IsNormal(value.I) & FixedLong2DP.IsNormal(value.J) & FixedLong2DP.IsNormal(value.K) & FixedLong2DP.IsNormal(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong2DPx8 value) =>
-            true;
+            FixedLong2DP.IsOddInteger(value.X) & FixedLong2DP.IsOddInteger(value.Y) & FixedLong2DP.IsOddInteger(value.Z) & FixedLong2DP.IsOddInteger(value.W) & FixedLong2DP.IsOddInteger(value.I) & FixedLong2DP.IsOddInteger(value.J) & FixedLong2DP.IsOddInteger(value.K) & FixedLong2DP.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -39281,7 +39281,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong2DPx8 Abs(FixedLong2DPx8 value) =>
-            new FixedLong2DPx8((FixedLong2DP)Math.Abs(value.X.RawValue), (FixedLong2DP)Math.Abs(value.Y.RawValue), (FixedLong2DP)Math.Abs(value.Z.RawValue), (FixedLong2DP)Math.Abs(value.W.RawValue), (FixedLong2DP)Math.Abs(value.I.RawValue), (FixedLong2DP)Math.Abs(value.J.RawValue), (FixedLong2DP)Math.Abs(value.K.RawValue), (FixedLong2DP)Math.Abs(value.L.RawValue));
+            new FixedLong2DPx8(new FixedLong2DP(Math.Abs(value.X.RawValue)), new FixedLong2DP(Math.Abs(value.Y.RawValue)), new FixedLong2DP(Math.Abs(value.Z.RawValue)), new FixedLong2DP(Math.Abs(value.W.RawValue)), new FixedLong2DP(Math.Abs(value.I.RawValue)), new FixedLong2DP(Math.Abs(value.J.RawValue)), new FixedLong2DP(Math.Abs(value.K.RawValue)), new FixedLong2DP(Math.Abs(value.L.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -39550,7 +39550,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong4DPx2 Min(
             FixedLong4DPx2 first,
             FixedLong4DPx2 second) =>
-            new FixedLong4DPx2((FixedLong4DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong4DP)Math.Min(first.Y.RawValue, second.Y.RawValue));
+            new FixedLong4DPx2(new FixedLong4DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong4DP(Math.Min(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -39562,7 +39562,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong4DPx2 Max(
             FixedLong4DPx2 first,
             FixedLong4DPx2 second) =>
-            new FixedLong4DPx2((FixedLong4DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong4DP)Math.Max(first.Y.RawValue, second.Y.RawValue));
+            new FixedLong4DPx2(new FixedLong4DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong4DP(Math.Max(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -39753,7 +39753,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong4DPx2 value) =>
-            true;
+            FixedLong4DP.IsInteger(value.X) & FixedLong4DP.IsInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -39777,13 +39777,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong4DPx2 value) =>
-            true;
+            FixedLong4DP.IsNormal(value.X) & FixedLong4DP.IsNormal(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong4DPx2 value) =>
-            true;
+            FixedLong4DP.IsOddInteger(value.X) & FixedLong4DP.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -39819,7 +39819,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong4DPx2 Abs(FixedLong4DPx2 value) =>
-            new FixedLong4DPx2((FixedLong4DP)Math.Abs(value.X.RawValue), (FixedLong4DP)Math.Abs(value.Y.RawValue));
+            new FixedLong4DPx2(new FixedLong4DP(Math.Abs(value.X.RawValue)), new FixedLong4DP(Math.Abs(value.Y.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -40110,7 +40110,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong4DPx4 Min(
             FixedLong4DPx4 first,
             FixedLong4DPx4 second) =>
-            new FixedLong4DPx4((FixedLong4DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong4DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedLong4DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedLong4DP)Math.Min(first.W.RawValue, second.W.RawValue));
+            new FixedLong4DPx4(new FixedLong4DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong4DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedLong4DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedLong4DP(Math.Min(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -40122,7 +40122,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong4DPx4 Max(
             FixedLong4DPx4 first,
             FixedLong4DPx4 second) =>
-            new FixedLong4DPx4((FixedLong4DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong4DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedLong4DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedLong4DP)Math.Max(first.W.RawValue, second.W.RawValue));
+            new FixedLong4DPx4(new FixedLong4DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong4DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedLong4DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedLong4DP(Math.Max(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -40327,7 +40327,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong4DPx4 value) =>
-            true;
+            FixedLong4DP.IsInteger(value.X) & FixedLong4DP.IsInteger(value.Y) & FixedLong4DP.IsInteger(value.Z) & FixedLong4DP.IsInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -40351,13 +40351,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong4DPx4 value) =>
-            true;
+            FixedLong4DP.IsNormal(value.X) & FixedLong4DP.IsNormal(value.Y) & FixedLong4DP.IsNormal(value.Z) & FixedLong4DP.IsNormal(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong4DPx4 value) =>
-            true;
+            FixedLong4DP.IsOddInteger(value.X) & FixedLong4DP.IsOddInteger(value.Y) & FixedLong4DP.IsOddInteger(value.Z) & FixedLong4DP.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -40393,7 +40393,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong4DPx4 Abs(FixedLong4DPx4 value) =>
-            new FixedLong4DPx4((FixedLong4DP)Math.Abs(value.X.RawValue), (FixedLong4DP)Math.Abs(value.Y.RawValue), (FixedLong4DP)Math.Abs(value.Z.RawValue), (FixedLong4DP)Math.Abs(value.W.RawValue));
+            new FixedLong4DPx4(new FixedLong4DP(Math.Abs(value.X.RawValue)), new FixedLong4DP(Math.Abs(value.Y.RawValue)), new FixedLong4DP(Math.Abs(value.Z.RawValue)), new FixedLong4DP(Math.Abs(value.W.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -40728,7 +40728,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong4DPx8 Min(
             FixedLong4DPx8 first,
             FixedLong4DPx8 second) =>
-            new FixedLong4DPx8((FixedLong4DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong4DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedLong4DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedLong4DP)Math.Min(first.W.RawValue, second.W.RawValue), (FixedLong4DP)Math.Min(first.I.RawValue, second.I.RawValue), (FixedLong4DP)Math.Min(first.J.RawValue, second.J.RawValue), (FixedLong4DP)Math.Min(first.K.RawValue, second.K.RawValue), (FixedLong4DP)Math.Min(first.L.RawValue, second.L.RawValue));
+            new FixedLong4DPx8(new FixedLong4DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong4DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedLong4DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedLong4DP(Math.Min(first.W.RawValue, second.W.RawValue)), new FixedLong4DP(Math.Min(first.I.RawValue, second.I.RawValue)), new FixedLong4DP(Math.Min(first.J.RawValue, second.J.RawValue)), new FixedLong4DP(Math.Min(first.K.RawValue, second.K.RawValue)), new FixedLong4DP(Math.Min(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -40740,7 +40740,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong4DPx8 Max(
             FixedLong4DPx8 first,
             FixedLong4DPx8 second) =>
-            new FixedLong4DPx8((FixedLong4DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong4DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedLong4DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedLong4DP)Math.Max(first.W.RawValue, second.W.RawValue), (FixedLong4DP)Math.Max(first.I.RawValue, second.I.RawValue), (FixedLong4DP)Math.Max(first.J.RawValue, second.J.RawValue), (FixedLong4DP)Math.Max(first.K.RawValue, second.K.RawValue), (FixedLong4DP)Math.Max(first.L.RawValue, second.L.RawValue));
+            new FixedLong4DPx8(new FixedLong4DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong4DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedLong4DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedLong4DP(Math.Max(first.W.RawValue, second.W.RawValue)), new FixedLong4DP(Math.Max(first.I.RawValue, second.I.RawValue)), new FixedLong4DP(Math.Max(first.J.RawValue, second.J.RawValue)), new FixedLong4DP(Math.Max(first.K.RawValue, second.K.RawValue)), new FixedLong4DP(Math.Max(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -40973,7 +40973,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong4DPx8 value) =>
-            true;
+            FixedLong4DP.IsInteger(value.X) & FixedLong4DP.IsInteger(value.Y) & FixedLong4DP.IsInteger(value.Z) & FixedLong4DP.IsInteger(value.W) & FixedLong4DP.IsInteger(value.I) & FixedLong4DP.IsInteger(value.J) & FixedLong4DP.IsInteger(value.K) & FixedLong4DP.IsInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -40997,13 +40997,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong4DPx8 value) =>
-            true;
+            FixedLong4DP.IsNormal(value.X) & FixedLong4DP.IsNormal(value.Y) & FixedLong4DP.IsNormal(value.Z) & FixedLong4DP.IsNormal(value.W) & FixedLong4DP.IsNormal(value.I) & FixedLong4DP.IsNormal(value.J) & FixedLong4DP.IsNormal(value.K) & FixedLong4DP.IsNormal(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong4DPx8 value) =>
-            true;
+            FixedLong4DP.IsOddInteger(value.X) & FixedLong4DP.IsOddInteger(value.Y) & FixedLong4DP.IsOddInteger(value.Z) & FixedLong4DP.IsOddInteger(value.W) & FixedLong4DP.IsOddInteger(value.I) & FixedLong4DP.IsOddInteger(value.J) & FixedLong4DP.IsOddInteger(value.K) & FixedLong4DP.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -41039,7 +41039,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong4DPx8 Abs(FixedLong4DPx8 value) =>
-            new FixedLong4DPx8((FixedLong4DP)Math.Abs(value.X.RawValue), (FixedLong4DP)Math.Abs(value.Y.RawValue), (FixedLong4DP)Math.Abs(value.Z.RawValue), (FixedLong4DP)Math.Abs(value.W.RawValue), (FixedLong4DP)Math.Abs(value.I.RawValue), (FixedLong4DP)Math.Abs(value.J.RawValue), (FixedLong4DP)Math.Abs(value.K.RawValue), (FixedLong4DP)Math.Abs(value.L.RawValue));
+            new FixedLong4DPx8(new FixedLong4DP(Math.Abs(value.X.RawValue)), new FixedLong4DP(Math.Abs(value.Y.RawValue)), new FixedLong4DP(Math.Abs(value.Z.RawValue)), new FixedLong4DP(Math.Abs(value.W.RawValue)), new FixedLong4DP(Math.Abs(value.I.RawValue)), new FixedLong4DP(Math.Abs(value.J.RawValue)), new FixedLong4DP(Math.Abs(value.K.RawValue)), new FixedLong4DP(Math.Abs(value.L.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -41308,7 +41308,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong6DPx2 Min(
             FixedLong6DPx2 first,
             FixedLong6DPx2 second) =>
-            new FixedLong6DPx2((FixedLong6DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong6DP)Math.Min(first.Y.RawValue, second.Y.RawValue));
+            new FixedLong6DPx2(new FixedLong6DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong6DP(Math.Min(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -41320,7 +41320,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong6DPx2 Max(
             FixedLong6DPx2 first,
             FixedLong6DPx2 second) =>
-            new FixedLong6DPx2((FixedLong6DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong6DP)Math.Max(first.Y.RawValue, second.Y.RawValue));
+            new FixedLong6DPx2(new FixedLong6DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong6DP(Math.Max(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -41511,7 +41511,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong6DPx2 value) =>
-            true;
+            FixedLong6DP.IsInteger(value.X) & FixedLong6DP.IsInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -41535,13 +41535,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong6DPx2 value) =>
-            true;
+            FixedLong6DP.IsNormal(value.X) & FixedLong6DP.IsNormal(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong6DPx2 value) =>
-            true;
+            FixedLong6DP.IsOddInteger(value.X) & FixedLong6DP.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -41577,7 +41577,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong6DPx2 Abs(FixedLong6DPx2 value) =>
-            new FixedLong6DPx2((FixedLong6DP)Math.Abs(value.X.RawValue), (FixedLong6DP)Math.Abs(value.Y.RawValue));
+            new FixedLong6DPx2(new FixedLong6DP(Math.Abs(value.X.RawValue)), new FixedLong6DP(Math.Abs(value.Y.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -41868,7 +41868,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong6DPx4 Min(
             FixedLong6DPx4 first,
             FixedLong6DPx4 second) =>
-            new FixedLong6DPx4((FixedLong6DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong6DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedLong6DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedLong6DP)Math.Min(first.W.RawValue, second.W.RawValue));
+            new FixedLong6DPx4(new FixedLong6DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong6DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedLong6DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedLong6DP(Math.Min(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -41880,7 +41880,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong6DPx4 Max(
             FixedLong6DPx4 first,
             FixedLong6DPx4 second) =>
-            new FixedLong6DPx4((FixedLong6DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong6DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedLong6DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedLong6DP)Math.Max(first.W.RawValue, second.W.RawValue));
+            new FixedLong6DPx4(new FixedLong6DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong6DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedLong6DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedLong6DP(Math.Max(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -42085,7 +42085,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong6DPx4 value) =>
-            true;
+            FixedLong6DP.IsInteger(value.X) & FixedLong6DP.IsInteger(value.Y) & FixedLong6DP.IsInteger(value.Z) & FixedLong6DP.IsInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -42109,13 +42109,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong6DPx4 value) =>
-            true;
+            FixedLong6DP.IsNormal(value.X) & FixedLong6DP.IsNormal(value.Y) & FixedLong6DP.IsNormal(value.Z) & FixedLong6DP.IsNormal(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong6DPx4 value) =>
-            true;
+            FixedLong6DP.IsOddInteger(value.X) & FixedLong6DP.IsOddInteger(value.Y) & FixedLong6DP.IsOddInteger(value.Z) & FixedLong6DP.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -42151,7 +42151,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong6DPx4 Abs(FixedLong6DPx4 value) =>
-            new FixedLong6DPx4((FixedLong6DP)Math.Abs(value.X.RawValue), (FixedLong6DP)Math.Abs(value.Y.RawValue), (FixedLong6DP)Math.Abs(value.Z.RawValue), (FixedLong6DP)Math.Abs(value.W.RawValue));
+            new FixedLong6DPx4(new FixedLong6DP(Math.Abs(value.X.RawValue)), new FixedLong6DP(Math.Abs(value.Y.RawValue)), new FixedLong6DP(Math.Abs(value.Z.RawValue)), new FixedLong6DP(Math.Abs(value.W.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -42486,7 +42486,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong6DPx8 Min(
             FixedLong6DPx8 first,
             FixedLong6DPx8 second) =>
-            new FixedLong6DPx8((FixedLong6DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong6DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedLong6DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedLong6DP)Math.Min(first.W.RawValue, second.W.RawValue), (FixedLong6DP)Math.Min(first.I.RawValue, second.I.RawValue), (FixedLong6DP)Math.Min(first.J.RawValue, second.J.RawValue), (FixedLong6DP)Math.Min(first.K.RawValue, second.K.RawValue), (FixedLong6DP)Math.Min(first.L.RawValue, second.L.RawValue));
+            new FixedLong6DPx8(new FixedLong6DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong6DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedLong6DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedLong6DP(Math.Min(first.W.RawValue, second.W.RawValue)), new FixedLong6DP(Math.Min(first.I.RawValue, second.I.RawValue)), new FixedLong6DP(Math.Min(first.J.RawValue, second.J.RawValue)), new FixedLong6DP(Math.Min(first.K.RawValue, second.K.RawValue)), new FixedLong6DP(Math.Min(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -42498,7 +42498,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong6DPx8 Max(
             FixedLong6DPx8 first,
             FixedLong6DPx8 second) =>
-            new FixedLong6DPx8((FixedLong6DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong6DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedLong6DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedLong6DP)Math.Max(first.W.RawValue, second.W.RawValue), (FixedLong6DP)Math.Max(first.I.RawValue, second.I.RawValue), (FixedLong6DP)Math.Max(first.J.RawValue, second.J.RawValue), (FixedLong6DP)Math.Max(first.K.RawValue, second.K.RawValue), (FixedLong6DP)Math.Max(first.L.RawValue, second.L.RawValue));
+            new FixedLong6DPx8(new FixedLong6DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong6DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedLong6DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedLong6DP(Math.Max(first.W.RawValue, second.W.RawValue)), new FixedLong6DP(Math.Max(first.I.RawValue, second.I.RawValue)), new FixedLong6DP(Math.Max(first.J.RawValue, second.J.RawValue)), new FixedLong6DP(Math.Max(first.K.RawValue, second.K.RawValue)), new FixedLong6DP(Math.Max(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -42731,7 +42731,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong6DPx8 value) =>
-            true;
+            FixedLong6DP.IsInteger(value.X) & FixedLong6DP.IsInteger(value.Y) & FixedLong6DP.IsInteger(value.Z) & FixedLong6DP.IsInteger(value.W) & FixedLong6DP.IsInteger(value.I) & FixedLong6DP.IsInteger(value.J) & FixedLong6DP.IsInteger(value.K) & FixedLong6DP.IsInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -42755,13 +42755,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong6DPx8 value) =>
-            true;
+            FixedLong6DP.IsNormal(value.X) & FixedLong6DP.IsNormal(value.Y) & FixedLong6DP.IsNormal(value.Z) & FixedLong6DP.IsNormal(value.W) & FixedLong6DP.IsNormal(value.I) & FixedLong6DP.IsNormal(value.J) & FixedLong6DP.IsNormal(value.K) & FixedLong6DP.IsNormal(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong6DPx8 value) =>
-            true;
+            FixedLong6DP.IsOddInteger(value.X) & FixedLong6DP.IsOddInteger(value.Y) & FixedLong6DP.IsOddInteger(value.Z) & FixedLong6DP.IsOddInteger(value.W) & FixedLong6DP.IsOddInteger(value.I) & FixedLong6DP.IsOddInteger(value.J) & FixedLong6DP.IsOddInteger(value.K) & FixedLong6DP.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -42797,7 +42797,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong6DPx8 Abs(FixedLong6DPx8 value) =>
-            new FixedLong6DPx8((FixedLong6DP)Math.Abs(value.X.RawValue), (FixedLong6DP)Math.Abs(value.Y.RawValue), (FixedLong6DP)Math.Abs(value.Z.RawValue), (FixedLong6DP)Math.Abs(value.W.RawValue), (FixedLong6DP)Math.Abs(value.I.RawValue), (FixedLong6DP)Math.Abs(value.J.RawValue), (FixedLong6DP)Math.Abs(value.K.RawValue), (FixedLong6DP)Math.Abs(value.L.RawValue));
+            new FixedLong6DPx8(new FixedLong6DP(Math.Abs(value.X.RawValue)), new FixedLong6DP(Math.Abs(value.Y.RawValue)), new FixedLong6DP(Math.Abs(value.Z.RawValue)), new FixedLong6DP(Math.Abs(value.W.RawValue)), new FixedLong6DP(Math.Abs(value.I.RawValue)), new FixedLong6DP(Math.Abs(value.J.RawValue)), new FixedLong6DP(Math.Abs(value.K.RawValue)), new FixedLong6DP(Math.Abs(value.L.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -43066,7 +43066,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong8DPx2 Min(
             FixedLong8DPx2 first,
             FixedLong8DPx2 second) =>
-            new FixedLong8DPx2((FixedLong8DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong8DP)Math.Min(first.Y.RawValue, second.Y.RawValue));
+            new FixedLong8DPx2(new FixedLong8DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong8DP(Math.Min(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -43078,7 +43078,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong8DPx2 Max(
             FixedLong8DPx2 first,
             FixedLong8DPx2 second) =>
-            new FixedLong8DPx2((FixedLong8DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong8DP)Math.Max(first.Y.RawValue, second.Y.RawValue));
+            new FixedLong8DPx2(new FixedLong8DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong8DP(Math.Max(first.Y.RawValue, second.Y.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -43269,7 +43269,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong8DPx2 value) =>
-            true;
+            FixedLong8DP.IsInteger(value.X) & FixedLong8DP.IsInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -43293,13 +43293,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong8DPx2 value) =>
-            true;
+            FixedLong8DP.IsNormal(value.X) & FixedLong8DP.IsNormal(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong8DPx2 value) =>
-            true;
+            FixedLong8DP.IsOddInteger(value.X) & FixedLong8DP.IsOddInteger(value.Y);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -43335,7 +43335,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong8DPx2 Abs(FixedLong8DPx2 value) =>
-            new FixedLong8DPx2((FixedLong8DP)Math.Abs(value.X.RawValue), (FixedLong8DP)Math.Abs(value.Y.RawValue));
+            new FixedLong8DPx2(new FixedLong8DP(Math.Abs(value.X.RawValue)), new FixedLong8DP(Math.Abs(value.Y.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -43626,7 +43626,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong8DPx4 Min(
             FixedLong8DPx4 first,
             FixedLong8DPx4 second) =>
-            new FixedLong8DPx4((FixedLong8DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong8DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedLong8DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedLong8DP)Math.Min(first.W.RawValue, second.W.RawValue));
+            new FixedLong8DPx4(new FixedLong8DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong8DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedLong8DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedLong8DP(Math.Min(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -43638,7 +43638,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong8DPx4 Max(
             FixedLong8DPx4 first,
             FixedLong8DPx4 second) =>
-            new FixedLong8DPx4((FixedLong8DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong8DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedLong8DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedLong8DP)Math.Max(first.W.RawValue, second.W.RawValue));
+            new FixedLong8DPx4(new FixedLong8DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong8DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedLong8DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedLong8DP(Math.Max(first.W.RawValue, second.W.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -43843,7 +43843,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong8DPx4 value) =>
-            true;
+            FixedLong8DP.IsInteger(value.X) & FixedLong8DP.IsInteger(value.Y) & FixedLong8DP.IsInteger(value.Z) & FixedLong8DP.IsInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -43867,13 +43867,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong8DPx4 value) =>
-            true;
+            FixedLong8DP.IsNormal(value.X) & FixedLong8DP.IsNormal(value.Y) & FixedLong8DP.IsNormal(value.Z) & FixedLong8DP.IsNormal(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong8DPx4 value) =>
-            true;
+            FixedLong8DP.IsOddInteger(value.X) & FixedLong8DP.IsOddInteger(value.Y) & FixedLong8DP.IsOddInteger(value.Z) & FixedLong8DP.IsOddInteger(value.W);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -43909,7 +43909,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong8DPx4 Abs(FixedLong8DPx4 value) =>
-            new FixedLong8DPx4((FixedLong8DP)Math.Abs(value.X.RawValue), (FixedLong8DP)Math.Abs(value.Y.RawValue), (FixedLong8DP)Math.Abs(value.Z.RawValue), (FixedLong8DP)Math.Abs(value.W.RawValue));
+            new FixedLong8DPx4(new FixedLong8DP(Math.Abs(value.X.RawValue)), new FixedLong8DP(Math.Abs(value.Y.RawValue)), new FixedLong8DP(Math.Abs(value.Z.RawValue)), new FixedLong8DP(Math.Abs(value.W.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.
@@ -44244,7 +44244,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong8DPx8 Min(
             FixedLong8DPx8 first,
             FixedLong8DPx8 second) =>
-            new FixedLong8DPx8((FixedLong8DP)Math.Min(first.X.RawValue, second.X.RawValue), (FixedLong8DP)Math.Min(first.Y.RawValue, second.Y.RawValue), (FixedLong8DP)Math.Min(first.Z.RawValue, second.Z.RawValue), (FixedLong8DP)Math.Min(first.W.RawValue, second.W.RawValue), (FixedLong8DP)Math.Min(first.I.RawValue, second.I.RawValue), (FixedLong8DP)Math.Min(first.J.RawValue, second.J.RawValue), (FixedLong8DP)Math.Min(first.K.RawValue, second.K.RawValue), (FixedLong8DP)Math.Min(first.L.RawValue, second.L.RawValue));
+            new FixedLong8DPx8(new FixedLong8DP(Math.Min(first.X.RawValue, second.X.RawValue)), new FixedLong8DP(Math.Min(first.Y.RawValue, second.Y.RawValue)), new FixedLong8DP(Math.Min(first.Z.RawValue, second.Z.RawValue)), new FixedLong8DP(Math.Min(first.W.RawValue, second.W.RawValue)), new FixedLong8DP(Math.Min(first.I.RawValue, second.I.RawValue)), new FixedLong8DP(Math.Min(first.J.RawValue, second.J.RawValue)), new FixedLong8DP(Math.Min(first.K.RawValue, second.K.RawValue)), new FixedLong8DP(Math.Min(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Computes the max value of both.
@@ -44256,7 +44256,7 @@ namespace ILGPU.Algorithms.Vectors
         public static FixedLong8DPx8 Max(
             FixedLong8DPx8 first,
             FixedLong8DPx8 second) =>
-            new FixedLong8DPx8((FixedLong8DP)Math.Max(first.X.RawValue, second.X.RawValue), (FixedLong8DP)Math.Max(first.Y.RawValue, second.Y.RawValue), (FixedLong8DP)Math.Max(first.Z.RawValue, second.Z.RawValue), (FixedLong8DP)Math.Max(first.W.RawValue, second.W.RawValue), (FixedLong8DP)Math.Max(first.I.RawValue, second.I.RawValue), (FixedLong8DP)Math.Max(first.J.RawValue, second.J.RawValue), (FixedLong8DP)Math.Max(first.K.RawValue, second.K.RawValue), (FixedLong8DP)Math.Max(first.L.RawValue, second.L.RawValue));
+            new FixedLong8DPx8(new FixedLong8DP(Math.Max(first.X.RawValue, second.X.RawValue)), new FixedLong8DP(Math.Max(first.Y.RawValue, second.Y.RawValue)), new FixedLong8DP(Math.Max(first.Z.RawValue, second.Z.RawValue)), new FixedLong8DP(Math.Max(first.W.RawValue, second.W.RawValue)), new FixedLong8DP(Math.Max(first.I.RawValue, second.I.RawValue)), new FixedLong8DP(Math.Max(first.J.RawValue, second.J.RawValue)), new FixedLong8DP(Math.Max(first.K.RawValue, second.K.RawValue)), new FixedLong8DP(Math.Max(first.L.RawValue, second.L.RawValue)));
 
         /// <summary>
         /// Clamps the given value.
@@ -44489,7 +44489,7 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsInteger(FixedLong8DPx8 value) =>
-            true;
+            FixedLong8DP.IsInteger(value.X) & FixedLong8DP.IsInteger(value.Y) & FixedLong8DP.IsInteger(value.Z) & FixedLong8DP.IsInteger(value.W) & FixedLong8DP.IsInteger(value.I) & FixedLong8DP.IsInteger(value.J) & FixedLong8DP.IsInteger(value.K) & FixedLong8DP.IsInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -44513,13 +44513,13 @@ namespace ILGPU.Algorithms.Vectors
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsNormal(FixedLong8DPx8 value) =>
-            true;
+            FixedLong8DP.IsNormal(value.X) & FixedLong8DP.IsNormal(value.Y) & FixedLong8DP.IsNormal(value.Z) & FixedLong8DP.IsNormal(value.W) & FixedLong8DP.IsNormal(value.I) & FixedLong8DP.IsNormal(value.J) & FixedLong8DP.IsNormal(value.K) & FixedLong8DP.IsNormal(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
         /// </summary>
         public static bool IsOddInteger(FixedLong8DPx8 value) =>
-            true;
+            FixedLong8DP.IsOddInteger(value.X) & FixedLong8DP.IsOddInteger(value.Y) & FixedLong8DP.IsOddInteger(value.Z) & FixedLong8DP.IsOddInteger(value.W) & FixedLong8DP.IsOddInteger(value.I) & FixedLong8DP.IsOddInteger(value.J) & FixedLong8DP.IsOddInteger(value.K) & FixedLong8DP.IsOddInteger(value.L);
 
         /// <summary>
         /// Evaluates the described predicate.
@@ -44555,7 +44555,7 @@ namespace ILGPU.Algorithms.Vectors
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static FixedLong8DPx8 Abs(FixedLong8DPx8 value) =>
-            new FixedLong8DPx8((FixedLong8DP)Math.Abs(value.X.RawValue), (FixedLong8DP)Math.Abs(value.Y.RawValue), (FixedLong8DP)Math.Abs(value.Z.RawValue), (FixedLong8DP)Math.Abs(value.W.RawValue), (FixedLong8DP)Math.Abs(value.I.RawValue), (FixedLong8DP)Math.Abs(value.J.RawValue), (FixedLong8DP)Math.Abs(value.K.RawValue), (FixedLong8DP)Math.Abs(value.L.RawValue));
+            new FixedLong8DPx8(new FixedLong8DP(Math.Abs(value.X.RawValue)), new FixedLong8DP(Math.Abs(value.Y.RawValue)), new FixedLong8DP(Math.Abs(value.Z.RawValue)), new FixedLong8DP(Math.Abs(value.W.RawValue)), new FixedLong8DP(Math.Abs(value.I.RawValue)), new FixedLong8DP(Math.Abs(value.J.RawValue)), new FixedLong8DP(Math.Abs(value.K.RawValue)), new FixedLong8DP(Math.Abs(value.L.RawValue)));
 
         /// <summary>
         /// Performs the specified operation.

@@ -270,6 +270,7 @@ try
         typeof(OpenCLKernelStoreTests),   // the same for the programs an OpenCL driver built
         typeof(OpenCLTests),
         typeof(AcceleratorRequirementsTests),
+        typeof(FixedPointTests),   // host: text and conversions of the fixed-point types
         typeof(PrecompileWorkFolderTests),
         typeof(CuRandTests),
         typeof(NvJpegTests),
