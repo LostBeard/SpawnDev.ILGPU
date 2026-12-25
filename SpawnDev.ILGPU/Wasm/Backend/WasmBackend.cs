@@ -366,6 +366,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     new RemoveDebugOperations(),
                     new BrowserAcceleratorSpecializer(global::ILGPU.Runtime.AcceleratorType.Wasm, PointerType),
                     new UnreachableCodeElimination(),
+                    // `view[u]` with a uint is indexed with 32 bits, as with an int (the SIMD code looks for that shape).
+                    new ShortenElementIndices(),
                     new DeadCodeElimination()));
             });
 

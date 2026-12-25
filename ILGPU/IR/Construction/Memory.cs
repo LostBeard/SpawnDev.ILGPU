@@ -209,8 +209,11 @@ namespace ILGPU.IR.Construction
             var addressSpaceType = source.Type.AsNotNullCast<AddressSpaceType>();
             location.AssertNotNull(addressSpaceType);
 
-            // Fold nested conversion operations that do not change the semantics
+            // Fold nested conversion operations that do not change the semantics: a 32-bit
+            // index is signed, so that a widened uint is another element from 2^31 on
+            // (ShortenElementIndices folds it for backends without such large buffers)
             if (elementIndex is ConvertValue convertValue &&
+                !convertValue.IsSourceUnsigned &&
                 convertValue.Value.BasicValueType == BasicValueType.Int32 &&
                 convertValue.BasicValueType == BasicValueType.Int64)
             {

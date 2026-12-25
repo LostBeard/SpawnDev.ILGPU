@@ -62,6 +62,24 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Tuples_InStructuresInBuffers() => await RunTest(async accelerator => await TupleCheck(accelerator, "a structure with tuples", Enumerable.Range(0, 30).Select(TupleHeld).ToArray(), TupleHolderKernel));
 
+        static int TupleParameterField(int k, (byte A, int B, short C) s, int between, (int, (int, int)) n, TupleHolder h, (byte D, long E) l) => k switch
+        {
+            0 => s.A, 1 => s.B, 2 => s.C, 3 => between, 4 => n.Item1, 5 => n.Item2.Item1, 6 => n.Item2.Item2, 7 => h.A, 8 => h.T.X, 9 => h.T.Y, 10 => h.S, 11 => h.U.B, 12 => h.U.I, 13 => l.D, 14 => (int)l.E, _ => (int)(l.E >> 32),
+        };
+
+        static void TupleParameterKernel(Index1D i, ArrayView<int> o, (byte A, int B, short C) s, int between, (int, (int, int)) n, TupleHolder h, (byte D, long E) l) => o[i] = TupleParameterField(i, s, between, n, h, l);
+
+        [TestMethod]
+        public async Task Tuples_AsParameters() => await RunEmulatedTest(async accelerator =>
+        {
+            const int n = 16; using var o = accelerator.Allocate1D<int>(n); var h = TupleHeld(20); (byte, long) l = (201, 0x1_2345_6789L); string wrong = "";
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, (byte, int, short), int, (int, (int, int)), TupleHolder, (byte, long)>(TupleParameterKernel)(n, o.View, TupleSorted(3), 77, TupleNested(5), h, l);
+            await accelerator.SynchronizeAsync();
+            var got = await o.CopyToHostAsync<int>();
+            for (int i = 0; i < n; i++) { int want = TupleParameterField(i, TupleSorted(3), 77, TupleNested(5), h, l); if (got[i] != want) wrong += $" field {i} is {got[i]}, expected {want};"; }
+            if (wrong != "") throw new Exception(wrong);
+        });
+
         public struct SwapPair { public int A; public float B; }
 
         // two local arrays that change places in a loop: the arrays of the next round are chosen by a phi

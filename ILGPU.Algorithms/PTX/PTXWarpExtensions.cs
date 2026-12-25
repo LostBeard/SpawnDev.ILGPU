@@ -65,7 +65,7 @@ namespace ILGPU.Algorithms.PTX
             // In a warp that is not full some partners of the butterfly are missing, and
             // with them the values they would have collected
             if (NumLanes < Warp.WarpSize)
-                return Warp.Broadcast(Reduce<T, TReduction>(value), 0);
+                return Warp.Shuffle(Reduce<T, TReduction>(value), 0);
 
             TReduction reduction = default;
             for (int laneMask = Warp.WarpSize / 2; laneMask > 0; laneMask >>= 1)

@@ -215,6 +215,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     new SimplifyControlFlow(),
                     // `ref (c ? ref a[i] : ref a[j])`: GLSL has no pointers; the index is chosen instead.
                     new ChooseElementIndices(),
+                    // `view[u]` with a uint is indexed with 32 bits, as with an int.
+                    new ShortenElementIndices(),
                     // As on WebGPU: 64-bit integers are emulated, and a view is indexed with an int. Index arithmetic done
                     // in `long` whose low word is all that is read is computed in int instead.
                     new NarrowLowWordArithmetic(narrowViewIndices: true, () => NarrowInt64LowWordArithmetic),
