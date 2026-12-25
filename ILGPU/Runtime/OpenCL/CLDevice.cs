@@ -385,6 +385,14 @@ namespace ILGPU.Runtime.OpenCL
                 // AMD platform
                 WarpSize = wavefrontSize;
                 Vendor = CLDeviceVendor.AMD;
+
+                // PROBE (branch data/amd-groups): how many groups for each compute unit
+                if (int.TryParse(
+                    Environment.GetEnvironmentVariable("ILGPU_AMD_GROUPS"),
+                    out int groupsPerUnit))
+                {
+                    MaxNumThreadsPerMultiprocessor = MaxNumThreadsPerGroup * groupsPerUnit;
+                }
             }
             else
             {

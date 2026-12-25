@@ -24,6 +24,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var sortPairs = accelerator.CreateRadixSortPairs<int, Stride1D.Dense, int, Stride1D.Dense, AscendingInt32>();
             var unique = accelerator.AcceleratorType == AcceleratorType.WebGL ? null : accelerator.CreateUnique<int, global::ILGPU.Algorithms.ComparisonOperations.ComparisonInt32>();
             double slowest = 0;
+            Console.WriteLine($"[report] {accelerator.NumMultiprocessors} compute units, groups of {accelerator.MaxNumThreadsPerGroup}, {accelerator.MaxNumGroupsExtent.Item1.X} groups at once");
             foreach (int n in new[] { 1 << 16, 1 << 20, 1 << 23 })
             {
                 // each size has 16 or 8 times the elements of the one before: processors and software renderers stop where one launch would take seconds
