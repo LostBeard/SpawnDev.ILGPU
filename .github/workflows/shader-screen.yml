@@ -9,12 +9,12 @@ on:
     inputs:
       old:
         description: the version to compare with (a tag)
-        default: v5.4.96
+        default: v5.4.97
   push:
     branches: [data/shader-screen]
 
 env:
-  OLD: ${{ inputs.old || 'v5.4.96' }}
+  OLD: ${{ inputs.old || 'v5.4.97' }}
 
 jobs:
   build:

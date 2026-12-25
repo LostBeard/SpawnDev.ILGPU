@@ -1,6 +1,7 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+<<<<<<< HEAD
 ## 5.4.98 (forks 2.4.54) - unreleased
 
 - **Velocity: a kernel that its vector code runs much slower than the processor's own code is found out inside its first wide launch, not after it.** Velocity measures both ways for wide
@@ -59,6 +60,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   ILGPU now puts .NET's handlers back after the calls that load or start a driver's compiler. PoCL does not do this. Test `OpenCL_NullAccessAndDivisionByZero_StayExceptions`. (Suspected by Tuvok, measured here)
 
 ## 5.4.97 (forks 2.4.53) - unreleased
+=======
+## 5.4.97 (forks 2.4.53) - 2026-12-25
+>>>>>>> origin/master
 
 - **WebGPU: captured plans that stop on the device and go on where they stopped** (`WebGPUAccelerator.EnableStoppablePlansAsync`,
   `WebGPUDispatchPlan.MakeStoppableAsync`, `WebGPUStoppablePlan`). For work that rarely needs something only the host can bring, such as an expert of a
@@ -187,6 +191,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `Size`. Test `Structures_WithASizeOrPacking`.
 - **The tests of the OpenCL backend run on GitHub, too** (`console-tests.yml`, with [PoCL](https://portablecl.org) on the processor): a second driver beside NVIDIA's.
 - **The packages `SpawnDev.ILGPU.Fork` and `SpawnDev.ILGPU.Algorithms.Fork` have the SpawnDev icon.** (Found by Seven)
+
+Gates: development machine (RTX 4070), all lanes, 13012 / 0 / 1554; SpawnDev.ILGPU.ML's kernel tests on every lane with 5.4.97-local.6 447 / 8 / 129, the 8 a fault of ML's own check of model files (Tuvok).
 
 ## 5.4.96 (forks 2.4.52) - 2026-12-23
 
