@@ -26,8 +26,142 @@ let cachedDummyVBO = null;
 let cachedDummyVBOSize = 0;
 let cachedDummyVAO = null;
 
+// ---- Dispatch canary (WebGLAccelerator.DebugDispatchCanary, off by default) ----
+// Apple's GPU (ANGLE over Metal) can abort a draw silently: its transform feedback comes back all zeros, isContextLost()
+// stays false, and from then on every draw returns zeros and every shader compile fails without a log, so the first visible
+// symptom is an unrelated later kernel (2026-12-15/16). With the canary on, a small draw with a known answer, compiled while
+// the context was healthy, runs after every dispatch; the first wrong one names the dispatch that broke the context.
+//
+// On an Apple GPU the canary is always compiled ('guard' mode, WebGLBackend.GuardAppleCompiler) but almost never drawn: only
+// after a dispatch whose whole output came back zero, and once before results go to the host. Without it such a break handed
+// the app zeros with no error.
+let canary = null;
+let canaryMode = null;        // null, 'guard' (Apple GPUs), 'all' (DebugDispatchCanary)
+let canaryRuns = 0;
+let contextBroken = null;     // why this context can no longer compute (guard mode): later dispatches refuse with it
+let uncheckedDispatches = [];  // guard mode: the last dispatches since the context was last known good
+const programNames = {};      // programId -> kernel name
+const CANARY_N = 16;
+
+function canaryExpected(i, c) {
+    let a = (i + c) >>> 0;
+    for (let k = 0; k < 8; k++) a = (Math.imul(a, 1664525) + k) >>> 0;
+    return a;
+}
+
+function createCanary() {
+    const vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vs, '#version 300 es\nprecision highp float;\nprecision highp int;\nuniform highp int u_c;\n'
+        + 'flat out highp uint r;\nvoid main() {\n    gl_Position = vec4(0.0);\n    uint a = uint(gl_VertexID + u_c);\n'
+        + '    for (int k = 0; k < 8; k++) a = a * 1664525u + uint(k);\n    r = a;\n}\n');
+    gl.compileShader(vs);
+    const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fs, '#version 300 es\nprecision mediump float;\nvoid main() {}\n');
+    gl.compileShader(fs);
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.transformFeedbackVaryings(program, ['r'], gl.INTERLEAVED_ATTRIBS);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        console.error('[GLWorker] the dispatch canary did not link (' + (gl.getProgramInfoLog(program) || 'no log') + '); it is off');
+        return;
+    }
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, buffer);
+    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, CANARY_N * 4, gl.STREAM_READ);
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+    canary = { program, buffer, tf: gl.createTransformFeedback(), vao: gl.createVertexArray(), loc: gl.getUniformLocation(program, 'u_c') };
+}
+
+// Returns null when the known-answer draw is right, else what came back.
+function checkCanary() {
+    const c = (++canaryRuns * 7919) & 0xFFFFF;
+    gl.useProgram(canary.program);
+    gl.uniform1i(canary.loc, c);
+    gl.bindVertexArray(canary.vao);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, canary.tf);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, canary.buffer);
+    gl.enable(gl.RASTERIZER_DISCARD);
+    gl.beginTransformFeedback(gl.POINTS);
+    gl.drawArrays(gl.POINTS, 0, CANARY_N);
+    gl.endTransformFeedback();
+    gl.disable(gl.RASTERIZER_DISCARD);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+    const got = new Uint32Array(CANARY_N);
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, canary.buffer);
+    gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, got);
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+    gl.bindVertexArray(null);
+    gl.useProgram(null);
+    let wrong = 0, zeros = 0;
+    for (let i = 0; i < CANARY_N; i++) {
+        if (got[i] !== canaryExpected(i, c)) wrong++;
+        if (got[i] === 0) zeros++;
+    }
+    return wrong === 0 ? null : wrong + ' of ' + CANARY_N + ' values wrong' + (zeros === CANARY_N ? ', all zeros' : '')
+        + ', context lost: ' + gl.isContextLost();
+}
+
+// The operations since the context was last known good, newest last (canary mode only).
+const recentOps = [];
+let opCount = 0;
+
+// "dispatch #12 programId=13 kernelName=Conv2D totalVertices=4096": every short scalar field of the message.
+function describeOp(msg) {
+    const parts = [msg.type + ' #' + (++opCount)];
+    for (const k in msg) {
+        const v = msg[k];
+        if (k === 'type' || v === null || v === undefined) continue;
+        if (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 80)) parts.push(k + '=' + v);
+        else if (ArrayBuffer.isView(v) || v instanceof ArrayBuffer) parts.push(k + '=' + v.byteLength + ' bytes');
+    }
+    return parts.join(' ');
+}
+
+function noteOp(op) {
+    recentOps.push(op);
+    if (recentOps.length > 40) recentOps.shift();
+}
+
+// After (or before) the operation named: throws nothing, reports the first wrong canary once and turns the canary off.
+function reportCanary(when) {
+    const bad = canary && checkCanary();
+    if (!bad) return null;
+    canary = null;
+    const text = 'WebGL dispatch canary: ' + when + ' a draw with a known answer came back wrong: ' + bad
+        + '. The GPU context is broken from here on. Operations before it, newest last:\n  ' + recentOps.join('\n  ');
+    console.error('[GLWorker] ' + text);
+    return text;
+}
+
 self.onmessage = function (e) {
     const msg = e.data;
+    if (!canary || canaryMode !== 'all' || msg.type === 'init') return handleMessage(e);
+    const op = describeOp(msg);
+    const before = reportCanary('before ' + op + ',');
+    noteOp(op);
+    if (before && msg.type === 'dispatch') {
+        self.postMessage({ done: false, dispatchId: msg.dispatchId, error: before });
+        return;
+    }
+    handleMessage(e);
+    // a dispatch checks inside dispatchKernel, where its own failure can name it
+    if (msg.type !== 'dispatch') reportCanary('after ' + op + ',');
+};
+
+function handleMessage(e) {
+    const msg = e.data;
+    if (!gl && msg.type !== 'init') {
+        // no context: say why to whoever waits for an answer (an alloc used to throw here, and the host saw only
+        // "GL Worker error during kernel execution")
+        const error = 'WebGL: ' + (contextBroken || 'there is no WebGL2 context') + '';
+        if (msg.type === 'dispatch' || msg.type === 'scatter') self.postMessage({ done: false, dispatchId: msg.dispatchId, error });
+        else if (msg.type === 'readbackBuffer') self.postMessage({ type: 'readbackResult', requestId: msg.requestId, bufferId: msg.bufferId, error });
+        else if (msg.type === 'blitBuffer') self.postMessage({ type: 'blitResult', requestId: msg.requestId, error });
+        return;
+    }
     switch (msg.type) {
         case 'init':
             canvas = msg.canvas;
@@ -37,11 +171,19 @@ self.onmessage = function (e) {
             }
             gl = canvas.getContext('webgl2');
             if (!gl) {
-                console.error('[GLWorker] INIT FAILED: Could not create WebGL2 context');
+                contextBroken = 'The browser refused this page a WebGL2 context. After a few GPU aborts or lost contexts Chrome refuses every new one '
+                    + 'until the page is reloaded.';
+                console.error('[GLWorker] INIT FAILED: ' + contextBroken);
             } else {
                 // Required to render to R32F/RGBA32F color attachments (GPGPU scatter of float buffers).
                 // Integer formats (R32I/R32UI) are color-renderable in core WebGL2 without this.
                 gl.getExtension('EXT_color_buffer_float');
+                if (msg.canary) {
+                    canaryMode = msg.canary;
+                    createCanary();
+                    const bad = canary && checkCanary();
+                    if (bad) console.error('[GLWorker] the dispatch canary is wrong before any dispatch: ' + bad);
+                }
             }
             // Monitor context loss/restoration
             canvas.addEventListener('webglcontextlost', function (ev) {
@@ -54,6 +196,7 @@ self.onmessage = function (e) {
                 for (const id in programCache) delete programCache[id];
                 for (const id in failedPrograms) delete failedPrograms[id];
                 for (const t in scatterPrograms) delete scatterPrograms[t];
+                if (canaryMode) { canary = null; contextBroken = null; uncheckedDispatches = []; createCanary(); }
                 scatterFBO = null;
                 maxTexSizeCache = 0;
                 cachedTFBuffer = null;
@@ -95,6 +238,9 @@ self.onmessage = function (e) {
                 const result = dispatchKernel(msg);
                 self.postMessage(result.message, result.transferList);
             } catch (err) {
+                // a failure the canary did not see coming (a compile or link with no log): what led up to it
+                if (recentOps.length > 0 && !err.message.startsWith('WebGL dispatch canary'))
+                    err.message += '\nOperations before it, newest last:\n  ' + recentOps.join('\n  ');
                 console.error('[GLWorker] dispatch error:', err.message, err.stack);
                 self.postMessage({
                     done: false, dispatchId: msg.dispatchId,
@@ -116,7 +262,7 @@ self.onmessage = function (e) {
             }
             break;
     }
-};
+}
 
 // ---- GPGPU scatter (render points to a texture; dst[destIdx[i]] = src[i]) ----
 // WebGL2 transform feedback is gather-only (an invocation writes only its own output slot).
@@ -321,6 +467,27 @@ function uploadTextureData(tex, entry) {
             : '') : null;
 }
 
+// Uploads only the texels of entry.data that the byte range touches. A partial host write used to upload the WHOLE texture: 5,000 rows
+// of 384 floats written one at a time into a 16,384-row buffer moved about 90 GB, 13 s on an RTX 4070 and a lost context after 72 s on
+// an Apple GPU (2026-12-17). No getError here: the texture exists at this size and type, so nothing is allocated, and the call would
+// wait for the GPU process on every small write. A texture whose last full upload failed gets another full one.
+function uploadTextureRange(entry, byteOffset, byteLength) {
+    if (byteLength <= 0) return;
+    if (entry.glError) { uploadTextureData(entry.texture, entry); return; }
+    const first = byteOffset >>> 2, end = Math.ceil((byteOffset + byteLength) / 4); // texels [first, end)
+    const w = entry.width, y0 = Math.floor(first / w), y1 = Math.floor((end - 1) / w);
+    // one row: exactly the texels; more rows: whole rows (entry.data is current, so the neighbours keep their values)
+    const x = y0 === y1 ? first - y0 * w : 0, cols = y0 === y1 ? end - first : w, rows = y1 - y0 + 1;
+    const start = (y0 * w + x) * 4, count = cols * rows;
+    gl.bindTexture(gl.TEXTURE_2D, entry.texture);
+    if (entry.glslType === 'int')
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y0, cols, rows, gl.RED_INTEGER, gl.INT, new Int32Array(entry.data.buffer, start, count));
+    else if (entry.glslType === 'uint')
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y0, cols, rows, gl.RED_INTEGER, gl.UNSIGNED_INT, new Uint32Array(entry.data.buffer, start, count));
+    else
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y0, cols, rows, gl.RED, gl.FLOAT, new Float32Array(entry.data.buffer, start, count));
+}
+
 function handleAllocBuffer(msg) {
     const { bufferId, byteSize, glslType } = msg;
     const { width, height, totalTexels } = computeTiling(byteSize);
@@ -344,7 +511,7 @@ function handleUploadBuffer(msg) {
         // own mirror does not have. A whole-buffer upload of the host mirror is what used to wipe it.
         ensureCpuFresh(entry);
         entry.data.set(srcData, dstByteOffset);
-        uploadTextureData(entry.texture, entry);
+        uploadTextureRange(entry, dstByteOffset, srcData.length);
         entry.dataStale = false;
         return;
     }
@@ -393,6 +560,17 @@ function handleReadbackBuffer(msg) {
     const entry = bufferRegistry[bufferId];
     if (!entry) {
         self.postMessage({ type: 'readbackResult', requestId, bufferId, error: 'unknown bufferId' });
+        return;
+    }
+    if (canaryMode === 'guard' && canary && !contextBroken && uncheckedDispatches.length > 0) {
+        const bad = checkCanary();
+        if (bad) contextBroken = 'A draw with a known answer failed before this readback (' + bad + '), so the GPU aborted one of the last dispatches '
+            + 'without reporting an error, and their results are suspect: ' + uncheckedDispatches.join('; ') + '. Apple GPUs do this when a thread '
+            + 'runs a very long loop; WebGLAccelerator.DebugDispatchCanary names the dispatch. Continuing needs a new accelerator.';
+        uncheckedDispatches = [];
+    }
+    if (contextBroken) {
+        self.postMessage({ type: 'readbackResult', requestId, bufferId, error: 'WebGL: ' + contextBroken });
         return;
     }
     ensureCpuFresh(entry); // pull a scattered result back to the CPU mirror only when actually read
@@ -466,6 +644,10 @@ function getOrCompileProgram(programId, source, varyingNames) {
 }
 
 function compileProgram(programId, source, varyingNames) {
+    // A lost context makes getShaderParameter(COMPILE_STATUS) return null and the info log empty, which read as
+    // "Vertex shader compile error: " with no reason (an Apple M4 / M6 after a long dispatch, 2026-12-15): say what it is.
+    if (gl.isContextLost())
+        throw new Error('WebGL: the context is lost (an earlier dispatch reset the GPU or the driver crashed); program ' + programId + ' was not compiled.');
     const cached = programCache[programId];
     if (cached && !cached.disposed) {
         gl.deleteProgram(cached.program);
@@ -478,8 +660,17 @@ function compileProgram(programId, source, varyingNames) {
     gl.shaderSource(vs, source);
     gl.compileShader(vs);
     if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+        const lost = gl.isContextLost();
         const log = gl.getShaderInfoLog(vs);
         gl.deleteShader(vs);
+        if (lost)
+            throw new Error('WebGL: the context was lost while program ' + programId + ' compiled (GPU reset or driver crash).');
+        // No log: on ANGLE over Apple's Metal this followed a dispatch the GPU aborted for running too long (32 threads
+        // looping 131072 times each); the same source compiled in a fresh context (2026-12-15). Say so, with the source.
+        if (!log)
+            throw new Error('Vertex shader compile error with no log from the driver. A compile that fails without a log usually follows '
+                + 'an earlier dispatch the GPU aborted (each thread ran too long; Apple GPUs stop a draw after a few seconds) or a driver reset. '
+                + 'Program ' + programId + ' source (' + source.length + ' chars):\n' + source);
         throw new Error('Vertex shader compile error: ' + log);
     }
 
@@ -528,6 +719,8 @@ function getUniformLoc(cached, name) {
 function dispatchKernel(msg) {
     const { dispatchId, programId, source, varyingNames, totalVertices, dimX, dimY, dimZ, strides, outputs } = msg;
     const kernelParams = msg.params;
+    if (msg.kernelName) programNames[programId] = msg.kernelName;
+    if (contextBroken) throw new Error('WebGL: this GPU context stopped computing at an earlier dispatch, so no later one can run. ' + contextBroken);
 
     // Errors left by earlier GL calls: they used to be discarded here without a trace. A failed texture upload is recorded on its buffer
     // (and refuses the dispatch that binds it, below); anything else is reported so it cannot hide.
@@ -801,6 +994,23 @@ function dispatchKernel(msg) {
         }
 
         try {
+        if (canaryMode === 'guard' && canary) {
+            const name = (programNames[programId] || 'program ' + programId) + ' over ' + totalVertices + ' threads';
+            uncheckedDispatches.push(name);
+            if (uncheckedDispatches.length > 8) uncheckedDispatches.shift();
+            let zero = true;
+            for (let w = 0; w < int32All.length; w++) if (int32All[w] !== 0) { zero = false; break; }
+            if (zero) {
+                const bad = checkCanary();
+                if (bad) {
+                    contextBroken = 'The GPU aborted ' + name + ' without reporting an error: its results are all zeros, and a draw with a known answer '
+                        + 'fails too (' + bad + '). Apple GPUs do this when a thread runs a very long loop, however many threads there are '
+                        + '(seen from 4864 heavy iterations, or 2 x 32768 plain texture reads); split the loop over more threads. Continuing needs a new accelerator.';
+                    throw new Error('WebGL: ' + contextBroken);
+                }
+                uncheckedDispatches = [];
+            }
+        }
         for (let oi = 0; oi < outputs.length; oi++) {
             const out = outputs[oi];
 
@@ -989,6 +1199,11 @@ function dispatchKernel(msg) {
     if (!readbackError && gl.isContextLost())
         readbackError = new Error('WebGL: the context was lost during this dispatch (GPU reset or driver crash); its results were not written.');
     if (readbackError) throw readbackError;
+    if (canary && canaryMode === 'all') {
+        const bad = reportCanary('after this dispatch (' + (msg.kernelName ?? 'kernel name unknown') + ', program ' + programId
+            + '), whose own results are then suspect,');
+        if (bad) throw new Error(bad);
+    }
 
     // No ArrayBuffer transfers — data stays GPU-resident in the worker
     return {
