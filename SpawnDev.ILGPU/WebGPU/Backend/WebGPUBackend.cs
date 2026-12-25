@@ -2129,7 +2129,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 LineCount: wgslSource.Split('\n').Length,
                 EmulationFunctionCount: emuFnCount,
                 SharedMemoryVars: sharedVarNames.ToArray(),
-                UsesBarriers: wgslSource.Contains("workgroupBarrier()"),
+                UsesBarriers: wgslSource.Contains("workgroupBarrier()") || wgslSource.Contains("storageBarrier()"),
                 UsesAtomics: wgslSource.Contains("atomicAdd(") || wgslSource.Contains("atomicMax(") ||
                     wgslSource.Contains("atomicMin(") || wgslSource.Contains("atomicStore(") ||
                     wgslSource.Contains("atomicLoad(") || wgslSource.Contains("atomicCompareExchangeWeak(") ||

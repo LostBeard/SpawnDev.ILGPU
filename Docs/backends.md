@@ -153,7 +153,7 @@ using var accelerator = await devices[0].CreateAcceleratorAsync(context, options
 
 - **Compute shaders** — full GPU compute via `@compute @workgroup_size`
 - **Shared memory** — `SharedMemory.Allocate<T>()` maps to `var<workgroup>`
-- **Barriers** — `Group.Barrier()` maps to `workgroupBarrier()`
+- **Barriers** — `Group.Barrier()` maps to `workgroupBarrier()`, `storageBarrier()`, both or none: each makes the whole group wait, and orders shared memory or the buffers. The compiler looks at the memory used before and after the barrier
 - **Atomics** — `Atomic.Add`, `Atomic.Min`, `Atomic.Max`, `Atomic.CompareExchange`
 - **ILGPU Algorithms** — RadixSort, Scan, Reduce, Histogram, and other algorithm extensions are fully supported and tested (including large-scale sorts up to 4M+ elements). Use `CreateRadixSortPairs<TKey, TValue>()`, `CreateScan()`, `CreateReduce()`, etc. the same way as on desktop backends
 - **Subgroups** - `Group.Broadcast`, `Warp.Shuffle` / `ShuffleXor` / `ShuffleUp` / `ShuffleDown` (when the adapter exposes the `subgroups` feature; `WebGPUBackendOptions.ForceDisableSubgroups` turns them off)

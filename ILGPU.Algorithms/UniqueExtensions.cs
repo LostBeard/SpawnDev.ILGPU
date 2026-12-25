@@ -269,6 +269,8 @@ namespace ILGPU.Algorithms
             // throws on WebGPU/WebGL. Fail loud there and direct callers to UniqueAsync
             // instead of silently returning a wrong length.
             accelerator.EnsureSyncReadbackSupported("UniqueAsync");
+            if (input.Length < 1)
+                return 0L;
             using var output = accelerator.Allocate1D<long>(1);
             using var temp = accelerator.Allocate1D<int>(
                 accelerator.ComputeUniqueTempStorageSize<T>(input.Length));
@@ -303,6 +305,8 @@ namespace ILGPU.Algorithms
             where T : unmanaged
             where TComparisonOperation : struct, IComparisonOperation<T>
         {
+            if (input.Length < 1)
+                return 0L;
             using var output = accelerator.Allocate1D<long>(1);
             using var temp = accelerator.Allocate1D<int>(
                 accelerator.ComputeUniqueTempStorageSize<T>(input.Length));

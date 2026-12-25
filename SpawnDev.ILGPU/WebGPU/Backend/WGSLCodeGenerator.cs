@@ -3325,15 +3325,29 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine($"{target} = {target.Type}(); // null");
         }
 
-        /// <summary>Emits <c>workgroupBarrier(); storageBarrier();</c> for a group-level barrier; other kinds emit nothing.</summary>
+        /// <summary>
+        /// Emits <c>workgroupBarrier();</c>, <c>storageBarrier();</c> or both for a group-level barrier, whatever the memory used around it
+        /// needs (<see cref="WgslBarrierNeeds"/>); other kinds emit nothing.
+        /// </summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(global::ILGPU.IR.Values.Barrier value)
         {
             if (value.Kind == global::ILGPU.IR.Values.BarrierKind.GroupLevel)
             {
-                AppendLine("workgroupBarrier();");
-                AppendLine("storageBarrier();");
+                var needs = BarrierNeeds(value);
+                if ((needs & WgslBarrierKinds.Workgroup) != 0) AppendLine("workgroupBarrier();");
+                if ((needs & WgslBarrierKinds.Storage) != 0) AppendLine("storageBarrier();");
             }
+        }
+
+        private Dictionary<Value, WgslBarrierKinds>? _barrierNeeds;
+
+        /// <summary>The kinds of memory a barrier has to order: both in a function, whose callers are not looked at.</summary>
+        private WgslBarrierKinds BarrierNeeds(Value barrier)
+        {
+            if (this is not WGSLKernelFunctionGenerator) return WgslBarrierKinds.All;
+            _barrierNeeds ??= WgslBarrierNeeds.Of(Method);
+            return _barrierNeeds.TryGetValue(barrier, out var needs) ? needs : WgslBarrierKinds.All;
         }
 
         /// <summary>WGSL has no strings; emits the string as a comment when <c>WebGPUBackend.EmitDebugStrings</c> is set.</summary>
@@ -4541,7 +4555,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Also orders the lanes' STORAGE writes before the barrier, as Group.Barrier() does (workgroupBarrier covers only
             // workgroup memory): plain storage stores (int views, [ExclusiveWordWrites] byte views) made before a
             // Group.BarrierOr / And / PopCount must be visible to the group's other lanes after it (Geordi, 2026-12-07).
-            AppendLine("storageBarrier();");
+            if ((BarrierNeeds(value) & WgslBarrierKinds.Storage) != 0) AppendLine("storageBarrier();");
             AppendLine("if (local_index == 0u) { atomicStore(&_pred_barrier_count, 0u); }");
             AppendLine("workgroupBarrier();");
             AppendLine(value.Kind == PredicateBarrierKind.And
