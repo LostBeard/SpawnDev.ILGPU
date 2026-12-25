@@ -93,5 +93,37 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         [TestMethod]
         public async Task Boxing_HashCodesOfTuples() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, BoxTupleHashKernel, 100, 1, BoxTupleHash, "hash code of the tuple"));
+
+        // Code of .NET itself that is full of type tests and checks: the generic numbers, Nullable<T>.Value, Convert, and spans over stackalloc
+        static T NumberSum<T>(int v) where T : System.Numerics.INumber<T>
+        {
+            T s = T.Zero;
+            for (int i = 0; i < 4; i++) s += T.CreateChecked(i + v % 7) * T.One;
+            return s > T.CreateChecked(20) ? s - T.One : T.Max(s, T.CreateTruncating(9));
+        }
+
+        static TTo NumberConvert<TFrom, TTo>(int v) where TFrom : System.Numerics.INumber<TFrom> where TTo : System.Numerics.INumber<TTo> => TTo.CreateSaturating(TFrom.CreateSaturating(v));
+
+        static int NumberBits<T>(T v) where T : System.Numerics.IBinaryInteger<T> => int.CreateTruncating(T.PopCount(v)) + int.CreateTruncating(T.LeadingZeroCount(v)) * 100 + int.CreateTruncating(T.TrailingZeroCount(v)) * 10000;
+
+        static int NumberValue(int v) => (int)NumberSum<float>(v) + NumberSum<int>(v) * 3 + (int)NumberSum<long>(v) * 5 + NumberConvert<short, int>(v * 1000) * 7 + (int)NumberConvert<int, float>(v) * 11 + NumberConvert<int, byte>(v * 9 - 200) * 13
+            + NumberBits((uint)v * 2654435761u) + NumberBits(v * 77777 + 1) + NumberBits((ulong)v << 33 | 5) + Convert.ToInt32(v * 0.5f) * 17 + Convert.ToByte(v) * 19;
+
+        static int SpanValue(int v)
+        {
+            int? some = v % 3 == 0 ? null : v; Span<int> a = stackalloc int[8]; Span<float> b = stackalloc float[] { v, 2, 3.5f };
+            for (int i = 0; i < a.Length; i++) a[i] = i * v + (some.HasValue ? some.Value * 2 : -5);
+            float sum = 0; foreach (float x in b) sum = sum * 10 + x;
+            return a[v % 8] + a[7] * 3 + (int)(sum * 2) + b.Length;
+        }
+
+        static void NumberKernel(Index1D i, ArrayView<int> o, int n) => o[i] = NumberValue(i);
+        static void SpanKernel(Index1D i, ArrayView<int> o, int n) => o[i] = SpanValue(i);
+
+        [TestMethod]
+        public async Task Boxing_GenericNumbers_LikeDotNet() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, NumberKernel, 100, 1, NumberValue, "generic numbers of"));
+
+        [TestMethod]
+        public async Task Boxing_SpansAndNullables_LikeDotNet() => await RunTest(async accelerator => await RecordsAgainstDotNet(accelerator, SpanKernel, 100, 1, SpanValue, "spans at"));
     }
 }

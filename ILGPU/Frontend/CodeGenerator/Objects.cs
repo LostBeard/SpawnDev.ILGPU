@@ -135,6 +135,11 @@ namespace ILGPU.Frontend
                 throw Location.GetInvalidOperationException();
 
             var type = constructor.DeclaringType.AsNotNull();
+            if (type.IsArray)
+            {
+                MakeNewArray(type, constructor.GetParameters().Length);
+                return;
+            }
             var typeNode = Builder.CreateType(type);
             var alloca = CreateTempAlloca(typeNode);
 
@@ -150,6 +155,36 @@ namespace ILGPU.Frontend
                 alloca,
                 typeNode,
                 ConvertFlags.None));
+        }
+
+        /// <summary>
+        /// Realizes the creation of an array with several dimensions.
+        /// </summary>
+        /// <param name="type">The array type.</param>
+        /// <param name="numLengths">The number of lengths on the stack.</param>
+        private void MakeNewArray(Type type, int numLengths)
+        {
+            if (numLengths != type.GetArrayRank())
+            {
+                throw Location.GetNotSupportedException(
+                    ErrorMessages.NotSupportedArrayDimension,
+                    numLengths.ToString());
+            }
+            var lengths = new Value[numLengths];
+            for (int i = numLengths - 1; i >= 0; --i)
+            {
+                lengths[i] = Builder.CreateConvertToInt32(
+                    Location,
+                    Block.PopInt(Location, ConvertFlags.None));
+            }
+            var arrayBuilder = Builder.CreateNewArray(
+                Location,
+                Builder.CreateArrayType(
+                    Builder.CreateType(type.GetElementType().AsNotNull()),
+                    numLengths));
+            foreach (var length in lengths)
+                arrayBuilder.Add(length);
+            Block.Push(arrayBuilder.Seal());
         }
 
         /// <summary>
