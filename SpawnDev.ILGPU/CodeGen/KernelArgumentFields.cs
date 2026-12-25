@@ -116,6 +116,23 @@ public static class KernelArgumentFields
     /// <summary>The class a capturing lambda keeps its variables in.</summary>
     public static bool HoldsCaptures(Type type) => type.IsClass && type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false);
 
+    /// <summary>
+    /// The number of elements of a fixed buffer or an inline array: .NET shows one field, the first element, and forbids <c>Equals</c> and
+    /// <c>GetHashCode</c> on an inline array. 1 for every other type.
+    /// </summary>
+    internal static int NumElementsOf(Type type) => s_numElements.GetOrAdd(type, static t =>
+        t is { IsValueType: true, IsPrimitive: false, IsEnum: false } &&
+        t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) is [{ FieldType.IsValueType: true }]
+            ? s_types.GetTypeInfo(t).NumElements : 1);
+
+    /// <summary>An element of a value for whose type <see cref="NumElementsOf"/> gives more than 1.</summary>
+    internal static object GetElement(object value, int index) => s_types.GetTypeInfo(value.GetType()).GetElement(value, index);
+
+    /// <summary>Whether a struct without views is or holds a fixed buffer or an inline array.</summary>
+    internal static bool HoldsArrays(Type type) => NodeOf(type).HoldsArrays;
+
+    private static readonly ConcurrentDictionary<Type, int> s_numElements = new();
+
     /// <summary>The alignment of a field of type <paramref name="type"/> in a struct of the IR.</summary>
     internal static int AlignmentOf(Type type) => NaturalLayout(type).Alignment;
 
@@ -136,6 +153,7 @@ public static class KernelArgumentFields
         internal readonly KernelArgumentField[] Fields;
         internal bool HoldsViews => _holdsViews ??= Array.Exists(Fields, f => f.Kind == KernelArgumentFieldKind.View);
         private bool? _holdsViews;
+        internal bool HoldsArrays => _array != null || Array.Exists(_structNodes, n => n.HoldsArrays);
         private readonly FieldInfo[] _structFields = Array.Empty<FieldInfo>();
         private readonly Node[] _structNodes = Array.Empty<Node>();
         private readonly Type? _enumType;

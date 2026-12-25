@@ -81,7 +81,7 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
                 .ThrowIfNull();
             manager.RegisterMethod(
                 sourceMethod,
-                new WebGPUIntrinsic(
+                new SpawnDev.ILGPU.WebGPU.Backend.WebGPUIntrinsic(
                     targetType,
                     name,
                     IntrinsicImplementationMode.Redirect)

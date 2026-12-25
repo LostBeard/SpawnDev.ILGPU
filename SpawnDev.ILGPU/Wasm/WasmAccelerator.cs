@@ -3445,7 +3445,15 @@ namespace SpawnDev.ILGPU.Wasm
                 if (arg is null || arg is IArrayView || arg is Index1D || arg is Index2D || arg is Index3D || arg is KernelConfig) continue;
                 var type = arg.GetType();
                 if (type.IsPrimitive || type.IsEnum) hash.Add(arg);
-                else if (type.IsValueType && !ContainsView(type)) hash.Add(arg);
+                else if (!type.IsValueType || ContainsView(type)) continue;
+                else if (!SpawnDev.ILGPU.CodeGen.KernelArgumentFields.HoldsArrays(type)) hash.Add(arg);
+                else
+                {
+                    // .NET has no hash of an inline array
+                    var values = new List<object?>();
+                    SpawnDev.ILGPU.CodeGen.KernelArgumentFields.AddValues(arg, values);
+                    foreach (var value in values) hash.Add(value);
+                }
             }
             var key = (GetKernelCacheEntry(compiledKernel.WasmBinary).KernelId, hash.ToHashCode());
             if (!_costKeys.TryGetValue(key, out int id))

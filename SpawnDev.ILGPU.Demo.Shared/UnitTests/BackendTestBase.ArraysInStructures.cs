@@ -192,6 +192,33 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             if (wrong != "") throw new Exception(wrong);
         });
+        static HoldsArrays s_arraysStored = ArraysValue(6);
+        static int ArraysStoredKernel(int i) => ArraysNumber(s_arraysStored, i);
+
+        /// <summary>A stored shader is stale when any element of an array in a static structure has changed.</summary>
+        [TestMethod]
+        public async Task ArraysInStructures_StoredShaders() => await RunTest(async accelerator =>
+        {
+            var method = ((Func<int, int>)ArraysStoredKernel).Method;
+            string Stamp() => SpawnDev.ILGPU.CodeGen.KernelSourceStamps.TryCompute(method, out var values) != null && values != null ? values : throw new Exception("no stamp: " + SpawnDev.ILGPU.CodeGen.KernelSourceStamps.LastFailure);
+            string before = Stamp();
+            if (Stamp() != before) throw new Exception("two stamps of the same values differ");
+            foreach (var (name, change) in new (string, Action)[]
+            {
+                ("the last element of an inline array", () => s_arraysStored.Numbers[3]++),
+                ("a field of a structure in an inline array", () => s_arraysStored.Pairs[1].B++),
+                ("the last element of a fixed buffer", ArraysChangeStored),
+            })
+            {
+                change();
+                string after = Stamp();
+                if (after == before) throw new Exception($"{name} has changed, and the stamp has not");
+                before = after;
+            }
+            await Task.CompletedTask;
+        });
+        static unsafe void ArraysChangeStored() => s_arraysStored.Fixed.B[5]++;
+
         static unsafe void ArraysIndexInBufferKernel(Index1D i, ArrayView<HoldsArrays> data, ArrayView<int> o)
         {
             data[i].Numbers[i.X & 3] += 5;
