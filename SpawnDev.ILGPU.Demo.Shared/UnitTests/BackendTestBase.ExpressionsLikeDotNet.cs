@@ -243,6 +243,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     float x = FloatOperands[i / n], y = FloatOperands[i % n], want = default(T).Get(x, y);
                     bool same = float.IsNaN(want) ? float.IsNaN(got[i]) : BitConverter.SingleToInt32Bits(got[i]) == BitConverter.SingleToInt32Bits(want);
                     // a shader may leave out the sign of zero, NaN and infinity, and may regroup additions and multiplications
+                    // Min, Max and Clamp of CUDA and OpenCL give the other number for a NaN, and OpenCL either of two zeros (Docs/kernels.md)
+                    if (accelerator.AcceleratorType is AcceleratorType.Cuda or AcceleratorType.OpenCL && (text.Contains("Min(") || text.Contains("Max(") || text.Contains("Clamp(")))
+                        same |= float.IsNaN(x) || float.IsNaN(y) || (want == 0f && got[i] == 0f);
                     if (shader) same = float.IsSubnormal(want) || x - x != 0f || y - y != 0f || want - want != 0f || MathF.Abs(got[i] - want) <= 2e-7f * MathF.Abs(want);
                     if (!same && wrong++ == 0) first = $"x = {x:R}, y = {y:R} gives {got[i]:R}, .NET {want:R}";
                 }

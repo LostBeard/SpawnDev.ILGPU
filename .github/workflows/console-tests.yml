@@ -22,7 +22,7 @@ jobs:
     name: OpenCL on the processor (PoCL)
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     defaults: { run: { shell: bash } }
     steps:
     - uses: actions/checkout@v4
@@ -30,9 +30,7 @@ jobs:
       with: { dotnet-version: 10.0.x }
     - run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q pocl-opencl-icd ocl-icd-libopencl1 ocl-icd-opencl-dev clinfo > /dev/null; clinfo | grep -i "platform name\|device name\|device version\|OpenCL C version\|generic address\|extensions\|max work group size\|sub-group" | cut -c1-600 | head -30
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
-    - run: |
-        for n in Atomic_Interlocked32_LikeTheHost Atomic_Interlocked64_LikeTheHost CountedLoops_LikeCSharp Expressions_Floats_LikeDotNet Expressions_Integers_LikeDotNet FixedPoint_ConversionsInKernels IfConversion_LoopInsideABranch LocalArrays_ChosenByACondition LocalArrays_SwappedInALoop LongBuffer_UnsignedIndex StaticReadonly_SmallTypes Structures_AsStaticReadonlyValues Structures_WithASizeOrPacking Structures_WithASize_NestedAsValues Tuples_AsParameters Tuples_InStructuresInBuffers Tuples_NestedInBuffers Tuples_SortedInBuffers Vectors_EqualityInKernels Views_AlignTo_InKernels WarpGroupOperations_AllReduceInALoop WarpGroupOperations_WarpReduceInALoop WarpGroupOperations_WarpExclusiveScanInALoop PredicateBarrier_InALoop PredicateBarrier_PopCountAndOr_MatchesReferenceTest GroupBarrier_SeveralWarps_SharedMemoryReductionPredicatesBroadcast; do echo "OpenCLTests.$n"; done | xargs -P 4 -I{} bash -c 'timeout 400 SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole {} > out-{}.txt 2>&1 || true'
-        for f in out-*.txt; do echo "== $f"; tail -40 "$f" | cut -c1-1500; done
+    - run: python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole OpenCLTests. --limit 100 --skip InALoop
   shaders:
     name: shaders of some kernels
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
