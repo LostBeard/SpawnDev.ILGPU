@@ -1866,7 +1866,8 @@ namespace SpawnDev.ILGPU.WebGPU
             }
             else if (dimension is LongIndex2D l2) { workX = Groups(l2.X, size.X); workY = Groups(l2.Y, size.Y); }
             else if (dimension is LongIndex3D l3) { workX = Groups(l3.X, size.X); workY = Groups(l3.Y, size.Y); workZ = Groups(l3.Z, size.Z); }
-            return (workX, workY, workZ);
+            // No layers, no threads. Z = 0 says that a launch goes out in portions (webgpuDispatchPlan.js "launch").
+            return workZ == 0u ? (0u, 0u, 1u) : (workX, workY, workZ);
         }
 
         private static void LogDispatch(WebGPUAccelerator webGpuAccel, WebGPUStream webGpuStream, WebGPUCompiledKernel compiledKernel,
@@ -3282,7 +3283,6 @@ namespace SpawnDev.ILGPU.WebGPU
                 // What goes to WebGPU: the same, or all groups and those of a portion, with Z = 0 (webgpuDispatchPlan.js "launch")
                 var (sendX, sendY, sendZ) = compiledKernel.HasI64Spinlocks
                     ? (checked(workX * workY * workZ), GroupsPerPortion(compiledKernel.CompiledWorkgroupSize), 0u)
-                    : workZ == 0u ? (0u, 0u, 1u)      // no layers, no threads: Z = 0 would say portions
                     : (workX, workY, workZ);
 
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU] Dispatching: ({workX}, {workY}, {workZ})");
