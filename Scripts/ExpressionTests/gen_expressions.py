@@ -101,6 +101,13 @@ int.DivRem(a, 7).Remainder
 Math.BigMul(a, b)
 int.MaxMagnitude(a, b)
 long.Clamp(a, -5L, 100L)
+((a < 0) ^ (b < 0)) ? 5 : 6
+((a < 0) | (b > 3)) ? 5 : 6
+((a < 0) & (b > 3)) ? 5 : 6
+!((a < 0) ^ (b > 3)) & (a != b) ? 5 : 6
+(a < 0 ? 1 : 0) ^ (b < 0 ? 1 : 0)
+(a < 0 ? 1 : 0) | (b > 3 ? 1 : 0)
+(a < 0 ? 1 : 0) & (b > 3 ? 1 : 0)
 '''.strip().splitlines()]
 floats=[l.strip() for l in r'''
 1f < x ? 5 : 6
@@ -209,17 +216,27 @@ o.append('''
         static void FloatExpressionKernel<T>(Index1D i, ArrayView<float> values, ArrayView<float> result) where T : struct, IFloatExpression =>
             result[i] = default(T).Get(values[i / (int)values.Length], values[i % (int)values.Length]);
 
+        // The same in a method that stays a function of its own: the shader generators write those with other code than the kernel's body
+        [MethodImpl(MethodImplOptions.NoInlining)] static long IntExpressionFunction<T>(int a, int b) where T : struct, IIntExpression => default(T).Get(a, b);
+        [MethodImpl(MethodImplOptions.NoInlining)] static float FloatExpressionFunction<T>(float x, float y) where T : struct, IFloatExpression => default(T).Get(x, y);
+
+        static void IntExpressionFunctionKernel<T>(Index1D i, ArrayView<int> values, ArrayView<long> result) where T : struct, IIntExpression =>
+            result[i] = IntExpressionFunction<T>(values[i / (int)values.Length], values[i % (int)values.Length]);
+
+        static void FloatExpressionFunctionKernel<T>(Index1D i, ArrayView<float> values, ArrayView<float> result) where T : struct, IFloatExpression =>
+            result[i] = FloatExpressionFunction<T>(values[i / (int)values.Length], values[i % (int)values.Length]);
+
         static readonly int[] IntOperands = { 0, 1, -1, 2, 3, 5, 100, 127, 128, 193, 200, 255, 256, -128, -129, 32767, 32768, 65535, 65536, -32768, 123456789, int.MaxValue, int.MinValue, int.MinValue + 1 };
         static readonly float[] FloatOperands = { 0f, -0f, 1f, -1f, 2f, 0.5f, -0.5f, 1.5f, 2.5f, -2.5f, 0.125f, -0.001f, 0.3f, -7.7f, 1234.565f, 8388607.5f, 1e7f + 1f, 12345678f, 3e9f, -1e20f, float.PositiveInfinity, float.NegativeInfinity, float.NaN };
 
-        static async Task<string> IntExpressionCheck<T>(Accelerator accelerator, string text) where T : struct, IIntExpression
+        static async Task<string> IntExpressionCheck<T>(Accelerator accelerator, string text, bool function = false) where T : struct, IIntExpression
         {
             int n = IntOperands.Length;
             try
             {
                 using var values = accelerator.Allocate1D(IntOperands);
                 using var result = accelerator.Allocate1D<long>(n * n);
-                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<long>>(IntExpressionKernel<T>)(n * n, values.View, result.View);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<long>>(function ? IntExpressionFunctionKernel<T> : IntExpressionKernel<T>)(n * n, values.View, result.View);
                 await accelerator.SynchronizeAsync();
                 var got = await result.CopyToHostAsync<long>();
                 int wrong = 0; string first = "";
@@ -233,7 +250,7 @@ o.append('''
             catch (Exception e) when (e is not UnsupportedTestException) { return $"[{text}]: {e.GetType().Name} {(e.InnerException ?? e).Message}\\n"; }
         }
 
-        static async Task<string> FloatExpressionCheck<T>(Accelerator accelerator, string text) where T : struct, IFloatExpression
+        static async Task<string> FloatExpressionCheck<T>(Accelerator accelerator, string text, bool function = false) where T : struct, IFloatExpression
         {
             int n = FloatOperands.Length;
             if (text.Contains("MathF.Log(") && accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL) return "";     // no promise of a NaN there
@@ -242,7 +259,7 @@ o.append('''
             {
                 using var values = accelerator.Allocate1D(FloatOperands);
                 using var result = accelerator.Allocate1D<float>(n * n);
-                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>>(FloatExpressionKernel<T>)(n * n, values.View, result.View);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>>(function ? FloatExpressionFunctionKernel<T> : FloatExpressionKernel<T>)(n * n, values.View, result.View);
                 await accelerator.SynchronizeAsync();
                 var got = await result.CopyToHostAsync<float>();
                 int wrong = 0; string first = ""; bool shader = accelerator.AcceleratorType is AcceleratorType.WebGPU or AcceleratorType.WebGL;
@@ -262,22 +279,18 @@ o.append('''
             catch (Exception e) when (e is not UnsupportedTestException) { return $"[{text}]: {e.GetType().Name} {(e.InnerException ?? e).Message}\\n"; }
         }
 
-        [TestMethod]
-        public async Task Expressions_Integers_LikeDotNet() => await RunTest(async accelerator =>
-        {
-            string wrong = "";''')
-for i,e in enumerate(ints): o.append(f'            wrong += await IntExpressionCheck<IntExpression{i}>(accelerator, {q(e)});')
-o.append('''            if (wrong != "") throw new Exception("\\n" + wrong);
-        });
-
-        [TestMethod]
-        public async Task Expressions_Floats_LikeDotNet() => await RunTest(async accelerator =>
-        {
-            string wrong = "";''')
-for i,e in enumerate(floats): o.append(f'            wrong += await FloatExpressionCheck<FloatExpression{i}>(accelerator, {q(e)});')
-o.append('''            if (wrong != "") throw new Exception("\\n" + wrong);
-        });
-    }
-}
 ''')
+tests=[]
+for name,kind,part,function in (('Integers','Int',ints,''),('Integers_InFunctions','Int',ints,', true'),('Floats','Float',floats,''),('Floats_InFunctions','Float',floats,', true')):
+    rows='\n'.join(f'            wrong += await {kind}ExpressionCheck<{kind}Expression{i}>(accelerator, {q(e)}{function});' for i,e in enumerate(part))
+    tests.append(f'''        [TestMethod]
+        public async Task Expressions_{name}_LikeDotNet() => await RunTest(async accelerator =>
+        {{
+            string wrong = "";
+{rows}
+            if (wrong != "") throw new Exception("\\n" + wrong);
+        }});
+''')
+o[-1]=o[-1].rstrip('\n')+'\n'
+o.append('\n'.join(tests)+'    }\n}\n')
 import sys; open(sys.argv[1],'w',encoding='utf-8',newline='\n').write('\n'.join(o)); print(len(ints),len(floats))

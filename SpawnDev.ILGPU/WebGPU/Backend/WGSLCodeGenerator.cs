@@ -1475,6 +1475,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 BinaryArithmeticKind.Div => "/",
                 BinaryArithmeticKind.And => "&",
                 BinaryArithmeticKind.Or => "|",
+                // WGSL has no `^` on bool: XOR of two bools is `!=` (the kernel generator has its own copy)
+                BinaryArithmeticKind.Xor when value.Left.BasicValueType == BasicValueType.Int1 && value.Right.BasicValueType == BasicValueType.Int1 => "!=",
                 BinaryArithmeticKind.Xor => "^",
                 BinaryArithmeticKind.Shl => "<<",
                 BinaryArithmeticKind.Shr => ">>",
