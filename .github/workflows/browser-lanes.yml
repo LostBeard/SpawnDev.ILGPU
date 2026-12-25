@@ -52,6 +52,8 @@ jobs:
           grep -aE "^(Passed|Failed)! |PMT_LANES active|Publish .*exit=|PAGE CRASHED|selected 0 tests" pmt.log | cut -c1-300
           # the tests' own lines ("[report] ...") are in the page's console, not in pmt.log
           find . -name browser_console.log -exec cat {} + | grep -a "\[report\]" > pmt-reports.log
+          # why the demo did not build is only here
+          cp PlaywrightMultiTest/init_status.log pmt-init-status.log; grep -aE "error [A-Z]+[0-9]+" pmt-init-status.log | sort -u | cut -c1-400 | head -20
           python - <<'PY'
           import collections, json, os
           last = {}
