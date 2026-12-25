@@ -983,7 +983,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 case global::ILGPU.IR.Values.ConvertValue v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.Load v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.Store v: GenerateCode(v); break;
-                case global::ILGPU.IR.Values.LoadElementAddress v: GenerateCode(v); break;
+                case global::ILGPU.IR.Values.LoadElementAddress v: SpawnDev.ILGPU.UnsupportedKernelFeatureException.ThrowIfFieldIsUsedAsArray(v, global::ILGPU.Runtime.AcceleratorType.WebGL); GenerateCode(v); break;
                 case global::ILGPU.IR.Values.LoadArrayElementAddress v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.NewArray v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.GetArrayLength v: GenerateCode(v); break;

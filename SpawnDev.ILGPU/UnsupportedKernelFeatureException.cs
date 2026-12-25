@@ -51,6 +51,19 @@ public class UnsupportedKernelFeatureException : NotSupportedException
         new($"a pointer to {from} used as a pointer to {to} (a fixed buffer, for example)", backend,
             "Use separate fields, or an array created in the kernel, instead of a fixed buffer.");
 
+    /// <summary>
+    /// Throws for an element address behind a FIELD of a structure (<c>x.Buffer[i]</c> of a fixed buffer): the elements are
+    /// separate fields in WGSL and GLSL, and no pointer leads from one to the next.
+    /// </summary>
+    internal static void ThrowIfFieldIsUsedAsArray(global::ILGPU.IR.Values.LoadElementAddress address, AcceleratorType backend)
+    {
+        global::ILGPU.IR.Value source = address.Source.Resolve();
+        while (source is global::ILGPU.IR.Values.AddressSpaceCast cast) source = cast.Value.Resolve();
+        if (source is global::ILGPU.IR.Values.LoadFieldAddress field)
+            throw new UnsupportedKernelFeatureException($"a field of {field.StructureType} used as an array (a fixed buffer)", backend,
+                "Use separate fields, or an array created in the kernel, instead of a fixed buffer.");
+    }
+
     /// <summary>The <see cref="Feature"/> of an inline PTX block (<c>CudaAsm.Emit</c>) on a backend other than CUDA.</summary>
     public const string InlinePtxFeature = "CudaAsm.Emit (inline PTX)";
 

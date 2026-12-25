@@ -1290,7 +1290,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 var fields = new List<BodyStructFieldInfoGL>(st.NumFields);
                 for (int fi = 0; fi < st.NumFields; fi++)
                 {
-                    var fieldType = st.Fields[fi];
+                    // the further elements of a fixed buffer are fillers in the IR and numbers in the argument
+                    var fieldType = st.Fields[fi] is PaddingType padding ? padding.PrimitiveType : st.Fields[fi];
                     var field = described[fi];
                     bool isView = field.Kind == SpawnDev.ILGPU.CodeGen.KernelArgumentFieldKind.View;
                     if (isView != IsViewFieldType(fieldType))
