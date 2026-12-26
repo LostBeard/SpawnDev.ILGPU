@@ -104,9 +104,20 @@ namespace ILGPU.Runtime.Cuda
         }
 
         /// <inheritdoc/>
+        /// <exception cref="InvalidOperationException">
+        /// This stream records a graph. The marker would go into it and never get a time.
+        /// </exception>
         protected override ProfilingMarker AddProfilingMarkerInternal()
         {
             using var binding = Accelerator.BindScoped();
+            if (Volatile.Read(ref Accelerator.ActiveStreamCaptures) > 0 &&
+                StreamPtr != IntPtr.Zero &&
+                CudaGraphNativeMethods.GetCaptureStatus(StreamPtr) != CudaStreamCaptureStatus.None)
+            {
+                throw new InvalidOperationException(
+                    "This stream records a graph: a profiling marker would become a " +
+                    "part of the graph and never get a time.");
+            }
             var profilingMarker = new CudaProfilingMarker(Accelerator);
 
             CudaException.ThrowIfFailed(

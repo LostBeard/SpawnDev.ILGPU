@@ -31,7 +31,9 @@ namespace ILGPU.Runtime
         /// <remarks>
         /// OpenCL needs a context with <see cref="Context.Builder.Profiling"/>, WebGPU a device with timestamp queries. WebGL cannot
         /// measure a launch. On a device that also works for another stream or program the times include that work. Launches are
-        /// somewhat slower while they are measured, and as fast as before afterwards.
+        /// somewhat slower while they are measured, and as fast as before afterwards. While a Cuda stream records a graph
+        /// (<see cref="Cuda.CudaStream.BeginCapture"/>) launches are counted, not measured (<see cref="LaunchReport.NotMeasured"/>),
+        /// and the launches of a graph that is replayed are not in the report.
         /// </remarks>
         /// <exception cref="NotSupportedException">This accelerator cannot measure launches.</exception>
         /// <exception cref="InvalidOperationException">They are being measured already.</exception>
@@ -78,9 +80,11 @@ namespace ILGPU.Runtime
     {
         /// <summary>Constructs a new report.</summary>
         /// <param name="launches">The launches in their order.</param>
-        public LaunchReport(IReadOnlyList<MeasuredLaunch> launches)
+        /// <param name="notMeasured">The number of launches without a time.</param>
+        public LaunchReport(IReadOnlyList<MeasuredLaunch> launches, int notMeasured = 0)
         {
             Launches = launches ?? throw new ArgumentNullException(nameof(launches));
+            NotMeasured = notMeasured;
             Longest = launches.MaxBy(launch => launch.Duration);
             Total = new TimeSpan(launches.Sum(launch => launch.Duration.Ticks));
             Kernels = launches
@@ -109,6 +113,12 @@ namespace ILGPU.Runtime
         /// <summary>The sum of all times.</summary>
         public TimeSpan Total { get; }
 
+        /// <summary>
+        /// The number of launches made while a stream of the accelerator recorded a Cuda graph. They went into the graph instead of
+        /// to the device, or beside it on another stream, and have no time here.
+        /// </summary>
+        public int NotMeasured { get; }
+
         /// <summary>Returns a table with one line per kernel.</summary>
         public override string ToString()
         {
@@ -116,6 +126,8 @@ namespace ILGPU.Runtime
             result.Append(FormattableString.Invariant($"{Launches.Count} launches, {Total.TotalMilliseconds:F3} ms"));
             if (Longest != null)
                 result.Append("; longest ").Append(Longest);
+            if (NotMeasured > 0)
+                result.Append(FormattableString.Invariant($"; {NotMeasured} more not measured, a graph was being recorded"));
             foreach (var kernel in Kernels)
             {
                 result.AppendLine();
@@ -159,14 +171,27 @@ namespace ILGPU.Runtime
         private readonly Queue<(string Kernel, Index3D Grid, Index3D Group, ProfilingMarker? Start, ProfilingMarker End)> pending =
             new Queue<(string, Index3D, Index3D, ProfilingMarker?, ProfilingMarker)>();
         private List<MeasuredLaunch> measured = new List<MeasuredLaunch>();
+        private int notMeasured;
 
         public MarkerLaunchMeasurement(Accelerator accelerator)
         {
             this.accelerator = accelerator;
         }
 
-        /// <summary>Called in front of a launch.</summary>
-        public ProfilingMarker Begin(AcceleratorStream stream) => stream.MarkLaunch();
+        /// <summary>
+        /// True while a stream of the accelerator records a graph. A marker that is recorded with it never gets a time, and to ask for
+        /// it is an error (a crash inside older drivers). To wait for the device makes the graph invalid.
+        /// </summary>
+        private bool IsGraphRecorded => Volatile.Read(ref accelerator.ActiveStreamCaptures) > 0;
+
+        /// <summary>Called in front of a launch. Returns null when this launch is not measured.</summary>
+        public ProfilingMarker? Begin(AcceleratorStream stream)
+        {
+            if (!IsGraphRecorded)
+                return stream.MarkLaunch();
+            Interlocked.Increment(ref notMeasured);
+            return null;
+        }
 
         /// <summary>Called behind a launch.</summary>
         public void End(AcceleratorStream stream, Kernel kernel, Index3D grid, Index3D group, ProfilingMarker start) =>
@@ -178,8 +203,8 @@ namespace ILGPU.Runtime
             lock (syncRoot)
             {
                 pending.Enqueue((kernel.CompiledKernel.SourceMethod.Name, grid, group, start, end));
-                if (pending.Count >= MaxPending)
-                    Measure(MaxPending / 2);
+                if (pending.Count >= MaxPending && !IsGraphRecorded)
+                    Measure(pending.Count - MaxPending / 2);
             }
         }
 
@@ -198,10 +223,15 @@ namespace ILGPU.Runtime
         {
             lock (syncRoot)
             {
+                if (IsGraphRecorded)
+                {
+                    throw new InvalidOperationException(
+                        "A stream records a graph: end it (CudaStream.EndCapture) before the launches are taken, to wait for them now would make the graph invalid");
+                }
                 Measure(pending.Count);
                 var launches = measured;
                 measured = new List<MeasuredLaunch>();
-                return new LaunchReport(launches);
+                return new LaunchReport(launches, Interlocked.Exchange(ref notMeasured, 0));
             }
         }
 
@@ -212,6 +242,9 @@ namespace ILGPU.Runtime
             accelerator.EndLaunchMeasurement(this);
             lock (syncRoot)
             {
+                // Nothing is given back to the driver while a graph is recorded: the finalizers do it afterwards
+                if (IsGraphRecorded)
+                    pending.Clear();
                 while (pending.Count > 0)
                 {
                     var (_, _, _, start, end) = pending.Dequeue();

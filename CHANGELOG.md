@@ -11,7 +11,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **New: `accelerator.MeasureLaunches()`** tells how long the device takes for each launch, on CUDA, OpenCL (in a context with `Profiling()`), WebGPU (with timestamp queries), Wasm and the CPU backends:
   `using var measurement = accelerator.MeasureLaunches(); ... Console.WriteLine(await measurement.TakeAsync());` gives every launch, the totals of each kernel and the longest launch. On a graphics card that also drives the screen one launch must
   not take longer than two seconds on Windows, and nothing told which one it was. While nobody measures, a launch costs one comparison more. See [Finding the Launch That Takes Too Long](Docs/kernels.md#finding-the-launch-that-takes-too-long).
-  Tests `LaunchMeasurement_*`.
+  While a Cuda stream records a graph, launches are counted and not measured (`LaunchReport.NotMeasured`): a marker in a graph never gets a time, and the driver of a GeForce 940MX ended the process when it was asked for
+  one (Worf). Tests `LaunchMeasurement_*`, `CudaGraph_RecordedWhileLaunchesAreMeasured`.
+- **Fixed (CUDA): `AddProfilingMarker` on a stream that records a graph is refused** with an `InvalidOperationException`. The marker went into the graph, and to measure with it was an error or a crash in the driver.
+  Test `CudaGraph_AProfilingMarkerInARecording_IsRefused`.
 - **`try` with `finally` in kernels, and with it `using` and `foreach` over a struct enumerator that has `Dispose`.** All of it was refused as an unknown IL instruction. No exception runs through a kernel, so a `finally` block is code on the way out of
   its `try` block, and each `return`, `break` or `continue` that leaves the block gets a copy of it (new `FinallyBlocks` in the frontend, all backends). A `catch` block is still refused, now with a message that says so. Tests `FinallyBlocks_*`; see
   [Exceptions in Kernels](Docs/kernels.md#exceptions-in-kernels-5498).

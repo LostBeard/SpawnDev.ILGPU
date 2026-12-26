@@ -715,6 +715,9 @@ using (var measurement = accelerator.MeasureLaunches())
 The times come from the device. OpenCL needs a context with `Profiling()`, WebGPU a device with timestamp queries (Chrome rounds to 0.1 ms unless it runs with
 `--enable-webgpu-developer-features`); WebGL cannot measure launches (`NotSupportedException`). If something else runs on the device at the same time, its work is in the times.
 
+Launches that are replayed, from a Cuda graph (`CudaStream.BeginCapture`) or a WebGPU dispatch plan, are not in the report: run the kernels without the recording to see each of them.
+While a Cuda graph is recorded launches are only counted (`LaunchReport.NotMeasured`), and `TakeAsync` has to wait until `EndCapture`.
+
 What helps against a launch that is too long: launch over a part of the index space at a time (`SubView`, or an offset as an argument), or fewer iterations per launch.
 
 ## Spans and Tables of Constants (5.4.99+)

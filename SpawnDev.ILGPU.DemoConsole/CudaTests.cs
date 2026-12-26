@@ -359,6 +359,103 @@ public class CudaTests : BackendTestBase
         await Task.CompletedTask;
     });
 
+    // A marker that a graph records has no time, and to ask for it is an error: MeasureLaunches ended the process in cuEventQuery
+    // (GeForce 940MX, driver 582.78, a chat whose decode steps are recorded). To wait for older markers meanwhile, as the
+    // measurement does when a thousand are open, makes the graph invalid.
+    [TestMethod]
+    public async Task CudaGraph_RecordedWhileLaunchesAreMeasured() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture)
+            throw new UnsupportedTestException("The CUDA driver has no graph API");
+        const int length = 1000, before = 1000, inside = 40, replays = 3;
+        using var data = accelerator.Allocate1D<int>(length);
+        using var stream = (CudaStream)accelerator.CreateStream();
+        using var other = (CudaStream)accelerator.CreateStream();
+        using var otherData = accelerator.Allocate1D(new int[length]);
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>>(FlushAddKernel);
+        kernel(stream, (Index1D)length, data.View);   // compiled and run once before the capture
+        stream.Synchronize();
+        foreach (var mode in new[] { CudaStreamCaptureMode.ThreadLocal, CudaStreamCaptureMode.Global })
+            foreach (bool endInside in new[] { false, true })
+            {
+                string how = $"{mode}, the measurement ends {(endInside ? "during" : "after")} the recording";
+                data.MemSetToZero(stream);
+                stream.Synchronize();
+                var measurement = accelerator.MeasureLaunches();
+                CudaGraph graph;
+                try
+                {
+                    for (int i = 0; i < before; i++) kernel(stream, (Index1D)length, data.View);
+                    stream.BeginCapture(mode);
+                    for (int i = 0; i < inside; i++) kernel(stream, (Index1D)length, data.View);
+                    kernel(other, (Index1D)length, otherData.View);   // beside the recording, not in the graph
+                    // no await: the thread that began a recording has to end it
+                    bool refused = false;
+                    try { measurement.TakeAsync().GetAwaiter().GetResult(); }
+                    catch (InvalidOperationException) { refused = true; }
+                    if (endInside) measurement.Dispose();
+                    graph = stream.EndCapture();   // throws when the graph is invalid
+                    if (!refused) throw new Exception($"{how}: the launches were taken during the recording");
+                    kernel(stream, (Index1D)length, data.View);
+                    if (!endInside)
+                    {
+                        var report = measurement.TakeAsync().GetAwaiter().GetResult();
+                        if (report.Launches.Count != before + 1 || report.NotMeasured != inside + 1)
+                            throw new Exception($"{how}: {report.Launches.Count} launches measured and {report.NotMeasured} not, expected {before + 1} and {inside + 1}");
+                        if (report.Total <= TimeSpan.Zero || report.Launches.Any(launch => launch.Duration < TimeSpan.Zero)) throw new Exception($"{how}: a launch without a time");
+                        if (!report.ToString().Contains($"{inside + 1} more not measured")) throw new Exception($"{how}: the text does not tell the launches without a time: {report}");
+                        if (measurement.TakeAsync().GetAwaiter().GetResult() is { NotMeasured: not 0 } or { Launches.Count: not 0 }) throw new Exception($"{how}: launches were reported twice");
+                    }
+                }
+                finally { measurement.Dispose(); }
+                using (graph)
+                {
+                    using var exec = graph.Instantiate();
+                    for (int r = 0; r < replays; r++) exec.Launch(stream);
+                    stream.Synchronize();
+                }
+                other.Synchronize();
+                var got = data.GetAsArray1D();
+                for (int i = 0; i < length; i++)
+                    if (got[i] != (before + 1 + replays * inside) * (i + 1)) throw new Exception($"{how}: element {i} = {got[i]}, expected {(before + 1 + replays * inside) * (i + 1)}");
+            }
+        await Task.CompletedTask;
+    });
+
+    [TestMethod]
+    public async Task CudaGraph_AProfilingMarkerInARecording_IsRefused()
+    {
+        using var context = Context.Create(builder => builder.Cuda().Profiling());
+        if (context.GetCudaDevices().Count == 0)
+            throw new UnsupportedTestException("No CUDA devices found");
+        if (!CudaStream.SupportsGraphCapture)
+            throw new UnsupportedTestException("The CUDA driver has no graph API");
+        using var accelerator = context.CreateCudaAccelerator(0);
+        const int length = 1000;
+        using var data = accelerator.Allocate1D(new int[length]);
+        using var stream = (CudaStream)accelerator.CreateStream();
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>>(FlushAddKernel);
+        kernel(stream, (Index1D)length, data.View);
+        stream.Synchronize();
+        stream.BeginCapture();
+        kernel(stream, (Index1D)length, data.View);
+        bool refused = false;
+        try { stream.AddProfilingMarker().Dispose(); }
+        catch (InvalidOperationException) { refused = true; }
+        using var graph = stream.EndCapture();   // throws when the graph is invalid
+        if (!refused) throw new Exception("a marker was put into a recording");
+        using var exec = graph.Instantiate();
+        // around the replay a marker is right: the time of the whole graph
+        using var start = stream.AddProfilingMarker();
+        exec.Launch(stream);
+        using var end = stream.AddProfilingMarker();
+        if (end - start <= TimeSpan.Zero) throw new Exception("the replay of the graph has no time");
+        var got = data.GetAsArray1D();
+        for (int i = 0; i < length; i++)
+            if (got[i] != 2 * (i + 1)) throw new Exception($"element {i} = {got[i]}, expected {2 * (i + 1)}");
+        await Task.CompletedTask;
+    }
+
     [TestMethod]
     public async Task CudaGraph_OverlappingCopies_ReplayLikeMemmove() => await RunTest(async accelerator =>
     {
