@@ -516,7 +516,7 @@ ILGPU maps standard .NET math to GPU-native operations:
 | `MathF.Ceiling(x)` | `ceil(x)` | ✅ All backends |
 | `Math.Min(a, b)` | `min(a, b)` | ✅ All backends |
 | `Math.Max(a, b)` | `max(a, b)` | ✅ All backends |
-| `MathF.FusedMultiplyAdd` | `fma(a, b, c)` | ✅ All backends |
+| `MathF.FusedMultiplyAdd` | exact `a * b + c`, rounded once | ✅ All backends, see [below](#functions-of-net-that-throw) |
 | `MathF.Atan2(y, x)` | `atan2(y, x)` | ✅ All backends |
 | `x % y` (`float` / `double`) | exact remainder | ✅ All backends. Bit-exact to .NET (IEEE fmod: the truncated remainder, no rounding) since 5.3.1; WebGPU, WebGL, Wasm and CUDA route it to `FloatRemainder.Rem`, a shift-subtract division on integer operations. (Emulated f64 on WebGPU/WebGL keeps its own `f64_rem`.) |
 
@@ -596,7 +596,7 @@ Some of .NET's functions check their arguments and throw, which a kernel cannot 
 | `Math.Round(x)` | Rounds half to even like .NET (`MathF.Round(2.5f)` = 2) |
 | `Math.Truncate(x)` | Toward zero |
 | `Math.Sign(x)` | -1, 0 or 1; NaN gives 0 (.NET throws) |
-| `MathF.FusedMultiplyAdd` | The device's `fma` |
+| `MathF.FusedMultiplyAdd` | Rounded once, bit-identical to .NET; `double` too where the device has it. In integer arithmetic on WebGPU, WebGL and Wasm: `MultiplyAddEstimate` is the fast one there |
 
 See [Limitations](limitations.md) for `throw` in your own code.
 
