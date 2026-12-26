@@ -1,51 +1,7 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.100 (forks 2.4.56) - unreleased
-
-- **WebGPU, WebGL: views and addresses chosen between different buffers.** `var v = c ? a : b;`, `(from, to) = (to, from);` in a loop, a view of shared memory or of a buffer, `ref (c ? ref a[i] : ref b[j])`, the address of one of two local
-  variables: CUDA, OpenCL, Wasm and the CPU backends always ran these, the browsers' GPU backends refused them, because WGSL and GLSL have no pointer variables. Now two numbers are chosen, which memory it is and where in it the view starts, and each use
-  is a branch for each memory it can be; accesses that follow each other share one. On WebGL views chosen between parts of ONE view work now, too. New pass `BranchOnChosenMemory`, tests `ChosenMemory_*`; see
-  [Views and Addresses Chosen at Run Time](Docs/limitations.md#views-and-addresses-chosen-at-run-time-webgpu-webgl).
-
-- **New: `accelerator.MeasureLaunches()`** tells how long the device takes for each launch, on CUDA, OpenCL (in a context with `Profiling()`), WebGPU (with timestamp queries), Wasm and the CPU backends:
-  `using var measurement = accelerator.MeasureLaunches(); ... Console.WriteLine(await measurement.TakeAsync());` gives every launch, the totals of each kernel and the longest launch. On a graphics card that also drives the screen one launch must
-  not take longer than two seconds on Windows, and nothing told which one it was. While nobody measures, a launch costs one comparison more. See [Finding the Launch That Takes Too Long](Docs/kernels.md#finding-the-launch-that-takes-too-long).
-  Tests `LaunchMeasurement_*`.
-- **`try` with `finally` in kernels, and with it `using` and `foreach` over a struct enumerator that has `Dispose`.** All of it was refused as an unknown IL instruction. No exception runs through a kernel, so a `finally` block is code on the way out of
-  its `try` block, and each `return`, `break` or `continue` that leaves the block gets a copy of it (new `FinallyBlocks` in the frontend, all backends). A `catch` block is still refused, now with a message that says so. Tests `FinallyBlocks_*`; see
-  [Exceptions in Kernels](Docs/kernels.md#exceptions-in-kernels-5498).
-- **Kernels with a `DelegateSpecialization` parameter can have long loops, be generic, and pass the delegate on.** Such a kernel is written anew for each delegate. The new code kept the short branches of the C# compiler, although in browsers
-  other instructions got longer there (.NET's code generator for WebAssembly writes six bytes for a parameter), so a kernel with a longer loop ended in "KeyNotFoundException: Arg_KeyNotFoundWithKey, -97", a branch target cut to one byte. A generic kernel ended
-  in "BadImageFormatException", in browsers it stopped .NET for the whole page. The rewriter now follows the delegate through the evaluation stack and the locals, so it can also be kept in a local, passed to static methods (as
-  `DelegateSpecialization<T>` or as the delegate itself) and called in a `switch` or a `finally` block. A delegate that is chosen at run time is refused with a message. Tests `DelegateKernels_*`.
-- **Radix sort: less than a third of the time for long arrays on a Mac** (GitHub's M1, WebGPU): 8,388,608 ints in 20 ms instead of 66, pairs of ints in 41 instead of 77; 1,048,576 ints in 4.2 instead of 9.2. When the elements are moved, the threads of a
-  group say in a table of bits which kind of element they have, and each counts the like ones before it: two barriers an element and thread, where a group sorted blocks of four elements per thread by two bits at a time before. The order of
-  equal elements stays as it was. The working memory has the same size.
-- **`Atan` takes less than half the time on GPUs when neighbouring threads have different arguments** (M-series Mac, WebGPU: 2.8 ms instead of 7.1 for 67 million calls; for `double` 5.5 instead of 9.7). The threads that a GPU runs in step go through all
-  branches that one of them needs, and four branches had a division each. Now the branches choose what to divide, and there is one division. `Tanh` and `Sinh` of `double` (CUDA, OpenCL, Wasm) have one exponential function for all threads in the same way, not
-  three. The results are the same bit for bit (compared for all floats and 300 million doubles). New lines in `MathCost_Report`.
-- **`Atan2` divides once, not up to twice, takes a third less time on Macs (WebGPU: 3.0 ms instead of 4.4 for 67 million calls), and is more exact.** It compares the coordinates first, chooses what to divide, and adds up all parts of the angle in one step. The largest error is as before (1.5 ulp), but 5.6 % of the results are not
-  the float nearest to the exact angle, before 12.5 % (400 million points in all quadrants and sizes); for `double` 4.8 % and before 14.1 %. Test `Atan2_PairsOfSpecialNumbers_MatchHost`.
-- **WebGPU: a scan in a kernel without `EnableWebGPUAlgorithms()` says so.** The message was "report the missing intrinsic". The other backends' message names the browser calls too. Test `Scan_WithoutEnabledAlgorithms_NamesTheCall`.
-- **WebGPU: each constant is written once in a kernel's shader, not each time the code uses it.** Unrolled and inlined code has thousands of `let v_41 : i32 = i32(1);`. The shaders of 60 kernels of SpawnDev.Codecs have
-  19 % less text, and a browser builds their pipelines in 16 % less time with Direct3D 12 (19.4 s, now 16.3), 12 % less with Vulkan, 6 % less with Metal. Test `WgslLetValues_BranchySteps_MatchOracle_AndWgslUsesLets`.
-- **Fixed (WebGPU on Macs, all versions so far): a constant of type `double` in a kernel was now and then garbage while a web page was drawing.** A 0.0 was then what another program had left in a register,
-  such as the colour 128/255: a sum over a group started from there. With an animated page beside it, up to 178 of 675,000 launches on a real Mac were wrong. It happened where our function that turns the bits of a double into floats got a constant, and only
-  while that function used `ldexp`; why is not known, a small shader with `ldexp` alone is right. Constants are plain numbers in the shader now, and the function works without `ldexp`. Doubles loaded from a buffer were not affected.
-- **WebGPU and WebGL: a `double` loaded from a buffer keeps one bit more (Dekker mode, the default).** What two floats can hold is loaded exactly: 2^53 - 1 (the largest exact integer) came in as 2^53. The mean error of other
-  numbers is half of what it was. It costs one addition per load. Test `F64Emulation_SumsOfTwoFloats_AreLoadedExactly`.
-- **WebGPU, WebGL: products and quotients of `double` with a factor above 8.3e34 were NaN.** An emulated `double` has the range of a `float`, up to 3.4e38, but a factor was split into its upper and lower half with
-  4097 times the factor, and that overflowed. The halves are taken from its bits now: the same results everywhere else (30 million products compared), and a multiplication and two subtractions less for each factor.
-  Test `F64Emulation_LargeFactors`.
-- **WebGPU: constants of type `double` are numbers in the shader.** Each one was a call that split the bits of the double into two or four floats, some 40 operations each time the shader ran and for the driver's compiler to go through; WebGL had the numbers
-  already. Test `F64_Constants_LikeLoadedValues`.
-- **Shader schema version 15** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because the sort's kernels have changed.
-- **WebGPU: `Atomic.CompareExchange` and `Interlocked.CompareExchange` of `long`, `ulong` and `double`**, and with them operations of your own (`Atomic.MakeAtomic`) on 64-bit elements. They were refused, because WebGPU has 32-bit atomics only; now
-  they work under the locks that `Min`, `Max` and `Exchange` have. Tests `Atomic_64Bit_CompareExchangeByManyThreads`, `Atomic_Interlocked64_LikeTheHost`.
-- **WebGPU and WebGL: a launch without threads does nothing at all.** It went to the device with 0 workgroups or 0 vertices, with its arguments, its pipeline and its place in the batch.
-
-## 5.4.99 (forks 2.4.55) - unreleased
+## 5.4.99 (forks 2.4.55) - 2026-12-25
 
 - **Radix sort: eight bits per pass instead of two, on all backends but the CPU debug backend and WebGL**, which sort in other ways. 32-bit keys take 4 passes instead of 16. A pass counts the 256 kinds of elements in each group, scans the
   counters, and moves every element once: it is read three times and written once for eight bits, before it was read and written twice for two. The groups sort small numbers in their shared memory, not the elements, so pairs and structures of
@@ -173,6 +129,13 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Shader schema version 14** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
 - Depends on SpawnDev.SpawnJS 3.0.22 (was 3.0.14). The demo runs on ASP.NET Core 10.0.16 and SpawnDev.WebTorrent 4.2.27, which have security fixes.
+
+Known fault, in all versions so far: on Macs a constant of type `double` in a WebGPU kernel can be garbage in rare launches (1 in about 4,000 to 400,000) while something else draws. Fixed in the source of 5.4.100, which follows soon.
+
+Gates (passed / failed / skipped): development machine (RTX 4070), all lanes, 14259 / 0 / 1614. RTX 2060 without libdevice (Lore): CUDA 1307 / 0 / 139; WebGL 1094 / 1 / 349, where one test went over its time limit while the driver built
+its shaders for the first time (alone it takes 2.5 s; it is split in 5.4.100). On GitHub's machines, all without a failure: WebGPU on Metal 1302 and in Node on Linux 1305, OpenCL on PoCL 1273 and on Intel's CPU driver 1283, Velocity 1281, Wasm 1391,
+WebGL 1090, and 1090 on Direct3D's software renderer.
+SpawnDev.ILGPU.ML's ONNX operator tests, before the last fixes: WebGL 36 / 0, Intel's OpenCL 43 / 0 (Tuvok).
 
 ## 5.4.98 (forks 2.4.54) - not published on its own, part of 5.4.99
 
