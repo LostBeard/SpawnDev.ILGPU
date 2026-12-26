@@ -3714,27 +3714,43 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private Method? _guardLoopsMethod;
 
         /// <summary>
-        /// <see cref="WebGPUBackend.GuardAppleCompiler"/>: the variables that carry an emulated 64-bit integer into a loop over
-        /// the edge <paramref name="source"/> to <paramref name="target"/>, and the zero to mix in; null when there is nothing to guard.
+        /// The variables that must not enter a loop over the edge <paramref name="source"/> to <paramref name="target"/> with a value that the
+        /// shader compiler knows, and how their value is written instead; null when there are none. With <see cref="WebGPUBackend.GuardAppleCompiler"/>
+        /// these are the emulated 64-bit integers, and everywhere the flags that <see cref="LoopStarts"/> finds (FXC: Direct3D with an old driver).
         /// </summary>
-        protected (HashSet<string> Targets, string Zero)? LoopEntryGuards(BasicBlock source, BasicBlock target)
+        protected Dictionary<string, Func<string, string>>? LoopEntryGuards(BasicBlock source, BasicBlock target)
         {
-            if (!Backend.GuardAppleCompiler) return null;
-            // the kernel generator inlines helpers: the blocks' own method, not this generator's
-            if (_guardLoopsMethod != target.Method) { _guardLoops = target.Method.Blocks.CreateCFG().CreateLoops(); _guardLoopsMethod = target.Method; }
-            bool enters = false;
-            foreach (var loop in _guardLoops!)
-            {
-                foreach (var header in loop.Headers)
-                    if (header == target && !loop.Contains(source)) enters = true;
-            }
-            if (!enters) return null;
-            HashSet<string>? names = null;
+            Dictionary<string, Func<string, string>>? guards = null;
             foreach (var entry in target)
-                if (entry.Value is PhiValue phi && TypeGenerator[phi.Type] is "emu_i64" or "emu_u64")
-                    (names ??= new HashSet<string>()).Add(Load(phi).Name);
-            return names != null && LoopEntryZero(target.Method) is { } zero ? (names, zero) : null;
+            {
+                if (entry.Value is not PhiValue phi) continue;
+                // the kernel generator inlines helpers: the blocks' own method, not this generator's
+                if (_guardLoopsMethod != target.Method) { _guardLoops = target.Method.Blocks.CreateCFG().CreateLoops(); _guardLoopsMethod = target.Method; }
+                string type = TypeGenerator[phi.Type];
+                if (Backend.GuardAppleCompiler && type is "emu_i64" or "emu_u64")
+                {
+                    if (EntersLoop(source, target) && LoopEntryZero(target.Method) is { } zero)
+                        (guards ??= new())[Load(phi).Name] = value => $"({value} | vec2<u32>({zero}))";
+                }
+                else if (phi.GetValue(source) is { } start && LoopStarts.Hides(_guardLoops!, phi, start, source) && LoopEntryNever(target.Method) is { } never)
+                    (guards ??= new())[Load(phi).Name] = value => $"select({value}, {type}(), {never})";
+            }
+            return guards;
         }
+
+        private bool EntersLoop(BasicBlock source, BasicBlock target)
+        {
+            foreach (var loop in _guardLoops!)
+                foreach (var header in loop.Headers)
+                    if (header == target && !loop.Contains(source)) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// A condition that is never true and that no shader compiler knows, in <paramref name="body"/> (see <see cref="LoopEntryZero"/>). The
+        /// number of workgroups comes from a buffer in Direct3D; what FXC knows about the thread and group numbers is enough to see through them.
+        /// </summary>
+        protected virtual string? LoopEntryNever(Method body) => LoopEntryZero(body) is { } zero ? zero + " != 0u" : null;
 
         /// <summary>
         /// A phi whose value is a VIEW chosen at run time has no WGSL variable of its own (WGSL has no pointer
@@ -3753,8 +3769,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         /// <param name="copies">(phi variable, value variable) pairs.</param>
         /// <param name="viewCopies">(target variable, source expression) pairs of views chosen at run time.</param>
-        /// <param name="guarded">Targets that take the opaque zero (<see cref="LoopEntryGuards"/>).</param>
-        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, List<(string Target, string Source)> viewCopies, (HashSet<string> Targets, string Zero)? guarded = null)
+        /// <param name="guarded">Targets whose value is written differently (<see cref="LoopEntryGuards"/>).</param>
+        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, List<(string Target, string Source)> viewCopies, Dictionary<string, Func<string, string>>? guarded = null)
         {
             var staged = new string[viewCopies.Count];
             for (int i = 0; i < viewCopies.Count; i++)
@@ -3814,8 +3830,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// read into a <c>let</c> temporary first. Every phi-copy site funnels through here.
         /// </summary>
         /// <param name="copies">(phi variable, value variable) pairs.</param>
-        /// <param name="guarded">Targets that take the opaque zero (<see cref="LoopEntryGuards"/>).</param>
-        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, (HashSet<string> Targets, string Zero)? guarded = null)
+        /// <param name="guarded">Targets whose value is written differently (<see cref="LoopEntryGuards"/>).</param>
+        protected void EmitPhiCopies(List<(Variable Target, Variable Source)> copies, Dictionary<string, Func<string, string>>? guarded = null)
         {
             var targets = new string[copies.Count];
             var sources = new string[copies.Count];
@@ -3838,8 +3854,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             for (int i = 0; i < copies.Count; i++)
             {
                 string source = staged?[i] ?? copies[i].Source.ToString();
-                if (guarded is { } guard && guard.Targets.Contains(copies[i].Target.Name))
-                    source = $"({source} | vec2<u32>({guard.Zero}))";
+                if (guarded != null && guarded.TryGetValue(copies[i].Target.Name, out var write))
+                    source = write(source);
                 AppendLine($"{copies[i].Target} = {source};");
             }
         }

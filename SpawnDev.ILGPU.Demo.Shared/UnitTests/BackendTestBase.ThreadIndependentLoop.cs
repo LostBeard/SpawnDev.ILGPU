@@ -201,8 +201,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (plain.EnabledFeatures.Contains(WebGPUBackend.F64GuardedFeature)) throw new Exception("the preset is already guarded: the check cannot tell");
             if (Wgsl(nameof(GuardedDoubleKernel)) == Wgsl(nameof(GuardedDoubleKernel), WebGPUBackend.F64GuardedFeature))
                 throw new Exception("f64: the guarded profile gives the unguarded code");
-            const string zero = "group_id.x >> 31u";
-            foreach (var kernel in new[] { nameof(ThreadIndependentLongSumsKernel), nameof(ThreadIndependentLongSumsHelperKernel) })
+            foreach (var (kernel, zero) in new[] { (nameof(ThreadIndependentLongSumsKernel), "(group_id.x >> 31u)"), (nameof(ThreadIndependentLongSumsHelperKernel), "_ilgpu_lz = ") })
             {
                 if (Wgsl(kernel).Contains(zero)) throw new Exception(kernel + ": the unguarded profile has the loop guard");
                 if (!Wgsl(kernel, WebGPUBackend.AppleGuardFeature).Contains(zero)) throw new Exception(kernel + ": the Apple profile has no loop guard");

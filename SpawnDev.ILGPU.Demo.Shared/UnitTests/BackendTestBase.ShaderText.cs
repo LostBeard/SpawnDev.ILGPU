@@ -144,7 +144,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 "enable subgroups;\ndiagnostic(off, subgroup_uniformity);\nenable f16;\n\n\nconst workgroup_size : vec3<u32> = vec3<u32>(64u, 1u, 1u);\n" +
                 "var<workgroup> _uf_break_flag : u32;\nvar<workgroup> _uf_if_0 : u32;\nvar<workgroup> _uf_if_1 : u32;\nvar<workgroup> _broadcast_temp_u32 : u32;\n" +
                 $"var<workgroup> _exchange2 : array<u32, {WGSLCodeGenerator.GroupThreads} * 2u>;\nvar<workgroup> _exchange4 : array<u32, {WGSLCodeGenerator.GroupThreads} * 4u>;\n" +
-                "fn a_0() {\n    if (_ilgpu_lz == 0u) { return; }\n}\nfn b_0() {\n}\n@compute @workgroup_size(64)\nfn main() {\n    _ilgpu_oz = i32(_scalar_params[3]);\n    _ilgpu_lz = group_id.x >> 31u;\n" +
+                "fn a_0() {\n    if (_ilgpu_lz == 0u) { return; }\n}\nfn b_0() {\n}\n@compute @workgroup_size(64)\nfn main() {\n    _ilgpu_oz = i32(_scalar_params[3]);\n    _ilgpu_lz = num_workgroups.x >> 31u;\n" +
                 "    var x : f16 = 1.5h; subgroupAdd(x); _uf_break_flag = 1u; _uf_if_0 = 1u; _uf_if_1 = 1u; _uf_if_0 = 2u;\n    _exchange2[0] = 1u; _broadcast_temp_u32 = 1u; _exchange4[1] = 2u; a_0(); b_0();\n}\nvar<private> _ilgpu_lz : u32;\n");
 
             Check("no line break at the end", Finish("fn main() {\n    x = 1;\n    return;\n}"), "fn main() {\n    x = 1;\n}");

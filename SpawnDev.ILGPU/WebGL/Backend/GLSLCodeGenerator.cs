@@ -841,7 +841,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// </summary>
         protected void PushPhiValues(BasicBlock targetBlock, BasicBlock sourceBlock)
         {
-            var copies = new List<(Variable Target, Variable Source)>();
+            var copies = new List<(Variable Target, Variable Source, bool Hidden)>();
             foreach (var value in targetBlock)
             {
                 if (value.Value is PhiValue phi)
@@ -854,7 +854,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         {
                             if (!declaredVariables.Contains(targetVar.Name))
                                 Declare(targetVar);
-                            copies.Add((targetVar, Load(phi[i])));
+                            copies.Add((targetVar, Load(phi[i]), LoopStarts.Hides(_loops, phi, phi[i], sourceBlock)));
                         }
                     }
                 }
@@ -887,6 +887,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 read[i] = CastIfNeeded(sources[i], target.Type);
                 if (backEdge)
                     read[i] = OpaqueLoopCarried(read[i], target.Type);
+                if (copies[i].Hidden)
+                    read[i] = HiddenLoopStart(read[i], target.Type);
                 if (stage != null && stage[i])
                 {
                     // Staged at the TARGET's type, so the assignment below needs no cast.
@@ -903,6 +905,23 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         }
 
         private int _phiCopyTempCounter;
+
+        /// <summary>
+        /// <paramref name="value"/>, a constant, with a zero mixed in that the compiler cannot see (the vertex number is never negative):
+        /// FXC (WebGL on Windows) removes loops whose flag starts at a constant it knows. See <see cref="LoopStarts"/>.
+        /// </summary>
+        private static string HiddenLoopStart(string value, string type) => type switch
+        {
+            "int" => $"({value} ^ (gl_VertexID >> 31))",
+            "uint" => $"({value} ^ uint(gl_VertexID >> 31))",
+            "bool" => $"({value} && gl_VertexID >= 0)",
+            "float" => $"uintBitsToFloat(floatBitsToUint({value}) ^ uint(gl_VertexID >> 31))",
+            "uvec2" => $"({value} ^ uvec2(uint(gl_VertexID >> 31)))",
+            "vec2" => $"uintBitsToFloat(floatBitsToUint({value}) ^ uvec2(uint(gl_VertexID >> 31)))",
+            "vec4" => $"uintBitsToFloat(floatBitsToUint({value}) ^ uvec4(uint(gl_VertexID >> 31)))",
+            "emu_f64i" => $"emu_f64i({value}.x ^ uint(gl_VertexID >> 31), {value}.y ^ uint(gl_VertexID >> 31))",
+            _ => value,
+        };
 
         /// <summary>
         /// <paramref name="expression"/> ORed with a zero the compiler cannot see, for an integer vector GLSL type (ivecN,

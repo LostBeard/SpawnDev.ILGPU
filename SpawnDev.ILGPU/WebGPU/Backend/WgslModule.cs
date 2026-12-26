@@ -159,7 +159,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // The helpers' loop guard (GuardAppleCompiler, WGSLCodeGenerator.LoopEntryZero): declared and set when one uses it.
                 case "ILGPU_LOOP_ZERO_INIT":
                     _usesLoopZero = _text.Contains(LoopZero, StringComparison.Ordinal);
-                    content = _usesLoopZero ? LoopZero + " = group_id.x >> 31u;" : "";
+                    content = _usesLoopZero ? LoopZero + " = num_workgroups.x >> 31u;" : "";
                     return true;
 
                 // The opaque zero (WGSLCodeGenerator.FunctionArrayIndex): read the zero slot that the kernel's GenerateHeader

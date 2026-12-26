@@ -6750,6 +6750,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <inheritdoc/>
         protected override string? LoopEntryZero(Method body) => _emittingHelperFunction ? base.LoopEntryZero(body) : "(group_id.x >> 31u)";
 
+        /// <inheritdoc/>
+        protected override string? LoopEntryNever(Method body) => _emittingHelperFunction ? base.LoopEntryNever(body) : "num_workgroups.x == 0u";
+
         /// <summary>
         /// Pushes PHI values transitively through intermediate blocks that sit between
         /// a loop break point and the final merge/exit block.
