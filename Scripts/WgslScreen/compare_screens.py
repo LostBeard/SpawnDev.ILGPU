@@ -2,7 +2,8 @@
 
 Compares two outputs of Screen for the same assembly and options, one per ILGPU version: kernels whose status changed, shaders whose
 text changed, and the sizes. Exit code 1: a kernel that gave a shader with the old version gives none with the new one, or nothing was
-generated at all.
+generated at all. Not counted: an ungrouped kernel with functions of a group in OpenCL C. Up to 5.4.100 the screen's device had them built
+in; one without them needs shared memory, which such a kernel does not have, as on CUDA.
 """
 import pathlib, sys
 
@@ -25,6 +26,9 @@ for name, r, s in (("old", a, sa), ("new", b, sb)):
     for x in r.values(): count[x["status"]] = count.get(x["status"], 0) + 1
     print(f"{name}: {len(r)} kernels, " + ", ".join(f"{v} {k}" for k, v in sorted(count.items())) + f"; {len(s)} shaders, {sum(map(len, s.values())):,} bytes")
 lost = [i for i in sorted(both) if a[i]["status"] == "OK" != b[i]["status"]]
+refused = [i for i in lost if any(n.endswith(".cl") for n in sb) and b[i]["message"].startswith("Shared memory is not supported by implicitly grouped kernels")]
+lost = [i for i in lost if i not in refused]
+if refused: print(f"refused as on CUDA, group functions in an ungrouped kernel: {len(refused)}")
 won = [i for i in sorted(both) if a[i]["status"] != "OK" == b[i]["status"]]
 text = [i for i in sorted(both) if a[i]["status"] == b[i]["status"] == "EXCEPTION" and a[i]["message"][:80] != b[i]["message"][:80]]
 bad = [i for i in sorted(b.keys() - a.keys()) if b[i]["status"] in ("CRASHED", "TIMEOUT")]

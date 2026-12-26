@@ -339,7 +339,8 @@ foreach (var device in context)
   `AppContext.SetSwitch(CLAccelerator.NoSubGroupsSwitch, true)` before an accelerator is created makes any OpenCL device such a one, for a test
 - **Mesa's driver (Rusticl), and others without the optional parts of OpenCL 3.0** (since 5.4.101): without C11 atomics, pointers without a named address space and work-group functions ILGPU writes other code. Atomics on 64 bits are refused with
   a `CapabilityNotSupportedException`. Tested with Mesa 26.2 on a processor, where the device appears only with `RUSTICL_ENABLE=llvmpipe` and doubles only with `RUSTICL_FEATURES=fp64` (for graphics cards see Mesa's documentation). With the `libclc` of Ubuntu 26.04, about
-  which Mesa prints a warning, `Sin`, `Cos`, `Tan` and `FusedMultiplyAdd` do not compile and most functions of `double` crash its compiler; it also regroups products with constants, so that the last digit of `x * 3 * 7` can differ
+  which Mesa prints a warning, `Sin`, `Cos`, `Tan` and `FusedMultiplyAdd` do not compile and most functions of `double` crash its compiler; it also regroups products with constants, so that the last digit of `x * 3 * 7` can differ.
+  That version crashes when several threads launch at the same time, each on a stream of its own (one stream for all of them works), and can compile a kernel with very tangled control flow wrongly
 - PoCL (OpenCL on the processor) up to 7.2: a `Group.Barrier()` that all threads of a group skip (`if (flag) Group.Barrier();`) makes a following group reduction, scan or broadcast wrong. PoCL's development version is right. Put
   the barrier outside the condition, or another one after it. ILGPU's own algorithms have no such barrier.
 
