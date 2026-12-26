@@ -1,0 +1,45 @@
+name: OpenCL screen (throwaway)
+on: { push: { branches: [data/cl-screen] } }
+jobs:
+  screen:
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug]
+        kind: ["--opencl", "--opencl --grouped", "--webgl", " ", "--subgroups", "--grouped", "--grouped --subgroups", "--ptx", "--ptx --grouped"]
+    name: ${{ matrix.config }} ${{ matrix.kind }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
+      with: { dotnet-version: 10.0.x }
+    - run: |
+        dotnet build SpawnDev.ILGPU.DemoConsole -c ${{ matrix.config }} --nologo -v q -clp:ErrorsOnly
+        mkdir -p ../s/refs && cp SpawnDev.ILGPU.DemoConsole/bin/${{ matrix.config }}/net10.0/*.dll ../s/refs/
+        dotnet build Scripts/WgslScreen/Screen/Screen.csproj -c Release --nologo -v q -clp:ErrorsOnly -o ../s/tool -p:RefsDir="$PWD/../s/refs" -p:BaseIntermediateOutputPath="$PWD/../obj/"
+    - run: |
+        set +e
+        [ ${{ matrix.config }} = Debug ] && v=--verify
+        ../s/tool/Screen ../s/refs/SpawnDev.ILGPU.Demo.Shared.dll BackendTestBase . ../out --refs ../s/refs ${{ matrix.kind }} $v > ../screen.log 2>&1
+        tail -3 ../screen.log
+        for f in ../out/exceptions/*.txt; do
+          grep -q "is not supported\|implicitly grouped\|CudaAsm\|DelegateSpecialization\|64-bit atomics" "$f" && continue
+          echo "## $(basename "$f" .txt)"; grep -a "Exception: \|---> \| in ILGPU\|InvalidKernel" "$f" | tail -2 | cut -c1-300; grep -a -m6 "^   at " "$f" | sed 's/ in .*:line/ :/' | cut -c1-170
+        done
+        echo "== with generic pointers"; grep -l "__generic\|to_global\|to_local\|to_private" ../out/*.cl | sed 's/.*\///' | head -60
+        true
+    - name: clang
+      if: ${{ startsWith(matrix.kind, '--opencl') }}
+      run: |
+        set +e
+        clang --version | head -1
+        check() { e=$(clang -x cl -cl-std=CL3.0 -target spir64 -Xclang -cl-ext=-all,+cl_khr_fp64,+cl_khr_fp16,+cl_khr_int64_base_atomics,+cl_khr_subgroups,+__opencl_c_fp64,+__opencl_c_int64,+__opencl_c_subgroups -fsyntax-only -Wno-everything "$1" 2>&1 | grep "error:" | head -3); [ -n "$e" ] && echo "$(basename "$1") :: $e" | tr '\n' ' ' | cut -c1-420 && echo; }
+        export -f check
+        ls ../out/*.cl | wc -l
+        find ../out -maxdepth 1 -name '*.cl' -print0 | xargs -0 -n 1 -P 4 bash -c 'check "$0"' > ../clang.txt
+        grep -c "::" ../clang.txt; sed 's/^[^:]*:: //; s/[^ ]*\.cl:[0-9]*:[0-9]*/L/; s/[0-9][0-9]*/N/g' ../clang.txt | cut -c1-150 | sort | uniq -c | sort -rn | head -40; head -60 ../clang.txt; true
+    - run: mv ../out out
+    - uses: actions/upload-artifact@v5
+      with: { name: "cl-${{ matrix.config }}${{ matrix.kind }}", path: out }
