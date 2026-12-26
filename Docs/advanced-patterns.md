@@ -245,7 +245,10 @@ scan(stream, input.View, scanned.View, temp.View);
 A struct that implements `IScanReduceOperation<T>` works wherever `AddInt32` does, in kernels (`GroupExtensions.AllReduce<int, Product>(value)`), too:
 
 ```csharp
-readonly struct Product : IScanReduceOperation<int>, AtomicOperations.IAtomicOperation<int>
+using ILGPU.Algorithms.ScanReduceOperations;
+using ILGPU.AtomicOperations;
+
+readonly struct Product : IScanReduceOperation<int>, IAtomicOperation<int>
 {
     public int Identity => 1;
     public int Apply(int first, int second) => first * second;
@@ -255,7 +258,7 @@ readonly struct Product : IScanReduceOperation<int>, AtomicOperations.IAtomicOpe
 
     // Used by reductions, whose groups meet in one element
     public void AtomicApply(ref int target, int value) =>
-        Atomic.MakeAtomic(ref target, value, default(Product), default(AtomicOperations.CompareExchangeInt32));
+        Atomic.MakeAtomic(ref target, value, default(Product), default(CompareExchangeInt32));
     public int Operation(int current, int value) => current * value;
 }
 ```

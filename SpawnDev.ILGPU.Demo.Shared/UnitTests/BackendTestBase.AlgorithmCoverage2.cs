@@ -4,6 +4,7 @@ using ILGPU.Algorithms.MatrixOperations;
 using ILGPU.Algorithms.Random;
 using ILGPU.Algorithms.RadixSortOperations;
 using ILGPU.Algorithms.ScanReduceOperations;
+using ILGPU.AtomicOperations;
 using ILGPU.Runtime;
 using SpawnDev.UnitTesting;
 
@@ -75,13 +76,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         // An operation no backend knows: products of odd numbers, which wrap around and are never 0
-        readonly struct OwnProduct : IScanReduceOperation<int>, AtomicOperations.IAtomicOperation<int>
+        readonly struct OwnProduct : IScanReduceOperation<int>, IAtomicOperation<int>
         {
             public string CLCommand => "";
             public int Identity => 1;
             public int Apply(int first, int second) => first * second;
             public int Operation(int current, int value) => current * value;
-            public void AtomicApply(ref int target, int value) => Atomic.MakeAtomic(ref target, value, default(OwnProduct), default(AtomicOperations.CompareExchangeInt32));
+            public void AtomicApply(ref int target, int value) => Atomic.MakeAtomic(ref target, value, default(OwnProduct), default(CompareExchangeInt32));
         }
 
         // A reduction and scans of the library with it. OpenCL refused such operations up to 5.4.100
