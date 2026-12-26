@@ -1,7 +1,7 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.100 (forks 2.4.56) - unreleased
+## 5.4.100 (forks 2.4.56) - 2026-12-26
 
 - **WebGPU, WebGL: views and addresses chosen between different buffers.** `var v = c ? a : b;`, `(from, to) = (to, from);` in a loop, a view of shared memory or of a buffer, `ref (c ? ref a[i] : ref b[j])`, the address of one of two local
   variables: CUDA, OpenCL, Wasm and the CPU backends always ran these, the browsers' GPU backends refused them, because WGSL and GLSL have no pointer variables. Now two numbers are chosen, which memory it is and where in it the view starts, and each use
@@ -11,8 +11,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **New: `accelerator.MeasureLaunches()`** tells how long the device takes for each launch, on CUDA, OpenCL (in a context with `Profiling()`), WebGPU (with timestamp queries), Wasm and the CPU backends:
   `using var measurement = accelerator.MeasureLaunches(); ... Console.WriteLine(await measurement.TakeAsync());` gives every launch, the totals of each kernel and the longest launch. On a graphics card that also drives the screen one launch must
   not take longer than two seconds on Windows, and nothing told which one it was. While nobody measures, a launch costs one comparison more. See [Finding the Launch That Takes Too Long](Docs/kernels.md#finding-the-launch-that-takes-too-long).
-  While a Cuda stream records a graph, launches are counted and not measured (`LaunchReport.NotMeasured`): a marker in a graph never gets a time, and the driver of a GeForce 940MX ended the process when it was asked for
-  one (Worf). Tests `LaunchMeasurement_*`, `CudaGraph_RecordedWhileLaunchesAreMeasured`.
+  While a Cuda stream records a graph, launches are counted and not measured (`LaunchReport.NotMeasured`): a marker in a graph never gets a time, and NVIDIA's driver ended the process when it was asked for
+  one (found by Worf on a GeForce 940MX; an RTX 4070 with driver 621.14 does the same). Tests `LaunchMeasurement_*`, `CudaGraph_RecordedWhileLaunchesAreMeasured`.
 - **Fixed (CUDA): `AddProfilingMarker` on a stream that records a graph is refused** with an `InvalidOperationException`. The marker went into the graph, and to measure with it was an error or a crash in the driver.
   Test `CudaGraph_AProfilingMarkerInARecording_IsRefused`.
 - **Fixed (OpenCL on NVIDIA): the time between two marks of `AddProfilingMarker`** was 0 or a number without meaning. ILGPU marked with a barrier, and NVIDIA's driver gives the event of a barrier no times (621.14). It is a marker command now.
