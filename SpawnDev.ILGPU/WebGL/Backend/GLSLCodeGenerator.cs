@@ -945,8 +945,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         #region Value Visitors - Dispatch
 
         /// <summary>
-        /// Emits code for one IR value: skips side-effect-free void values, routes throws to
-        /// <see cref="GenerateThrow"/>, uses a registered intrinsic generator when one exists, and otherwise
+        /// Emits code for one IR value: uses a registered intrinsic generator when one exists, and otherwise
         /// dispatches to the matching <c>GenerateCode</c> overload.
         /// </summary>
         /// <param name="value">The IR value.</param>
@@ -989,12 +988,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // barriers, calls and inline PTX) was the same hole as the default below in another form, a dropped node
             // with an effect compiling to a shader without it. The void values that need no code are explicit cases.
             if (WebGLBackend.VerboseLogging) WebGLBackend.Log($"[GLSL] Generating code for: {value.GetType().FullName} - {value}");
-
-            if (value.GetType().Name.Contains("Throw"))
-            {
-                GenerateThrow(value);
-                return;
-            }
 
             if (ImplementationProvider.TryGetCodeGenerator(value, out var intrinsicCodeGenerator))
             {
@@ -1943,27 +1936,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 };
             }
             return null;
-        }
-
-        /// <summary>
-        /// Registered Math intrinsic handlers emit the GLSL built-in, which on an emulated-f64
-        /// vec2/vec4 runs per component. Emits the exact form instead and returns true, or returns
-        /// false for a non-emulated call.
-        /// </summary>
-        private static bool TryEmitEmulatedF64Intrinsic(WebGLBackend backend, GLSLCodeGenerator cg, Value value, string name)
-        {
-            if (value is not MethodCall mc || !backend.EnableF64Emulation || mc.Count == 0
-                || mc[0].Resolve().BasicValueType != BasicValueType.Float64)
-                return false;
-            var target = cg.LoadIntrinsicValue(value);
-            var args = new List<string>(mc.Count);
-            for (int i = 0; i < mc.Count; i++)
-                args.Add(cg.LoadIntrinsicValue(mc[i].Resolve()).ToString());
-            var expr = EmulatedF64MathExpression(name, args);
-            if (expr == null) return false;
-            cg.Declare(target);
-            cg.AppendLine($"{target} = {expr};");
-            return true;
         }
 
         /// <summary>
@@ -3300,260 +3272,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         public virtual void GenerateCode(LanguageEmitValue value) =>
             throw UnsupportedKernelFeatureException.InlinePtx(global::ILGPU.Runtime.AcceleratorType.WebGL, Method?.Name);
 
-        /// <summary>
-        /// Emits code for a throw: GLSL has no exceptions, so it writes a comment and a <c>return</c> (with the
-        /// return type's default value for non-void functions) so every code path returns.
-        /// </summary>
-        /// <param name="value">The throwing IR value.</param>
-        public virtual void GenerateThrow(Value value)
-        {
-            AppendLine($"// [GLSL] Throw encountered: {value} (Ignored/Unreachable)");
-            // For non-void functions, return a typed default value
-            // so GLSL can see all code paths return correctly.
-            var returnType = TypeGenerator[Method.ReturnType];
-            if (returnType == "void")
-                AppendLine("return;");
-            else
-                AppendLine($"return {GetDefaultValue(returnType)};");
-        }
-
         #endregion
 
         #region Math Intrinsics
-
-        /// <summary>
-        /// The emulation-library prefix for a Math.Abs/Min/Max intrinsic whose operands are an
-        /// EMULATED 64-bit type ("f64" for double, "i64"/"u64" for long/ulong), or null for native
-        /// types. The GLSL builtins work per component of the vec2/vec4/uvec2 representation, so
-        /// Math.Abs(double) of hi = 12345679, lo = -0.25 gave 12345679.25 and Math.Min(long, long)
-        /// compared the two 32-bit words independently.
-        /// </summary>
-        private static string? Emulated64Prefix(WebGLBackend backend, GLSLCodeGenerator cg, MethodCall mc)
-        {
-            string type = cg.TypeGenerator[mc.Type];
-            if (backend.IsF64Type(type))
-                return "f64";
-            if (backend.EnableI64Emulation && type == "uvec2")
-                return (mc.Target.Source as System.Reflection.MethodInfo)?.ReturnType == typeof(ulong) ? "u64" : "i64";
-            return null;
-        }
-
-        /// <summary>
-        /// Intrinsic handler for Abs: emits <c>f64_abs</c> / <c>i64_abs</c> for emulated 64-bit operands, a plain copy
-        /// for ulong, otherwise GLSL <c>abs(x)</c>.
-        /// </summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateAbs(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var o = cg.LoadIntrinsicValue(mc[0].Resolve());
-                cg.Declare(t);
-                string? emu = Emulated64Prefix(backend, cg, mc);
-                if (emu == "u64") cg.AppendLine($"{t} = {o};"); // |ulong| is itself
-                else if (emu != null) cg.AppendLine($"{t} = {emu}_abs({o});");
-                else cg.AppendLine($"{t} = abs({o});");
-            }
-        }
-
-        /// <summary>Intrinsic handler for Sign: emits the emulated-f64 helper for emulated doubles, otherwise GLSL <c>sign(x)</c>.</summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateSign(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (TryEmitEmulatedF64Intrinsic(backend, cg, value, "Sign")) return;
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var o = cg.LoadIntrinsicValue(mc[0].Resolve());
-                cg.Declare(t);
-                cg.AppendLine($"{t} = sign({o});");
-            }
-        }
-
-        /// <summary>
-        /// Intrinsic handler for Round: emits the emulated-f64 helper for emulated doubles, otherwise GLSL
-        /// <c>roundEven(x)</c> so halves round to even like Math.Round.
-        /// </summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateRound(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (TryEmitEmulatedF64Intrinsic(backend, cg, value, "Round")) return;
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var o = cg.LoadIntrinsicValue(mc[0].Resolve());
-                cg.Declare(t);
-                // Math.Round / MathF.Round round halves to EVEN; GLSL ES round() leaves the
-                // direction of a .5 to the implementation, roundEven() does not.
-                cg.AppendLine($"{t} = roundEven({o});");
-            }
-        }
-
-        /// <summary>Intrinsic handler for Truncate: emits the emulated-f64 helper for emulated doubles, otherwise GLSL <c>trunc(x)</c>.</summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateTruncate(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (TryEmitEmulatedF64Intrinsic(backend, cg, value, "Truncate")) return;
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var o = cg.LoadIntrinsicValue(mc[0].Resolve());
-                cg.Declare(t);
-                cg.AppendLine($"{t} = trunc({o});");
-            }
-        }
-
-        /// <summary>Intrinsic handler for Atan2(y, x): emits the emulated-f64 helper for emulated doubles, otherwise GLSL <c>atan(y, x)</c>.</summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateAtan2(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (TryEmitEmulatedF64Intrinsic(backend, cg, value, "Atan2")) return;
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var y = cg.LoadIntrinsicValue(mc[0].Resolve());
-                var x = cg.LoadIntrinsicValue(mc[1].Resolve());
-                cg.Declare(t);
-                cg.AppendLine($"{t} = atan({y}, {x});");
-            }
-        }
-
-        /// <summary>
-        /// Intrinsic handler for Max: emits the <c>f64_max</c> / <c>i64_max</c> / <c>u64_max</c> emulation helper
-        /// for emulated 64-bit operands, otherwise GLSL <c>max(a, b)</c>.
-        /// </summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateMax(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var a = cg.LoadIntrinsicValue(mc[0].Resolve());
-                var b = cg.LoadIntrinsicValue(mc[1].Resolve());
-                cg.Declare(t);
-                string? emu = Emulated64Prefix(backend, cg, mc);
-                cg.AppendLine(emu != null ? $"{t} = {emu}_max({a}, {b});" : $"{t} = max({a}, {b});");
-            }
-        }
-
-        /// <summary>
-        /// Intrinsic handler for Min: emits the <c>f64_min</c> / <c>i64_min</c> / <c>u64_min</c> emulation helper
-        /// for emulated 64-bit operands, otherwise GLSL <c>min(a, b)</c>.
-        /// </summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateMin(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var a = cg.LoadIntrinsicValue(mc[0].Resolve());
-                var b = cg.LoadIntrinsicValue(mc[1].Resolve());
-                cg.Declare(t);
-                string? emu = Emulated64Prefix(backend, cg, mc);
-                cg.AppendLine(emu != null ? $"{t} = {emu}_min({a}, {b});" : $"{t} = min({a}, {b});");
-            }
-        }
-
-        /// <summary>Intrinsic handler for Pow: emits the emulated-f64 helper for emulated doubles, otherwise GLSL <c>pow(base, exponent)</c>.</summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GeneratePow(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (TryEmitEmulatedF64Intrinsic(backend, cg, value, "Pow")) return;
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var b = cg.LoadIntrinsicValue(mc[0].Resolve());
-                var e = cg.LoadIntrinsicValue(mc[1].Resolve());
-                cg.Declare(t);
-                cg.AppendLine($"{t} = pow({b}, {e});");
-            }
-        }
-
-        /// <summary>Intrinsic handler for Clamp: emits the emulated-f64 helper for emulated doubles, otherwise GLSL <c>clamp(v, min, max)</c>.</summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateClamp(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (TryEmitEmulatedF64Intrinsic(backend, cg, value, "Clamp")) return;
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var v = cg.LoadIntrinsicValue(mc[0].Resolve());
-                var mn = cg.LoadIntrinsicValue(mc[1].Resolve());
-                var mx = cg.LoadIntrinsicValue(mc[2].Resolve());
-                cg.Declare(t);
-                cg.AppendLine($"{t} = clamp({v}, {mn}, {mx});");
-            }
-        }
-
-        /// <summary>
-        /// Intrinsic handler for FusedMultiplyAdd: emits the emulated-f64 helper for emulated doubles,
-        /// otherwise <c>x * y + z</c> (GLSL ES 3.0 has no fma builtin, so this is not a single rounding).
-        /// </summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateFusedMultiplyAdd(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (TryEmitEmulatedF64Intrinsic(backend, cg, value, "FusedMultiplyAdd")) return;
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var x = cg.LoadIntrinsicValue(mc[0].Resolve());
-                var y = cg.LoadIntrinsicValue(mc[1].Resolve());
-                var z = cg.LoadIntrinsicValue(mc[2].Resolve());
-                cg.Declare(t);
-                cg.AppendLine($"{t} = {x} * {y} + {z};");
-            }
-        }
-
-        /// <summary>Intrinsic handler for a reciprocal square root call: emits GLSL <c>inversesqrt(x)</c>.</summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateRsqrt(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var o = cg.LoadIntrinsicValue(mc[0].Resolve());
-                cg.Declare(t);
-                cg.AppendLine($"{t} = inversesqrt({o});");
-            }
-        }
-
-        /// <summary>Intrinsic handler for a reciprocal call: emits <c>t = 1.0 / x;</c>.</summary>
-        /// <param name="backend">The WebGL backend.</param>
-        /// <param name="cg">The code generator to emit into.</param>
-        /// <param name="value">The intrinsic <see cref="MethodCall"/>; other values are ignored.</param>
-        public static void GenerateRcp(WebGLBackend backend, GLSLCodeGenerator cg, Value value)
-        {
-            if (value is MethodCall mc)
-            {
-                var t = cg.LoadIntrinsicValue(value);
-                var o = cg.LoadIntrinsicValue(mc[0].Resolve());
-                cg.Declare(t);
-                cg.AppendLine($"{t} = 1.0 / {o};");
-            }
-        }
 
         #endregion
     }

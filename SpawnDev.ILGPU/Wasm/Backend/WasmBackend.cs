@@ -310,9 +310,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         {
             Options = options ?? new WasmBackendOptions();
 
-            // BEFORE InitIntrinsicProvider: the provider SNAPSHOTS the registered implementations, so anything
-            // registered after it never reaches this backend's IR passes (RegisterMathIntrinsics' redirects only
-            // take effect for a SECOND backend on the same Context - a known inconsistency, left as is here).
+            // Everything goes before InitIntrinsicProvider: the backend works with a copy of the table made there. What is registered
+            // later reaches only the next backend of the same context, which then writes other code than this one.
             RegisterExactRemainder();
             RegisterSoftFusedMultiplyAdd();
             // IntrinsicMath.Dot4I8Packed / Dot4U8Packed: the exact four-term form (the relaxed-SIMD dot product may
@@ -325,8 +324,6 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             RegisterRedirect(typeof(global::ILGPU.IntrinsicMath.Accurate).GetMethod(nameof(global::ILGPU.IntrinsicMath.Accurate.Keep))!,
                 typeof(global::ILGPU.IntrinsicMath.Accurate).GetMethod(nameof(global::ILGPU.IntrinsicMath.Accurate.KeepIdentity))!);
             InitIntrinsicProvider();
-            RegisterMathIntrinsics();
-            RegisterScanIntrinsics();
 
             InitializeKernelTransformers(builder =>
             {
@@ -502,38 +499,6 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                     IntrinsicImplementationMode.Redirect));
         }
 
-        private void RegisterScanIntrinsics()
-        {
-            var manager = GetIntrinsicManager(Context);
-            var groupExtType = typeof(global::ILGPU.Algorithms.GroupExtensions);
-            var wasmGroupType = typeof(SpawnDev.ILGPU.Wasm.Algorithms.WasmGroupExtensions);
-
-            void RegScan(string name)
-            {
-                try
-                {
-                    var src = groupExtType.GetMethod(name, BindingFlags.Public | BindingFlags.Static);
-                    if (src == null) return;
-                    manager.RegisterMethod(src, new global::ILGPU.Backends.Wasm.WasmIntrinsic(
-                        wasmGroupType, name, IntrinsicImplementationMode.Redirect));
-                    if (VerboseLogging) Log($"Wasm: Scan intrinsic {name} registered");
-                }
-                catch (Exception ex)
-                {
-                    if (VerboseLogging) Log($"Wasm: Scan intrinsic {name} FAILED: {ex.Message}");
-                }
-            }
-
-            RegScan("Reduce");
-            RegScan("AllReduce");
-            RegScan("ExclusiveScan");
-            RegScan("InclusiveScan");
-            RegScan("ExclusiveScanWithBoundaries");
-            RegScan("InclusiveScanWithBoundaries");
-            RegScan("ExclusiveScanNextIteration");
-            RegScan("InclusiveScanNextIteration");
-        }
-
         /// <summary>
         /// Float <c>%</c> through <see cref="global::ILGPU.FloatRemainder"/>: the exact truncated remainder C#
         /// defines. The native lowering was <c>x - y * trunc(x / y)</c>, which is not exact - 0.3f % 0.1f gave 0 and
@@ -550,91 +515,6 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 new global::ILGPU.Backends.Wasm.WasmIntrinsic(((System.Func<float, float, float>)global::ILGPU.FloatRemainder.IEEERemainder).Method, IntrinsicImplementationMode.Redirect));
             manager.RegisterMethod(((System.Func<double, double, double>)global::ILGPU.Algorithms.XMath.IEEERemainder).Method,
                 new global::ILGPU.Backends.Wasm.WasmIntrinsic(((System.Func<double, double, double>)global::ILGPU.FloatRemainder.IEEERemainder).Method, IntrinsicImplementationMode.Redirect));
-        }
-
-        [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "Closes a public generic math method over typeof(float). A primitive needs nothing preserved, and the generic math methods matched here declare no DynamicallyAccessedMembers requirement.")]
-        private void RegisterMathIntrinsics()
-        {
-            var t = typeof(WasmIntrinsics);
-
-            void RegAll([DynamicallyAccessedMembers(global::ILGPU.Util.TrimmingAnnotations.PublicMethods)] Type type, string name)
-            {
-                var methods = type.GetMethods(BindingFlags.Public | BindingFlags.Static)
-                    .Where(m => m.Name == name);
-
-                foreach (var m in methods)
-                {
-                    MethodInfo target = m;
-                    if (m.IsGenericMethod)
-                    {
-                        var gArgs = m.GetGenericArguments();
-                        if (gArgs.Length == 1)
-                        {
-                            try { target = m.MakeGenericMethod(typeof(float)); } catch { continue; }
-                        }
-                        else continue;
-                    }
-
-                    var pTypes = target.GetParameters().Select(p => p.ParameterType).ToArray();
-                    var wrapper = t.GetMethod(
-                        name,
-                        BindingFlags.Public | BindingFlags.Static,
-                        null, pTypes, null);
-
-                    if (wrapper != null)
-                    {
-                        if (VerboseLogging) Log($"Wasm: Mapping {type.Name}.{name}({string.Join(",", pTypes.Select(pt => pt.Name))}) to {t.Name}.{name}");
-                        RegisterRedirect(target, wrapper);
-                    }
-                }
-            }
-
-            // Unary — redirect Math.Round/Truncate/Sign to throw-free wrappers
-            RegAll(typeof(Math), "Abs");
-            RegAll(typeof(MathF), "Abs");
-            RegAll(typeof(Math), "Sign");
-            RegAll(typeof(MathF), "Sign");
-            RegAll(typeof(Math), "Round");
-            RegAll(typeof(MathF), "Round");
-            RegAll(typeof(Math), "Truncate");
-            RegAll(typeof(MathF), "Truncate");
-
-            // Binary
-            RegAll(typeof(Math), "Atan2");
-            RegAll(typeof(MathF), "Atan2");
-            RegAll(typeof(Math), "Max");
-            RegAll(typeof(MathF), "Max");
-            RegAll(typeof(Math), "Min");
-            RegAll(typeof(MathF), "Min");
-            RegAll(typeof(Math), "Pow");
-            RegAll(typeof(MathF), "Pow");
-
-            // Ternary
-            RegAll(typeof(Math), "Clamp");
-            RegAll(typeof(MathF), "Clamp");
-            // Math(F).FusedMultiplyAdd is NOT wrapped here: RemappedIntrinsics turns it into the IR multiply-add,
-            // which RegisterSoftFusedMultiplyAdd redirects to the exact SoftFma (the old wrapper multiplied then added).
-
-            // IntrinsicMath (targets of RemappedIntrinsics)
-            RegAll(typeof(IntrinsicMath), "Abs");
-            RegAll(typeof(IntrinsicMath), "Min");
-            RegAll(typeof(IntrinsicMath), "Max");
-
-            // XMath Rsqrt/Rcp
-            try
-            {
-                var xmathType = Type.GetType("ILGPU.Algorithms.XMath, ILGPU.Algorithms");
-                if (xmathType != null)
-                {
-                    RegAll(xmathType, "Rsqrt");
-                    RegAll(xmathType, "Rcp");
-                    if (VerboseLogging) Log("Wasm: Registered XMath intrinsics (Rsqrt, Rcp)");
-                }
-            }
-            catch (Exception ex)
-            {
-                if (VerboseLogging) Log($"Wasm: Error registering XMath intrinsics: {ex.Message}");
-            }
         }
 
         /// <summary>

@@ -5,6 +5,10 @@ using ILGPU;
 using ILGPU.Algorithms;
 using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.Runtime;
+using ILGPU.Runtime.CPU;
+using SpawnDev.ILGPU.Wasm;
+using SpawnDev.ILGPU.WebGL;
+using SpawnDev.ILGPU.WebGPU;
 using SpawnDev.UnitTesting;
 
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
@@ -56,12 +60,22 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             r[4 * n + i] = (int)Math.Min((uint)a, 77u) + (int)Math.Clamp((uint)b, 5u, 900u);
         }
 
+        /// <summary>An operation no shader language has.</summary>
+        readonly struct SecondAcceleratorProduct : IScanReduceOperation<int>
+        {
+            public string CLCommand => "";
+            public int Identity => 1;
+            public int Apply(int first, int second) => first * second;
+            public void AtomicApply(ref int target, int value) => throw new NotSupportedException();
+        }
+
         static void SecondAcceleratorGroupKernel(ArrayView<float> x, ArrayView<float> r)
         {
             int i = Grid.GlobalIndex.X, n = x.IntLength;
             r[i] = GroupExtensions.AllReduce<float, AddFloat>(x[i]);
             r[n + i] = GroupExtensions.AllReduce<float, MaxFloat>(x[i]);
             r[2 * n + i] = GroupExtensions.ExclusiveScan<int, AddInt32>((int)x[i]);
+            r[3 * n + i] = GroupExtensions.AllReduce<int, SecondAcceleratorProduct>((int)x[i] | 1);
         }
 
         /// <summary>Another accelerator of the same device and context, with the same options.</summary>
@@ -114,7 +128,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 {
                     int size = Math.Min(a.MaxNumThreadsPerGroup, 64);
                     while (n % size != 0) size--;
-                    using var g = a.Allocate1D<float>(n * 3);
+                    using var g = a.Allocate1D<float>(n * 4);
                     a.LoadStreamKernel<ArrayView<float>, ArrayView<float>>(SecondAcceleratorGroupKernel)(new KernelConfig(n / size, size), x.View, g.View);
                     Keep();
                     groups = await g.CopyToHostAsync();
@@ -150,6 +164,53 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     different.Add($"text of kernel {k}, line {line}: {(line < a.Length ? a[line].Trim() : "")} | {(line < b.Length ? b[line].Trim() : "")}");
             }
             if (different.Count > 0) throw new Exception($"a second accelerator differs: {string.Join("; ", different)}");
+        });
+
+        static void WithoutAlgorithmsKernel(Index1D i, ArrayView<float> x, ArrayView<float> r, ArrayView<int> s)
+        {
+            float a = x[i];
+            int n = x.IntLength;
+            r[i] = MathF.Round(a);
+            r[n + i] = MathF.Truncate(a);
+            r[2 * n + i] = Math.Clamp(a, -1.5f, 2.5f);
+            r[3 * n + i] = MathF.FusedMultiplyAdd(a, a, -a);
+            r[4 * n + i] = MathF.Floor(a) + MathF.Ceiling(a) + MathF.Abs(a);
+            s[i] = MathF.Sign(a);
+            s[n + i] = Math.Clamp((int)a, -1, 2) + Math.Sign((int)a);
+        }
+
+        /// <summary>Some of .NET's functions check their arguments and throw, which no kernel can. They have to work without EnableAlgorithms(), too.</summary>
+        [TestMethod]
+        public async Task MathFunctions_WithoutEnableAlgorithms() => await RunTest(async accelerator =>
+        {
+            var type = accelerator.AcceleratorType;
+            using var context = await Context.CreateAsync(async b =>
+            {
+                if (type == AcceleratorType.WebGPU) await b.WebGPU();
+                else if (type == AcceleratorType.WebGL) await b.WebGL();
+                else if (type == AcceleratorType.Wasm) b.Wasm();
+                else b.CPU();
+            });
+            Device? device = null;
+            foreach (var d in context.Devices) if (d.AcceleratorType == type || device is null) device = d;
+            using var plain = await device!.CreateAcceleratorAsync(context);
+            var xs = new float[] { -3.5f, -2.5f, -1.5f, -0.5f, -0.25f, 0f, 0.25f, 0.5f, 1.5f, 2.5f, 3.5f, 1e10f, -1e10f, 7.999999f, 8388607.5f, 0.1f };
+            int n = xs.Length;
+            using var x = plain.Allocate1D(xs); using var r = plain.Allocate1D<float>(n * 5); using var s = plain.Allocate1D<int>(n * 2);
+            plain.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<int>>(WithoutAlgorithmsKernel)(n, x.View, r.View, s.View);
+            await plain.SynchronizeAsync();
+            var got = await r.CopyToHostAsync(); var signs = await s.CopyToHostAsync();
+            var wrong = new List<string>();
+            for (int i = 0; i < n; i++)
+            {
+                float a = xs[i];
+                var expected = new[] { MathF.Round(a), MathF.Truncate(a), Math.Clamp(a, -1.5f, 2.5f), MathF.FusedMultiplyAdd(a, a, -a), MathF.Floor(a) + MathF.Ceiling(a) + MathF.Abs(a) };
+                for (int k = 0; k < 5; k++) if (got[k * n + i] != expected[k]) wrong.Add($"function {k} of {a:R}: {got[k * n + i]:R} instead of {expected[k]:R}");
+                if (signs[i] != MathF.Sign(a)) wrong.Add($"Sign({a:R}) = {signs[i]}");
+                int whole = Math.Clamp((int)a, -1, 2) + Math.Sign((int)a);
+                if (MathF.Abs(a) < 1e9f && signs[n + i] != whole) wrong.Add($"int {a:R}: {signs[n + i]} instead of {whole}");
+            }
+            if (wrong.Count > 0) throw new Exception($"{plain.AcceleratorType}: {string.Join("; ", wrong)}");
         });
     }
 }

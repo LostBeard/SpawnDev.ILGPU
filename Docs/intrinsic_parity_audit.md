@@ -147,7 +147,7 @@ All `GenericAtomic`/`AtomicCAS` emit `// not supported` and return 0.
 | IntrinsicMath.Abs/Min/Max | ✅ | ✅ | ✅ |
 
 > [!NOTE]
-> All three browser backends now have `RegisterMathIntrinsics()` with throw-free wrappers for `Math.Round`, `Math.Truncate`, `Math.Sign`, `Math.Clamp`, `Math.FusedMultiplyAdd`, and `IntrinsicMath` methods. Wasm support was added in this session.
+> ILGPU replaces `Math.Round`, `Math.Truncate`, `Math.Sign`, `Math.Clamp`, `Math.FusedMultiplyAdd` and the `IntrinsicMath` methods when it reads a kernel, for all backends. The `RegisterMathIntrinsics()` that this audit named were removed in 5.4.101: they ran too late to have an effect.
 
 ## 7. XMath & Algorithms Registrations
 

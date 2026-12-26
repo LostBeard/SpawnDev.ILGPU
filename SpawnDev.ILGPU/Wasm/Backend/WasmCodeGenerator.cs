@@ -3388,18 +3388,6 @@ namespace SpawnDev.ILGPU.Wasm.Backend
         /// <param name="writeToOutput">The write-to-output operation.</param>
         public virtual void GenerateCode(WriteToOutput writeToOutput) { }
 
-        /// <summary>
-        /// Math.Round / Truncate / Sign are redirected to <see cref="WasmIntrinsics"/> wrappers (the
-        /// .NET bodies contain throws), which are ordinary methods WITH bodies - so the call used to
-        /// be compiled as a helper from the wrapper's C#, never reaching the native opcodes below.
-        /// These three are emitted directly: f32/f64.nearest (round half to even), trunc, and the
-        /// sign comparison.
-        /// </summary>
-        protected internal static bool IsNativeMathWrapper(global::ILGPU.IR.Method method) =>
-            method.HasSource
-            && method.Source.DeclaringType == typeof(WasmIntrinsics)
-            && method.Source.Name is "Round" or "Truncate" or "Sign";
-
         /// <summary>True when the intrinsic's .NET return (or first parameter) type is unsigned.</summary>
         private static bool IsUnsignedIntrinsic(global::ILGPU.IR.Method method)
         {
@@ -3422,7 +3410,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
 
         // Misc
         /// <summary>
-        /// Emits a call to an intrinsic or external method (or a native math wrapper) inline as
+        /// Emits a call to an intrinsic or external method inline as
         /// Wasm instructions or a JS <c>Math</c> import call. An unhandled non-intrinsic call with a
         /// result stores the type's zero value; the kernel generator overrides this to call helpers.
         /// </summary>
@@ -3433,8 +3421,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
 
             // Check if this is an intrinsic/external method that needs inline code generation
             if (method.HasSource && (method.HasFlags(global::ILGPU.IR.MethodFlags.Intrinsic) ||
-                                     method.HasFlags(global::ILGPU.IR.MethodFlags.External) ||
-                                     IsNativeMathWrapper(method)))
+                                     method.HasFlags(global::ILGPU.IR.MethodFlags.External)))
             {
                 var sourceName = method.Source.Name;
 

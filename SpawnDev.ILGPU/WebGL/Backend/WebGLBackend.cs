@@ -157,9 +157,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             Options = options ?? WebGLBackendOptions.Default;
             F64Mode = Options.F64Emulation;
 
-            // BEFORE InitIntrinsicProvider: the provider SNAPSHOTS the registered implementations, so anything
-            // registered after it never reaches this backend's IR passes (RegisterMathIntrinsics' redirects only
-            // take effect for a SECOND backend on the same Context - a known inconsistency, left as is here).
+            // Everything goes before InitIntrinsicProvider: the backend works with a copy of the table made there. What is registered
+            // later reaches only the next backend of the same context, which then writes other code than this one.
             RegisterExactRemainder();
             // IntrinsicMath.Dot4I8Packed / Dot4U8Packed: no native packed dot product, the exact four-term form
             RegisterRedirect(typeof(global::ILGPU.IntrinsicMath).GetMethod(nameof(global::ILGPU.IntrinsicMath.Dot4I8Packed))!,
@@ -179,7 +178,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // Tuvok 2026-12-14). So exp stays GLSL's own on WebGL, as in 5.4.74 (TJ, 2026-12-14: option A); pow, atan2 and since 5.4.101
             // asin / acos / atan / sinh / cosh / tanh are GLSL helpers (GLSLEmulationLibrary), which pass next to the log helpers.
             InitIntrinsicProvider();
-            RegisterMathIntrinsics();
 
             InitializeKernelTransformers(builder =>
             {
@@ -320,36 +318,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             }
         }
 
-        private void RegisterIntrinsic(MethodInfo method, GLSLIntrinsic.Handler handler)
-        {
-            if (method == null)
-            {
-                if (VerboseLogging) Log("WebGL: Skipping invalid intrinsic method (null)");
-                return;
-            }
-            if (VerboseLogging) Log($"WebGL: Registering Intrinsic: {method.DeclaringType.Name}.{method.Name}");
-            GetIntrinsicManager(Context).RegisterMethod(
-                method,
-                new WebGLIntrinsic(
-                    handler.Method,
-                    IntrinsicImplementationMode.GenerateCode));
-        }
-
-        private void RegisterIntrinsic([DynamicallyAccessedMembers(global::ILGPU.Util.TrimmingAnnotations.PublicMethods)] Type type, string methodName, GLSLIntrinsic.Handler handler)
-        {
-            var methods = type.GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .Where(m => m.Name == methodName);
-
-            bool found = false;
-            foreach (var method in methods)
-            {
-                found = true;
-                RegisterIntrinsic(method, handler);
-            }
-            if (!found)
-                if (VerboseLogging) Log($"WebGL: Intrinsic not found: {type.Name}.{methodName}");
-        }
-
         private void RegisterRedirect(MethodInfo original, MethodInfo target)
         {
             if (original == null || target == null) return;
@@ -373,103 +341,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 new WebGLIntrinsic(((System.Func<float, float, float>)global::ILGPU.FloatRemainder.Rem).Method, IntrinsicImplementationMode.Redirect));
             manager.RegisterMethod(((System.Func<float, float, float>)global::ILGPU.Algorithms.XMath.IEEERemainder).Method,
                 new WebGLIntrinsic(((System.Func<float, float, float>)global::ILGPU.FloatRemainder.IEEERemainder).Method, IntrinsicImplementationMode.Redirect));
-        }
-
-        [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "Closes a public generic math method over typeof(float). A primitive needs nothing preserved, and the generic math methods matched here declare no DynamicallyAccessedMembers requirement.")]
-        private void RegisterMathIntrinsics()
-        {
-            var t = typeof(WebGLIntrinsics);
-
-            void Reg(MethodInfo original, MethodInfo wrapper, GLSLIntrinsic.Handler handler)
-            {
-                if (original == null) return;
-                RegisterRedirect(original, wrapper);
-                RegisterIntrinsic(wrapper, handler);
-            }
-
-            void RegAll([DynamicallyAccessedMembers(global::ILGPU.Util.TrimmingAnnotations.PublicMethods)] Type type, string name, GLSLIntrinsic.Handler handler)
-            {
-                var methods = type.GetMethods(BindingFlags.Public | BindingFlags.Static)
-                    .Where(m => m.Name == name);
-
-                foreach (var m in methods)
-                {
-                    MethodInfo target = m;
-                    if (m.IsGenericMethod)
-                    {
-                        var gArgs = m.GetGenericArguments();
-                        if (gArgs.Length == 1)
-                        {
-                            try { target = m.MakeGenericMethod(typeof(float)); } catch { continue; }
-                        }
-                        else continue;
-                    }
-
-                    var pTypes = target.GetParameters().Select(p => p.ParameterType).ToArray();
-                    var wrapper = t.GetMethod(
-                        name,
-                        BindingFlags.Public | BindingFlags.Static,
-                        null, pTypes, null);
-
-                    if (wrapper != null)
-                    {
-                        if (VerboseLogging) Log($"WebGL: Mapping {type.Name}.{name}({string.Join(",", pTypes.Select(pt => pt.Name))}) to {t.Name}.{name}");
-                        Reg(target, wrapper, handler);
-                    }
-                    else
-                    {
-                        var pTypeNames = string.Join(", ", pTypes.Select(pt => pt.Name));
-                        if (VerboseLogging) Log($"WebGL: Missing wrapper for {type.Name}.{name}({pTypeNames})");
-                    }
-                }
-            }
-
-            // Unary
-            RegAll(typeof(Math), "Abs", GLSLCodeGenerator.GenerateAbs);
-            RegAll(typeof(MathF), "Abs", GLSLCodeGenerator.GenerateAbs);
-            RegAll(typeof(Math), "Sign", GLSLCodeGenerator.GenerateSign);
-            RegAll(typeof(MathF), "Sign", GLSLCodeGenerator.GenerateSign);
-            RegAll(typeof(Math), "Round", GLSLCodeGenerator.GenerateRound);
-            RegAll(typeof(MathF), "Round", GLSLCodeGenerator.GenerateRound);
-            RegAll(typeof(Math), "Truncate", GLSLCodeGenerator.GenerateTruncate);
-            RegAll(typeof(MathF), "Truncate", GLSLCodeGenerator.GenerateTruncate);
-
-            // Binary
-            RegAll(typeof(Math), "Atan2", GLSLCodeGenerator.GenerateAtan2);
-            RegAll(typeof(MathF), "Atan2", GLSLCodeGenerator.GenerateAtan2);
-            RegAll(typeof(Math), "Max", GLSLCodeGenerator.GenerateMax);
-            RegAll(typeof(MathF), "Max", GLSLCodeGenerator.GenerateMax);
-            RegAll(typeof(Math), "Min", GLSLCodeGenerator.GenerateMin);
-            RegAll(typeof(MathF), "Min", GLSLCodeGenerator.GenerateMin);
-            RegAll(typeof(Math), "Pow", GLSLCodeGenerator.GeneratePow);
-            RegAll(typeof(MathF), "Pow", GLSLCodeGenerator.GeneratePow);
-
-            // Ternary
-            RegAll(typeof(Math), "Clamp", GLSLCodeGenerator.GenerateClamp);
-            RegAll(typeof(MathF), "Clamp", GLSLCodeGenerator.GenerateClamp);
-            RegAll(typeof(Math), "FusedMultiplyAdd", GLSLCodeGenerator.GenerateFusedMultiplyAdd);
-            RegAll(typeof(MathF), "FusedMultiplyAdd", GLSLCodeGenerator.GenerateFusedMultiplyAdd);
-
-            // IntrinsicMath
-            RegAll(typeof(IntrinsicMath), "Abs", GLSLCodeGenerator.GenerateAbs);
-            RegAll(typeof(IntrinsicMath), "Min", GLSLCodeGenerator.GenerateMin);
-            RegAll(typeof(IntrinsicMath), "Max", GLSLCodeGenerator.GenerateMax);
-
-            // XMath
-            try
-            {
-                var xmathType = Type.GetType("ILGPU.Algorithms.XMath, ILGPU.Algorithms");
-                if (xmathType != null)
-                {
-                    RegAll(xmathType, "Rsqrt", GLSLCodeGenerator.GenerateRsqrt);
-                    RegAll(xmathType, "Rcp", GLSLCodeGenerator.GenerateRcp);
-                    if (VerboseLogging) Log("WebGL: Registered XMath intrinsics (Rsqrt, Rcp)");
-                }
-            }
-            catch (Exception ex)
-            {
-                if (VerboseLogging) Log($"WebGL: Error registering XMath intrinsics: {ex.Message}");
-            }
         }
 
         /// <summary>

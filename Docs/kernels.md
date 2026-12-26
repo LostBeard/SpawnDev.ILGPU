@@ -586,19 +586,19 @@ tensor into chunks (one thread per chunk, each a partial sum) and combine the pa
 does not matter; a 1.6-million-thread convolution with short loops runs fine. To find the kernel that broke a context, set
 `WebGLAccelerator.DebugDispatchCanary = true` before creating the accelerator.
 
-### Previously Unsupported Functions (Now Auto-Redirected)
+### Functions of .NET That Throw
 
-These .NET methods contain internal `throw` statements, but all browser backends now include **throw-free redirects** that handle them automatically:
+Some of .NET's functions check their arguments and throw, which a kernel cannot do. ILGPU replaces them when it reads the kernel, on all backends, so they work like any other:
 
-| C# | Status | Notes |
-|----|:------:|----------|
-| `Math.Clamp(val, min, max)` | ✅ Auto-redirected | Replaced with `Min(Max(val, min), max)` |
-| `Math.Round(x)` | ✅ Auto-redirected | Throw-free wrapper; rounds half to even like .NET (`MathF.Round(2.5f)` = 2) |
-| `Math.Truncate(x)` | ✅ Auto-redirected | Throw-free wrapper |
-| `Math.Sign(x)` | ✅ Auto-redirected | Throw-free wrapper |
-| `MathF.FusedMultiplyAdd` | ✅ Auto-redirected | Throw-free wrapper |
+| C# | In a kernel |
+|----|----------|
+| `Math.Clamp(val, min, max)` | `Min(Max(val, min), max)`; `min > max` is not reported |
+| `Math.Round(x)` | Rounds half to even like .NET (`MathF.Round(2.5f)` = 2) |
+| `Math.Truncate(x)` | Toward zero |
+| `Math.Sign(x)` | -1, 0 or 1; NaN gives 0 (.NET throws) |
+| `MathF.FusedMultiplyAdd` | The device's `fma` |
 
-> **Safe to use:** These functions work directly in kernels on all backends thanks to `RegisterMathIntrinsics()`. See [Limitations](limitations.md) for the general `throw` constraint.
+See [Limitations](limitations.md) for `throw` in your own code.
 
 ## Shared Memory
 
