@@ -1,6 +1,17 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.101 (forks 2.4.57) - unreleased
+
+- **OpenCL: devices without the optional parts of OpenCL 3.0, such as those of Mesa's driver (Rusticl) for AMD, Intel and Apple GPUs on Linux.** No kernel compiled there: ILGPU used C11 atomics, pointers without a named address space and work-group
+  functions, which OpenCL 3.0 made optional, without asking the device. It asks now (`CLCapabilityContext.GenericAtomics`, `GroupFunctions`). Without them atomics are those of OpenCL 1.2, reductions, scans and broadcasts of a group go through shared
+  memory, functions with a view as parameter are inlined, and a choice between two memories is a branch. Atomics on 64 bits, which that driver does not have, are a `CapabilityNotSupportedException`. The test suite runs on it on GitHub, on a
+  processor; a graphics card with this driver was not at hand. What the driver itself cannot do is in [OpenCL](Docs/backends.md#opencl).
+- **Fixed (OpenCL): `MemoryFence` was a barrier.** It waited for all threads of the group. When only some of them called it, the group hung or the driver crashed (PoCL did). It is a fence now, which waits for nobody. Tests `MemoryFence_*`.
+- **Fixed (WebGPU): `MemoryFence` in a branch that only some threads take** gave a shader that the browser refuses, as WGSL has no fence, only the barrier of a whole group. In a kernel without atomics no thread can see the order of another one's
+  accesses, and the fence goes. With atomics it is a barrier where all threads get to it, and an `UnsupportedKernelFeatureException` where they do not. See [WebGPU](Docs/backends.md#webgpu-backend).
+- The shader screen (`Scripts/WgslScreen`) writes OpenCL C, too (`--opencl`), and on GitHub checks the compiler's code after every pass for every backend.
+
 ## 5.4.100 (forks 2.4.56) - 2026-12-26
 
 - **WebGPU, WebGL: views and addresses chosen between different buffers.** `var v = c ? a : b;`, `(from, to) = (to, from);` in a loop, a view of shared memory or of a buffer, `ref (c ? ref a[i] : ref b[j])`, the address of one of two local

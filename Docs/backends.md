@@ -154,6 +154,8 @@ using var accelerator = await devices[0].CreateAcceleratorAsync(context, options
 - **Compute shaders** — full GPU compute via `@compute @workgroup_size`
 - **Shared memory** — `SharedMemory.Allocate<T>()` maps to `var<workgroup>`
 - **Barriers** — `Group.Barrier()` maps to `workgroupBarrier()`, `storageBarrier()`, both or none: each makes the whole group wait, and orders shared memory or the buffers. The compiler looks at the memory used before and after the barrier
+- **`MemoryFence`** (since 5.4.101) — WGSL has barriers, which wait for the whole group, and no fence. In a kernel without atomics a fence has no effect that a thread could see, and is left out. In one with atomics it is written as a barrier; where only some
+  threads of a group get to it, the kernel is refused with an `UnsupportedKernelFeatureException`
 - **Atomics** — `Atomic.Add`, `Atomic.Min`, `Atomic.Max`, `Atomic.CompareExchange`
 - **ILGPU Algorithms** — RadixSort, Scan, Reduce, Histogram, and other algorithm extensions are fully supported and tested (including large-scale sorts up to 4M+ elements). Use `CreateRadixSortPairs<TKey, TValue>()`, `CreateScan()`, `CreateReduce()`, etc. the same way as on desktop backends
 - **Subgroups** - `Group.Broadcast`, `Warp.Shuffle` / `ShuffleXor` / `ShuffleUp` / `ShuffleDown` (when the adapter exposes the `subgroups` feature; `WebGPUBackendOptions.ForceDisableSubgroups` turns them off)
@@ -335,6 +337,9 @@ foreach (var device in context)
 - NVIDIA GPUs with OpenCL 3.0 drivers are now compatible — the `GenericAddressSpace` requirement that previously blocked these devices has been relaxed
 - **Sub-groups:** a warp is a sub-group. A device without sub-groups (NVIDIA's driver) has warps of one thread: `Warp.WarpSize` is 1, and shuffles, broadcasts, reductions and scans of a warp give the thread its own value.
   `AppContext.SetSwitch(CLAccelerator.NoSubGroupsSwitch, true)` before an accelerator is created makes any OpenCL device such a one, for a test
+- **Mesa's driver (Rusticl), and others without the optional parts of OpenCL 3.0** (since 5.4.101): without C11 atomics, pointers without a named address space and work-group functions ILGPU writes other code. Atomics on 64 bits are refused with
+  a `CapabilityNotSupportedException`. Tested with Mesa 26.2 on a processor, where the device appears only with `RUSTICL_ENABLE=llvmpipe` and doubles only with `RUSTICL_FEATURES=fp64` (for graphics cards see Mesa's documentation). With the `libclc` of Ubuntu 26.04, about
+  which Mesa prints a warning, `Sin`, `Cos`, `Tan` and `FusedMultiplyAdd` do not compile and most functions of `double` crash its compiler; it also regroups products with constants, so that the last digit of `x * 3 * 7` can differ
 - PoCL (OpenCL on the processor) up to 7.2: a `Group.Barrier()` that all threads of a group skip (`if (flag) Group.Barrier();`) makes a following group reduction, scan or broadcast wrong. PoCL's development version is right. Put
   the barrier outside the condition, or another one after it. ILGPU's own algorithms have no such barrier.
 
