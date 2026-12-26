@@ -35,6 +35,9 @@ jobs:
     # Two scalar lanes need 100 to 530 s for each of the sorts with millions of keys (four cores): the other Velocity lanes run them, small sorts run here
     - run: |
         python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ matrix.tests }}" --repeat ${{ inputs.repeat || 3 }} --one RadixSort,ScanHighTrial ${{ startsWith(matrix.tests, 'VelocityScalar2Tests.') && '--skip 1_4MTest,2MTest,4MTest,DescendingOddCountTest,WithSentinelsTest,RepeatedResortTest,HeavyDuplicateKeysTest,ThresholdProbeTest,SpawnSceneSimulationTest' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+    - uses: actions/upload-artifact@v5
+      if: always()
+      with: { name: "times-${{ matrix.os }}-${{ strategy.job-index }}", path: console-durations.json, if-no-files-found: ignore }
 
   opencl:
     if: "!inputs.tests || startsWith(inputs.tests, 'OpenCLTests')"
@@ -80,3 +83,6 @@ jobs:
     # MathCost_Report measures times
     - run: |
         python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ matrix.tests || inputs.tests || 'OpenCLTests.' }}" --limit 200 --skip ${{ matrix.skip }},MathCost_Report | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+    - uses: actions/upload-artifact@v5
+      if: always()
+      with: { name: "times-${{ matrix.driver }}${{ matrix.without && '-without-sub-groups' || matrix.noshuffle && '-without-shuffles' || '' }}", path: console-durations.json, if-no-files-found: ignore }

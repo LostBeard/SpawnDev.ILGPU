@@ -2,7 +2,7 @@
 
 Runs tests of SpawnDev.ILGPU.DemoConsole, a process each, four at a time; those that measure times (--alone, default "Adaptive") one after
 another at the end, N times each; --one: one after another, too, but once (many threads that wait for each other). DemoConsole exits 0 also when a test fails, so its TEST line decides. Exit code 1: a test failed, gave no
-result, or nothing ran.
+result, or nothing ran. The time of each test goes into console-durations.json (as pmt-durations.json of the browser tests).
 """
 import argparse, concurrent.futures, json, pathlib, subprocess, sys, time
 
@@ -37,6 +37,7 @@ def told(name):     # said at once: a run that is cut off has said what it knew
 timed = [n for n in todo if any(x in n for x in alone)]; once = [n for n in todo if n not in timed and any(x in n for x in a.one.split(",") if x)]
 with concurrent.futures.ThreadPoolExecutor(4) as pool: results = list(pool.map(told, [n for n in todo if n not in timed + once]))
 results += [told(n) for _ in range(a.repeat) for n in timed] + [told(n) for n in once]
+pathlib.Path("console-durations.json").write_text(json.dumps([{"name": n, "ms": round(s * 1000)} for n, r, _, s in results if r != "skipped"]))
 count = {r: sum(x[1] == r for x in results) for r in ("ok", "skipped")}
 print(f"RESULTS: Failed: {len(results) - sum(count.values())} Passed: {count['ok']} Skipped: {count['skipped']}")
 sys.exit(1 if len(results) > sum(count.values()) or not count["ok"] else 0)
