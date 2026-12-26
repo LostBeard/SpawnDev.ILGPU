@@ -29,7 +29,7 @@ internal static class LoopStarts
     /// <param name="source">The block the edge comes from.</param>
     public static bool Hides(Loops<ReversePostOrder, Forwards> loops, PhiValue phi, Value start, BasicBlock source)
     {
-        if (phi.Type is not global::ILGPU.IR.Types.PrimitiveType || !IsConstant(start, 4) || IsZero(start))
+        if (!IsKnown(phi, start))
             return false;
         foreach (var loop in loops)
         {
@@ -41,6 +41,10 @@ internal static class LoopStarts
         }
         return false;
     }
+
+    /// <summary>True if <paramref name="start"/> is a constant other than 0: only then is <see cref="Hides"/> worth asking.</summary>
+    public static bool IsKnown(PhiValue phi, Value start) =>
+        phi.Type is global::ILGPU.IR.Types.PrimitiveType && !IsZero(start) && IsConstant(start, 4);
 
     /// <summary>A constant, or something a compiler makes one of (<c>MathF.Sqrt(4f)</c>).</summary>
     private static bool IsConstant(Value value, int depth)

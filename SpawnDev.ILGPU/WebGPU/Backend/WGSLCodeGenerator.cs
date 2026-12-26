@@ -3724,16 +3724,21 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             foreach (var entry in target)
             {
                 if (entry.Value is not PhiValue phi) continue;
+                bool wide = Backend.GuardAppleCompiler && TypeGenerator[phi.Type] is "emu_i64" or "emu_u64";
+                var start = phi.GetValue(source);
+                if (!wide && (start is null || !LoopStarts.IsKnown(phi, start))) continue;
                 // the kernel generator inlines helpers: the blocks' own method, not this generator's
                 if (_guardLoopsMethod != target.Method) { _guardLoops = target.Method.Blocks.CreateCFG().CreateLoops(); _guardLoopsMethod = target.Method; }
-                string type = TypeGenerator[phi.Type];
-                if (Backend.GuardAppleCompiler && type is "emu_i64" or "emu_u64")
+                if (wide)
                 {
                     if (EntersLoop(source, target) && LoopEntryZero(target.Method) is { } zero)
                         (guards ??= new())[Load(phi).Name] = value => $"({value} | vec2<u32>({zero}))";
                 }
-                else if (phi.GetValue(source) is { } start && LoopStarts.Hides(_guardLoops!, phi, start, source) && LoopEntryNever(target.Method) is { } never)
+                else if (LoopStarts.Hides(_guardLoops!, phi, start!, source) && LoopEntryNever(target.Method) is { } never)
+                {
+                    string type = TypeGenerator[phi.Type];
                     (guards ??= new())[Load(phi).Name] = value => $"select({value}, {type}(), {never})";
+                }
             }
             return guards;
         }
