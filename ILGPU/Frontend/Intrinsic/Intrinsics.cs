@@ -1,4 +1,4 @@
-﻿// ---------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------
 //                                        ILGPU
 //                        Copyright (c) 2018-2023 ILGPU Project
 //                                    www.ilgpu.net
@@ -234,6 +234,8 @@ namespace ILGPU.Frontend.Intrinsic
         {
             var builder = context.Builder;
             var location = context.Location;
+            if (!context.Properties.EnableAssertions)
+                return builder.CreateUndefined();
 
             return context.Method.Name switch
             {

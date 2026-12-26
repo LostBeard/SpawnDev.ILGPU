@@ -1,4 +1,4 @@
-﻿// ---------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------
 //                                        ILGPU
 //                        Copyright (c) 2018-2024 ILGPU Project
 //                                    www.ilgpu.net
@@ -574,7 +574,9 @@ namespace ILGPU.IR
             // Apply all transformations
             foreach (var transform in transformer.Transformations)
             {
+                var clock = CompileClock.Start();
                 transform.Transform(toTransform);
+                CompileClock.Stop((transformer.Configuration.AddsFlags ? "step " : "step backend ") + transform.GetType().Name, clock);
                 Verifier.Verify(toTransform, transform);
             }
 
@@ -584,7 +586,9 @@ namespace ILGPU.IR
                 entry.AddTransformationFlags(transformationFlags);
 
             // Cleanup the IR
+            var gcClock = CompileClock.Start();
             Parallel.ForEach(toTransform, gcDelegate);
+            CompileClock.Stop("step (cleanup of the IR)", gcClock);
         }
 
         /// <summary>

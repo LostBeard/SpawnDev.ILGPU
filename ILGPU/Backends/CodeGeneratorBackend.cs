@@ -1,4 +1,4 @@
-﻿// ---------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------
 //                                        ILGPU
 //                        Copyright (c) 2019-2023 ILGPU Project
 //                                    www.ilgpu.net
@@ -86,6 +86,7 @@ namespace ILGPU.Backends
             in BackendContext backendContext,
             in KernelSpecialization specialization)
         {
+            var clock = CompileClock.Start();
             // Initialize the main builder and generator
             var mainBuilder = CreateKernelBuilder(
                 entryPoint,
@@ -112,6 +113,8 @@ namespace ILGPU.Backends
                         data));
             }
 
+            CompileClock.Stop("6 generators", clock);
+            clock = CompileClock.Start();
             // Generate code
             if (GenerateFunctionsInParallel)
             {
@@ -123,6 +126,8 @@ namespace ILGPU.Backends
                     generator.GenerateCode();
             }
 
+            CompileClock.Stop("7 code", clock);
+            clock = CompileClock.Start();
             // Generate all constants
             for (int i = 0, e = generators.Count; i < e; ++i)
                 generators[i].GenerateConstants(mainBuilder);
@@ -135,12 +140,16 @@ namespace ILGPU.Backends
             for (int i = generators.Count - 1; i >= 0; --i)
                 generators[i].Merge(mainBuilder);
 
+            CompileClock.Stop("8 merge", clock);
+            clock = CompileClock.Start();
             // Create final kernel
-            return CreateKernel(
+            var finished = CreateKernel(
                 entryPoint,
                 backendContext.KernelInfo,
                 mainBuilder,
                 data);
+            CompileClock.Stop("9 text passes", clock);
+            return finished;
         }
 
         /// <summary>

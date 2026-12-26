@@ -1,4 +1,4 @@
-﻿// ---------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------
 //                                        ILGPU
 //                        Copyright (c) 2017-2023 ILGPU Project
 //                                    www.ilgpu.net
@@ -618,6 +618,7 @@ namespace ILGPU.Backends
             {
                 var mainContext = codeGenerationPhase.IRContext;
 
+                var frontendClock = CompileClock.Start();
                 Frontend.CodeGenerationResult generationResult;
                 Frontend.CodeGenerationPhase frontendCode;
                 using (var frontendPhase = codeGenerationPhase.
@@ -626,13 +627,16 @@ namespace ILGPU.Backends
                     frontendCode = frontendPhase;
                     generationResult = frontendPhase.GenerateCode(entry.MethodSource);
                 }
+                CompileClock.Stop("1 frontend", frontendClock);
 
                 if (codeGenerationPhase.IsFaulted)
                     throw codeGenerationPhase.LastException.AsNotNull();
                 generatedKernelMethod = generationResult.Result.AsNotNull();
                 try
                 {
+                    var optimizeClock = CompileClock.Start();
                     codeGenerationPhase.Optimize();
+                    CompileClock.Stop("2 optimize", optimizeClock);
                 }
                 catch
                 {
@@ -757,7 +761,10 @@ namespace ILGPU.Backends
             try
             {
                 // Import the all kernel functions into our kernel context
+                var extractClock = CompileClock.Start();
                 using var kernelContext = kernelMethod.ExtractToContext(out var method);
+                CompileClock.Stop("3 extract", extractClock);
+                var backendClock = CompileClock.Start();
 
                 // Mark this method as a new entry point
                 method.AddFlags(MethodFlags.EntryPoint);
@@ -767,6 +774,8 @@ namespace ILGPU.Backends
                 foreach (var transformer in KernelTransformers)
                     kernelContext.Transform(transformer);
                 backendHook.OptimizedKernelContext(kernelContext, method);
+                CompileClock.Stop("4 backend steps", backendClock);
+                var analysisClock = CompileClock.Start();
 
                 // Compile kernel
                 var backendContext = new BackendContext(kernelContext, method);
@@ -781,6 +790,7 @@ namespace ILGPU.Backends
                         ErrorMessages.NotSupportedSharedImplicitlyGroupedKernel);
                 }
 
+                CompileClock.Stop("5 backend context", analysisClock);
                 return Compile(entryPoint, backendContext, specialization);
             }
             catch (TypeLoadException tle)
