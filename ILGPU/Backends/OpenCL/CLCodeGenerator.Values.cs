@@ -733,6 +733,9 @@ namespace ILGPU.Backends.OpenCL
             statement.AppendCommand(fenceFlags);
 
             statement.AppendArgument();
+            statement.AppendCommand("memory_order_seq_cst");
+
+            statement.AppendArgument();
             statement.AppendCommand(memoryScope);
 
             statement.EndArguments();

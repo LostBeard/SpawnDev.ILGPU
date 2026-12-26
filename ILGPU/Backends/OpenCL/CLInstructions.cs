@@ -155,17 +155,19 @@ namespace ILGPU.Backends.OpenCL
         }
 
         /// <summary>
-        /// Tries to resolve a memory-barrier operation.
+        /// Resolves the operation of a memory fence. It orders the memory accesses of the
+        /// calling thread and, other than a barrier, waits for no other thread: any thread
+        /// may skip it.
         /// </summary>
         /// <param name="kind">The barrier kind.</param>
         /// <param name="memoryScope">The resolved memory-barrier scope.</param>
-        /// <returns>True, if the operation could be resolved.</returns>
+        /// <returns>The resolved operation.</returns>
         public static string GetMemoryBarrier(
             MemoryBarrierKind kind,
             out string memoryScope)
         {
             memoryScope = MemoryScopes[(int)kind];
-            return GetBarrier(BarrierKind.GroupLevel);
+            return "atomic_work_item_fence";
         }
 
         /// <summary>
