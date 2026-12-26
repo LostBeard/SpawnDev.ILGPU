@@ -2102,6 +2102,82 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
+        /// The expression for a Math/XMath call on EMULATED f64 operands (emu_f64 is
+        /// a vector of f32 components), or null if <paramref name="name"/> is not a math function.
+        /// The built-ins would run per COMPONENT - round(hi) + round(lo) is not round(hi + lo)
+        /// (2.5000000001 = 2.5 + 1e-10 came out 2), and floor/abs/min/max/sign likewise - so the
+        /// exact operations go to the emulation library and the transcendentals through f32
+        /// (f32 accuracy, the same contract as the unary emulated-f64 path).
+        /// </summary>
+        internal static string? EmulatedF64MathExpression(string name, IReadOnlyList<string> a)
+        {
+            int n = a.Count;
+            if (n == 1)
+            {
+                string? exact = name switch
+                {
+                    _ when name.Contains("RoundAwayFromZero") => $"f64_round_away({a[0]})",
+                    _ when name.Contains("Round") => $"f64_round_even({a[0]})",
+                    _ when name.Contains("Truncate") => $"f64_trunc({a[0]})",
+                    _ when name.Contains("Floor") => $"f64_floor({a[0]})",
+                    _ when name.Contains("Ceiling") => $"f64_ceil({a[0]})",
+                    _ when name.Contains("Rsqrt") || name.Contains("ReciprocalSqrt") => $"f64_div(f64_from_f32(1.0), f64_sqrt({a[0]}))",
+                    _ when name.Contains("Rcp") => $"f64_div(f64_from_f32(1.0), {a[0]})",
+                    _ when name.Contains("Sqrt") => $"f64_sqrt({a[0]})",
+                    _ when name.Contains("Abs") => $"f64_abs({a[0]})",
+                    _ when name.Contains("Sign") => $"select(select(0, 1, f64_gt({a[0]}, f64_from_f32(0.0))), -1, f64_lt({a[0]}, f64_from_f32(0.0)))",
+                    _ => null
+                };
+                if (exact != null) return exact;
+                string? f32Func = name switch
+                {
+                    _ when name.Contains("Asin") => "asin",
+                    _ when name.Contains("Acos") => "acos",
+                    _ when name.Contains("Atan") => "atan",
+                    _ when name.Contains("Sinh") => "sinh",
+                    _ when name.Contains("Cosh") => "cosh",
+                    _ when name.Contains("Tanh") => "tanh",
+                    _ when name.Contains("Sin") => "sin",
+                    _ when name.Contains("Cos") => "cos",
+                    _ when name.Contains("Tan") => "tan",
+                    _ when name.Contains("Exp2") => "exp2",
+                    _ when name.Contains("Exp") => "exp",
+                    _ when name.Contains("Log10") => "log10",
+                    _ when name.Contains("Log2") => "log2",
+                    _ when name.Contains("Log") => "log",
+                    _ => null
+                };
+                if (f32Func == null) return null;
+                string x = $"f64_to_f32({a[0]})";
+                string call = f32Func == "log10" ? $"(log({x}) * 0.4342944819)" : $"{f32Func}({x})";
+                return $"f64_from_f32({call})";
+            }
+            if (n == 2)
+            {
+                return name switch
+                {
+                    _ when name.Contains("IEEERemainder") => $"f64_ieee_rem({a[0]}, {a[1]})",
+                    _ when name.Contains("Atan2") => $"f64_atan2({a[0]}, {a[1]})",
+                    _ when name.Contains("Pow") => $"f64_pow({a[0]}, {a[1]})",
+                    _ when name.Contains("CopySign") => $"f64_copysign({a[0]}, {a[1]})",
+                    _ when name.Contains("Min") => $"f64_min({a[0]}, {a[1]})",
+                    _ when name.Contains("Max") => $"f64_max({a[0]}, {a[1]})",
+                    _ => null
+                };
+            }
+            if (n == 3)
+            {
+                return name switch
+                {
+                    _ when name.Contains("Clamp") => $"f64_min(f64_max({a[0]}, {a[1]}), {a[2]})",
+                    _ when name.Contains("FusedMultiplyAdd") => $"f64_fma({a[0]}, {a[1]}, {a[2]})",
+                    _ => null
+                };
+            }
+            return null;
+        }
+
+        /// <summary>
         /// Math.CopySign for a scalar f32/f16: |x| carrying the SIGN BIT of y. The sign is read
         /// from the bits (via f32, so an f16 y works too) - a `y >= 0.0` test sends -0.0 to +.
         /// </summary>
@@ -3771,26 +3847,153 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var target = Load(methodCall);
             Declare(target);
 
-            // The functions of XMath that are left to the backend; all others have become values of their own, or have a body.
-            if (methodCall.Target.Source is MethodInfo function && function.DeclaringType == typeof(global::ILGPU.Algorithms.XMath))
+            string name = methodCall.Target.Name;
+
+            if (Backend.EnableF64Emulation && methodCall.Count > 0 && TypeGenerator[methodCall[0].Type] == "emu_f64")
             {
-                var x = Load(methodCall[0]);
-                string? expression = (function.Name, TypeGenerator[methodCall[0].Type] == "emu_f64") switch
+                var emuArgs = new List<string>(methodCall.Count);
+                for (int i = 0; i < methodCall.Count; i++)
+                    emuArgs.Add(Load(methodCall[i]).ToString());
+                var emuExpr = EmulatedF64MathExpression(name, emuArgs);
+                if (emuExpr != null)
                 {
-                    (nameof(global::ILGPU.Algorithms.XMath.RoundToEven), false) => $"round({x})", // WGSL's round() takes a tie to even
-                    (nameof(global::ILGPU.Algorithms.XMath.RoundToEven), true) => $"f64_round_even({x})",
-                    // x - trunc(x) is exact, so a tie is seen exactly
-                    (nameof(global::ILGPU.Algorithms.XMath.RoundAwayFromZero), false) => $"select(trunc({x}), trunc({x}) + sign({x}), abs({x} - trunc({x})) >= 0.5)",
-                    (nameof(global::ILGPU.Algorithms.XMath.RoundAwayFromZero), true) => $"f64_round_away({x})",
-                    (nameof(global::ILGPU.Algorithms.XMath.IEEERemainder), true) => $"f64_ieee_rem({x}, {Load(methodCall[1])})",
-                    _ => null, // IEEERemainder of floats is FloatRemainder's
-                };
-                if (expression != null)
-                {
-                    AppendLine($"{target} = {expression};");
+                    AppendLine($"{target} = {emuExpr};");
                     return;
                 }
             }
+            // XMath.RoundAwayFromZero: WGSL round() is ties-to-even (right for Round/RoundToEven,
+            // which the table below maps), so the away-from-zero tie needs its own form. x - trunc(x)
+            // is exact, so a genuine .5 tie is detected exactly.
+            if (methodCall.Count == 1 && name.Contains("RoundAwayFromZero"))
+            {
+                var x = Load(methodCall[0]);
+                AppendLine($"{target} = select(trunc({x}), trunc({x}) + sign({x}), abs({x} - trunc({x})) >= 0.5);");
+                return;
+            }
+            // XMath.IEEERemainder: x - y * RoundToEven(x / y).
+            if (methodCall.Count == 2 && name.Contains("IEEERemainder"))
+            {
+                var x = Load(methodCall[0]);
+                var y = Load(methodCall[1]);
+                AppendLine($"{target} = {x} - {y} * round({x} / {y});");
+                return;
+            }
+
+            // Map common intrinsics if they appear as method calls
+            string? wgslFunc = name switch
+            {
+                // Specialized Intrinsics (Check these first to avoid sub-string matches)
+                var n when n.Contains("Rsqrt") => "rsqrt_custom",
+                var n when n.Contains("Rcp") => "rcp_custom", // Special handling
+                var n when n.Contains("Asin") => "asin",
+                var n when n.Contains("Acos") => "acos",
+                var n when n.Contains("Atan2") => "atan2",
+                var n when n.Contains("Atan") => "atan",
+                var n when n.Contains("Sinh") => "sinh",
+                var n when n.Contains("Cosh") => "cosh",
+                var n when n.Contains("Tanh") => "tanh",
+                var n when n.Contains("Step") && !n.Contains("Smooth") => "step",
+                var n when n.Contains("SmoothStep") => "smoothstep",
+                var n when n.Contains("FusedMultiplyAdd") => "fma",
+
+                var n when n.Contains("PopCount") => "countOneBits",
+                var n when n.Contains("TrailingZeroCount") => "countTrailingZeros",
+                var n when n.Contains("LeadingZeroCount") => "countLeadingZeros",
+                var n when n.Contains("Reverse") => "reverseBits",
+
+                // Standard Math
+                var n when n.Contains("Sin") => "sin",
+                var n when n.Contains("Cos") => "cos",
+                var n when n.Contains("Tan") => "tan",
+                var n when n.Contains("Sqrt") => "sqrt",
+                var n when n.Contains("Abs") => "abs",
+                var n when n.Contains("Pow") => "pow",
+                var n when n.Contains("Exp") => "exp",
+                var n when n.Contains("Log") => "log",
+                var n when n.Contains("Floor") => "floor",
+                var n when n.Contains("Ceiling") => "ceil",
+                var n when n.Contains("Min") => "min",
+                var n when n.Contains("Max") => "max",
+                var n when n.Contains("Clamp") => "clamp",
+                var n when n.Contains("Sign") => "sign",
+                var n when n.Contains("Round") => "round",
+                var n when n.Contains("Truncate") => "trunc",
+                var n when n.Contains("Lerp") || n.Contains("Mix") => "mix",
+                var n when n.Contains("Select") => "select_custom",
+
+                var n when n.Contains("Sinh") => "sinh",
+                var n when n.Contains("Cosh") => "cosh",
+                var n when n.Contains("Tanh") => "tanh",
+
+                _ => null
+            };
+
+            if (wgslFunc != null)
+            {
+                if (methodCall.Count == 1)
+                {
+                    var arg = Load(methodCall[0]);
+
+                    if (wgslFunc == "rcp_custom")
+                    {
+                        AppendLine($"{target} = 1.0 / {arg};");
+                        return;
+                    }
+                    if (wgslFunc == "rsqrt_custom")
+                    {
+                        AppendLine($"{target} = 1.0 / sqrt({arg});");
+                        return;
+                    }
+                    // MathF.Sqrt / Math.Sqrt reached as a call: correctly rounded on f32, as the SqrtF value
+                    if (wgslFunc == "sqrt" && CorrectlyRoundedF32 && TypeGenerator[methodCall[0].Type] == "f32")
+                    {
+                        AppendLine($"{target} = _f32_sqrt_rn({arg});");
+                        return;
+                    }
+
+                    string call = $"{wgslFunc}({arg})";
+                    if (wgslFunc == "sign" && (TypeGenerator[methodCall.Type] == "i32" || TypeGenerator[methodCall.Type] == "u32"))
+                    {
+                        call = $"i32({call})";
+                    }
+                    AppendLine($"{target} = {call};");
+                    return;
+                }
+                else if (methodCall.Count == 2)
+                {
+                    var arg1 = Load(methodCall[0]);
+                    var arg2 = Load(methodCall[1]);
+                    AppendLine($"{target} = {wgslFunc}({arg1}, {arg2});");
+                    return;
+                }
+                else if (methodCall.Count == 3)
+                {
+                    var arg1 = Load(methodCall[0]);
+                    var arg2 = Load(methodCall[1]);
+                    var arg3 = Load(methodCall[2]);
+
+                    // Select(cond, trueVal, falseVal) -> select(falseVal, trueVal, cond)
+                    if (wgslFunc == "select_custom")
+                    {
+                        AppendLine($"{target} = select({arg3}, {arg2}, {arg1});");
+                    }
+                    else
+                    {
+                        // FMA or Mix usually
+                        AppendLine($"{target} = {wgslFunc}({arg1}, {arg2}, {arg3});");
+                    }
+                    return;
+                }
+                else if (methodCall.Count == 3)
+                {
+                    var arg1 = Load(methodCall[0]);
+                    var arg2 = Load(methodCall[1]);
+                    var arg3 = Load(methodCall[2]);
+                    AppendLine($"{target} = {wgslFunc}({arg1}, {arg2}, {arg3});");
+                    return;
+                }
+            }
+
 
             // Reductions by name: WarpExtensions / GroupExtensions Reduce and AllReduce and what stands in for them (WebGPU*, IL*, PTX*
             // Extensions). An operation WGSL has (add, min, max, and, or, xor) is written here; any other TReduction runs its IL.
