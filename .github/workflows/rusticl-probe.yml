@@ -1,0 +1,18 @@
+name: Rusticl probe (throwaway)
+on: { push: { branches: [data/rusticl] } }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { what: [flow, threads] } }
+    name: ${{ matrix.what }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env: { RUSTICL_ENABLE: llvmpipe, RUSTICL_FEATURES: fp64 }
+    defaults: { run: { shell: bash } }
+    steps:
+    - uses: actions/checkout@v5
+    - run: sudo apt-get update -q > /dev/null; sudo apt-get install -y -q mesa-opencl-icd pocl-opencl-icd ocl-icd-opencl-dev > /dev/null
+    - name: Probe
+      run: set +e; bash .github/probe/${{ matrix.what }}.sh; true
+    - name: Stack
+      if: matrix.what == 'threads'
+      run: set +e; bash .github/probe/stack.sh; true
