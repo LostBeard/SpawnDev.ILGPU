@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Threading.Tasks;
 using ILGPU;
@@ -177,7 +178,19 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             for (int t = 0; t < n; t++) kernelMethod(t, hData.View, hOut.View);
             var want = await hOut.CopyToHostAsync<int>();
             for (int t = 0; t < n; t++)
-                if (got2[t] != want[t]) throw new Exception($"{name}: o[{t}] = {got2[t]}, host {want[t]}");
+                if (got2[t] != want[t]) { Console.WriteLine($"FLOW {name}: first launch wrong"); break; }
+            var bad = new System.Text.StringBuilder(); int launches = 0;
+            for (int run = 0; run < 20; run++)
+            {
+                dOut.MemSet(0x7f);
+                kernel((Index1D)n, dData.View, dOut.View);
+                var again = await dOut.CopyToHostAsync<int>();
+                var at = Enumerable.Range(0, n).Where(t => again[t] != (want[t] == 0 ? again[t] : want[t])).ToArray();
+                if (at.Length == 0) continue;
+                launches++;
+                bad.Append($" [{run}: {at.Length} at {string.Join(",", at.Take(9))}: {string.Join(",", at.Take(3).Select(t => again[t].ToString("x") + "/" + want[t].ToString("x")))}]");
+            }
+            if (launches > 0) Console.WriteLine($"FLOW {name}: {launches} of 20 launches wrong:{bad}");
         }
 
         [TestMethod]

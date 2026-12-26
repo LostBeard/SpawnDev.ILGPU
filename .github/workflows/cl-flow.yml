@@ -1,0 +1,32 @@
+name: Flow probe (throwaway)
+on: { push: { branches: [data/cl-flow] } }
+jobs:
+  flow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    env: { RUSTICL_ENABLE: llvmpipe, RUSTICL_FEATURES: fp64 }
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
+      with: { dotnet-version: 10.0.x }
+    - run: |
+        sudo apt-get update -q > /dev/null; sudo apt-get install -y -q mesa-opencl-icd ocl-icd-opencl-dev clinfo > /dev/null
+        lscpu | grep "Model name"; clinfo | grep "Device Name" | head -2
+        dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
+    - run: |
+        set +e
+        exe=SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole
+        export exe
+        many() { echo "== $1"; seq 1 $2 | xargs -P 4 -I{} env $1 sh -c 'timeout 200 $exe OpenCLTests.RandomControlFlow_41_48 2>&1 | grep -a "^FLOW\|^TEST" | cut -c1-700 | sed "s/.*ResultText\":\"\([^\"]*\).*/TEST \1/"' | sort | uniq -c | sort -rn | head -30; }
+        many A=1 60; many MESA_SHADER_CACHE_DISABLE=true 60; many "MESA_SHADER_CACHE_DISABLE=true LP_NUM_THREADS=1" 40
+    - if: ${{ !cancelled() }}
+      run: |
+        set +e
+        exe=$PWD/SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole
+        for i in 1 2 3 4 5 6 7 8; do timeout 100 $exe OpenCLTests.ConcurrentLaunches_OfOneKernel_KeepTheirArguments > one.log 2>&1; echo "exit $? $(grep -a '^TEST' one.log | cut -c1-300)"; done
+        sudo apt-get install -y -q gdb > /dev/null
+        export DEBUGINFOD_URLS=https://debuginfod.ubuntu.com
+        timeout 900 gdb -batch -ex "set debuginfod enabled on" -ex "set pagination off" -ex "handle SIGUSR1 SIGUSR2 SIG34 SIG35 SIG36 nostop noprint pass" -ex run -ex "info threads" -ex "thread apply all bt 14" --args $exe OpenCLTests.ConcurrentLaunches_OfOneKernel_KeepTheirArguments > gdb.log 2>&1
+        grep -a -v "^\[New\|^\[Thread\|Download" gdb.log | cut -c1-240 | head -230
+        true
