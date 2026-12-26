@@ -929,6 +929,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // operands - emulated-i64 index/length compares from every ArrayView access - stayed alive as dead
                     // assignments (32-47 % of the TRELLIS.2 attention/gemm shaders). DeadCodeElimination below drops them.
                     new RemoveDebugOperations(),
+                    // WGSL has no memory fence, only barriers that all threads of a group reach
+                    new RemoveFencesWithoutAtomics(),
                     // Accelerator.CurrentType -> WebGPU, with its compares folded, so the UnreachableCodeElimination below
                     // drops the other backends' branches (`if (CudaAsm.IsSupported) { CudaAsm.Emit(...) } else { ... }`).
                     // Without it the value reached the generator, which has no code for it: the kernel did not compile.

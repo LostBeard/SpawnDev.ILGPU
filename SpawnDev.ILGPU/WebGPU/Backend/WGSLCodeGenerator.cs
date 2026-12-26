@@ -4539,11 +4539,20 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
 
 
-        /// <summary>Emits <c>workgroupBarrier();</c>.</summary>
+        /// <summary>
+        /// <c>MemoryFence</c> in a kernel with atomics (without them <see cref="global::ILGPU.IR.Transformations.RemoveFencesWithoutAtomics"/> took it
+        /// out): all atomics of WGSL are relaxed and only its barriers order memory, within a group. A barrier needs all threads of the group.
+        /// </summary>
         /// <param name="value">The IR value.</param>
+        /// <exception cref="SpawnDev.ILGPU.UnsupportedKernelFeatureException">Only some threads of a group get here.</exception>
         public virtual void GenerateCode(MemoryBarrier value)
         {
+            if (UniformityAnalyzer.OnlySomeThreadsReach(value.BasicBlock))
+                throw new SpawnDev.ILGPU.UnsupportedKernelFeatureException("a MemoryFence that only some threads of a group reach, in a kernel with atomics",
+                    global::ILGPU.Runtime.AcceleratorType.WebGPU,
+                    "WGSL has no memory fence. Use Group.Barrier() where all threads of the group get to, or hand over the value itself with an atomic operation.");
             AppendLine("workgroupBarrier();");
+            AppendLine("storageBarrier();");
         }
 
         /// <summary>

@@ -53,7 +53,7 @@ jobs:
         # Mesa's driver, for AMD, Intel and Apple GPUs on Linux: OpenCL 3.1 without C11 atomics, generic pointers and work-group functions, which are optional since 3.0
         - { driver: rusticl, package: mesa-opencl-icd, skip: "MathCost_Report" }
     name: ubuntu-latest ${{ matrix.driver }}${{ matrix.without && ' without sub-groups' || format(' {0}', inputs.tests || 'OpenCLTests.') }}
-    env: { ILGPU_TEST_NO_SUBGROUPS: "${{ matrix.without }}", RUSTICL_ENABLE: llvmpipe, RUSTICL_FEATURES: "fp64,fp16" }
+    env: { ILGPU_TEST_NO_SUBGROUPS: "${{ matrix.without }}", RUSTICL_ENABLE: llvmpipe, RUSTICL_FEATURES: fp64 }
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults: { run: { shell: bash } }

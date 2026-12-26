@@ -83,6 +83,86 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
+        // with an atomic: every thread of the group passes the first fences, the last one is for the first thread alone
+        static void FencesInALoopKernel(ArrayView<int> input, ArrayView<int> output, ArrayView<int> sums, int rounds)
+        {
+            int g = Grid.GlobalIndex.X, v = input[g];
+            for (int r = 0; r < rounds; r++)
+            {
+                if ((Group.IdxX & 1) == 0)
+                    v += r;
+                MemoryFence.GroupLevel();
+                Atomic.Add(ref sums[Grid.IdxX], v);
+            }
+            output[g] = v;
+        }
+
+        static void FenceOfTheFirstThreadKernel(ArrayView<int> input, ArrayView<int> output, ArrayView<int> sums, int rounds)
+        {
+            int g = Grid.GlobalIndex.X;
+            output[g] = input[g] + rounds;
+            if (Group.IsFirstThread)
+            {
+                MemoryFence.DeviceLevel();
+                Atomic.Add(ref sums[Grid.IdxX], 1);
+            }
+        }
+
+        [TestMethod]
+        public async Task MemoryFence_InKernelsWithAtomics() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
+                throw new UnsupportedTestException("WebGL has no atomics");
+            const int rounds = 3;
+            int n = GmGroup * GmGroups;
+            var input = new int[n];
+            for (int i = 0; i < n; i++) input[i] = i * 5 - 40;
+            using var src = accelerator.Allocate1D(input);
+            using var dst = accelerator.Allocate1D(new int[n]);
+            using var sums = accelerator.Allocate1D(new int[GmGroups]);
+            var k = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>, ArrayView<int>, int>(FencesInALoopKernel);
+            k(new KernelConfig(GmGroups, GmGroup), src.View, dst.View, sums.View, rounds);
+            await accelerator.SynchronizeAsync();
+            var got = await dst.CopyToHostAsync<int>();
+            var gotSums = await sums.CopyToHostAsync<int>();
+            var want = new int[GmGroups];
+            for (int i = 0; i < n; i++)
+            {
+                int v = input[i];
+                for (int r = 0; r < rounds; r++)
+                {
+                    if ((i % GmGroup & 1) == 0) v += r;
+                    want[i / GmGroup] += v;
+                }
+                if (got[i] != v) throw new Exception($"out[{i}] = {got[i]}, expected {v}");
+            }
+            for (int i = 0; i < GmGroups; i++)
+                if (gotSums[i] != want[i]) throw new Exception($"sum[{i}] = {gotSums[i]}, expected {want[i]}");
+
+            Exception? refused = null;
+            try
+            {
+                sums.MemSetToZero();
+                var first = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>, ArrayView<int>, int>(FenceOfTheFirstThreadKernel);
+                first(new KernelConfig(GmGroups, GmGroup), src.View, dst.View, sums.View, rounds);
+                await accelerator.SynchronizeAsync();
+                got = await dst.CopyToHostAsync<int>();
+                gotSums = await sums.CopyToHostAsync<int>();
+            }
+            catch (Exception e) when (accelerator.AcceleratorType == AcceleratorType.WebGPU) { refused = e; }
+            if (accelerator.AcceleratorType == AcceleratorType.WebGPU)
+            {
+                if ((refused as UnsupportedKernelFeatureException ?? refused?.InnerException as UnsupportedKernelFeatureException) is not { } why)
+                    throw new Exception($"WebGPU has no fence for some threads and has to refuse it, got {refused?.ToString() ?? "no error"}");
+                Console.WriteLine($"[report] WebGPU: {why.Message}");
+                return;
+            }
+            for (int i = 0; i < n; i++)
+                if (got[i] != input[i] + rounds) throw new Exception($"first thread's fence: out[{i}] = {got[i]}, expected {input[i] + rounds}");
+            for (int i = 0; i < GmGroups; i++)
+                if (gotSums[i] != 1) throw new Exception($"first thread's fence: sum[{i}] = {gotSums[i]}, expected 1");
+        });
+
         // value, fence, flag; whoever sees the flag has to see the value behind a fence of its own. `span` threads look at each other.
         static void FencePublishesKernel(ArrayView<int> values, ArrayView<int> flags, ArrayView<int> counts, int span)
         {

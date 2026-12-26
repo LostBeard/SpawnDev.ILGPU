@@ -391,6 +391,76 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
+        /// True when it depends on the thread whether, or how often, it gets to <paramref name="block"/>: a branch that decides about it
+        /// (directly, or by way of another such branch) has a condition with the thread's index in its group, a shuffle or an atomic in it.
+        /// Values from memory are not followed: they may be the same for all threads.
+        /// </summary>
+        public static bool OnlySomeThreadsReach(BasicBlock block)
+        {
+            var deciding = new HashSet<BasicBlock>(new BasicBlock.Comparer()) { block };
+            var work = new Stack<BasicBlock>();
+            work.Push(block);
+            while (work.Count > 0)
+            {
+                var target = work.Pop();
+                // The blocks a thread can be in and still get to the end of the kernel without the target
+                var avoiding = new HashSet<BasicBlock>(new BasicBlock.Comparer());
+                for (bool changed = true; changed;)
+                {
+                    changed = false;
+                    foreach (var other in block.Method.Blocks)
+                    {
+                        if (other == target || avoiding.Contains(other)) continue;
+                        bool avoids = other.Terminator is ReturnTerminator;
+                        foreach (var next in other.CurrentSuccessors) avoids |= avoiding.Contains(next);
+                        if (avoids) changed |= avoiding.Add(other);
+                    }
+                }
+                foreach (var branching in block.Method.Blocks)
+                {
+                    if (branching.Terminator is not ConditionalBranch branch) continue;
+                    bool some = false, all = true;
+                    foreach (var next in branching.CurrentSuccessors)
+                    {
+                        some |= !avoiding.Contains(next);
+                        all &= !avoiding.Contains(next);
+                    }
+                    if (!some || all) continue;
+                    if (DependsOnThread(branch.Condition)) return true;
+                    if (deciding.Add(branching)) work.Push(branching);
+                }
+            }
+            return false;
+        }
+
+        private static bool DependsOnThread(Value condition)
+        {
+            var visited = new HashSet<Value>();
+            var stack = new Stack<Value>();
+            stack.Push(condition);
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop().Resolve();
+                if (!visited.Add(current)) continue;
+                switch (current)
+                {
+                    case PredicateBarrier:
+                    case Broadcast:
+                        continue;   // the same for all threads of the group (of the warp)
+                    case GroupIndexValue:
+                    case LaneIdxValue:
+                    case WarpShuffle:
+                    case SubWarpShuffle:
+                    case AtomicValue:
+                        return true;
+                }
+                foreach (var node in current.Nodes)
+                    stack.Push(node.Resolve());
+            }
+            return false;
+        }
+
+        /// <summary>
         /// True when the code written for <paramref name="method"/> has a workgroup barrier, its own or in a function it calls. Not
         /// only the barriers of the kernel's source: a group broadcast and a group or warp reduction are written with barriers, and
         /// so are warp shuffles and warp broadcasts when the device has no subgroups.
