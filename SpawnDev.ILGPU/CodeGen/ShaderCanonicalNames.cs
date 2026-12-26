@@ -48,56 +48,49 @@ namespace SpawnDev.ILGPU
         /// <param name="source">The finished shader text (C-style comments).</param>
         /// <param name="names">The renaming that was applied.</param>
         /// <param name="renameShape">Which identifier shapes (digit segments masked as <c>_#</c>) to rename; null = all.</param>
-        public static string Canonicalize(string source, out ShaderCanonicalNames names, Func<string, bool>? renameShape = null)
+        /// <param name="title">Stands in front of the result, and its names stay as they are.</param>
+        public static string Canonicalize(ReadOnlySpan<char> source, out ShaderCanonicalNames names, Func<string, bool>? renameShape = null, string title = "")
         {
             names = new ShaderCanonicalNames(renameShape);
-            var sb = new StringBuilder(source.Length);
-            for (int i = 0; ;)
+            using var result = new PooledText(title.Length + source.Length + 256);
+            result.Append(title);
+            while (true)
             {
-                int start = FindComment(source, i);
-                names.RenameIn(source, i, start < 0 ? source.Length : start, sb);
-                if (start < 0) break;
-                int end;
-                if (source[start + 1] == '/')
-                {
-                    end = source.IndexOf('\n', start);
-                    if (end < 0) end = source.Length;
-                }
-                else
-                {
-                    end = source.IndexOf("*/", start + 2, StringComparison.Ordinal);
-                    end = end < 0 ? source.Length : end + 2;
-                }
-                names.RenameInComment(source, start, end, sb);
-                i = end;
+                int start = FindComment(source);
+                names.RenameIn(start < 0 ? source : source[..start], result);
+                if (start < 0) return result.ToString();
+                source = source[start..];
+                int end = source[1] == '/' ? source.IndexOf('\n') : source[2..].IndexOf("*/");
+                end = end < 0 ? source.Length : source[1] == '/' ? end : end + 4;
+                names.RenameInComment(source[..end], result);
+                source = source[end..];
             }
-            return sb.ToString();
         }
 
         /// <summary>The canonical name of a generated identifier (unchanged when it has no digits-only segment).</summary>
         public string Rename(string name)
         {
             if (string.IsNullOrEmpty(name) || !name.Contains('_')) return name;
-            var sb = new StringBuilder(name.Length);
-            RenameIn(name, 0, name.Length, sb);
-            return sb.ToString();
+            using var result = new PooledText(name.Length + 16);
+            RenameIn(name, result);
+            return result.ToString();
         }
 
         /// <summary>The place of the next // or /*, or -1.</summary>
-        static int FindComment(string text, int i)
+        static int FindComment(ReadOnlySpan<char> text)
         {
-            for (; (i = text.IndexOf('/', i)) >= 0 && i + 1 < text.Length; i++)
+            for (int i = 0, next; (next = text[i..].IndexOf('/')) >= 0 && (i += next) + 1 < text.Length; i++)
                 if (text[i + 1] is '/' or '*') return i;
             return -1;
         }
 
         /// <summary>Appends a part of the text with its identifiers renamed.</summary>
-        void RenameIn(string text, int start, int end, StringBuilder sb)
+        void RenameIn(ReadOnlySpan<char> text, PooledText result)
         {
-            int copied = start;
-            for (int at = start; at < end;)
+            int copied = 0, end = text.Length;
+            for (int at = 0; at < end;)
             {
-                int score = text.AsSpan(at, end - at).IndexOf('_');
+                int score = text[at..].IndexOf('_');
                 if (score < 0) break;
                 score += at;
                 at = score + 1;
@@ -105,40 +98,40 @@ namespace SpawnDev.ILGPU
                 if (at == score + 1 || at < end && text[at] != '_' && ShaderText.IsWord(text[at])) continue;
                 // only digits behind the underscore: look at the whole word
                 int first = score;
-                while (first > start && ShaderText.IsWord(text[first - 1])) first--;
+                while (first > 0 && ShaderText.IsWord(text[first - 1])) first--;
                 while (at < end && ShaderText.IsWord(text[at])) at++;
-                var word = text.AsSpan(first, at - first);
+                var word = text[first..at];
                 if (!IsIdentifier(word)) continue;
-                sb.Append(text, copied, first - copied).Append(NewName(word));
+                result.Append(text[copied..first]).Append(NewName(word));
                 copied = at;
             }
-            sb.Append(text, copied, end - copied);
+            result.Append(text[copied..]);
         }
 
         /// <summary>Appends a comment with its identifiers renamed and the numbers of its IR blocks left out.</summary>
-        void RenameInComment(string text, int start, int end, StringBuilder sb)
+        void RenameInComment(ReadOnlySpan<char> text, PooledText result)
         {
-            int copied = start;
-            for (int at = start; at < end;)
+            int copied = 0, end = text.Length;
+            for (int at = 0; at < end;)
             {
                 if (!ShaderText.IsWord(text[at])) { at++; continue; }
                 int first = at;
                 while (at < end && ShaderText.IsWord(text[at])) at++;
-                var word = text.AsSpan(first, at - first);
+                var word = text[first..at];
                 int letters = 0;
                 while (letters < word.Length && char.IsAsciiLetterUpper(word[letters])) letters++;
                 if (letters is 1 or 2 && letters < word.Length && AreDigits(word[letters..]))
                 {
-                    sb.Append(text, copied, first + letters - copied).Append('#');
+                    result.Append(text[copied..(first + letters)]).Append('#');
                     copied = at;
                 }
                 else if (HasNumber(word) && IsIdentifier(word))
                 {
-                    sb.Append(text, copied, first - copied).Append(NewName(word));
+                    result.Append(text[copied..first]).Append(NewName(word));
                     copied = at;
                 }
             }
-            sb.Append(text, copied, end - copied);
+            result.Append(text[copied..]);
         }
 
         static bool AreDigits(ReadOnlySpan<char> text) { foreach (char c in text) if (!char.IsDigit(c)) return false; return true; }

@@ -21,6 +21,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static readonly Regex StFunction = new(@"fn\s+(\w+)\s*\(");
         static readonly Regex StWorkgroup = new(@"var<workgroup>\s+(\w+)\s*:");
         static readonly Regex StShared = new(@"(shared_[0-9]+)\s*\[");
+        static readonly Regex StSubgroup = new(@"\bsubgroup(?:_size|_invocation_id|_id|[A-Z]\w*\()");
+        static readonly Regex StFlag = new(@"\b_uf_if_[0-9]+\b");
+        static readonly Regex StBroadcast = new(@"\b_broadcast_temp_\w+");
 
         static string StNames(string source, Func<string, bool>? filter)
         {
@@ -70,7 +73,50 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Same("functions", string.Join(' ', ShaderText.FunctionNames(text)), string.Join(' ', StFunction.Matches(text).Select(m => m.Groups[1].Value)));
             Same("workgroup variables", string.Join(' ', ShaderText.WorkgroupVariables(text)), string.Join(' ', StWorkgroup.Matches(text).Select(m => m.Groups[1].Value)));
             Same("shared memory", string.Join(' ', ShaderText.SharedMemoryUses(text)), string.Join(' ', StShared.Matches(text).Select(m => m.Groups[1].Value)));
+            Same("subgroups", ShaderText.UsesSubgroups(text).ToString(), StSubgroup.IsMatch(text).ToString());
+            string Names(Regex of) => string.Join(' ', of.Matches(text).Select(m => m.Value).Distinct().OrderBy(n => n, StringComparer.Ordinal));
+            Same("flags", string.Join(' ', ShaderText.NamesWith(text, "_uf_if_", digitsOnly: true)), Names(StFlag));
+            Same("broadcasts", string.Join(' ', ShaderText.NamesWith(text, "_broadcast_temp_")), Names(StBroadcast));
         }
+
+        [TestMethod]
+        public async Task WgslModule_FillsInThePlaces() => await RunTest(async accelerator =>
+        {
+            await Task.CompletedTask;
+            string Finish(string text, int zeroSlot = -1, bool guard = false) => WgslModule.Finish(text, "// Kernel: Test_7\n", zeroSlot, guard, out _);
+            void Check(string what, string got, string want)
+            {
+                want = "// Kernel: Test_7\n" + want;
+                if (got != want) throw new Exception($"{what}:\n{got}\nexpected:\n{want}");
+            }
+            const string Head = "/*__WGSL_ENABLE_SUBGROUPS_PLACEHOLDER__*/\r\n/*__WGSL_ENABLE_F16_PLACEHOLDER__*/\r\n\r\n/*__WGSL_F32_CORRECTLY_ROUNDED_PLACEHOLDER__*/\r\n" +
+                "/*__WGSL_CONST_WORKGROUP_SIZE_PLACEHOLDER__*/\r\n/*__WGSL_UNIFORM_BREAK_FLAG_PLACEHOLDER__*/\r\n";
+            const string Main = "fn main() {\n    /*__ILGPU_OPAQUE_ZERO_INIT__*/\n    /*__ILGPU_LOOP_ZERO_INIT__*/\n";
+
+            Check("nothing is used", Finish(Head + "@compute @workgroup_size(8, 4)\r\n" + Main + "    x_31 = 1; /* a comment */ /*__ another */\r\n    return;\r\n}\r\n"),
+                "\n\nconst workgroup_size : vec3<u32> = vec3<u32>(8u, 4u, 1u);\n\n@compute @workgroup_size(8, 4)\nfn main() {\n    \n    \n    x_0 = 1; /* a comment */ /*__ another */\n}\n");
+            Check("everything is used", Finish(Head + "fn a_5() {\n    if (_ilgpu_lz == 0u) { return; }\n    return;\n}\nfn b_9() {\n    return;\n}\n@compute @workgroup_size(64)\n" + Main +
+                "    var x : f16 = 1.5h; subgroupAdd(x); _uf_break_flag = 1u; _uf_if_10 = 1u; _uf_if_9 = 1u; _uf_if_10 = 2u;\n    _exchange2[0] = 1u; _broadcast_temp_u32 = 1u; _exchange4[1] = 2u; a_5(); b_9();\n    return;\n}", zeroSlot: 3),
+                "enable subgroups;\ndiagnostic(off, subgroup_uniformity);\nenable f16;\n\n\nconst workgroup_size : vec3<u32> = vec3<u32>(64u, 1u, 1u);\n" +
+                "var<workgroup> _uf_break_flag : u32;\nvar<workgroup> _uf_if_0 : u32;\nvar<workgroup> _uf_if_1 : u32;\nvar<workgroup> _broadcast_temp_u32 : u32;\n" +
+                $"var<workgroup> _exchange2 : array<u32, {WGSLCodeGenerator.GroupThreads} * 2u>;\nvar<workgroup> _exchange4 : array<u32, {WGSLCodeGenerator.GroupThreads} * 4u>;\n" +
+                "fn a_0() {\n    if (_ilgpu_lz == 0u) { return; }\n}\nfn b_0() {\n}\n@compute @workgroup_size(64)\nfn main() {\n    _ilgpu_oz = i32(_scalar_params[3]);\n    _ilgpu_lz = group_id.x >> 31u;\n" +
+                "    var x : f16 = 1.5h; subgroupAdd(x); _uf_break_flag = 1u; _uf_if_0 = 1u; _uf_if_1 = 1u; _uf_if_0 = 2u;\n    _exchange2[0] = 1u; _broadcast_temp_u32 = 1u; _exchange4[1] = 2u; a_0(); b_0();\n}\nvar<private> _ilgpu_lz : u32;\n");
+
+            Check("no line break at the end", Finish("fn main() {\n    x = 1;\n    return;\n}"), "fn main() {\n    x = 1;\n}");
+
+            // the functions that are filled in have a place themselves
+            string trig = Finish("/*__WGSL_F32_CORRECTLY_ROUNDED_PLACEHOLDER__*/\nf(_f32_sin(x), _f32_div_rn(x, y));\n", zeroSlot: 5, guard: true);
+            if (!trig.Contains("_scalar_params[5u]") || trig.Contains("/*__") || !trig.Contains("fn _f32_sin(") || !trig.Contains("fn _f32_div_rn(") || trig.Contains("fn _f32_log(")) throw new Exception($"the functions: {trig}");
+            void Throws(string what, string text, string with)
+            {
+                try { Finish(text); }
+                catch (InvalidOperationException ex) when (ex.Message.Contains(with)) { return; }
+                throw new Exception($"{what}: nothing was thrown");
+            }
+            Throws("a place that is left over", "if (/*__UFIF3__*/) {\n}\n", "/*__UFIF3__*/");
+            Throws("no slot for the zero", "x[/*__ILGPU_OZ_SLOT__*/]", "no _scalar_params slot");
+        });
 
         static readonly Regex StLet = new(@"^(\s*)let\s+(v_[0-9]+(?:_\w+)?)\s*=\s*(.+);", RegexOptions.Multiline);
         static readonly Regex StVar = new(@"^(\s*)var\s+(v_[0-9]+\w*)\s*:\s*([^;=]+?)\s*(?:=\s*(.+?))?\s*;\s*$", RegexOptions.Multiline);
@@ -252,6 +298,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             await Task.CompletedTask;
             var parts = new[] { "v_", "v_12", "_", "_", "12", "7", "a", "B124", "AB7", "ABC8", "A", "L_5_3", "field_3", "struct_7", "struct_8_m0", "fn_Add_41", "1_2", "x1_2", "x_1a_2", "__3", "gr\u00F6\u00DFe_4", "\u00E4", "\u0663",
                 "shared_4", "shared_", "[", "]", "fn", "fn ", "(", ")", ":", " ", " ", " ", "\n", "\n", "//", "/*", "*/", "/", "*", "var<workgroup>", "var<workgroup> ", "1.5h", "0x1p3h", "0x1fh", "0x1p-3h", "switch", "each", "h", "f16", "vec2<f16>",
+                "subgroup", "subgroup", "subgroup_size", "subgroup_i", "subgroupAdd", "subgroupAdd(", "Shuffle", "_id", "_uf_if_", "_uf_if_12", "_uf_if_3", "_broadcast_temp_", "_broadcast_temp_i32",
                 "_f16_to_f32", "e", "-3h", "2e-3h", "2e+", ".5h", "1h2", ".", "-", "+", ";", ",", "=", "0x", "p", "9" };
             var random = new Random(5);
             for (int round = 0; round < 3000; round++)

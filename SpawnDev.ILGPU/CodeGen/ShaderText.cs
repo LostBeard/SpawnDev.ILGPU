@@ -44,6 +44,36 @@ namespace SpawnDev.ILGPU
             return false;
         }
 
+        /// <summary>Whether WGSL uses a subgroup function or builtin value.</summary>
+        internal static bool UsesSubgroups(string wgsl)
+        {
+            const string Prefix = "subgroup";
+            for (int i = 0; (i = wgsl.IndexOf(Prefix, i, StringComparison.Ordinal)) >= 0; i += Prefix.Length)
+            {
+                if (IsWordAt(wgsl, i - 1)) continue;
+                var rest = wgsl.AsSpan(i + Prefix.Length);
+                if (rest.StartsWith("_size") || rest.StartsWith("_invocation_id") || rest.StartsWith("_id")) return true;
+                if (rest.Length == 0 || !char.IsAsciiLetterUpper(rest[0])) continue;
+                int end = SkipWord(wgsl, i + Prefix.Length);
+                if (end < wgsl.Length && wgsl[end] == '(') return true;
+            }
+            return false;
+        }
+
+        /// <summary>The names that begin with a prefix, each once, in the order of their characters.</summary>
+        internal static IEnumerable<string> NamesWith(string text, string prefix, bool digitsOnly = false)
+        {
+            SortedSet<string>? names = null;
+            for (int i = 0; (i = text.IndexOf(prefix, i, StringComparison.Ordinal)) >= 0;)
+            {
+                int start = i, end = SkipWord(text, i += prefix.Length);
+                if (end == i || IsWordAt(text, start - 1) || digitsOnly && text.AsSpan(i, end - i).ContainsAnyExceptInRange('0', '9')) continue;
+                (names ??= new(StringComparer.Ordinal)).Add(text[start..end]);
+                i = end;
+            }
+            return names ?? Enumerable.Empty<string>();
+        }
+
         /// <summary>The names in <c>fn name(</c>.</summary>
         internal static IEnumerable<string> FunctionNames(string text)
         {

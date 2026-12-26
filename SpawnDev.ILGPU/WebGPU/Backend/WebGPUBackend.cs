@@ -110,27 +110,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         public const BackendType BackendTypeWebGPU = BackendType.WebGPU; // Ensure this matches ILGPU's BackendType enum for WebGPU (if defined)
 
-        #region Pre-compiled Regex Patterns
-
-        // the per-`if` uniform flags (WGSLKernelFunctionGenerator.BeginUniformIf)
-        private static readonly System.Text.RegularExpressions.Regex s_uniformIfFlagPattern =
-            new(@"\b_uf_if_\d+\b", System.Text.RegularExpressions.RegexOptions.Compiled);
-
-        // a subgroup function or builtin value
-        private static readonly System.Text.RegularExpressions.Regex s_subgroupUsePattern =
-            new(@"\bsubgroup(?:_size|_invocation_id|_id|[A-Z]\w*\()", System.Text.RegularExpressions.RegexOptions.Compiled);
-
-        // Group.Broadcast's variables (WGSLCodeGenerator.GenerateCode(Broadcast))
-        private static readonly System.Text.RegularExpressions.Regex s_broadcastTempPattern =
-            new(@"\b_broadcast_temp_\w+", System.Text.RegularExpressions.RegexOptions.Compiled);
-
-        // @workgroup_size(x[,y[,z]]) extraction
-        private static readonly System.Text.RegularExpressions.Regex s_workgroupSizePattern =
-            new(@"@workgroup_size\((\d+)(?:\s*,\s*(\d+))?(?:\s*,\s*(\d+))?\)",
-                System.Text.RegularExpressions.RegexOptions.Compiled);
-
-        #endregion
-
         /// <summary>
         /// TEST SWITCH: pack every dispatch's scalars twice - the current packer and the legacy reference
         /// (WebGPUAccelerator.PackScalarsLegacy) - and throw on any byte difference. Off by default. Run the WebGPU
@@ -1937,147 +1916,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             StringBuilder builder,
             WGSLCodeGenerator.GeneratorArgs data)
         {
-            var wgslSource = builder.ToString();
-
-            // Correctly rounded f32 division / sqrt: only into modules that call them (WGSLEmulationLibrary)
-            wgslSource = WGSLEmulationLibrary.ResolveF32CorrectlyRounded(wgslSource, GuardF64ErrorTerms);
-
-            // "enable f16;" only for a module that uses an f16 type or literal (WGSLKernelFunctionGenerator.GenerateHeader).
-            const string EnableF16Placeholder = "/*__WGSL_ENABLE_F16_PLACEHOLDER__*/";
-            if (wgslSource.Contains(EnableF16Placeholder))
-                wgslSource = ShaderText.UsesF16(wgslSource)
-                    ? wgslSource.Replace(EnableF16Placeholder, "enable f16;")
-                    : wgslSource.Replace(EnableF16Placeholder + "\r\n", "").Replace(EnableF16Placeholder + "\n", "");
-
-            // Resolve the deferred enable subgroups placeholder.
-            // The placeholder was emitted in GenerateHeader() because the IR pre-scan
-            // may flag subgroup usage for nodes that are later handled via shared-memory
-            // emulation (e.g., 64-bit reductions). Now that the full WGSL is assembled,
-            // check if there are actual subgroup builtins in the shader body.
-            if (wgslSource.Contains("/*__WGSL_ENABLE_SUBGROUPS_PLACEHOLDER__*/"))
-            {
-                bool needsSubgroups = s_subgroupUsePattern.IsMatch(wgslSource);
-                if (needsSubgroups)
-                {
-                    // Assert subgroup uniformity. WGSL's uniformity analysis is SYNTACTIC and
-                    // conservatively flags subgroup ops (e.g. subgroupShuffleXor in a butterfly
-                    // reduce) inside loops whose bound came from a storage buffer (e.g. an
-                    // attention seqKV / nLanes), even though that bound is identical for every
-                    // invocation in the subgroup -> the control flow IS uniform at runtime. The
-                    // module-level diagnostic downgrades the "must only be called from uniform
-                    // control flow" error, matching CUDA __shfl semantics (the kernel author is
-                    // responsible for uniform usage). Without it the register per-query attention
-                    // kernel produced an invalid ComputePipeline on Dawn.
-                    wgslSource = wgslSource.Replace(
-                        "/*__WGSL_ENABLE_SUBGROUPS_PLACEHOLDER__*/",
-                        "enable subgroups;\ndiagnostic(off, subgroup_uniformity);");
-                }
-                else
-                {
-                    wgslSource = wgslSource.Replace("/*__WGSL_ENABLE_SUBGROUPS_PLACEHOLDER__*/\r\n", "");
-                    wgslSource = wgslSource.Replace("/*__WGSL_ENABLE_SUBGROUPS_PLACEHOLDER__*/\n", "");
-                    wgslSource = wgslSource.Replace("/*__WGSL_ENABLE_SUBGROUPS_PLACEHOLDER__*/", "");
-                }
-            }
-
-            // Resolve the const workgroup_size placeholder.
-            // The placeholder was emitted in GenerateModuleHeader() before shared memory
-            // allocations were known. Now extract the actual workgroup size from the
-            // @compute @workgroup_size(...) annotation and use it for the const declaration.
-            if (wgslSource.Contains("/*__WGSL_CONST_WORKGROUP_SIZE_PLACEHOLDER__*/"))
-            {
-                string wgConst = "const workgroup_size : vec3<u32> = vec3<u32>(64u, 1u, 1u);";
-                var wgMatch = s_workgroupSizePattern.Match(wgslSource);
-                if (wgMatch.Success)
-                {
-                    string x = wgMatch.Groups[1].Value;
-                    string y = wgMatch.Groups[2].Success ? wgMatch.Groups[2].Value : "1";
-                    string z = wgMatch.Groups[3].Success ? wgMatch.Groups[3].Value : "1";
-                    wgConst = $"const workgroup_size : vec3<u32> = vec3<u32>({x}u, {y}u, {z}u);";
-                }
-                wgslSource = wgslSource.Replace("/*__WGSL_CONST_WORKGROUP_SIZE_PLACEHOLDER__*/", wgConst);
-            }
-
-            // Resolve the uniform-break flag placeholder: declare the workgroup variable only when a loop break
-            // actually broadcasts through it (see WGSLKernelFunctionGenerator.BeginNonUniformBreak).
-            const string UniformBreakFlagPlaceholder = "/*__WGSL_UNIFORM_BREAK_FLAG_PLACEHOLDER__*/";
-            if (wgslSource.Contains(UniformBreakFlagPlaceholder))
-            {
-                var flagDecls = new StringBuilder();
-                if (wgslSource.Contains("_uf_break_flag")) flagDecls.Append("var<workgroup> _uf_break_flag : u32;");
-                // the per-`if` flags of WGSLKernelFunctionGenerator.BeginUniformIf (5.4.47), one per site
-                foreach (var name in s_uniformIfFlagPattern.Matches(wgslSource).Select(m => m.Value).Distinct().OrderBy(n => n, StringComparer.Ordinal))
-                    flagDecls.Append(flagDecls.Length > 0 ? "\n" : "").Append("var<workgroup> ").Append(name).Append(" : u32;");
-                // Group.Broadcast's variable per type, and the exchange arrays of the emulated warp operations and the reductions:
-                // one value of 1, 2 or 4 words for every thread of the group (WGSLCodeGenerator.EmitExchange)
-                foreach (var name in s_broadcastTempPattern.Matches(wgslSource).Select(m => m.Value).Distinct().OrderBy(n => n, StringComparer.Ordinal))
-                    flagDecls.Append(flagDecls.Length > 0 ? "\n" : "").Append("var<workgroup> ").Append(name).Append(" : ").Append(name["_broadcast_temp_".Length..]).Append(';');
-                foreach (var words in new[] { 1, 2, 4 })
-                    if (wgslSource.Contains($"_exchange{words}["))
-                        flagDecls.Append(flagDecls.Length > 0 ? "\n" : "").Append($"var<workgroup> _exchange{words} : array<u32, {WGSLCodeGenerator.GroupThreads} * {words}u>;");
-                wgslSource = wgslSource.Replace(UniformBreakFlagPlaceholder, flagDecls.ToString());
-                // a kernel that fills the workgroup storage by itself lends the flags one of its elements
-                var size = s_workgroupSizePattern.Match(wgslSource);
-                long Threads(int part) => size.Groups[part].Success ? long.Parse(size.Groups[part].Value) : 1;
-                if (size.Success) wgslSource = WgslBorrowedFlags.Apply(wgslSource, Threads(1) * Threads(2) * Threads(3));
-            }
-
-            // Every placeholder of the uniform-if / uniform-break scheme is resolved by now; one left over is a generator bug
-            // and invalid WGSL (5.4.47 shipped one, found as a Tint error in a page). Fail here, with the placeholder's name.
-            int leftover = wgslSource.IndexOf("/*__UF", StringComparison.Ordinal);
-            if (leftover >= 0)
-            {
-                int leftoverEnd = wgslSource.IndexOf("*/", leftover, StringComparison.Ordinal);
-                throw new InvalidOperationException(
-                    $"WGSL generation left the placeholder {wgslSource.Substring(leftover, leftoverEnd < 0 ? Math.Min(40, wgslSource.Length - leftover) : leftoverEnd + 2 - leftover)} unresolved");
-            }
-
-            // The helpers' loop guard (GuardAppleCompiler, WGSLCodeGenerator.LoopEntryZero): declared and set when one uses it.
-            const string LoopZeroInit = "/*__ILGPU_LOOP_ZERO_INIT__*/";
-            if (wgslSource.Contains(LoopZeroInit))
-            {
-                bool used = wgslSource.Contains("_ilgpu_lz");
-                wgslSource = wgslSource.Replace(LoopZeroInit, used ? "_ilgpu_lz = group_id.x >> 31u;" : "");
-                if (used) wgslSource += "\nvar<private> _ilgpu_lz : u32;\n";
-            }
-
-            // Resolve the opaque-zero initializer (WGSLCodeGenerator.FunctionArrayIndex): read the zero slot that the
-            // kernel's GenerateHeader reserved, or drop the line when no body indexes a function-scope array dynamically.
-            const string OpaqueZeroInit = "/*__ILGPU_OPAQUE_ZERO_INIT__*/";
-            if (wgslSource.Contains(OpaqueZeroInit))
-                wgslSource = wgslSource.Replace(OpaqueZeroInit,
-                    data.OpaqueZero[1] >= 0 ? $"_ilgpu_oz = i32(_scalar_params[{data.OpaqueZero[1]}]);" : "");
-            // The f64 library's _f32_opq reads the same zero slot directly (not through _ilgpu_oz: a var<private> is
-            // possibly non-uniform to WGSL's uniformity analysis, so a barrier under a branch on an emulated double
-            // would stop compiling). SetEmulationFlags requests the slot whenever that library is in the kernel.
-            const string OpaqueZeroSlot = "/*__ILGPU_OZ_SLOT__*/";
-            if (wgslSource.Contains(OpaqueZeroSlot))
-            {
-                if (data.OpaqueZero[1] < 0)
-                    throw new InvalidOperationException(
-                        "WGSL generation: the f64 emulation library reads the opaque zero, but no _scalar_params slot was reserved for it");
-                wgslSource = wgslSource.Replace(OpaqueZeroSlot, $"{data.OpaqueZero[1]}u");
-            }
-
-            // One line ending (5.4.47): AppendLine writes Environment.NewLine (CRLF on Windows, LF in the browser), and the
-            // emulation library's function texts are C# literals that carry the source file's CRLF; trimming only '\n' off
-            // them left a lone '\r' before the next line ("}\r\r\n", 46 of them in one TRELLIS kernel). Tint counts a lone CR
-            // as a line break, so its warning/error line numbers pointed past the end of the text, and the same kernel gave
-            // different text on Windows and in the browser.
-            if (wgslSource.Contains('\r')) wgslSource = wgslSource.Replace("\r", "");
-
-            // No trailing `return;` (5.4.47): a void function's body that ends in `return;` right before its closing brace
-            // returns there anyway, and after a `loop` that only exits through `return` (a C# `while (true)` with returns
-            // inside) Tint warns "code is unreachable" for it - one console line per shader module in every app (TRELLIS.2's
-            // DeviceRemesher.Link / UnionImpl, Lore's RX 590, 2026-11-24). Only a void function has a bare `return;`.
-            wgslSource = wgslSource.Replace("\n    return;\n}\n", "\n}\n");
-            if (wgslSource.EndsWith("\n    return;\n}", StringComparison.Ordinal))
-                wgslSource = wgslSource.Substring(0, wgslSource.Length - "    return;\n}".Length) + "}";
+            // What depends on the whole module is filled in now (WgslModule). The kernel's name stands in front as a comment.
+            var methodName = entryPoint.MethodInfo?.Name ?? "unknown";
+            var wgslSource = WgslModule.Finish(builder.ToString(), $"// Kernel: {methodName}\n", data.OpaqueZero[1], GuardF64ErrorTerms, out var canonicalNames);
 
             // Deterministic names (5.4.46): the same kernel compiled again must give byte-identical WGSL, because the text keys
             // the compiled-shader cache (and the browser's pipeline cache). See ShaderCanonicalNames. The host-side names are
             // renamed with the same map: dynamic shared-memory overrides, coalesce bindings, struct types in the packing manifest.
-            wgslSource = ShaderCanonicalNames.Canonicalize(wgslSource, out var canonicalNames);
             for (int o = 0; o < data.DynamicSharedOverrides.Count; o++)
             {
                 var ov = data.DynamicSharedOverrides[o];
@@ -2086,10 +1931,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
             foreach (var group in data.CoalesceManifest) group.BindingName = canonicalNames.Rename(group.BindingName);
             foreach (var entry in data.ScalarPackingManifest) entry.WgslType = canonicalNames.Rename(entry.WgslType);
-
-            // Prepend kernel method name as a comment for identification
-            var methodName = entryPoint.MethodInfo?.Name ?? "unknown";
-            wgslSource = $"// Kernel: {methodName}\n" + wgslSource;
 
             // Run structural validation before caching
             ValidateWGSL(wgslSource, methodName);

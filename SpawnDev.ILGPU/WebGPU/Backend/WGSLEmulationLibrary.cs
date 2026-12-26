@@ -66,10 +66,14 @@ fn _f32_neg_zero() -> f32 { return bitcast<f32>(0x80000000u | _ilgpu_runtime_zer
         /// Replaces <see cref="F32CorrectlyRoundedPlaceholder"/> in a finished module with
         /// <see cref="F32CorrectlyRoundedFunctions"/> when the module calls _f32_div_rn or _f32_sqrt_rn, else removes it.
         /// </summary>
-        public static string ResolveF32CorrectlyRounded(string wgsl, bool guardReassociation = false)
+        public static string ResolveF32CorrectlyRounded(string wgsl, bool guardReassociation = false) =>
+            wgsl.Contains(F32CorrectlyRoundedPlaceholder)
+            ? wgsl.Replace(F32CorrectlyRoundedPlaceholder, F32CorrectlyRoundedText(wgsl, guardReassociation))
+            : wgsl;
+
+        /// <summary>The functions that belong in the place of <see cref="F32CorrectlyRoundedPlaceholder"/> in a module.</summary>
+        internal static string F32CorrectlyRoundedText(string wgsl, bool guardReassociation)
         {
-            if (!wgsl.Contains(F32CorrectlyRoundedPlaceholder))
-                return wgsl;
             bool log = wgsl.Contains("_f32_log(") || wgsl.Contains("_f32_log2(") || wgsl.Contains("_f32_log10(");
             bool used = wgsl.Contains("_f32_div_rn(") || wgsl.Contains("_f32_sqrt_rn(");
             bool trig = wgsl.Contains("_f32_sin(") || wgsl.Contains("_f32_cos(") || wgsl.Contains("_f32_tan(");
@@ -80,8 +84,7 @@ fn _f32_neg_zero() -> f32 { return bitcast<f32>(0x80000000u | _ilgpu_runtime_zer
             // IntrinsicMath.Accurate.Keep emits _f32_cwq too (WGSLCodeGenerator.GenerateKeep)
             if (!trig && wgsl.Contains("_f32_cwq("))
                 trigText = cwq;
-            return wgsl.Replace(F32CorrectlyRoundedPlaceholder,
-                (used ? F32CorrectlyRoundedFunctions : "") + trigText + (log ? F32LogFunctions : ""));
+            return (used ? F32CorrectlyRoundedFunctions : "") + trigText + (log ? F32LogFunctions : "");
         }
 
         /// <summary>
