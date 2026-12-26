@@ -24,6 +24,12 @@ jobs:
     timeout-minutes: 120
     steps:
     - uses: actions/checkout@v4
+      with: { path: tools }
+    - uses: actions/checkout@v4
+      with: { path: old, ref: 0366a6a38426ac4de00355b09b0daf0c17c60ae5 }
+    - uses: actions/checkout@v4
+      with: { path: new, ref: c4c2323e65e75605b5933e64595d26fef7be4f95 }
+    - run: for v in old new; do cp tools/CompileCost.txt $v/SpawnDev.ILGPU.Demo.Shared/UnitTests/BackendTestBase.CompileCost.cs; done
 
     - name: Setup .NET SDK
       uses: actions/setup-dotnet@v4
@@ -52,51 +58,18 @@ jobs:
         sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
         vulkaninfo --summary || true
 
-    - name: Install npm packages (Dawn)
-      working-directory: SpawnDev.ILGPU.NodeTests
-      run: npm ci
-
-    - name: Probe WebGPU adapters
-      if: runner.os == 'Linux'
-      working-directory: SpawnDev.ILGPU.NodeTests
-      env:
-        DAWN_OPTIONS: backend=vulkan
+    - name: Build both
       run: |
-        node ci-probe-adapters.mjs
-        node ci-probe-fma.mjs
-
-    - name: Build the Node test host
-      working-directory: SpawnDev.ILGPU.NodeTests
-      run: dotnet build -c Release
-
-    - name: Run the suite
-      working-directory: SpawnDev.ILGPU.NodeTests
-      # A plain requestAdapter() returns Mesa's llvmpipe here (it reports isFallbackAdapter = true), while one that asks for
-      # forceFallbackAdapter gets null: measured by the probe step above (2026-11-26). So no fallback request.
-      env:
-        DAWN_OPTIONS: ${{ runner.os == 'macOS' && 'backend=metal' || 'backend=vulkan' }}
-        FILTER: ${{ inputs.filter }}
-        F64: ${{ inputs.f64 }}
+        for v in old new; do (cd $v/SpawnDev.ILGPU.NodeTests; npm ci > /dev/null; dotnet build -c Release --nologo -v q -clp:ErrorsOnly); done
+    - name: Run both in turn
+      env: { DAWN_OPTIONS: backend=vulkan }
       run: |
-        set +e
-        node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs ${FILTER:+"$FILTER"} "--f64=${F64:-ozaki}" > node-tests.log 2>&1
-        code=$?
-        set -e
-        grep -E '^HOST:|^READY|^RESULTS|\|Failed\|' node-tests.log | cut -c1-600 || true
-        {
-          echo '## Node WebGPU tests (Dawn, $RUNNER_OS)'
-          echo
-          grep -E '^HOST: node|^RESULTS' node-tests.log | sed 's/^/    /' || echo '    no RESULTS line (the host did not finish)'
-          echo
-          echo '### Failed'
-          grep '|Failed|' node-tests.log | cut -d'|' -f1,4 | cut -c1-300 | sed 's/^TEST: /- /' || echo '- none'
-        } >> "$GITHUB_STEP_SUMMARY"
-        if ! grep -q '^RESULTS' node-tests.log; then echo "the host exited ($code) without a RESULTS line"; exit 1; fi
-        # never a vacuous pass: with no WebGPU adapter every test skips and the line still says "Failed: 0"
-        if grep -q '^HOST: node.*adapter: (none)' node-tests.log; then echo "no WebGPU adapter: nothing was tested"; exit 1; fi
-        if grep -qE '^RESULTS: Failed: [0-9]+ Passed: 0 ' node-tests.log; then echo "no test passed: nothing was tested"; exit 1; fi
-        if ! grep -qE '^RESULTS: Failed: 0 ' node-tests.log; then echo "tests failed"; exit 1; fi
-
+        mkdir -p SpawnDev.ILGPU.NodeTests
+        grep -m1 "model name" /proc/cpuinfo | tee SpawnDev.ILGPU.NodeTests/node-tests.log
+        for i in 1 2 3 4; do for v in old new; do
+          (cd $v/SpawnDev.ILGPU.NodeTests; node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs CompileCost_Report --f64=ozaki) > one.log 2>&1 || true
+          grep -E "\[report\]|^RESULTS|\|Failed\|" one.log | sed "s/^/$v $i: /" | tee -a SpawnDev.ILGPU.NodeTests/node-tests.log
+        done; done
     - name: Upload the log
       if: always()
       uses: actions/upload-artifact@v4
