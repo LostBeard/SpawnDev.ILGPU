@@ -1183,15 +1183,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (emittedFrom <= Builder.Length)
             {
                 string emitted = Builder.ToString(emittedFrom, Builder.Length - emittedFrom);
-                var declaration = System.Text.RegularExpressions.Regex.Match(emitted,
-                    @"\blet\s+" + System.Text.RegularExpressions.Regex.Escape(target.ToString()) + @"\s*(?::[^=;]+)?=\s*([^;]+);",
-                    System.Text.RegularExpressions.RegexOptions.RightToLeft);
-                if (declaration.Success)
+                if (ShaderText.FindLet(emitted, target.Name, out int at, out int length))
                 {
-                    var expression = declaration.Groups[1];
-                    string rounded = string.Format(System.Globalization.CultureInfo.InvariantCulture, roundTrip, expression.Value.Trim());
-                    Builder.Remove(emittedFrom + expression.Index, expression.Length);
-                    Builder.Insert(emittedFrom + expression.Index, rounded);
+                    string rounded = string.Format(System.Globalization.CultureInfo.InvariantCulture, roundTrip, emitted.Substring(at, length).Trim());
+                    Builder.Remove(emittedFrom + at, length);
+                    Builder.Insert(emittedFrom + at, rounded);
                     return;
                 }
             }

@@ -74,6 +74,38 @@ namespace SpawnDev.ILGPU
             return names ?? Enumerable.Empty<string>();
         }
 
+        /// <summary>
+        /// Finds the last declaration <c>let name = value;</c> or <c>let name : type = value;</c> of a name.
+        /// </summary>
+        /// <param name="text">The text to search in.</param>
+        /// <param name="name">The declared name.</param>
+        /// <param name="start">Where the value begins: right behind the equals sign.</param>
+        /// <param name="length">The length of the value, up to the semicolon.</param>
+        internal static bool FindLet(string text, string name, out int start, out int length)
+        {
+            start = length = 0;
+            for (int i = 0; (i = text.IndexOf("let", i, StringComparison.Ordinal)) >= 0; i += 3)
+            {
+                int at = i + 3;
+                if (IsWordAt(text, i - 1)) continue;
+                while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
+                if (at == i + 3 || !text.AsSpan(at).StartsWith(name)) continue;
+                at += name.Length;
+                while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
+                if (at < text.Length && text[at] == ':')
+                {
+                    int type = ++at;
+                    while (at < text.Length && text[at] is not ('=' or ';')) at++;
+                    if (at == type) continue;
+                }
+                if (at >= text.Length || text[at] != '=') continue;
+                int end = text.IndexOf(';', ++at);
+                if (end <= at || end == start + length && start > 0) continue;
+                (start, length) = (at, end - at);
+            }
+            return length > 0;
+        }
+
         /// <summary>The names in <c>fn name(</c>.</summary>
         internal static IEnumerable<string> FunctionNames(string text)
         {
