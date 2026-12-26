@@ -18,6 +18,7 @@ using ILGPU.Util;
 using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using UseList = ILGPU.Util.InlineList<ILGPU.IR.Values.Use>;
 using ValueList = ILGPU.Util.InlineList<ILGPU.IR.Values.ValueReference>;
 
@@ -273,6 +274,12 @@ namespace ILGPU.IR
         private UseList uses;
 
         /// <summary>
+        /// The number of the last walk that met this value.
+        /// </summary>
+        [DebuggerBrowsable(DebuggerBrowsableState.Never)]
+        private int walk;
+
+        /// <summary>
         /// Constructs a new value that is marked as replaceable.
         /// </summary>
         /// <param name="initializer">The value initializer.</param>
@@ -456,6 +463,38 @@ namespace ILGPU.IR
         #endregion
 
         #region Methods
+
+        /// <summary>
+        /// The number of the last walk that has begun.
+        /// </summary>
+        private static int lastWalk;
+
+        /// <summary>
+        /// Begins a walk over the values of a method that needs to know which of them it has met: a set of values
+        /// without hashing. Walks over different methods can run at the same time, two over the same method cannot.
+        /// (The undefined value belongs to all methods. A walk can meet it again when another one has met it.)
+        /// </summary>
+        /// <returns>The number for <see cref="Meet(int)"/> and <see cref="WasMet(int)"/>.</returns>
+        internal static int BeginWalk() => Interlocked.Increment(ref lastWalk);
+
+        /// <summary>
+        /// Notes that the given walk has met this value.
+        /// </summary>
+        /// <param name="number">The number of the walk.</param>
+        /// <returns>True, if it had not met this value before.</returns>
+        internal bool Meet(int number)
+        {
+            if (walk == number)
+                return false;
+            walk = number;
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if the given walk has met this value. Another walk over the method ends what is known.
+        /// </summary>
+        /// <param name="number">The number of the walk.</param>
+        internal bool WasMet(int number) => walk == number;
 
         /// <summary>
         /// Performs a GC run on this value.

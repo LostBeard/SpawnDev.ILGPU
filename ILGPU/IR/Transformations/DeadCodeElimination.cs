@@ -11,7 +11,6 @@
 
 using ILGPU.IR.Values;
 using ILGPU.Util;
-using System.Collections.Generic;
 using System.Diagnostics;
 
 namespace ILGPU.IR.Transformations
@@ -38,6 +37,7 @@ namespace ILGPU.IR.Transformations
         protected override bool PerformTransformation(Method.Builder builder)
         {
             var blocks = builder.SourceBlocks;
+            int walk = Value.BeginWalk();
             var toProcess = InlineList<Value>.Create(blocks.Count << 2);
 
             // Mark all terminators and their values as non dead
@@ -47,7 +47,8 @@ namespace ILGPU.IR.Transformations
                 {
                     // Mark all memory values as non dead (except dead loads)
                     if (value is MemoryValue memoryValue &&
-                        memoryValue.ValueKind != ValueKind.Load)
+                        memoryValue.ValueKind != ValueKind.Load &&
+                        memoryValue.Meet(walk))
                     {
                         toProcess.Add(memoryValue);
                     }
@@ -55,26 +56,29 @@ namespace ILGPU.IR.Transformations
 
                 // Register all terminator value dependencies
                 foreach (Value node in block.Terminator.AsNotNull())
-                    toProcess.Add(node);
+                {
+                    if (node.Meet(walk))
+                        toProcess.Add(node);
+                }
             }
 
             // Mark all nodes as live
-            var liveValues = new HashSet<Value>();
             while (toProcess.Count > 0)
             {
                 var current = toProcess.Pop();
-                if (!liveValues.Add(current))
-                    continue;
-
                 foreach (var node in current.Nodes)
-                    toProcess.Add(node.Resolve());
+                {
+                    var value = node.Resolve();
+                    if (value.Meet(walk))
+                        toProcess.Add(value);
+                }
             }
 
             // Remove all dead values
             bool updated = false;
             blocks.ForEachValue<Value>(value =>
             {
-                if (liveValues.Contains(value))
+                if (value.WasMet(walk))
                     return;
 
                 Debug.Assert(

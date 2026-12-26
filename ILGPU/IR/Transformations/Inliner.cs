@@ -249,7 +249,7 @@ namespace ILGPU.IR.Transformations
             {
                 if (processed.Add(currentBlock))
                 {
-                    if (result = InlineCalls(
+                    if (InlineCalls(
                         builder, ref currentBlock, ref cumulativeInlinedIL))
                     {
                         result = true;
