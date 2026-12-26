@@ -351,7 +351,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 // 64-bit conversions, and SpawnDev.Codecs' AV1 16/32-point transforms came out wrong on WebGL
                 // (2026-10-28). A struct is declared without an initializer (`struct_N(0)` does not compile); the
                 // assignment below precedes every use.
-                VariableBuilder.AppendLine(glslType.StartsWith("struct_")
+                VariableBuilder.AppendLine(glslType.StartsWith("struct_", StringComparison.Ordinal)
                     ? $"    {glslType} {name};"
                     : $"    {glslType} {name} = {GetDefaultValue(glslType)};");
                 AppendLine($"{name} = {initializer};");
@@ -392,7 +392,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         {
             if (source.Type == targetType) return source.ToString();
             // Don't cast struct types
-            if (targetType.StartsWith("struct_") || source.Type.StartsWith("struct_")) return source.ToString();
+            if (targetType.StartsWith("struct_", StringComparison.Ordinal) || source.Type.StartsWith("struct_", StringComparison.Ordinal)) return source.ToString();
             // Don't cast booleans
             if (targetType == "bool" || source.Type == "bool") return source.ToString();
             return $"{targetType}({source})";
@@ -452,7 +452,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 var fieldNode = structType.Fields[i];
                 string fieldGlslType = TypeGenerator[fieldNode];
                 if (fieldNode is global::ILGPU.IR.Types.StructureType nested
-                    && fieldGlslType.StartsWith("struct_"))
+                    && fieldGlslType.StartsWith("struct_", StringComparison.Ordinal))
                     sb.Append(GetStructDefaultInitializer(nested));
                 else
                     sb.Append(GetDefaultValue(fieldGlslType));
@@ -1122,7 +1122,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             }
 
             // Float remainder
-            if (value.Kind == BinaryArithmeticKind.Rem && TypeGenerator[value.Left.Type].StartsWith("float"))
+            if (value.Kind == BinaryArithmeticKind.Rem && TypeGenerator[value.Left.Type].StartsWith("float", StringComparison.Ordinal))
             {
                 // C# float % truncates (fmod): -7.5f % 2f == -1.5f. floor() gave the floored modulo (0.5).
                 AppendLine($"{target} = {left} - {right} * trunc({left} / {right});");
@@ -1768,7 +1768,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 return;
             }
 
-            bool isFloatScalar = value.Left.BasicValueType.IsFloat() && !leftType.StartsWith("vec") && !rightType.StartsWith("vec");
+            bool isFloatScalar = value.Left.BasicValueType.IsFloat() && !leftType.StartsWith("vec", StringComparison.Ordinal) && !rightType.StartsWith("vec", StringComparison.Ordinal);
             if (isFloatScalar && NaNSafeCompare(value, $"{left}", $"{right}", op) is string compare)
             {
                 AppendLine($"{target} = {compare};");

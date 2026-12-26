@@ -370,9 +370,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             kvp.Value == "f32" ||
                             kvp.Value == "f16" ||
                             kvp.Value == "bool" ||
-                            kvp.Value.StartsWith("vec") ||
-                            kvp.Value.StartsWith("mat") ||
-                            kvp.Value.StartsWith("ptr<"))
+                            kvp.Value.StartsWith("vec", StringComparison.Ordinal) ||
+                            kvp.Value.StartsWith("mat", StringComparison.Ordinal) ||
+                            kvp.Value.StartsWith("ptr<", StringComparison.Ordinal))
                         {
                             emitted.Add(kvp.Key);
                             continue;

@@ -37,7 +37,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// ("'bool' : illegal type for precision qualifier"), so every kernel with a bool scalar parameter failed on WebGL
         /// (found 2026-10-01 by BoolScalarParam_TrueAndFalse_Arrive).
         /// </summary>
-        private static string GlslUniformPrecision(string glslType) => glslType.StartsWith("bool") || glslType.StartsWith("bvec") ? "" : "highp ";
+        private static string GlslUniformPrecision(string glslType) => glslType.StartsWith("bool", StringComparison.Ordinal) || glslType.StartsWith("bvec", StringComparison.Ordinal) ? "" : "highp ";
 
         #region Fields
 
@@ -378,7 +378,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         {
             if (elementType is not StructureType structType) return false;
             string name = TypeGenerator[structType];
-            if (name.StartsWith("vec") || name.StartsWith("ivec") || name.StartsWith("uvec")) return false;
+            if (name.StartsWith("vec", StringComparison.Ordinal) || name.StartsWith("ivec", StringComparison.Ordinal) || name.StartsWith("uvec", StringComparison.Ordinal)) return false;
             var flatFields = FlattenStructFields(structType);
             _structFieldCounts[key] = flatFields.Count;
             _structFieldTypes[key] = flatFields;
@@ -2046,7 +2046,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         bool needsFlat = glslType != "float";
                         string flatPrefix = needsFlat ? "flat " : "";
                         // GLSL ES 3.0: precision qualifiers are illegal on struct types
-                        string precisionPrefix = glslType.StartsWith("struct_") ? "" : "highp ";
+                        string precisionPrefix = glslType.StartsWith("struct_", StringComparison.Ordinal) ? "" : "highp ";
 
                         int storeCount = _outputStoreCount.GetValueOrDefault(param.Index, 1);
                         if (storeCount > 1)
@@ -2508,7 +2508,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     init = "0";
                 }
                 else if (value.Type is global::ILGPU.IR.Types.StructureType structType
-                    && TypeGenerator[value.Type].StartsWith("struct_"))
+                    && TypeGenerator[value.Type].StartsWith("struct_", StringComparison.Ordinal))
                 {
                     type = TypeGenerator[value.Type];
                     init = GetStructDefaultInitializer(structType);
@@ -4174,7 +4174,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             }
 
             // Float remainder — GLSL ES 3.0 does not support % for floats
-            if (value.Kind == BinaryArithmeticKind.Rem && (leftType == "float" || leftType.StartsWith("float")))
+            if (value.Kind == BinaryArithmeticKind.Rem && (leftType == "float" || leftType.StartsWith("float", StringComparison.Ordinal)))
             {
                 // C# float % truncates (fmod): -7.5f % 2f == -1.5f. floor() gave the floored modulo (0.5).
                 AppendLine($"{prefix}{target} = {left} - {right} * trunc({left} / {right});");

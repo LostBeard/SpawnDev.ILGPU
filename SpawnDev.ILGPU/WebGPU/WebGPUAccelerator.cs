@@ -1408,7 +1408,7 @@ namespace SpawnDev.ILGPU.WebGPU
 
                 // Unwrap SpecializedValue<T> to extract the inner T value
                 if (arg != null && arg.GetType().IsGenericType && 
-                    arg.GetType().Name.StartsWith("SpecializedValue"))
+                    arg.GetType().Name.StartsWith("SpecializedValue", StringComparison.Ordinal))
                 {
                     arg = arg.GetType().GetProperty("Value")!.GetValue(arg);
                 }
@@ -1639,7 +1639,7 @@ namespace SpawnDev.ILGPU.WebGPU
         [DynamicDependency(nameof(global::SpawnDev.ILGPU.BrowserTrimRoots.ViewMembers), typeof(global::SpawnDev.ILGPU.BrowserTrimRoots))]
         [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = global::ILGPU.Util.TrimmingAnnotations.RootedViewMembers)]
         private static PropertyInfo? SpecializedValueProperty(Type t) => _specializedValueProperty.GetOrAdd(t, static tt =>
-            tt.IsGenericType && tt.Name.StartsWith("SpecializedValue") ? tt.GetProperty("Value") : null);
+            tt.IsGenericType && tt.Name.StartsWith("SpecializedValue", StringComparison.Ordinal) ? tt.GetProperty("Value") : null);
 
         /// <summary>
         /// Packs a dispatch's scalar arguments, view element offsets / counts, coalesce field offsets and user

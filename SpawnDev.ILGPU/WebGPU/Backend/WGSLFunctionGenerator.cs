@@ -350,7 +350,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             else
             {
                 // Constructor names in MSIL start with a dot
-                return handleName.StartsWith(".")
+                return handleName.StartsWith('.')
                     ? handleName.Substring(1) + "_" + method.Id
                     : handleName + "_" + method.Id;
             }
@@ -491,7 +491,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 }
                 // WGSL: pointer types (ptr<workgroup, ...>, ptr<storage, ...>, ptr<function, ...>)
                 // are not constructible and cannot be used with 'var'. Use 'let' instead.
-                if (variable.Type.StartsWith("ptr<"))
+                if (variable.Type.StartsWith("ptr<", StringComparison.Ordinal))
                     AppendLine($"let {variable.Name} = p_{param.Id};");
                 else
                     AppendLine($"var {variable.Name} : {variable.Type} = p_{param.Id};");
@@ -1055,7 +1055,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 && _localAllocaVarNames.Contains(source.Name))
             {
                 var ptrType = TypeGenerator[value.Type];
-                if (ptrType.StartsWith("ptr<"))
+                if (ptrType.StartsWith("ptr<", StringComparison.Ordinal))
                 {
                     valueVariables[value] = new Variable($"&{source}", ptrType);
                     return;

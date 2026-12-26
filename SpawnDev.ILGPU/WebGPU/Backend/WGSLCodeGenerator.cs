@@ -30,12 +30,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
     /// </summary>
     public abstract partial class WGSLCodeGenerator : IBackendCodeGenerator<StringBuilder>
     {
-        #region Pre-compiled Regex Patterns
-
-        // Let-to-var hoisting pattern for switch/case block scope fix
-        private static readonly System.Text.RegularExpressions.Regex s_letHoistPattern =
-            new(@"^(\s*)let\s+(v_\d+)\s*=\s*(.+);",
-                System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Compiled);
+        #region Words
 
         /// <summary>Checks if string is all word characters (letters, digits, underscore). Empty returns false.</summary>
         protected static bool IsAllWordChars(string s)
@@ -55,7 +50,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return s.Length > 1 && s[0] == '&' && IsAllWordChars(s.AsSpan(1));
         }
 
-        private static bool IsAllWordChars(ReadOnlySpan<char> s)
+        private protected static bool IsAllWordChars(ReadOnlySpan<char> s)
         {
             for (int i = 0; i < s.Length; i++)
             {
@@ -455,7 +450,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         {
             var name = $"v_{varCounter++}";
             var type = TypeGenerator[value.Type];
-            if (type.StartsWith("ptr<"))
+            if (type.StartsWith("ptr<", StringComparison.Ordinal))
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[DIAG-ALLOCATE] Allocated {name} with ptr type '{type}' for IR value type={value.Type} kind={value.GetType().Name} hash={value.GetHashCode()}");
             var variable = new Variable(name, type);
             valueVariables[value] = variable;
@@ -529,7 +524,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // WGSL: pointer types (ptr<workgroup, ...>, ptr<storage, ...>, ptr<function, ...>)
             // are not constructible and cannot be declared with 'var'. Skip declaration — these
             // are bound via 'let' at the point of assignment or come from function parameters.
-            if (variable.Type.StartsWith("ptr<"))
+            if (variable.Type.StartsWith("ptr<", StringComparison.Ordinal))
             {
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[DIAG-DECLARE] Skipping ptr type declaration for {variable.Name} : {variable.Type}");
                 return;
@@ -852,8 +847,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 // Initialize to zero/default to avoid WGSL "variable used before assignment" errors
                 // though logic should ensure assignment before exit.
-                string zeroVal = returnType.StartsWith("bool") ? "false" : (returnType.StartsWith("f") ? "0.0" : "0");
-                if (returnType.StartsWith("vec")) zeroVal = $"{returnType}()"; // zero init vector
+                string zeroVal = returnType.StartsWith("bool", StringComparison.Ordinal) ? "false" : (returnType.StartsWith('f') ? "0.0" : "0");
+                if (returnType.StartsWith("vec", StringComparison.Ordinal)) zeroVal = $"{returnType}()"; // zero init vector
                 // emu_i64/emu_u64/emu_f64 are type aliases for vec types — use the alias as constructor
                 // which automatically matches the correct component count (vec2 or vec4 depending on mode)
                 if (returnType == "emu_i64" || returnType == "emu_u64" || returnType == "emu_f64") zeroVal = $"{returnType}()";
@@ -876,11 +871,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 string loopCode = Builder.ToString(deferredInsertPosition, Builder.Length - deferredInsertPosition);
                 var hoistedVars = new Dictionary<string, string>(); // name -> inferred type
-                string processed = s_letHoistPattern.Replace(loopCode, match =>
+                string processed = WgslStatements.Replace(loopCode, WgslStatements.NextLet, found =>
                 {
-                    string indent = match.Groups[1].Value;
-                    string varName = match.Groups[2].Value;
-                    string expr = match.Groups[3].Value;
+                    string varName = loopCode[found.Name..found.NameEnd];
+                    if (varName.IndexOf('_', 2) >= 0) return null; // v_1_name: not one of these
+                    string expr = loopCode[found.Value..found.ValueEnd];
 
                     // Infer type from the expression for the var declaration
                     string inferredType = "bool"; // default for comparisons
@@ -888,16 +883,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // that can't be declared as 'var'. Handle based on complexity:
                     // - Simple refs (&identifier): hoist to function scope
                     // - Complex refs (&identifier[index]): keep in block (index may be block-local)
-                    if (expr.TrimStart().StartsWith("&"))
+                    if (expr[0] == '&')
                     {
-                        var trimmed = expr.TrimStart();
-                        if (IsAmpersandWordChars(trimmed))
+                        if (IsAmpersandWordChars(expr))
                         {
-                            VariableBuilder.AppendLine($"    let {varName} = {trimmed};");
+                            VariableBuilder.AppendLine($"    let {varName} = {expr};");
                             return ""; // Remove from case block; hoisted to function scope
                         }
                         // Complex pointer ref — keep as 'let' in the block
-                        return match.Value;
+                        return null;
                     }
                     else if (expr.Contains("f64_from_f32") || expr.Contains("f64_add") || expr.Contains("f64_sub") || expr.Contains("f64_mul") || expr.Contains("f64_div") ||
                              expr.Contains("f64_neg") || expr.Contains("f64_from_ieee754") || expr.Contains("emu_f64(") ||
@@ -950,7 +944,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
                     // WGSL: pointer types are not constructible and can't be declared as 'var'.
                     // Hoist simple identifier pointers; keep complex expressions in block.
-                    if (inferredType.StartsWith("ptr<"))
+                    if (inferredType.StartsWith("ptr<", StringComparison.Ordinal))
                     {
                         bool isSimpleIdent = IsAllWordChars(expr.Trim());
                         if (isSimpleIdent)
@@ -958,7 +952,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             VariableBuilder.AppendLine($"    let {varName} = {expr.Trim()};");
                             return ""; // Remove from case block; hoisted to function scope
                         }
-                        return match.Value; // Keep complex pointer expressions in block
+                        return null; // Keep complex pointer expressions in block
                     }
 
                     if (!hoistedVars.ContainsKey(varName))
@@ -967,7 +961,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     }
 
                     // Convert "let v_N = expr;" to "v_N = expr;" (assignment only)
-                    return $"{indent}{varName} = {expr};";
+                    return $"{loopCode.AsSpan(found.Start, found.Keyword - found.Start)}{varName} = {expr};";
                 });
 
                 // SECOND PASS: substitute uses of complex-pointer-LEA `let` bindings.
@@ -985,17 +979,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // resulting WGSL will fail at compile time with a more specific error and we
                 // can refine the fix at that point.
                 {
-                    var ptrLetPattern = new System.Text.RegularExpressions.Regex(
-                        @"^\s*let\s+(v_\d+)\s*=\s*&\s*(.+?);\s*$",
-                        System.Text.RegularExpressions.RegexOptions.Multiline);
-
                     var ptrLets = new Dictionary<string, string>(); // varName -> deref expression
-                    foreach (System.Text.RegularExpressions.Match m in ptrLetPattern.Matches(processed))
+                    for (int from = 0; WgslStatements.NextLet(processed, from, out var found); from = found.End)
                     {
-                        var name = m.Groups[1].Value;
-                        var deref = m.Groups[2].Value.Trim();
-                        if (!ptrLets.ContainsKey(name))
-                            ptrLets[name] = deref;
+                        var name = processed[found.Name..found.NameEnd];
+                        if (processed[found.Value] == '&' && name.IndexOf('_', 2) < 0 && WgslStatements.EndOfLine(processed, found.End) >= 0)
+                            ptrLets.TryAdd(name, processed[(found.Value + 1)..found.ValueEnd].Trim());
                     }
 
                     foreach (var kvp in ptrLets)
@@ -1008,9 +997,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // (e.g., passing v_X as a pointer arg) resolving inside its own case.
                         // Cross-case `*v_X` uses now substitute to the deref expression
                         // directly and no longer depend on the block-scoped let.
-                        var derefUsePattern = new System.Text.RegularExpressions.Regex(
-                            @"\*" + System.Text.RegularExpressions.Regex.Escape(varName) + @"(?![A-Za-z0-9_])");
-                        processed = derefUsePattern.Replace(processed, "(" + derefExpr + ")");
+                        processed = WgslStatements.ReplaceDereferences(processed, varName, "(" + derefExpr + ")");
                     }
                 }
 
@@ -1671,7 +1658,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             else if ((value.Kind == BinaryArithmeticKind.Div || value.Kind == BinaryArithmeticKind.Rem)
                 && value.IsUnsigned
                 && value.Left.BasicValueType == BasicValueType.Int32
-                && !leftType.StartsWith("vec") && !rightType.StartsWith("vec"))
+                && !leftType.StartsWith("vec", StringComparison.Ordinal) && !rightType.StartsWith("vec", StringComparison.Ordinal))
             {
                 // Same bitcast pattern as Shr. WGSL `i32 / i32` and `i32 % i32` are
                 // SIGNED div/rem; for high-bit-set i32-as-uint operands they produce
@@ -2047,8 +2034,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
 
             // Standard comparison:
-            bool leftIsVec = leftType.StartsWith("vec");
-            bool rightIsVec = rightType.StartsWith("vec");
+            bool leftIsVec = leftType.StartsWith("vec", StringComparison.Ordinal);
+            bool rightIsVec = rightType.StartsWith("vec", StringComparison.Ordinal);
 
             // For unsigned integer comparisons, WGSL operators are type-sensitive:
             // i32 < i32 is signed, u32 < u32 is unsigned.
@@ -2291,8 +2278,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Fix: Handle Vector to Scalar conversion (e.g. i32(vec2)) which WGSL forbids
             var sourceType = TypeGenerator[value.Value.Type];
 
-            bool isVectorSource = sourceType.StartsWith("vec");
-            bool isScalarTarget = !targetType.StartsWith("vec") && !targetType.StartsWith("mat") && !targetType.StartsWith("array")
+            bool isVectorSource = sourceType.StartsWith("vec", StringComparison.Ordinal);
+            bool isScalarTarget = !targetType.StartsWith("vec", StringComparison.Ordinal) && !targetType.StartsWith("mat", StringComparison.Ordinal) && !targetType.StartsWith("array", StringComparison.Ordinal)
                                   && targetType != "emu_f64" && targetType != "emu_i64" && targetType != "emu_u64";
 
             // Detect unsigned source conversion (e.g. uint → float)
@@ -4063,7 +4050,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         {
             var target = Load(value);
             var source = Load(value.Value);
-            if (target.Type.StartsWith("ptr<"))
+            if (target.Type.StartsWith("ptr<", StringComparison.Ordinal))
             {
                 // WGSL pointers cannot be declared with `var` (Declare() skips ptr types
                 // for that reason). Emit a combined declare + initialize via `let` so

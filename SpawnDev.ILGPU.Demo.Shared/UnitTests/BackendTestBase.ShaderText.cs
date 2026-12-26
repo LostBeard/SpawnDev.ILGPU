@@ -72,6 +72,95 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Same("shared memory", string.Join(' ', ShaderText.SharedMemoryUses(text)), string.Join(' ', StShared.Matches(text).Select(m => m.Groups[1].Value)));
         }
 
+        static readonly Regex StLet = new(@"^(\s*)let\s+(v_[0-9]+(?:_\w+)?)\s*=\s*(.+);", RegexOptions.Multiline);
+        static readonly Regex StVar = new(@"^(\s*)var\s+(v_[0-9]+\w*)\s*:\s*([^;=]+?)\s*(?:=\s*(.+?))?\s*;\s*$", RegexOptions.Multiline);
+        static readonly Regex StAssignment = new(@"^\s*(v_\w+)\s*=\s*([^;]+);", RegexOptions.Multiline);
+        static readonly Regex StVariable = new(@"\bvar\s+(v_\w+)\s*:\s*(array<)?");
+        static readonly Regex StVariableType = new(@"\bvar\s+(v_\w+)\s*:\s*([\w<>]+)\s*;");
+        static readonly Regex StAddress = new(@"^\s*let\s+(v_\w+)\s*=\s*(&[^;]+);", RegexOptions.Multiline);
+
+        // The scanner of the passes behind the code generation against the expressions they used until 5.4.100
+        static void StCompareStatements(string what, string text)
+        {
+            void Same(string pass, IEnumerable<string> got, IEnumerable<string> want)
+            {
+                string[] g = got.ToArray(), w = want.ToArray();
+                for (int i = 0; i < Math.Max(g.Length, w.Length); i++)
+                    if (i >= g.Length || i >= w.Length || g[i] != w[i])
+                        throw new Exception($"{what}, {pass} {i}: {(i < g.Length ? g[i] : "nothing")}, expected {(i < w.Length ? w[i] : "nothing")}\n{(text.Length < 2000 ? text : "")}");
+            }
+            IEnumerable<WgslStatements.Statement> All(WgslStatements.Finder next)
+            {
+                for (int from = 0; next(text, from, out var s); from = s.End) yield return s;
+            }
+            string Told(int start, int end, params string[] parts) => $"{start}..{end} [{string.Join("] [", parts)}]";
+            Same("let", All(WgslStatements.NextLet).Select(s => Told(s.Start, s.End, text[s.Start..s.Keyword], text[s.Name..s.NameEnd], text[s.Value..s.ValueEnd])),
+                StLet.Matches(text).Select(m => Told(m.Index, m.Index + m.Length, m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value)));
+            Same("var", All(WgslStatements.NextVar).Select(s => Told(s.Start, s.End, text[s.Start..s.Keyword], text[s.Name..s.NameEnd], text[s.Type..s.TypeEnd], s.Value < 0 ? "" : text[s.Value..s.ValueEnd])),
+                StVar.Matches(text).Select(m => Told(m.Index, m.Index + m.Length, m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value)));
+            Same("assignment", All(WgslStatements.NextAssignment).Select(s => Told(s.Start, s.End, text[s.Name..s.NameEnd], text[s.Value..s.ValueEnd])),
+                StAssignment.Matches(text).Select(m => Told(m.Index, m.Index + m.Length, m.Groups[1].Value, m.Groups[2].Value)));
+
+            int typesFrom = text.IndexOf('\n', text.Length / 3) + 1;
+            HashSet<string> names = new(), arrays = new(), whole = new(), partial = new();
+            Dictionary<string, string> types = new(), wantTypes = new();
+            WgslStatements.Variables(text, typesFrom, names, arrays, types);
+            foreach (Match m in StVariableType.Matches(text[typesFrom..])) wantTypes[m.Groups[1].Value] = m.Groups[2].Value;
+            var variables = StVariable.Matches(text);
+            Same("variables", names, variables.Select(m => m.Groups[1].Value).Distinct());
+            Same("arrays", arrays, variables.Where(m => m.Groups[2].Success).Select(m => m.Groups[1].Value).Distinct());
+            Same("types", types.Select(t => $"{t.Key} {t.Value}"), wantTypes.Select(t => $"{t.Key} {t.Value}"));
+            WgslStatements.Addresses(text, whole, partial);
+            var addresses = StAddress.Matches(text).Select(m => (Name: m.Groups[1].Value, Whole: Regex.IsMatch(m.Groups[2].Value.Trim(), @"^&\w+$"))).ToArray();
+            Same("addresses", whole, addresses.Where(a => a.Whole).Select(a => a.Name).Distinct());
+            Same("addresses of parts", partial, addresses.Where(a => !a.Whole).Select(a => a.Name).Distinct());
+
+            Same("replaced let", new[] { WgslStatements.Replace(text, WgslStatements.NextLet, s => text[s.Name] == 'v' && text[s.NameEnd - 1] == '5' ? null : $"<{text[s.Name..s.NameEnd]}>") },
+                new[] { StLet.Replace(text, m => m.Groups[2].Value.EndsWith('5') ? m.Value : $"<{m.Groups[2].Value}>") });
+            Same("dereference", new[] { WgslStatements.ReplaceDereferences(text, "v_1", "(x)") }, new[] { Regex.Replace(text, @"\*v_1(?![A-Za-z0-9_])", "(x)") });
+        }
+
+        [TestMethod]
+        public async Task WgslStatements_MatchTheRegularExpressions() => await RunTest(async accelerator =>
+        {
+            await Task.CompletedTask;
+            var random = new Random(7);
+            string One(params string[] of) => of[random.Next(of.Length)];
+            string Name() => One("v_1", "v_1", "v_12", "v_5", "v_305", "v_12_f0", "v_3_", "v_7abc", "v_", "v_x1", "xv_1", "param1", "_k_0");
+            string Type() => One("i32", "i32", "f32", "vec2<f32>", "array<f32, 4>", "array<array<i32, 2>, 4>", "ptr<function, i32>", "atomic<u32>");
+            string Value() => One("&v_5", "&v_5[v_12]", "&param1", "&param1 ", "v_1", "v_12 + v_3", "*v_1 * *v_12", "(*v_1)[3]", "select(1, 0, v_1 == v_12)", "a; b", "i32(1)", "0.0", "vec2<f32>(0.0, v_1)", "x = 3", "*v_1");
+            string Line() => One("", "    ", "        ", "\t", " ") + random.Next(12) switch
+            {
+                0 or 1 or 2 => $"let {Name()} = {Value()};",
+                3 => $"let {Name()} : {Type()} = {Value()};",
+                4 => $"var {Name()} : {Type()};",
+                5 => $"var {Name()} : {Type()} = {Value()};",
+                6 or 7 => $"{Name()} = {Value()};",
+                8 => One("if (v_1 == v_5) {", "}", "} else {", "loop {", "for (var i = 0; i < 4; i = i + 1) {"),
+                9 => One("// v_1 = v_5; let v_1 = 3;", "// var v_1 : i32;", "return;", $"{Name()}[3] = {Value()};", $"{Name()} += {Value()};", "f(v_1);"),
+                _ => "",
+            } + One("", "", "", "", " // note; more", " // note", $" {Name()} = 2;", "  ") + One("\n", "\n", "\n", "\r\n");
+            for (int round = 0; round < 3000; round++)
+            {
+                var text = string.Concat(Enumerable.Range(0, random.Next(1, 12)).Select(_ => Line()));
+                StCompareStatements($"text {round}", random.Next(4) == 0 ? text.TrimEnd() : text);
+            }
+
+            // and what real kernels look like
+            if (accelerator.AcceleratorType != AcceleratorType.WebGPU) return;
+            var texts = new List<string>();
+            Action<string, string, WGSLEntry> handler = (_, wgsl, _) => texts.Add(wgsl);
+            WebGPUBackend.OnShaderCompiled += handler;
+            try
+            {
+                accelerator.CreateRadixSort<double, Stride1D.Dense, DescendingDouble>();
+                accelerator.CreateScan<int, Stride1D.Dense, Stride1D.Dense, MaxInt32>(ScanKind.Exclusive);
+            }
+            finally { WebGPUBackend.OnShaderCompiled -= handler; }
+            if (texts.Count == 0) throw new Exception("no shader was compiled");
+            foreach (var text in texts) StCompareStatements("a shader", text);
+        });
+
         [TestMethod]
         public async Task ShaderText_SearchesMatchTheRegularExpressions() => await RunTest(async accelerator =>
         {

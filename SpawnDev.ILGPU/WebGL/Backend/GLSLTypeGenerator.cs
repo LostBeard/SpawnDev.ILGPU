@@ -240,10 +240,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                         kvp.Value == "uint" ||
                         kvp.Value == "float" ||
                         kvp.Value == "bool" ||
-                        kvp.Value.StartsWith("vec") ||
-                        kvp.Value.StartsWith("ivec") ||
-                        kvp.Value.StartsWith("uvec") ||
-                        kvp.Value.StartsWith("mat"))
+                        kvp.Value.StartsWith("vec", StringComparison.Ordinal) ||
+                        kvp.Value.StartsWith("ivec", StringComparison.Ordinal) ||
+                        kvp.Value.StartsWith("uvec", StringComparison.Ordinal) ||
+                        kvp.Value.StartsWith("mat", StringComparison.Ordinal))
                         continue;
 
                     if (skipTypeIds != null && skipTypeIds.Contains(structType.Id))

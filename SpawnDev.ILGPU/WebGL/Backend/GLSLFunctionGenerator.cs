@@ -182,7 +182,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             {
                 string init;
                 if (Method.ReturnType is global::ILGPU.IR.Types.StructureType structType
-                    && returnType.StartsWith("struct_"))
+                    && returnType.StartsWith("struct_", StringComparison.Ordinal))
                 {
                     init = GetStructDefaultInitializer(structType);
                 }

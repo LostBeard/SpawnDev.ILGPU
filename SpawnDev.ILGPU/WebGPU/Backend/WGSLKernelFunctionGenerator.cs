@@ -22,47 +22,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 {
     internal sealed partial class WGSLKernelFunctionGenerator : WGSLCodeGenerator
     {
-        #region Pre-compiled Regex Patterns
-
-        // SOURCE-GENERATED ([GeneratedRegex]), not RegexOptions.Compiled: Compiled needs Reflection.Emit, which browser
-        // WebAssembly does not have, so those patterns ran on the regex INTERPRETER. MEASURED 2026-10-04 (cold Anaglyphohol
-        // start, AOT, CPU profile): ~80 ms of the 937 ms the page spent compiling kernels was interpreted Regex.Replace.
-        // The generated matchers are plain C# - AOT-compiled with the rest of the app, same semantics.
-
-        // Let-to-var hoisting for inlined helper functions (matches v_N and v_N_suffix names)
-        private static readonly System.Text.RegularExpressions.Regex s_inlineLetPattern = InlineLetPattern();
-        [System.Text.RegularExpressions.GeneratedRegex(@"^(\s*)let\s+(v_\d+(?:_\w+)?)\s*=\s*(.+);",
-            System.Text.RegularExpressions.RegexOptions.Multiline)]
-        private static partial System.Text.RegularExpressions.Regex InlineLetPattern();
-
-        // Var declaration hoisting to function scope
-        private static readonly System.Text.RegularExpressions.Regex s_varHoistPattern = VarHoistPattern();
-        [System.Text.RegularExpressions.GeneratedRegex(@"^(\s*)var\s+(v_\d+\w*)\s*:\s*([^;=]+?)\s*(?:=\s*(.+?))?\s*;\s*$",
-            System.Text.RegularExpressions.RegexOptions.Multiline)]
-        private static partial System.Text.RegularExpressions.Regex VarHoistPattern();
-
-        // "var v_N : type;" declarations (the declared-type map)
-        [System.Text.RegularExpressions.GeneratedRegex(@"\bvar\s+(v_\w+)\s*:\s*([\w<>]+)\s*;")]
-        private static partial System.Text.RegularExpressions.Regex VarDeclPattern();
-
-        // the name a "let name =" line declares
-        [System.Text.RegularExpressions.GeneratedRegex(@"^\s*let\s+(\w+)\s*=")]
-        private static partial System.Text.RegularExpressions.Regex LetNamePattern();
-
-        // "v_N = expr;" assignments
-        [System.Text.RegularExpressions.GeneratedRegex(@"(?m)^\s*(v_\w+)\s*=\s*([^;]+);")]
-        private static partial System.Text.RegularExpressions.Regex AssignPattern();
-
-        // "var v_N : type" declarations, with or without an initializer (group 1 = name, group 2 set when the type is an array)
-        [System.Text.RegularExpressions.GeneratedRegex(@"\bvar\s+(v_\w+)\s*:\s*(array<)?")]
-        private static partial System.Text.RegularExpressions.Regex VarDeclAnyPattern();
-
-        // "let v_N = &...;" pointer-alias bindings (group 1 = name, group 2 = the &-expression)
-        [System.Text.RegularExpressions.GeneratedRegex(@"(?m)^\s*let\s+(v_\w+)\s*=\s*(&[^;]+);")]
-        private static partial System.Text.RegularExpressions.Regex PointerLetPattern();
-
-        #endregion
-
         #region Instance
 
         private HashSet<int> _atomicParameters = new HashSet<int>();
@@ -3758,30 +3717,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 }
 #endif
 
-                if (removedCount > 0)
-                {
-                    Builder.Remove(signatureInsertPosition, Builder.Length - signatureInsertPosition);
-                    for (int li = 0; li < lines.Length; li++)
-                    {
-                        if (lines[li] != null)
-                        {
-                            if (li > 0 && Builder.Length > signatureInsertPosition)
-                                Builder.Append('\n');
-                            Builder.Append(lines[li]);
-                        }
-                    }
-                    if (WebGPUBackend.VerboseLogging)
-                        WebGPUBackend.Log($"[DeadVarElim] Removed {removedCount} unused declarations");
-                }
-            }
+                if (removedCount > 0 && WebGPUBackend.VerboseLogging)
+                    WebGPUBackend.Log($"[DeadVarElim] Removed {removedCount} unused declarations");
 
-            // PHASE 5: single-assignment hoisted vars become lets at their assignment (Tint's module step costs vars x
-            // branches; see ConvertSingleAssignmentVarsToLet). PHASE 6: each constant is written once, behind the signature.
-            {
-                var lines = Builder.ToString(signatureInsertPosition, Builder.Length - signatureInsertPosition).Split('\n');
+                // PHASE 5: single-assignment hoisted vars become lets at their assignment (Tint's module step costs vars x
+                // branches; see ConvertSingleAssignmentVarsToLet). PHASE 6: each constant is written once, behind the signature.
                 int converted = ConvertSingleAssignmentVarsToLet(lines);
                 string constants = WgslLiterals.Merge(lines);
-                if (converted > 0 || constants.Length > 0)
+                if (removedCount > 0 || converted > 0 || constants.Length > 0)
                 {
                     Builder.Remove(signatureInsertPosition, Builder.Length - signatureInsertPosition);
                     Builder.Append(lines[0]); // the placeholder of the signature
@@ -3928,11 +3871,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // missing-decl operand (the inlined-helper temps chain: v_a = acc+bias (f32);
                 // v_b = v_a * v_c (f32); ...). Without it, the 2nd+ link falls back to the i32 default.
                 var missingDeclInferredTypes = new Dictionary<string, string>(System.StringComparer.Ordinal);
-                foreach (System.Text.RegularExpressions.Match dm in
-                    VarDeclPattern().Matches(generatedCode))
-                {
-                    missingDeclInferredTypes[dm.Groups[1].Value] = dm.Groups[2].Value;
-                }
                 // Every name bound as a pointer alias (`let v_N = &x;`) anywhere in the body. A later `let v_M = v_N;`
                 // (a SubView of a view parameter, a plain alias of a view) copies a POINTER, which WGSL cannot assign to
                 // a `var`, so it must stay a `let`. _viewPointerVarNames only knows the struct-field view pointers: the
@@ -3946,36 +3884,27 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 var blockLocalPtrAliases = new HashSet<string>(System.StringComparer.Ordinal);
                 // The scan covers everything emitted so far, not just the body after codeGenStartPosition: the view
                 // parameter aliases (`let v_2487 = &param8;`) are emitted ahead of it.
-                foreach (System.Text.RegularExpressions.Match pm in PointerLetPattern().Matches(Builder.ToString()))
-                {
-                    if (IsAmpersandWordChars(pm.Groups[2].Value.Trim()))
-                        simplePtrAliases.Add(pm.Groups[1].Value);
-                    else
-                        blockLocalPtrAliases.Add(pm.Groups[1].Value);
-                }
+                string everything = Builder.ToString();
+                WgslStatements.Addresses(everything, simplePtrAliases, blockLocalPtrAliases);
                 // Names that already have a `var v_N : type` declaration in the text, and the subset that are local
                 // arrays. A SubView of a LOCAL array (`view.SubView(...)` on a LocalMemory/stackalloc view) registers its
                 // target in declaredVariables but has no declaration; see the safety net below.
                 var declaredByText = new HashSet<string>(System.StringComparer.Ordinal);
                 var localArrayVars = new HashSet<string>(System.StringComparer.Ordinal);
-                foreach (System.Text.RegularExpressions.Match vm in VarDeclAnyPattern().Matches(Builder.ToString()))
-                {
-                    declaredByText.Add(vm.Groups[1].Value);
-                    if (vm.Groups[2].Success)
-                        localArrayVars.Add(vm.Groups[1].Value);
-                }
+                WgslStatements.Variables(everything, codeGenStartPosition, declaredByText, localArrayVars, missingDeclInferredTypes);
+                Dictionary<string, string> typeOfVariable = null; // name -> type of valueVariables, when a declaration is missing
                 bool anyReplacements = false;
-                string processed = s_inlineLetPattern.Replace(generatedCode, match =>
+                string processed = WgslStatements.Replace(generatedCode, WgslStatements.NextLet, found =>
                 {
-                    string indent = match.Groups[1].Value;
-                    string varName = match.Groups[2].Value;
-                    string expr = match.Groups[3].Value;
+                    string varName = generatedCode[found.Name..found.NameEnd];
+                    string expr = generatedCode[found.Value..found.ValueEnd];
+                    string exprTrimmed = expr.Trim();
 
                     // A copy of a pointer into block-local state must stay where its source is.
-                    if (blockLocalPtrAliases.Contains(expr.Trim()))
+                    if (blockLocalPtrAliases.Contains(exprTrimmed))
                     {
                         blockLocalPtrAliases.Add(varName);
-                        return match.Value;
+                        return null;
                     }
 
                     // Pointer aliases (expressions starting with '&') can't be declared as 'var'
@@ -3984,10 +3913,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // function scope. ONLY hoist simple pointer aliases like &v_67 (references to
                     // module-scope shared memory). DO NOT hoist indexed expressions like &v_66[v_82]
                     // since those depend on block-local variables.
-                    if (expr.TrimStart().StartsWith("&") || simplePtrAliases.Contains(expr.Trim()))
+                    if (expr[0] == '&' || simplePtrAliases.Contains(exprTrimmed))
                     {
-                        var trimmed = expr.TrimStart();
-                        if (simplePtrAliases.Contains(expr.Trim()))
+                        var trimmed = expr;
+                        if (simplePtrAliases.Contains(exprTrimmed))
                         {
                             // The RHS is a pointer alias variable (e.g. v_27_f0, which is 'let v_27_f0 = &param1_f0;').
                             // WGSL cannot assign pointers to 'var' variables — keep as 'let' and hoist to function scope.
@@ -4007,7 +3936,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                             return ""; // Remove from case block; will be emitted at function scope
                         }
                         // Complex pointer expression (e.g. &v_66[v_82]) — keep as-is in block
-                        return match.Value;
+                        return null;
                     }
 
                     // Safety net: a name registered in declaredVariables WITHOUT a declaration anywhere in the text
@@ -4016,9 +3945,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // Vp9FrameSequentialEncodeKernel.EncodeWavefrontBatchKernel: SubView of a local array). The source is
                     // a function-scope local array, so the alias is its address; hoisted like the other pointer aliases.
                     if (declaredVariables.Contains(varName) && !declaredByText.Contains(varName)
-                        && localArrayVars.Contains(expr.Trim()))
+                        && localArrayVars.Contains(exprTrimmed))
                     {
-                        hoistedLetDeclarations.Add($"    let {varName} = &{expr.Trim()};");
+                        hoistedLetDeclarations.Add($"    let {varName} = &{exprTrimmed};");
                         _viewPointerVarNames.Add(varName);
                         simplePtrAliases.Add(varName);
                         anyReplacements = true;
@@ -4035,14 +3964,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         string inferredType = InferWgslType(expr);
 
                         // Try valueVariables lookup for more accurate type
-                        foreach (var kvp in valueVariables)
+                        if (typeOfVariable == null)
                         {
-                            if (kvp.Value.Name == varName)
-                            {
-                                inferredType = kvp.Value.Type;
-                                break;
-                            }
+                            typeOfVariable = new(valueVariables.Count, StringComparer.Ordinal);
+                            foreach (var kvp in valueVariables) typeOfVariable.TryAdd(kvp.Value.Name, kvp.Value.Type);
                         }
+                        if (typeOfVariable.TryGetValue(varName, out var typeOfName)) inferredType = typeOfName;
 
                         // RHS-lookup fallback: when `expr` is a bare identifier naming
                         // another tracked variable, inherit THAT variable's type instead
@@ -4054,18 +3981,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // alloca's array type preserves indexability. Without this, the
                         // subsequent `*&v_X[i] = ...;` stores write into a scalar and get
                         // silently discarded (Tuvok's 2026-04-24 VP9 iDCT 8x8 report).
-                        var exprTrimmed = expr.Trim();
-                        if (IsSimpleIdentifier(exprTrimmed))
-                        {
-                            foreach (var kvp in valueVariables)
-                            {
-                                if (kvp.Value.Name == exprTrimmed)
-                                {
-                                    inferredType = kvp.Value.Type;
-                                    break;
-                                }
-                            }
-                        }
+                        if (IsSimpleIdentifier(exprTrimmed) && typeOfVariable.TryGetValue(exprTrimmed, out var typeOfSource))
+                            inferredType = typeOfSource;
 
                         // Binary-arithmetic operand-type lookup: InferWgslType defaults
                         // arithmetic (A + B, A * B, ...) to i32 from expression SHAPE alone,
@@ -4076,7 +3993,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         // ("cannot assign f32 to i32"). Bug #3 (FusedRegBlockedLinearActivation),
                         // 2026-06-09.
                         if (inferredType == "i32"
-                            && TryInferArithmeticOperandType(exprTrimmed, missingDeclInferredTypes, out var arithOperandType))
+                            && TryInferArithmeticOperandType(exprTrimmed, missingDeclInferredTypes, typeOfVariable, out var arithOperandType))
                         {
                             inferredType = arithOperandType;
                         }
@@ -4086,7 +4003,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
                         // WGSL: pointer types are not constructible and can't be declared
                         // as 'var'. They will be bound as 'let' at their point of use.
-                        if (!inferredType.StartsWith("ptr<"))
+                        if (!inferredType.StartsWith("ptr<", StringComparison.Ordinal))
                         {
                             if (WebGPU.Backend.WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[DIAG-MISSING-DECL] Adding var {varName} : {inferredType}");
                             missingDeclarations.Add($"    var {varName} : {inferredType};");
@@ -4099,7 +4016,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     }
 
                     // Convert "let v_N = expr;" to "v_N = expr;" (assignment only)
-                    return $"{indent}{varName} = {expr};";
+                    return $"{generatedCode.AsSpan(found.Start, found.Keyword - found.Start)}{varName} = {expr};";
                 });
 
                 if (anyReplacements)
@@ -4124,8 +4041,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         var hoistedByName = new Dictionary<string, string>(System.StringComparer.Ordinal);
                         foreach (var decl in hoistedLetDeclarations)
                         {
-                            var m = LetNamePattern().Match(decl);
-                            string name = m.Success ? m.Groups[1].Value : decl;
+                            const int NameAt = 8; // "    let name = "
+                            string name = decl[NameAt..decl.IndexOf(' ', NameAt)];
                             if (hoistedByName.TryGetValue(name, out var previous))
                             {
                                 if (previous.Trim() != decl.Trim())
@@ -4164,23 +4081,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 string code = Builder.ToString(codeGenStartPosition, Builder.Length - codeGenStartPosition);
 
-                var hoistedVars = new Dictionary<string, string>();
+                var hoistedVars = new Dictionary<string, string>(StringComparer.Ordinal);
 
-                string hoisted = s_varHoistPattern.Replace(code, match =>
+                string hoisted = WgslStatements.Replace(code, WgslStatements.NextVar, found =>
                 {
-                    string indent = match.Groups[1].Value;
-                    string varName = match.Groups[2].Value;
-                    string varType = match.Groups[3].Value.Trim();
-                    bool hasInit = match.Groups[4].Success && match.Groups[4].Value.Length > 0;
-                    string initExpr = hasInit ? match.Groups[4].Value : null;
-
-                    if (!hoistedVars.ContainsKey(varName))
-                        hoistedVars[varName] = varType;
-
-                    if (hasInit)
-                        return $"{indent}{varName} = {initExpr};";
-
-                    return "";
+                    string varName = code[found.Name..found.NameEnd];
+                    hoistedVars.TryAdd(varName, code[found.Type..found.TypeEnd]);
+                    return found.Value < 0 ? "" : $"{code.AsSpan(found.Start, found.Keyword - found.Start)}{varName} = {code.AsSpan(found.Value, found.ValueEnd - found.Value)};";
                 });
 
                 // Bug #3 fixpoint: a temp declared `i32` but assigned binary ARITHMETIC whose
@@ -4196,32 +4103,33 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // is exactly why the f32 operand v_10015 was invisible). Corrections update both
                     // maps so the chain resolves in any order.
                     var allKnownTypes = new Dictionary<string, string>(hoistedVars, System.StringComparer.Ordinal);
-                    foreach (System.Text.RegularExpressions.Match pm in
-                        s_varHoistPattern.Matches(Builder.ToString(0, codeGenStartPosition)))
-                    {
-                        allKnownTypes[pm.Groups[2].Value] = pm.Groups[3].Value.Trim();
-                    }
-                    var s_assignRe = AssignPattern();
+                    string head = Builder.ToString(0, codeGenStartPosition);
+                    for (int from = 0; WgslStatements.NextVar(head, from, out var declared); from = declared.End)
+                        allKnownTypes[head[declared.Name..declared.NameEnd]] = head[declared.Type..declared.TypeEnd];
+                    // the assignments of arithmetic to a variable that is an i32 so far, with their operands
                     var arithOps = new[] { " + ", " - ", " * ", " / ", " % " };
-                    bool changed = true;
+                    var assignments = new List<(string Name, string[] Operands)>();
+                    var typeByName = hoistedVars.GetAlternateLookup<ReadOnlySpan<char>>();
+                    for (int from = 0; WgslStatements.NextAssignment(hoisted, from, out var assignment); from = assignment.End)
+                    {
+                        if (!typeByName.TryGetValue(hoisted.AsSpan(assignment.Name, assignment.NameEnd - assignment.Name), out var name, out var lhsType) || lhsType != "i32")
+                            continue;
+                        var rhs = hoisted[assignment.Value..assignment.ValueEnd];
+                        if (rhs.Contains("==") || rhs.Contains("i32(")) continue;
+                        if (rhs.Contains(" + ") || rhs.Contains(" - ") || rhs.Contains(" * ") || rhs.Contains(" / ") || rhs.Contains(" % "))
+                            assignments.Add((name, Array.ConvertAll(rhs.Split(arithOps, StringSplitOptions.RemoveEmptyEntries), op => op.Trim().Trim('(', ')').Trim())));
+                    }
+                    bool changed = assignments.Count > 0;
                     while (changed)
                     {
                         changed = false;
-                        foreach (System.Text.RegularExpressions.Match am in s_assignRe.Matches(hoisted))
+                        foreach (var (lhs, operands) in assignments)
                         {
-                            var lhs = am.Groups[1].Value;
-                            if (!hoistedVars.TryGetValue(lhs, out var lhsType) || lhsType != "i32")
-                                continue;
-                            var rhs = am.Groups[2].Value;
-                            if (rhs.Contains("==") || rhs.Contains("i32(")) continue;
-                            if (!(rhs.Contains(" + ") || rhs.Contains(" - ") || rhs.Contains(" * ")
-                                  || rhs.Contains(" / ") || rhs.Contains(" % ")))
-                                continue;
-                            foreach (var op in rhs.Split(arithOps, System.StringSplitOptions.RemoveEmptyEntries))
+                            if (hoistedVars[lhs] != "i32") continue;
+                            foreach (var tok in operands)
                             {
-                                var tok = op.Trim().Trim('(', ')').Trim();
                                 if (allKnownTypes.TryGetValue(tok, out var ot)
-                                    && ot != "i32" && ot != "bool" && !ot.StartsWith("ptr<"))
+                                    && ot != "i32" && ot != "bool" && !ot.StartsWith("ptr<", StringComparison.Ordinal))
                                 {
                                     hoistedVars[lhs] = ot;
                                     allKnownTypes[lhs] = ot;
@@ -4257,59 +4165,44 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// as a reference for the lines after it. Returns the number removed; removed lines become null.
         /// </summary>
         /// <remarks>
-        /// One tokenizing pass + a per-identifier count of the lines that mention it. The previous form searched every
-        /// line for every declaration (O(declarations x body)): MEASURED 2026-10-04 in a cold Anaglyphohol start (DAv3,
-        /// AOT, CPU profile) it was ~150-250 ms of the 937 ms the page spent compiling kernels.
+        /// The lines that mention a declared name are counted once for all of them. The first form searched every line for every
+        /// declaration (O(declarations x body)): MEASURED 2026-10-04 in a cold Anaglyphohol start (DAv3, AOT, CPU profile) it was
+        /// ~150-250 ms of the 937 ms the page spent compiling kernels. Only the declared names are counted since 5.4.101.
         /// </remarks>
         private static int EliminateDeadVarDeclarations(string[] lines)
         {
-            // identifiers of each line (distinct), and how many lines mention each identifier
-            var lineWords = new HashSet<string>[lines.Length];
-            var linesMentioning = new Dictionary<string, int>(StringComparer.Ordinal);
+            Dictionary<string, (int Lines, int Last)> mentions = null; // of each declared name; Last: the last line counted
+            var declares = new string[lines.Length];
             for (int li = 0; li < lines.Length; li++)
+                if ((declares[li] = DeadVarCandidate(lines[li])) != null)
+                    (mentions ??= new(StringComparer.Ordinal))[declares[li]] = (0, -1);
+            if (mentions == null) return 0;
+
+            var byName = mentions.GetAlternateLookup<ReadOnlySpan<char>>();
+            void Count(int li, int change, int mark)
             {
                 var line = lines[li];
-                if (line == null) continue;
-                HashSet<string> words = null;
-                int i = 0;
-                while (i < line.Length)
+                for (int at = 0; (at = line.IndexOf("v_", at, StringComparison.Ordinal)) >= 0;)
                 {
-                    if (!IsWordChar(line[i])) { i++; continue; }
-                    int start = i;
-                    while (i < line.Length && IsWordChar(line[i])) i++;
-                    var word = line.Substring(start, i - start);
-                    words ??= new HashSet<string>(StringComparer.Ordinal);
-                    if (words.Add(word))
-                        linesMentioning[word] = linesMentioning.TryGetValue(word, out int c) ? c + 1 : 1;
+                    int start = at;
+                    at += 2;
+                    while (at < line.Length && IsWordChar(line[at])) at++;
+                    if (start > 0 && IsWordChar(line[start - 1])) continue;
+                    var name = line.AsSpan(start, at - start);
+                    if (byName.TryGetValue(name, out var m) && m.Last != mark) byName[name] = (m.Lines + change, mark);
                 }
-                lineWords[li] = words;
             }
+            for (int li = 0; li < lines.Length; li++)
+                if (lines[li] != null) Count(li, 1, li);
 
             int removedCount = 0;
             for (int li = 0; li < lines.Length; li++)
             {
-                string varName = DeadVarCandidate(lines[li]);
-                if (varName == null) continue;
-                bool referenced;
-                if (IsWordOnly(varName))
-                {
-                    // mentioned by a line other than this declaration (which mentions it as a whole word itself)
-                    linesMentioning.TryGetValue(varName, out int mentions);
-                    bool selfMentions = lineWords[li] != null && lineWords[li].Contains(varName);
-                    referenced = mentions - (selfMentions ? 1 : 0) > 0;
-                }
-                else
-                {
-                    // a name with a non-word character is never one token: fall back to the substring scan
-                    referenced = false;
-                    for (int lj = 0; lj < lines.Length && !referenced; lj++)
-                        if (lj != li && lines[lj] != null && ContainsWordBoundary(lines[lj], varName)) referenced = true;
-                }
-                if (referenced) continue;
+                // the declaration mentions its name itself
+                if (declares[li] is not string name || mentions[name].Lines > 1) continue;
+                Count(li, -1, lines.Length + li);
                 lines[li] = null;
                 removedCount++;
-                if (lineWords[li] != null)
-                    foreach (var word in lineWords[li]) linesMentioning[word]--;
             }
             return removedCount;
         }
@@ -4341,13 +4234,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var blockOfLine = new int[lines.Length];
             int current = 0;
             var info = new Dictionary<string, LetCandidate>(StringComparer.Ordinal);
-            LetCandidate Get(string name)
+            var infoByName = info.GetAlternateLookup<ReadOnlySpan<char>>();
+            LetCandidate Get(ReadOnlySpan<char> name)
             {
-                if (!info.TryGetValue(name, out var c))
-                {
-                    c = new LetCandidate();
-                    info[name] = c;
-                }
+                if (!infoByName.TryGetValue(name, out var c))
+                    infoByName[name] = c = new LetCandidate();
                 return c;
             }
             for (int li = 0; li < lines.Length; li++)
@@ -4357,34 +4248,34 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 if (line == null) continue;
                 int comment = line.IndexOf("//", StringComparison.Ordinal);
                 int end = comment >= 0 ? comment : line.Length;
-                var decl = s_varHoistPattern.Match(line);
-                string declared = null;
-                if (decl.Success)
+                var declared = default(ReadOnlySpan<char>);
+                if (WgslStatements.NextVar(line, 0, out var decl))
                 {
-                    declared = decl.Groups[2].Value;
+                    declared = line.AsSpan(decl.Name, decl.NameEnd - decl.Name);
                     var c = Get(declared);
                     c.Declarations++;
                     c.DeclLine = li;
-                    c.DeclType = decl.Groups[3].Value.Trim();
+                    c.DeclType = line[decl.Type..decl.TypeEnd];
                     // an initializer naming another value is a real computation, not the hoisted zero
-                    if (decl.Groups[4].Success && decl.Groups[4].Value.Contains("v_", StringComparison.Ordinal))
+                    if (decl.Value >= 0 && line.AsSpan(decl.Value, decl.ValueEnd - decl.Value).Contains("v_", StringComparison.Ordinal))
                         c.Disqualified = true;
                 }
                 int i = 0;
                 while (i < end)
                 {
-                    char ch = line[i];
+                    int skip = line.AsSpan(i, end - i).IndexOfAny('{', '}', 'v');
+                    if (skip < 0) break;
+                    char ch = line[i += skip];
                     if (ch == '{') { blockParent.Add(current); current = blockParent.Count - 1; i++; continue; }
                     if (ch == '}') { if (current > 0) current = blockParent[current]; i++; continue; }
-                    if (!IsWordChar(ch)) { i++; continue; }
                     int start = i;
                     while (i < end && IsWordChar(line[i])) i++;
-                    if (i - start < 3 || line[start] != 'v' || line[start + 1] != '_' || !char.IsDigit(line[start + 2]))
+                    if (i - start < 3 || line[start + 1] != '_' || !char.IsDigit(line[start + 2]))
                         continue;
                     if (start > 0 && IsWordChar(line[start - 1]))
                         continue;
-                    var name = line.Substring(start, i - start);
-                    if (name == declared) continue; // the declaration itself
+                    var name = line.AsSpan(start, i - start);
+                    if (name.SequenceEqual(declared)) continue; // the declaration itself
                     var cand = Get(name);
                     // what precedes / follows the token (spaces skipped)
                     int before = start - 1;
@@ -4482,18 +4373,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>The variable a "var v_N :" / "var v_N_suffix :" declaration line declares, else null.</summary>
         private static string DeadVarCandidate(string line)
         {
-            if (line == null) return null;
-            var trimmed = line.TrimStart();
-            if (!trimmed.StartsWith("var v_")) return null;
-            int nameEnd = trimmed.IndexOfAny(s_varNameEnd, 4);
-            return nameEnd > 4 ? trimmed.Substring(4, nameEnd - 4) : null;
-        }
-        private static readonly char[] s_varNameEnd = { ' ', ':' };
-
-        private static bool IsWordOnly(string s)
-        {
-            foreach (var c in s) if (!IsWordChar(c)) return false;
-            return s.Length > 0;
+            var trimmed = line.AsSpan().TrimStart();
+            if (!trimmed.StartsWith("var v_", StringComparison.Ordinal)) return null;
+            trimmed = trimmed[4..];
+            int nameEnd = trimmed.IndexOfAny(' ', ':');
+            return nameEnd > 0 && IsAllWordChars(trimmed[..nameEnd]) ? trimmed[..nameEnd].ToString() : null;
         }
 
 #if DEAD_VAR_ELIM_CHECK
@@ -4515,7 +4399,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
             return removedCount;
         }
-#endif
 
         /// <summary>
         /// Checks if <paramref name="text"/> contains <paramref name="word"/> as a
@@ -4538,6 +4421,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
             return false;
         }
+#endif
 
         private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
@@ -4580,8 +4464,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// shape-only <c>i32</c> guess for float/u32 arithmetic (e.g. FusedActivate's
         /// <c>v = acc + bias</c>). Returns false when no non-i32 operand can be resolved.
         /// </summary>
-        private bool TryInferArithmeticOperandType(
-            string expr, Dictionary<string, string> localTypes, out string type)
+        private static bool TryInferArithmeticOperandType(
+            string expr, Dictionary<string, string> localTypes, Dictionary<string, string> typeOfVariable, out string type)
         {
             type = "i32";
             if (!(expr.Contains(" + ") || expr.Contains(" - ") || expr.Contains(" * ")
@@ -4601,17 +4485,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     type = lt;
                     return true;
                 }
-                foreach (var kvp in valueVariables)
+                if (typeOfVariable.TryGetValue(tok, out var declared) && declared != "i32")
                 {
-                    if (kvp.Value.Name == tok)
-                    {
-                        if (kvp.Value.Type != "i32")
-                        {
-                            type = kvp.Value.Type;
-                            return true;
-                        }
-                        break;
-                    }
+                    type = declared;
+                    return true;
                 }
             }
             return false;
@@ -5407,7 +5284,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // WGSL: pointer types are not constructible — skip 'var' declaration for them.
                 // The IR-level IsPointerType filter earlier may not catch all cases because some
                 // IR types (StructureType containing pointers) are mapped to ptr<> by TypeGenerator.
-                if (wgslType.StartsWith("ptr<"))
+                if (wgslType.StartsWith("ptr<", StringComparison.Ordinal))
                 {
                     if (WebGPU.Backend.WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[DIAG-HOIST-SKIP] Skipping ptr type hoist for {variable.Name} : {wgslType}, IR type={val.Type}, kind={val.GetType().Name}");
                     continue;
@@ -7615,7 +7492,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 && _localAllocaVarNames.Contains(source.Name))
             {
                 var ptrType = TypeGenerator[value.Type];
-                if (ptrType.StartsWith("ptr<"))
+                if (ptrType.StartsWith("ptr<", StringComparison.Ordinal))
                 {
                     valueVariables[value] = new Variable($"&{source}", ptrType);
                     return;
@@ -7834,7 +7711,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // vec4<f32> struct elements (the 128-bit vectorized GEMM load - a struct's
                 // field_0..3 map to .x/.y/.z/.w on the vec4).
                 var typeStr = TypeGenerator[value.ObjectValue.Type];
-                if (typeStr.StartsWith("vec2") || typeStr.StartsWith("vec3") || typeStr.StartsWith("vec4"))
+                if (typeStr.StartsWith("vec2", StringComparison.Ordinal) || typeStr.StartsWith("vec3", StringComparison.Ordinal) || typeStr.StartsWith("vec4", StringComparison.Ordinal))
                 {
                     fieldAccess = value.FieldSpan.Index switch
                     {
@@ -7860,7 +7737,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // sets lanes by swizzle, not struct members.
             string setFieldAccess = $".field_{value.FieldSpan.Index}";
             var setTypeStr = TypeGenerator[value.ObjectValue.Type];
-            if (setTypeStr.StartsWith("vec2") || setTypeStr.StartsWith("vec3") || setTypeStr.StartsWith("vec4"))
+            if (setTypeStr.StartsWith("vec2", StringComparison.Ordinal) || setTypeStr.StartsWith("vec3", StringComparison.Ordinal) || setTypeStr.StartsWith("vec4", StringComparison.Ordinal))
             {
                 setFieldAccess = value.FieldSpan.Index switch
                 {
@@ -7934,7 +7811,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             {
                 if (declaredVariables.Contains(variable.Name)) return;
                 declaredVariables.Add(variable.Name);
-                if (variable.Type.StartsWith("ptr<")) return;
+                if (variable.Type.StartsWith("ptr<", StringComparison.Ordinal)) return;
                 _deferredVarDeclarations.Add($"    var {variable.Name} : {variable.Type};");
                 return;
             }

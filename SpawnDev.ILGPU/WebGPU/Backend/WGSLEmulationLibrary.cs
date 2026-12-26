@@ -2789,7 +2789,7 @@ fn _f32_to_e2m1(f: f32) -> u32 {
             for (int i = 0; i < lines.Length; i++)
             {
                 var trimmed = lines[i].TrimStart();
-                if (trimmed.StartsWith("fn "))
+                if (trimmed.StartsWith("fn ", StringComparison.Ordinal))
                 {
                     int nameEnd = trimmed.IndexOf('(', 3);
                     if (nameEnd < 0) continue;
@@ -2808,7 +2808,7 @@ fn _f32_to_e2m1(f: f32) -> u32 {
                 while (commentStart > 0)
                 {
                     var prev = lines[commentStart - 1].TrimStart();
-                    if (prev.StartsWith("//") && !prev.StartsWith("// ===="))
+                    if (prev.StartsWith("//", StringComparison.Ordinal) && !prev.StartsWith("// ====", StringComparison.Ordinal))
                         commentStart--;
                     else
                         break;
