@@ -1,74 +1,29 @@
 name: Console tests
-
-# Tests of SpawnDev.ILGPU.DemoConsole on GitHub's machines, which have no GPU: what needs only a processor. The Velocity and the CPU backend on
-# Windows and Linux, and OpenCL with PoCL's and Intel's driver on Linux. (VelocityTests runs small launches as the kernel's own .NET code; VelocityVector256Tests and VelocityScalar2Tests always run Velocity's.) Start it by hand, or push to the branch data/console-tests. Not the release gate (PlaywrightMultiTest: every backend, on real GPUs).
 on:
   workflow_dispatch:
     inputs:
-      tests:
-        description: tests, or the start of their names, separated by commas
-        default: VelocityTests.
-        required: true
-      repeat:
-        description: how often the tests that measure times run
-        default: '1'
-  push:
-    branches: [data/console-tests, data/cl-page-locks, data/velocity-trial]
-
+      tests: { default: OpenCLTests. }
+      repeat: { default: '1' }
 jobs:
-  console:
-    if: "!startsWith(inputs.tests, 'OpenCLTests')"
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["VelocityTests.", "CPUTests.", "VelocityVector256Tests.", "VelocityScalar2Tests.,CudaGroupFunctionTests."]') }}
-    name: ${{ matrix.os }} ${{ matrix.tests }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults: { run: { shell: bash } }
-    steps:
-    - uses: actions/checkout@v5
-    - uses: actions/setup-dotnet@v5
-      with: { dotnet-version: 10.0.x }
-    - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
-    # Two scalar lanes need 100 to 530 s for each of the sorts with millions of keys (four cores): the other Velocity lanes run them, small sorts run here
-    - run: |
-        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ matrix.tests }}" --repeat ${{ inputs.repeat || 3 }} --one RadixSort,ScanHighTrial ${{ startsWith(matrix.tests, 'VelocityScalar2Tests.') && '--skip 1_4MTest,2MTest,4MTest,DescendingOddCountTest,WithSentinelsTest,RepeatedResortTest,HeavyDuplicateKeysTest,ThresholdProbeTest,SpawnSceneSimulationTest' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
-    - uses: actions/upload-artifact@v5
-      if: always()
-      with: { name: "times-${{ matrix.os }}-${{ strategy.job-index }}", path: console-durations.json, if-no-files-found: ignore }
-
-  opencl:
-    if: "!inputs.tests || startsWith(inputs.tests, 'OpenCLTests')"
+  ab:
     strategy:
       fail-fast: false
       matrix:
         include:
-        # PoCL 6.0: its compiler needs 0.2, 0.7, 25.7 and more than 150 s for one, two, three and four choices between seven group operations in a row in a loop (plain OpenCL C), and ILGPU
-        # unrolls the loop of ChosenInALoop; with groups of one thread it misses its own __pocl_work_group_alloca (GroupBroadcast, GroupsOfOneAndTwoThreads). POCL_WORK_GROUP_METHOD=cbs misses it in 122 tests.
-        - { driver: pocl, package: pocl-opencl-icd, skip: "ChosenInALoop,GroupModel_GroupBroadcast_,WarpGroupOperations_GroupsOfOneAndTwoThreads,Algorithms_SortInsideASmallGroup,Algorithms_PermuteInsideASmallGroup" }
-        # As on NVIDIA's driver, which has no sub-groups: a warp is one thread
-        - { driver: pocl, package: pocl-opencl-icd, without: 1, tests: "OpenCLTests.WarpGroupOperations_,OpenCLTests.Algorithms_,OpenCLTests.GroupModel_,OpenCLTests.SubgroupShuffleTest,OpenCLTests.ReduceMinMaxTest,OpenCLTests.RegisterAttnShuffle,OpenCLTests.OpenCL_LaterAccelerators", skip: "ChosenInALoop,GroupModel_GroupBroadcast_,WarpGroupOperations_GroupsOfOneAndTwoThreads,Algorithms_SortInsideASmallGroup,Algorithms_PermuteInsideASmallGroup" }
-        # As on AMD's driver, which has sub-groups but no shuffles
-        - { driver: intel, package: intel-oneapi-runtime-opencl, noshuffle: 1, tests: "OpenCLTests.WarpGroupOperations_,OpenCLTests.WarpShuffle_,OpenCLTests.SubgroupShuffleTest,OpenCLTests.Algorithms_OwnOperation,OpenCLTests.GroupModel_", skip: "WarpGroupOperations_GroupBroadcast" }
-        # Intel's driver has sub-groups, and its compiler refuses what others take in silence. Its optimizer loses a store through an address chosen from two elements of an array of the kernel
-        # (the first two tests) and computes a wrong number in the third: right with -cl-opt-disable. It crashes on the fourth.
-        - { driver: intel, package: intel-oneapi-runtime-opencl, skip: "ChosenAddress_OfAFieldAndOfALocalArray,LocalArrays_ChosenByACondition,LowWordNarrowing_CastsAndFullWidthReaders,WarpGroupOperations_GroupBroadcast" }
-        # Mesa's driver, for AMD, Intel and Apple GPUs on Linux: OpenCL 3.1 without C11 atomics, generic pointers and work-group functions, which are optional since 3.0.
-        # Not run, its own faults (Mesa 26.2.4 of Ubuntu 26.04, llvmpipe). Shown with one-line kernels in a C program: with Ubuntu's libclc, which Mesa warns about,
-        # sin, cos, tan and fma of float do not link, and the transcendental functions, fma, fmod and remainder of double crash the process; float -> half -> float is
-        # left out, and (x * 3) * 7 becomes x * 21. Only seen here: its SPIR-V translator stops at a 128-bit number that Clang makes of 64-bit products (Autolykos2).
-        # Shown with C programs, too: threads that launch at the same time, each on a queue of its own, crash it (ConcurrentLaunches), and one text with many gotos,
-        # built five times in one process, gives different programs, some of which leave out the store at the end (RandomControlFlow_41_48).
         - { driver: rusticl, package: mesa-opencl-icd, skip: "ConcurrentLaunches_OfOneKernel,RandomControlFlow_41_48,FloatContraction_ExplicitFusedMultiplyAdd,FloatContraction_MultiplyAddEstimate,HelperFunction_FloatDivisionSqrtSinLog,HelperCalledWithLiteralAndRuntimeValue,MathFunctions_All_Float,MdctShape_FourBlocks,Numerics_Vector2,Numerics_Vector3,Numerics_Quaternion,Numerics_Rotations,SubWordComputedStore_KvCacheRoundTrip_ProductionSize,Tests.MathTest,Tests.AdvancedMathTest,Trig_LargeArguments,WithinThreadSimd_NeighbouringSums,Atan2_PairsOfSpecialNumbers,F64Emulation_AllMathOps,F64Emulation_MathOperations,F64Emulation_Transcendentals,Remainder_IsExact,MathFunctions_WithoutILBody_Double,MathFunctions_All_Double,DoubleRemainders_MultiplesAndTies,LowPrecisionFromDouble_RoundsOnce,Expressions_Floats,Autolykos2" }
-    name: ubuntu-latest ${{ matrix.driver }}${{ matrix.without && ' without sub-groups' || matrix.noshuffle && ' without shuffles' || format(' {0}', inputs.tests || 'OpenCLTests.') }}
-    env: { ILGPU_TEST_NO_SUBGROUPS: "${{ matrix.without }}", ILGPU_TEST_NO_SUBGROUP_SHUFFLE: "${{ matrix.noshuffle }}", RUSTICL_ENABLE: llvmpipe, RUSTICL_FEATURES: fp64 }
+        - { driver: intel, package: intel-oneapi-runtime-opencl, skip: "ChosenAddress_OfAFieldAndOfALocalArray,LocalArrays_ChosenByACondition,LowWordNarrowing_CastsAndFullWidthReaders,WarpGroupOperations_GroupBroadcast" }
+    name: ab ${{ matrix.driver }}
+    env: { RUSTICL_ENABLE: llvmpipe, RUSTICL_FEATURES: fp64 }
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     defaults: { run: { shell: bash } }
     steps:
     - uses: actions/checkout@v5
+      with: { path: new, ref: 7d432c5722388fb3e22836f183720ad28629f6fc }
+    - uses: actions/checkout@v5
+      with: { path: old, ref: ddb4edc13bdec46655ff3d37e3c16c4e329ec91a }
+    - uses: actions/checkout@v5
+      with: { path: tools }
     - uses: actions/setup-dotnet@v5
       with: { dotnet-version: 10.0.x }
     - name: OpenCL driver for the processor
@@ -78,11 +33,17 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/oneapi.gpg] https://apt.repos.intel.com/oneapi all main" | sudo tee /etc/apt/sources.list.d/oneAPI.list > /dev/null
         fi
         sudo apt-get update -q > /dev/null; sudo apt-get install -y -q ${{ matrix.package }} ocl-icd-opencl-dev clinfo > /dev/null
-        clinfo | grep "Device Name\|Device Version\|Driver Version\|Generic address\|collective functions\|Atomic memory\|Atomic fence" | head -8
-    - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
-    # MathCost_Report measures times
+        grep -m1 "model name" /proc/cpuinfo
     - run: |
-        python Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ matrix.tests || inputs.tests || 'OpenCLTests.' }}" --limit 200 --skip ${{ matrix.skip }},MathCost_Report | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+        for v in old new; do (cd $v; dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly); done
+    - run: |
+        set +e
+        for v in old new; do
+          export MESA_SHADER_CACHE_DIR=$PWD/cache-$v; mkdir -p $MESA_SHADER_CACHE_DIR; rm -rf ~/.cache/mesa_shader_cache*
+          (cd $v; date; python ../tools/Scripts/ConsoleTests/console_tests.py SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/SpawnDev.ILGPU.DemoConsole "${{ inputs.tests }}" --limit 200 --skip ${{ matrix.skip }},MathCost_Report; date)
+          cp $v/console-durations.json $v.json
+        done
+        true
     - uses: actions/upload-artifact@v5
       if: always()
-      with: { name: "times-${{ matrix.driver }}${{ matrix.without && '-without-sub-groups' || matrix.noshuffle && '-without-shuffles' || '' }}", path: console-durations.json, if-no-files-found: ignore }
+      with: { name: "ab-${{ matrix.driver }}", path: "*.json", if-no-files-found: ignore }
