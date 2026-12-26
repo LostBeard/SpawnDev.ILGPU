@@ -18,7 +18,7 @@ using ILGPU.IR.Values;
 using ILGPU.Runtime.OpenCL;
 using ILGPU.Util;
 using System;
-using System.Globalization;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Diagnostics.CodeAnalysis;
 
@@ -66,43 +66,14 @@ namespace ILGPU.Algorithms.CL
         }
 
         /// <summary>
-        /// Registers an intrinsic mapping using a code generator.
-        /// </summary>
-        /// <param name="manager">The current manager.</param>
-        /// <param name="sourceType">The source type.</param>
-        /// <param name="targetType">The target type.</param>
-        /// <param name="name">The method name to register.</param>
-        /// <param name="codeGeneratorName">
-        /// The name of the code generator to register.
-        /// </param>
-        private static void RegisterIntrinsicCodeGenerator(
-            IntrinsicImplementationManager manager,
-            [DynamicallyAccessedMembers(TrimmingAnnotations.PublicMethods)]
-            Type sourceType,
-            [DynamicallyAccessedMembers(TrimmingAnnotations.HandlerMethods)]
-            Type targetType,
-            string name,
-            string codeGeneratorName)
-        {
-            var sourceMethod = sourceType.GetMethod(
-                name,
-                AlgorithmContext.IntrinsicBindingFlags)
-                .ThrowIfNull();
-            manager.RegisterMethod(
-                sourceMethod,
-                new CLIntrinsic(
-                    targetType,
-                    codeGeneratorName,
-                    IntrinsicImplementationMode.GenerateCode));
-        }
-
-        /// <summary>
-        /// Registers the reductions and scans of a group for devices without OpenCL's.
+        /// Registers the reductions and scans of a group and of a warp. OpenCL has functions
+        /// for some operations, and some devices have none of them. Ours do the rest: they
+        /// call <see cref="IScanReduceOperation{T}.Apply(T, T)"/>.
         /// </summary>
         /// <param name="manager">The current manager.</param>
         [UnconditionalSuppressMessage("Trimming", "IL2111",
             Justification = TrimmingAnnotations.SelfRegistrar)]
-        private static void RegisterWithoutGroupFunctions(
+        private static void RegisterReductionsAndScans(
             IntrinsicImplementationManager manager)
         {
             foreach (var name in new[]
@@ -113,20 +84,81 @@ namespace ILGPU.Algorithms.CL
                 nameof(GroupExtensions.InclusiveScan),
             })
             {
-                manager.RegisterMethod(
-                    AlgorithmContext.GroupExtensionsType.GetMethod(
-                        name,
-                        AlgorithmContext.IntrinsicBindingFlags)
-                        .ThrowIfNull(),
-                    new CLIntrinsic(
-                        typeof(CLSharedMemoryGroupExtensions),
-                        name,
-                        IntrinsicImplementationMode.Redirect)
-                    {
-                        WithoutGroupFunctions = true,
-                    });
+                // The last one that can handle a device and an operation is used
+                var ofGroup = AlgorithmContext.GroupExtensionsType.GetMethod(
+                    name,
+                    AlgorithmContext.IntrinsicBindingFlags)
+                    .ThrowIfNull();
+                manager.RegisterMethod(ofGroup, new CLIntrinsic(
+                    typeof(CLSharedMemoryGroupExtensions),
+                    name,
+                    IntrinsicImplementationMode.Redirect));
+                manager.RegisterMethod(ofGroup, new CLIntrinsic(
+                    CLGroupExtensionsType,
+                    "Generate" + name,
+                    IntrinsicImplementationMode.GenerateCode)
+                {
+                    Devices = capabilities => capabilities.GroupFunctions,
+                    TypeArguments = IsOperationOfOpenCL,
+                });
+
+                var ofWarp = AlgorithmContext.WarpExtensionsType.GetMethod(
+                    name,
+                    AlgorithmContext.IntrinsicBindingFlags)
+                    .ThrowIfNull();
+                manager.RegisterMethod(ofWarp, new CLIntrinsic(
+                    typeof(CLShuffleWarpExtensions),
+                    name,
+                    IntrinsicImplementationMode.Redirect));
+                manager.RegisterMethod(ofWarp, new CLIntrinsic(
+                    CLWarpExtensionsType,
+                    "Generate" + name,
+                    IntrinsicImplementationMode.GenerateCode)
+                {
+                    TypeArguments = IsOperationOfOpenCL,
+                });
+                manager.RegisterMethod(ofWarp, new CLIntrinsic(
+                    typeof(CLSingleThreadWarpExtensions),
+                    name,
+                    IntrinsicImplementationMode.Redirect)
+                {
+                    Devices = capabilities => !capabilities.SubGroups,
+                });
             }
         }
+
+        /// <summary>
+        /// The <see cref="GetCLCommand{T, TOperation}"/> method.
+        /// </summary>
+        private static readonly MethodInfo GetCLCommandMethod =
+            typeof(CLContext).GetMethod(
+                nameof(GetCLCommand),
+                BindingFlags.Static | BindingFlags.NonPublic)
+                .ThrowIfNull();
+
+        /// <summary>
+        /// Returns the name of an operation in OpenCL C.
+        /// </summary>
+        private static string GetCLCommand<T, TOperation>()
+            where T : unmanaged
+            where TOperation : struct, IScanReduceOperation<T> =>
+            default(TOperation).CLCommand;
+
+        /// <summary>
+        /// Returns true if OpenCL has functions for an operation: it has a name, and they
+        /// exist for its type.
+        /// </summary>
+        /// <param name="typeArguments">The element type and the operation.</param>
+        [UnconditionalSuppressMessage("Trimming", "IL2060",
+            Justification = TrimmingAnnotations.UnconstrainedGeneric)]
+        private static bool IsOperationOfOpenCL(Type[] typeArguments) =>
+            typeArguments[0].GetBasicValueType() is
+                BasicValueType.Int32 or BasicValueType.Int64 or
+                BasicValueType.Float16 or BasicValueType.Float32 or
+                BasicValueType.Float64 &&
+            !string.IsNullOrWhiteSpace(
+                GetCLCommandMethod.MakeGenericMethod(typeArguments).Invoke(null, null)
+                as string);
 
         /// <summary>
         /// Registers an XMath replacement mapping using a code generator.
@@ -166,11 +198,6 @@ namespace ILGPU.Algorithms.CL
         internal const string GroupReduceOperation = "work_group_reduce_";
 
         /// <summary>
-        /// The start of the names of OpenCL's exclusive scans of a sub-group.
-        /// </summary>
-        internal const string WarpExclusiveScanOperation = "sub_group_scan_exclusive_";
-
-        /// <summary>
         /// Generates an intrinsic reduce.
         /// </summary>
         /// <typeparam name="T">The element type.</typeparam>
@@ -193,23 +220,7 @@ namespace ILGPU.Algorithms.CL
             var sourceValue = codeGenerator.Load(reduce[0]);
             var target = codeGenerator.Allocate(value);
 
-            // Resolve OpenCL command
-            TScanReduce scanReduce = default;
-            if (!backend.Capabilities.SubGroups &&
-                scanReduceOperation.StartsWith("sub_group_", StringComparison.Ordinal))
-            {
-                // A warp of one thread
-                using var ofOne = codeGenerator.BeginStatement(target);
-                ofOne.AppendCast(typeof(T).GetArithmeticBasicValueType());
-                if (scanReduceOperation == WarpExclusiveScanOperation)
-                    AppendConstant(ofOne, scanReduce.Identity);
-                else
-                    ofOne.Append(sourceValue);
-                return;
-            }
-            var clCommand = scanReduce.CLCommand;
-            if (string.IsNullOrWhiteSpace(clCommand))
-                throw new InvalidCodeGenerationException();
+            var clCommand = default(TScanReduce).CLCommand;
 
             // NVIDIA's driver compiles the work-group functions, but says that the device
             // has none (CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT is 0), so this is
@@ -246,37 +257,6 @@ namespace ILGPU.Algorithms.CL
                 emitter.AppendCast(typeof(T).GetArithmeticBasicValueType());
                 emitter.Append(sourceValue);
                 emitter.EndArguments();
-            }
-        }
-
-        /// <summary>
-        /// Appends the value of a primitive type.
-        /// </summary>
-        private static void AppendConstant<T>(
-            CLCodeGenerator.StatementEmitter emitter,
-            T value)
-            where T : struct
-        {
-            switch (value)
-            {
-                case Half half:
-                    emitter.AppendConstant(half);
-                    break;
-                case float number:
-                    emitter.AppendConstant(number);
-                    break;
-                case double number:
-                    emitter.AppendConstant(number);
-                    break;
-                case ulong number:
-                    emitter.AppendConstant(number);
-                    break;
-                case IConvertible number:
-                    emitter.AppendConstant(
-                        number.ToInt64(CultureInfo.InvariantCulture));
-                    break;
-                default:
-                    throw new InvalidCodeGenerationException();
             }
         }
     }

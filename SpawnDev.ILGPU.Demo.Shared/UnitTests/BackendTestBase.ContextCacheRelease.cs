@@ -240,7 +240,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var kernel = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>, SpecializedValue<int>>(CacheRelease_SpecializedGroupKernel);
             foreach (int op in new[] { 0, 1, 2, 3, 0 })   // the last launch finds the kernel of the first
             {
-                if (op == 3 && accelerator.AcceleratorType == AcceleratorType.OpenCL) continue;   // OpenCL reduces with its own operations only
                 try
                 {
                     kernel(new KernelConfig(groups, size), x.View, y.View, new SpecializedValue<int>(op));

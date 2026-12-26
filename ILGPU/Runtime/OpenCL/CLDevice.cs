@@ -492,14 +492,6 @@ namespace ILGPU.Runtime.OpenCL
                     CLDeviceInfoType.CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT,
                     out int groupFunctions) == CLError.CL_SUCCESS &&
                 groupFunctions != 0;
-
-            // Our own functions have shared memory for so many threads
-            if (!Capabilities.GroupFunctions)
-            {
-                MaxNumThreadsPerGroup = IntrinsicMath.Min(
-                    MaxNumThreadsPerGroup,
-                    CLIntrinsic.MaxNumThreadsWithoutGroupFunctions);
-            }
         }
 
         private void InitGenericAddressSpaceSupport()

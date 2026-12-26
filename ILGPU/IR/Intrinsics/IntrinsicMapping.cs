@@ -340,6 +340,11 @@ namespace ILGPU.IR.Intrinsics
         /// </summary>
         private TDelegate? CodeGenerator { get; }
 
+        /// <summary>
+        /// The mapping for the type arguments that this one does not handle (if any).
+        /// </summary>
+        internal IntrinsicMapping<TDelegate>? Next { get; set; }
+
         #endregion
 
         #region Methods

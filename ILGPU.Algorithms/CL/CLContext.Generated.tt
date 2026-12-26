@@ -75,14 +75,6 @@ namespace ILGPU.Algorithms.CL
 <# } #>
 
             // Register group intrinsics
-<# foreach (var name in GroupFunctions.Take(4)) { #>
-            RegisterIntrinsicCodeGenerator(
-                manager,
-                AlgorithmContext.GroupExtensionsType,
-                CLGroupExtensionsType,
-                "<#= name #>",
-                "Generate<#= name #>");
-<# } #>
 <# foreach (var name in GroupFunctions.Skip(4)) { #>
             RegisterIntrinsicMapping(
                 manager,
@@ -91,17 +83,8 @@ namespace ILGPU.Algorithms.CL
                 "<#= name #>");
 <# } #>
 
-            RegisterWithoutGroupFunctions(manager);
-
-            // Register warp intrinsics
-<# foreach (var name in WarpFunctions) { #>
-            RegisterIntrinsicCodeGenerator(
-                manager,
-                AlgorithmContext.WarpExtensionsType,
-                CLWarpExtensionsType,
-                "<#= name #>",
-                "Generate<#= name #>");
-<# } #>
+            // Register the reductions and scans of a group and of a warp
+            RegisterReductionsAndScans(manager);
         }
 
         private static void GenerateMethodCall(

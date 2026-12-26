@@ -74,6 +74,41 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
+        // An operation no backend knows: products of odd numbers, which wrap around and are never 0
+        readonly struct OwnProduct : IScanReduceOperation<int>, AtomicOperations.IAtomicOperation<int>
+        {
+            public string CLCommand => "";
+            public int Identity => 1;
+            public int Apply(int first, int second) => first * second;
+            public int Operation(int current, int value) => current * value;
+            public void AtomicApply(ref int target, int value) => Atomic.MakeAtomic(ref target, value, default(OwnProduct), default(AtomicOperations.CompareExchangeInt32));
+        }
+
+        // A reduction and scans of the library with it. OpenCL refused such operations up to 5.4.100
+        [TestMethod]
+        public async Task Algorithms_OwnOperation() => await RunTest(async accelerator =>
+        {
+            var reduce = accelerator.CreateReduction<int, Stride1D.Dense, OwnProduct>();
+            using var result = accelerator.Allocate1D<int>(1);
+            foreach (int n in accelerator.AcceleratorType == AcceleratorType.CPU ? new[] { 1, 100, 3000 } : new[] { 1, 100, 3000, 100_000 })
+            {
+                var data = new int[n]; var before = new int[n + 1]; before[0] = 1;
+                for (int i = 0; i < n; i++) { data[i] = i * 2 + 3; before[i + 1] = before[i] * data[i]; }
+                using var source = accelerator.Allocate1D(data); using var target = accelerator.Allocate1D<int>(n);
+                reduce(accelerator.DefaultStream, source.View, result.View.AsContiguous());
+                await accelerator.SynchronizeAsync();
+                int product = (await ReadAllAsync(result.View.AsContiguous()))[0];
+                if (product != before[n]) throw new Exception($"the product of {n} numbers is {product}, expected {before[n]}");
+                using var temp = accelerator.Allocate1D<int>(accelerator.ComputeScanTempStorageSize<int>(n));
+                foreach (var kind in new[] { ScanKind.Inclusive, ScanKind.Exclusive })
+                {
+                    accelerator.CreateScan<int, Stride1D.Dense, Stride1D.Dense, OwnProduct>(kind)(accelerator.DefaultStream, source.View, target.View, temp.View.AsContiguous());
+                    await accelerator.SynchronizeAsync();
+                    SameElements($"{kind} scan of {n}", await ReadAllAsync(target.View.AsContiguous()), i => before[kind == ScanKind.Inclusive ? i + 1 : i]);
+                }
+            }
+        });
+
         // Removes consecutive duplicates: random runs, one run, no duplicates; sizes around the 16 elements of a thread, a row of a group and a group
         [TestMethod]
         public async Task Algorithms_Unique() => await RunTest(async accelerator =>

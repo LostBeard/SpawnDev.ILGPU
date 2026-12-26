@@ -82,7 +82,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             output[g * 2 + 1] = GroupExtensions.ExclusiveScan<T, TOp>(input[g]);
         }
 
-        /// <summary>An operation no shader language has: it runs through <see cref="Apply"/> (OpenCL's reductions need a CLCommand).</summary>
+        /// <summary>An operation no shader language has: it runs through <see cref="Apply"/>.</summary>
         readonly struct WgMultiply : IScanReduceOperation<int>
         {
             public string CLCommand => "";
@@ -140,6 +140,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (op is WgOp.GroupReduce or WgOp.GroupScan or WgOp.GroupBroadcast ||
                 op is WgOp.WarpReduce or WgOp.WarpScan && accelerator.AcceleratorType is AcceleratorType.Cuda or AcceleratorType.CPU or AcceleratorType.Velocity)
                 shapes.AddRange(new Index3D[] { new(100, 1, 1), new(20, 1, 1), new(7, 3, 1), new(3, 1, 1) });
+            // OpenCL drivers for processors allow large groups. Our own functions have shared memory for 1024 threads at a time
+            if (op is WgOp.GroupReduce or WgOp.GroupScan && default(TOp) is WgMultiply && accelerator.AcceleratorType == AcceleratorType.OpenCL) shapes.Add(new(2500, 1, 1));
             // on Velocity MaxNumThreadsPerGroup is the size it prefers, not its limit
             int limit = accelerator.AcceleratorType == AcceleratorType.Velocity ? accelerator.MaxGroupSize.X : accelerator.MaxNumThreadsPerGroup;
             foreach (var shape in shapes)
@@ -225,7 +227,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await WgCase<float, MinFloat>(accelerator, op, i => 5 + i * 7919 % 1009, wrong, ran);
                 await WgCase<float, MaxFloat>(accelerator, op, i => -5 - i * 7919 % 1009, wrong, ran);
             }
-            if (op >= WgOp.WarpReduce && accelerator.AcceleratorType != AcceleratorType.OpenCL)
+            if (op >= WgOp.WarpReduce)
                 await WgCase<int, WgMultiply>(accelerator, op, i => i * 2 + 1, wrong, ran);
             if (wrong.Count > 0) throw new Exception($"{wrong.Count} wrong, {ran.Count} launches ran:\n" + string.Join("\n", wrong));
             if (ran.Count == 0) throw new Exception("nothing ran");

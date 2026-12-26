@@ -136,6 +136,20 @@ namespace ILGPU.IR.Intrinsics
         protected internal abstract bool CanHandleBackend(Backend backend);
 
         /// <summary>
+        /// True, if <see cref="CanHandleTypeArguments(Type[])"/> can return false.
+        /// </summary>
+        protected internal virtual bool DependsOnTypeArguments => false;
+
+        /// <summary>
+        /// Determines whether this implementation is used for a call of its method with
+        /// the given type arguments. If not, the one registered before it is asked.
+        /// </summary>
+        /// <param name="typeArguments">The type arguments of the called method.</param>
+        /// <returns>True, if this implementation is used for the call.</returns>
+        protected internal virtual bool CanHandleTypeArguments(Type[] typeArguments) =>
+            true;
+
+        /// <summary>
         /// Resolves an intrinsic implementation for the current attribute.
         /// </summary>
         /// <typeparam name="TDelegate">The delegate type.</typeparam>

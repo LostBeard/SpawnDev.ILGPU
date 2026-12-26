@@ -87,30 +87,6 @@ namespace ILGPU.Algorithms.CL
                 typeof(double));
 
             // Register group intrinsics
-            RegisterIntrinsicCodeGenerator(
-                manager,
-                AlgorithmContext.GroupExtensionsType,
-                CLGroupExtensionsType,
-                "Reduce",
-                "GenerateReduce");
-            RegisterIntrinsicCodeGenerator(
-                manager,
-                AlgorithmContext.GroupExtensionsType,
-                CLGroupExtensionsType,
-                "AllReduce",
-                "GenerateAllReduce");
-            RegisterIntrinsicCodeGenerator(
-                manager,
-                AlgorithmContext.GroupExtensionsType,
-                CLGroupExtensionsType,
-                "ExclusiveScan",
-                "GenerateExclusiveScan");
-            RegisterIntrinsicCodeGenerator(
-                manager,
-                AlgorithmContext.GroupExtensionsType,
-                CLGroupExtensionsType,
-                "InclusiveScan",
-                "GenerateInclusiveScan");
             RegisterIntrinsicMapping(
                 manager,
                 AlgorithmContext.GroupExtensionsType,
@@ -137,33 +113,8 @@ namespace ILGPU.Algorithms.CL
                 CLGroupExtensionsType,
                 "InclusiveScanNextIteration");
 
-            RegisterWithoutGroupFunctions(manager);
-
-            // Register warp intrinsics
-            RegisterIntrinsicCodeGenerator(
-                manager,
-                AlgorithmContext.WarpExtensionsType,
-                CLWarpExtensionsType,
-                "Reduce",
-                "GenerateReduce");
-            RegisterIntrinsicCodeGenerator(
-                manager,
-                AlgorithmContext.WarpExtensionsType,
-                CLWarpExtensionsType,
-                "AllReduce",
-                "GenerateAllReduce");
-            RegisterIntrinsicCodeGenerator(
-                manager,
-                AlgorithmContext.WarpExtensionsType,
-                CLWarpExtensionsType,
-                "ExclusiveScan",
-                "GenerateExclusiveScan");
-            RegisterIntrinsicCodeGenerator(
-                manager,
-                AlgorithmContext.WarpExtensionsType,
-                CLWarpExtensionsType,
-                "InclusiveScan",
-                "GenerateInclusiveScan");
+            // Register the reductions and scans of a group and of a warp
+            RegisterReductionsAndScans(manager);
         }
 
         private static void GenerateMethodCall(

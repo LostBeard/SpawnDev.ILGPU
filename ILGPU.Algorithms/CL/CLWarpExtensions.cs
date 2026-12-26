@@ -83,7 +83,7 @@ namespace ILGPU.Algorithms.CL
                 backend,
                 codeGenerator,
                 value,
-                CLContext.WarpExclusiveScanOperation);
+                "sub_group_scan_exclusive_");
 
         /// <summary>
         /// Generates an intrinsic scan.

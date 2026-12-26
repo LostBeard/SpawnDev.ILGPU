@@ -123,7 +123,7 @@ namespace ILGPU.Backends.OpenCL
                     nameof(GroupBroadcast),
                     IntrinsicImplementationMode.Redirect)
                 {
-                    WithoutGroupFunctions = true,
+                    Devices = capabilities => !capabilities.GroupFunctions,
                 });
 
             // IntrinsicMath

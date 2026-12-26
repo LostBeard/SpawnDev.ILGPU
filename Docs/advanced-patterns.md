@@ -240,6 +240,28 @@ using var temp = accelerator.Allocate1D<int>(
 scan(stream, input.View, scanned.View, temp.View);
 ```
 
+### An Operation of Your Own
+
+A struct that implements `IScanReduceOperation<T>` works wherever `AddInt32` does, in kernels (`GroupExtensions.AllReduce<int, Product>(value)`), too:
+
+```csharp
+readonly struct Product : IScanReduceOperation<int>, AtomicOperations.IAtomicOperation<int>
+{
+    public int Identity => 1;
+    public int Apply(int first, int second) => first * second;
+
+    // The name of OpenCL's own functions for it ("add", "min", "max"). There are none for a product.
+    public string CLCommand => "";
+
+    // Used by reductions, whose groups meet in one element
+    public void AtomicApply(ref int target, int value) =>
+        Atomic.MakeAtomic(ref target, value, default(Product), default(AtomicOperations.CompareExchangeInt32));
+    public int Operation(int current, int value) => current * value;
+}
+```
+
+On OpenCL an operation without a name is refused up to 5.4.100. Since 5.4.101 `Apply` is called for it, as on the other backends.
+
 ### Backend Support
 
 | Algorithm | WebGPU | WebGL | Wasm |

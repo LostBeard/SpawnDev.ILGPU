@@ -85,48 +85,31 @@ namespace ILGPU.IR.Intrinsics
             public IntrinsicMapping<TDelegate>? Transform(
                 IntrinsicImplementationManager.ImplementationEntry? entry)
             {
-                if (entry != null &&
-                    CheckImplementations(Backend, entry, out var mainImplementation))
-                {
-                    if (!mappings.TryGetValue(mainImplementation, out var mapping))
-                    {
-                        mapping = mainImplementation.ResolveMapping<TDelegate>();
-                        mappings.Add(mainImplementation, mapping);
-                    }
-                    return mapping;
-                }
-                return null;
-            }
+                if (entry == null)
+                    return null;
 
-            /// <summary>
-            /// Checks the given intrinsic implementations.
-            /// </summary>
-            /// <param name="backend">The current backend.</param>
-            /// <param name="implementations">
-            /// The available intrinsic implementations.
-            /// </param>
-            /// <param name="mainImplementation">
-            /// The resolved main implementation.
-            /// </param>
-            /// <returns>
-            /// True, if at least a single implementation could be resolved.
-            /// </returns>
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private static bool CheckImplementations(
-                Backend backend,
-                IntrinsicImplementationManager.ImplementationEntry implementations,
-                [NotNullWhen(true)] out IntrinsicImplementation? mainImplementation)
-            {
-                mainImplementation = null;
-                foreach (var implementation in implementations)
+                // The first one that can handle the backend, and those behind it as long as
+                // it depends on the type arguments of a call
+                IntrinsicMapping<TDelegate>? first = null;
+                IntrinsicMapping<TDelegate>? last = null;
+                foreach (var implementation in entry)
                 {
-                    if (implementation.CanHandleBackend(backend))
+                    if (!implementation.CanHandleBackend(Backend))
+                        continue;
+                    if (!mappings.TryGetValue(implementation, out var mapping))
                     {
-                        mainImplementation = implementation;
-                        return true;
+                        mapping = implementation.ResolveMapping<TDelegate>();
+                        mappings.Add(implementation, mapping);
                     }
+                    if (last == null)
+                        first = mapping;
+                    else
+                        last.Next = mapping;
+                    if (!implementation.DependsOnTypeArguments)
+                        break;
+                    last = mapping;
                 }
-                return false;
+                return first;
             }
         }
 
@@ -484,8 +467,18 @@ namespace ILGPU.IR.Intrinsics
         /// <returns>True, if the given method could be resolved to a mapping.</returns>
         public bool TryGetMapping(
             MethodInfo method,
-            [NotNullWhen(true)] out IntrinsicMapping<TDelegate>? mapping) =>
-            methodMatcher.TryGetImplementation(method, out mapping);
+            [NotNullWhen(true)] out IntrinsicMapping<TDelegate>? mapping)
+        {
+            if (!methodMatcher.TryGetImplementation(method, out mapping))
+                return false;
+            while (mapping != null && mapping.Implementation.DependsOnTypeArguments &&
+                !mapping.Implementation.CanHandleTypeArguments(
+                    method.GetGenericArguments()))
+            {
+                mapping = mapping.Next;
+            }
+            return mapping != null;
+        }
 
         /// <summary>
         /// Resolves the intrinsic mapping for the given value kind.

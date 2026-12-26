@@ -19,8 +19,10 @@ namespace ILGPU.Algorithms.ScanReduceOperations
         where T : struct
     {
         /// <summary>
-        /// Returns the associated OpenCL command suffix for the internal code generator
-        /// to build the final OpenCL command to use.
+        /// Returns the name that OpenCL's functions for groups have for this operation:
+        /// add, min or max. They are used in place of <see cref="Apply(T, T)"/> on devices
+        /// that have them. Empty: OpenCL has no such operation, and
+        /// <see cref="Apply(T, T)"/> is called, as on all other accelerators.
         /// </summary>
         string CLCommand { get; }
 

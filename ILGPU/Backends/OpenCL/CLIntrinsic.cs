@@ -92,17 +92,16 @@ namespace ILGPU.Backends.OpenCL
         #region Properties
 
         /// <summary>
-        /// The largest group on a device without
-        /// <see cref="CLCapabilityContext.GroupFunctions"/>.
+        /// The devices this implementation is for (all if null). Of several for one method
+        /// the last one registered that can handle a device is used.
         /// </summary>
-        public const int MaxNumThreadsWithoutGroupFunctions = 1024;
+        public Predicate<CLCapabilityContext>? Devices { get; init; }
 
         /// <summary>
-        /// True: only for devices without <see cref="CLCapabilityContext.GroupFunctions"/>.
-        /// To be registered after the implementation for the others, because the last one
-        /// that can handle a device is used.
+        /// The type arguments of a call this implementation is for (all if null). For the
+        /// others the one registered before it is used.
         /// </summary>
-        public bool WithoutGroupFunctions { get; init; }
+        public Predicate<Type[]>? TypeArguments { get; init; }
 
         #endregion
 
@@ -111,7 +110,14 @@ namespace ILGPU.Backends.OpenCL
         /// <summary cref="IntrinsicImplementation.CanHandleBackend(Backend)"/>
         protected internal override bool CanHandleBackend(Backend backend) =>
             backend is CLBackend clBackend &&
-            !(WithoutGroupFunctions && clBackend.Capabilities.GroupFunctions);
+            Devices?.Invoke(clBackend.Capabilities) != false;
+
+        /// <summary cref="IntrinsicImplementation.DependsOnTypeArguments"/>
+        protected internal override bool DependsOnTypeArguments => TypeArguments != null;
+
+        /// <summary cref="IntrinsicImplementation.CanHandleTypeArguments(Type[])"/>
+        protected internal override bool CanHandleTypeArguments(Type[] typeArguments) =>
+            TypeArguments?.Invoke(typeArguments) != false;
 
         #endregion
     }
