@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace SpawnDev.ILGPU
 {
@@ -25,22 +24,24 @@ namespace SpawnDev.ILGPU
     /// uniform paths such as <c>field_{n}</c> from its own counters). Comments get the same renaming, and IR block
     /// references in them (<c>B124</c>) become <c>B#</c>. Names the host refers to go through <see cref="Rename"/>.
     /// </para>
+    /// <para>
+    /// The texts are long and this runs for each kernel that is compiled in the browser, whose .NET interprets regular
+    /// expressions: three of them took a sixth of the time of a compile until 5.4.100. So the text is searched by hand, from
+    /// one underscore to the next.
+    /// </para>
     /// </summary>
     internal sealed class ShaderCanonicalNames
     {
-        static readonly Regex s_identifier = new(@"\b[A-Za-z_][A-Za-z0-9_]*\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-        static readonly Regex s_digitSegment = new(@"_\d+(?=_|$)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-        static readonly Regex s_commentBlockReference = new(@"\b([A-Z]{1,2})(\d+)\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
         readonly Dictionary<string, string> _renames = new(StringComparer.Ordinal);
         readonly Dictionary<string, int> _nextIndex = new(StringComparer.Ordinal);
+        readonly Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> _renamesBySpan;
         readonly Func<string, bool>? _renameShape;
-        readonly MatchEvaluator _map;
+        readonly StringBuilder _shape = new();
 
         ShaderCanonicalNames(Func<string, bool>? renameShape)
         {
             _renameShape = renameShape;
-            _map = Map;
+            _renamesBySpan = _renames.GetAlternateLookup<ReadOnlySpan<char>>();
         }
 
         /// <summary>Canonicalizes <paramref name="source"/>; the returned instance renames host-side names the same way.</summary>
@@ -51,20 +52,13 @@ namespace SpawnDev.ILGPU
         {
             names = new ShaderCanonicalNames(renameShape);
             var sb = new StringBuilder(source.Length);
-            int i = 0;
-            while (i < source.Length)
+            for (int i = 0; ;)
             {
-                int line = source.IndexOf("//", i, StringComparison.Ordinal);
-                int block = source.IndexOf("/*", i, StringComparison.Ordinal);
-                int start = line < 0 ? block : block < 0 ? line : Math.Min(line, block);
-                if (start < 0)
-                {
-                    sb.Append(names.RenameIn(source.Substring(i)));
-                    break;
-                }
-                sb.Append(names.RenameIn(source.Substring(i, start - i)));
+                int start = FindComment(source, i);
+                names.RenameIn(source, i, start < 0 ? source.Length : start, sb);
+                if (start < 0) break;
                 int end;
-                if (start == line)
+                if (source[start + 1] == '/')
                 {
                     end = source.IndexOf('\n', start);
                     if (end < 0) end = source.Length;
@@ -74,7 +68,7 @@ namespace SpawnDev.ILGPU
                     end = source.IndexOf("*/", start + 2, StringComparison.Ordinal);
                     end = end < 0 ? source.Length : end + 2;
                 }
-                sb.Append(names.RenameInComment(source.Substring(start, end - start)));
+                names.RenameInComment(source, start, end, sb);
                 i = end;
             }
             return sb.ToString();
@@ -83,33 +77,108 @@ namespace SpawnDev.ILGPU
         /// <summary>The canonical name of a generated identifier (unchanged when it has no digits-only segment).</summary>
         public string Rename(string name)
         {
-            if (string.IsNullOrEmpty(name)) return name;
-            return s_identifier.Replace(name, _map);
+            if (string.IsNullOrEmpty(name) || !name.Contains('_')) return name;
+            var sb = new StringBuilder(name.Length);
+            RenameIn(name, 0, name.Length, sb);
+            return sb.ToString();
         }
 
-        string RenameIn(string code) => s_identifier.Replace(code, _map);
-
-        string RenameInComment(string comment) =>
-            s_commentBlockReference.Replace(s_identifier.Replace(comment, _map), m => m.Groups[1].Value + "#");
-
-        string Map(Match m)
+        /// <summary>The place of the next // or /*, or -1.</summary>
+        static int FindComment(string text, int i)
         {
-            var original = m.Value;
-            if (_renames.TryGetValue(original, out var renamed)) return renamed;
-            if (!s_digitSegment.IsMatch(original)) return original;
-            var shape = s_digitSegment.Replace(original, "_#");
-            if (_renameShape != null && !_renameShape(shape))
+            for (; (i = text.IndexOf('/', i)) >= 0 && i + 1 < text.Length; i++)
+                if (text[i + 1] is '/' or '*') return i;
+            return -1;
+        }
+
+        /// <summary>Appends a part of the text with its identifiers renamed.</summary>
+        void RenameIn(string text, int start, int end, StringBuilder sb)
+        {
+            int copied = start;
+            for (int at = start; at < end;)
             {
-                _renames[original] = original;
-                return original;
+                int score = text.AsSpan(at, end - at).IndexOf('_');
+                if (score < 0) break;
+                score += at;
+                at = score + 1;
+                while (at < end && char.IsAsciiDigit(text[at])) at++;
+                if (at == score + 1 || at < end && text[at] != '_' && ShaderText.IsWord(text[at])) continue;
+                // only digits behind the underscore: look at the whole word
+                int first = score;
+                while (first > start && ShaderText.IsWord(text[first - 1])) first--;
+                while (at < end && ShaderText.IsWord(text[at])) at++;
+                var word = text.AsSpan(first, at - first);
+                if (!IsIdentifier(word)) continue;
+                sb.Append(text, copied, first - copied).Append(NewName(word));
+                copied = at;
             }
+            sb.Append(text, copied, end - copied);
+        }
+
+        /// <summary>Appends a comment with its identifiers renamed and the numbers of its IR blocks left out.</summary>
+        void RenameInComment(string text, int start, int end, StringBuilder sb)
+        {
+            int copied = start;
+            for (int at = start; at < end;)
+            {
+                if (!ShaderText.IsWord(text[at])) { at++; continue; }
+                int first = at;
+                while (at < end && ShaderText.IsWord(text[at])) at++;
+                var word = text.AsSpan(first, at - first);
+                int letters = 0;
+                while (letters < word.Length && char.IsAsciiLetterUpper(word[letters])) letters++;
+                if (letters is 1 or 2 && letters < word.Length && AreDigits(word[letters..]))
+                {
+                    sb.Append(text, copied, first + letters - copied).Append('#');
+                    copied = at;
+                }
+                else if (HasNumber(word) && IsIdentifier(word))
+                {
+                    sb.Append(text, copied, first - copied).Append(NewName(word));
+                    copied = at;
+                }
+            }
+            sb.Append(text, copied, end - copied);
+        }
+
+        static bool AreDigits(ReadOnlySpan<char> text) { foreach (char c in text) if (!char.IsDigit(c)) return false; return true; }
+
+        /// <summary>Whether a word is an identifier of a shader: ASCII, no digit in front.</summary>
+        static bool IsIdentifier(ReadOnlySpan<char> word) => !char.IsAsciiDigit(word[0]) && System.Text.Ascii.IsValid(word);
+
+        /// <summary>The end of the digits behind an underscore if nothing but digits is there up to the next underscore or the end, else 0.</summary>
+        static int NumberEnd(ReadOnlySpan<char> word, int score)
+        {
+            int end = score + 1;
+            while (end < word.Length && char.IsAsciiDigit(word[end])) end++;
+            return end > score + 1 && (end == word.Length || word[end] == '_') ? end : 0;
+        }
+
+        static bool HasNumber(ReadOnlySpan<char> word)
+        {
+            for (int i = 0; i < word.Length; i++) if (word[i] == '_' && NumberEnd(word, i) > 0) return true;
+            return false;
+        }
+
+        /// <summary>The new name of an identifier that has a number.</summary>
+        string NewName(ReadOnlySpan<char> word)
+        {
+            if (_renamesBySpan.TryGetValue(word, out var renamed)) return renamed;
+            _shape.Clear();
+            for (int i = 0; i < word.Length;)
+            {
+                int end = word[i] == '_' ? NumberEnd(word, i) : 0;
+                if (end > 0) { _shape.Append("_#"); i = end; }
+                else _shape.Append(word[i++]);
+            }
+            var shape = _shape.ToString();
+            if (_renameShape != null && !_renameShape(shape))
+                return _renamesBySpan[word] = word.ToString();
             _nextIndex.TryGetValue(shape, out int k);
             _nextIndex[shape] = k + 1;
-            var number = k.ToString(System.Globalization.CultureInfo.InvariantCulture);
             int first = shape.IndexOf('#');
-            renamed = shape.Substring(0, first) + number + shape.Substring(first + 1).Replace("#", "0");
-            _renames[original] = renamed;
-            return renamed;
+            renamed = string.Concat(shape.AsSpan(0, first), k.ToString(System.Globalization.CultureInfo.InvariantCulture), shape[(first + 1)..].Replace('#', '0'));
+            return _renamesBySpan[word] = renamed;
         }
     }
 }

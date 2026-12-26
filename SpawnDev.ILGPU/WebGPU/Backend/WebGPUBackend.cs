@@ -51,22 +51,48 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
     /// A compiled WGSL shader entry in the registry, keyed by kernel name.
     /// Provides structural metadata derived from the generated WGSL source.
     /// </summary>
-    public record WGSLEntry(
-        string KernelName,
-        string Source,
-        int WorkgroupSize,
-        int SharedMemoryBytes,
-        int BindingCount,
-        int LineCount,
-        int EmulationFunctionCount,
-        string[] SharedMemoryVars,
-        bool UsesBarriers,
-        bool UsesAtomics,
-        bool UsesSubgroups,
-        bool UniformityTransformApplied,
-        bool UsesI64Emulation,
-        bool UsesF64Emulation,
-        DateTime Timestamp);
+    /// <param name="KernelName">The name of the kernel's method.</param>
+    /// <param name="Source">The WGSL.</param>
+    /// <param name="BindingCount">The number of its bindings.</param>
+    /// <param name="Timestamp">When it was compiled (UTC).</param>
+    /// <remarks>The other properties are found in the text when they are read (5.4.101): a compile does not pay for them.</remarks>
+    public record WGSLEntry(string KernelName, string Source, int BindingCount, DateTime Timestamp)
+    {
+        /// <summary>The first number of @workgroup_size, or 0.</summary>
+        public int WorkgroupSize => System.Text.RegularExpressions.Regex.Match(Source, @"@workgroup_size\((\d+)") is { Success: true } size ? int.Parse(size.Groups[1].Value) : 0;
+
+        /// <summary>The bytes of the workgroup arrays with a constant length, counted as 4 bytes for each element.</summary>
+        public int SharedMemoryBytes => System.Text.RegularExpressions.Regex.Matches(Source, @"var<workgroup>\s+\w+\s*:\s*array<\w+,\s*(\d+)>").Sum(m => int.Parse(m.Groups[1].Value) * 4);
+
+        /// <summary>The number of lines.</summary>
+        public int LineCount => Source.Count(c => c == '\n') + 1;
+
+        /// <summary>The number of functions that emulate 64-bit types.</summary>
+        public int EmulationFunctionCount => ShaderText.FunctionNames(Source).Count(name => name.StartsWith("i64_", StringComparison.Ordinal) || name.StartsWith("u64_", StringComparison.Ordinal) || name.StartsWith("f64_", StringComparison.Ordinal));
+
+        /// <summary>The names of the workgroup variables.</summary>
+        public string[] SharedMemoryVars => ShaderText.WorkgroupVariables(Source).ToArray();
+
+        /// <summary>Whether there is a barrier.</summary>
+        public bool UsesBarriers => Has("workgroupBarrier()", "storageBarrier()");
+
+        /// <summary>Whether there is an atomic operation.</summary>
+        public bool UsesAtomics => Has("atomicAdd(", "atomicMax(", "atomicMin(", "atomicStore(", "atomicLoad(", "atomicCompareExchangeWeak(", "atomicAnd(", "atomicOr(", "atomicXor(", "atomicExchange(");
+
+        /// <summary>Whether the shader needs subgroups.</summary>
+        public bool UsesSubgroups => Has("enable subgroups;");
+
+        /// <summary>Whether a loop was changed so that all threads of a group take part in it.</summary>
+        public bool UniformityTransformApplied => Has("_uf_group_iter", "_uf_tile_iter");
+
+        /// <summary>Whether 64-bit integers are emulated.</summary>
+        public bool UsesI64Emulation => Has("emu_i64");
+
+        /// <summary>Whether 64-bit floats are emulated.</summary>
+        public bool UsesF64Emulation => Has("emu_f64");
+
+        private bool Has(params string[] parts) => parts.Any(part => Source.Contains(part, StringComparison.Ordinal));
+    }
 
     /// <summary>
     /// WebGPU/WGSL backend for ILGPU.
@@ -101,16 +127,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         // @workgroup_size(x[,y[,z]]) extraction
         private static readonly System.Text.RegularExpressions.Regex s_workgroupSizePattern =
             new(@"@workgroup_size\((\d+)(?:\s*,\s*(\d+))?(?:\s*,\s*(\d+))?\)",
-                System.Text.RegularExpressions.RegexOptions.Compiled);
-
-        // @workgroup_size(x) — first dimension only
-        private static readonly System.Text.RegularExpressions.Regex s_workgroupSizeSimplePattern =
-            new(@"@workgroup_size\((\d+)",
-                System.Text.RegularExpressions.RegexOptions.Compiled);
-
-        // var<workgroup> shared memory declarations
-        private static readonly System.Text.RegularExpressions.Regex s_sharedMemoryPattern =
-            new(@"var<workgroup>\s+\w+\s*:\s*array<\w+,\s*(\d+)>",
                 System.Text.RegularExpressions.RegexOptions.Compiled);
 
         #endregion
@@ -164,9 +180,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public static Dictionary<string, WGSLEntry> WGSLRegistry { get; } = new();
 
         /// <summary>
-        /// Flat list of all generated WGSL sources (backward-compatible with demo UI).
+        /// The WGSL of the kernels compiled last, at most <see cref="MaxGeneratedWGSL"/> of them (all until 5.4.100, which
+        /// kept the texts of kernels that were long gone in memory).
         /// </summary>
         public static List<string> AllGeneratedWGSL { get; set; } = new List<string>();
+
+        /// <summary>
+        /// The most texts in <see cref="AllGeneratedWGSL"/>.
+        /// </summary>
+        public const int MaxGeneratedWGSL = 100;
 
         /// <summary>
         /// When true, emits IR StringValue nodes as WGSL comments (e.g. "// String: index out of range").
@@ -601,17 +623,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public static void Log(string message) => Console.WriteLine(message);
 
-        // Pre-compiled patterns for WGSL validation
-        private static readonly System.Text.RegularExpressions.Regex s_fnNamePattern =
-            new(@"fn\s+(\w+)\s*\(",
-                System.Text.RegularExpressions.RegexOptions.Compiled);
-        private static readonly System.Text.RegularExpressions.Regex s_sharedVarDeclPattern =
-            new(@"var<workgroup>\s+(\w+)\s*:",
-                System.Text.RegularExpressions.RegexOptions.Compiled);
-        private static readonly System.Text.RegularExpressions.Regex s_sharedVarRefPattern =
-            new(@"(?<!var<workgroup>\s+)(shared_\d+)\s*\[",
-                System.Text.RegularExpressions.RegexOptions.Compiled);
-
         /// <summary>
         /// Validates generated WGSL for structural correctness. Catches codegen bugs
         /// that would otherwise surface as cryptic GPU errors or silent failures.
@@ -631,12 +642,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 errors.Add("Missing @workgroup_size attribute");
 
             // 3. Shared memory vars referenced but not declared
-            var declaredShared = new HashSet<string>();
-            foreach (System.Text.RegularExpressions.Match m in s_sharedVarDeclPattern.Matches(wgslSource))
-                declaredShared.Add(m.Groups[1].Value);
-            foreach (System.Text.RegularExpressions.Match m in s_sharedVarRefPattern.Matches(wgslSource))
+            HashSet<string>? declaredShared = null, definedFns = null;
+            foreach (var refName in ShaderText.SharedMemoryUses(wgslSource))
             {
-                var refName = m.Groups[1].Value;
+                declaredShared ??= new(ShaderText.WorkgroupVariables(wgslSource));
                 if (!declaredShared.Contains(refName))
                     errors.Add($"Shared memory '{refName}' referenced but not declared");
             }
@@ -645,9 +654,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Only check if emulation types are used
             if (wgslSource.Contains("emu_i64") || wgslSource.Contains("emu_u64"))
             {
-                var definedFns = new HashSet<string>();
-                foreach (System.Text.RegularExpressions.Match m in s_fnNamePattern.Matches(wgslSource))
-                    definedFns.Add(m.Groups[1].Value);
+                definedFns = new(ShaderText.FunctionNames(wgslSource));
 
                 // Check common emulation functions that are called
                 string[] emuFunctions = { "i64_from_i32", "i64_to_i32", "u64_from_u32", "u64_to_u32",
@@ -662,9 +669,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             }
             if (wgslSource.Contains("emu_f64") || wgslSource.Contains("f64_"))
             {
-                var definedFns = new HashSet<string>();
-                foreach (System.Text.RegularExpressions.Match m in s_fnNamePattern.Matches(wgslSource))
-                    definedFns.Add(m.Groups[1].Value);
+                definedFns ??= new(ShaderText.FunctionNames(wgslSource));
 
                 string[] emuFunctions = { "f64_from_f32", "f64_to_f32", "f64_add", "f64_sub",
                     "f64_mul", "f64_div", "f64_neg", "f64_abs", "f64_lt", "f64_gt", "f64_le",
@@ -1923,11 +1928,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return kernel;
         }
 
-        // the type f16 (also vec2<f16>; _f16_to_f32 is a name of the emulation library) or a literal with the suffix h (1.5h, 0x1p3h)
-        private static readonly System.Text.RegularExpressions.Regex s_f16UsePattern = new(
-            @"\bf16\b|(?<![\w.])(?:0[xX][0-9a-fA-F.]+(?:[pP][+-]?\d+)?|\d[\d.]*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)h\b",
-            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-
         /// <summary>
         /// Creates the final compiled kernel.
         /// </summary>
@@ -1945,7 +1945,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // "enable f16;" only for a module that uses an f16 type or literal (WGSLKernelFunctionGenerator.GenerateHeader).
             const string EnableF16Placeholder = "/*__WGSL_ENABLE_F16_PLACEHOLDER__*/";
             if (wgslSource.Contains(EnableF16Placeholder))
-                wgslSource = s_f16UsePattern.IsMatch(wgslSource)
+                wgslSource = ShaderText.UsesF16(wgslSource)
                     ? wgslSource.Replace(EnableF16Placeholder, "enable f16;")
                     : wgslSource.Replace(EnableF16Placeholder + "\r\n", "").Replace(EnableF16Placeholder + "\n", "");
 
@@ -2096,55 +2096,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
             LastGeneratedWGSL = wgslSource;
             AllGeneratedWGSL.Add(wgslSource);
+            if (AllGeneratedWGSL.Count > MaxGeneratedWGSL) AllGeneratedWGSL.RemoveRange(0, AllGeneratedWGSL.Count - MaxGeneratedWGSL);
 
-            // Populate named WGSL registry with structural metadata
-            int regWorkgroupSize = 0;
-            var regWgMatch = s_workgroupSizeSimplePattern.Match(wgslSource);
-            if (regWgMatch.Success)
-                regWorkgroupSize = int.Parse(regWgMatch.Groups[1].Value);
-            int regBindingCount = data.ExpectedBindingCountHolder.Count > 0
-                ? data.ExpectedBindingCountHolder[0] : 0;
-            int regSharedBytes = 0;
-            var sharedVarNames = new List<string>();
-            foreach (var m in s_sharedMemoryPattern.Matches(wgslSource)
-                .Cast<System.Text.RegularExpressions.Match>())
-            {
-                regSharedBytes += int.Parse(m.Groups[1].Value) * 4; // each element is 4 bytes
-            }
-            foreach (var m in s_sharedVarDeclPattern.Matches(wgslSource)
-                .Cast<System.Text.RegularExpressions.Match>())
-            {
-                sharedVarNames.Add(m.Groups[1].Value);
-            }
-            // Count emulation functions defined in this shader
-            int emuFnCount = 0;
-            foreach (var m in s_fnNamePattern.Matches(wgslSource)
-                .Cast<System.Text.RegularExpressions.Match>())
-            {
-                var fn = m.Groups[1].Value;
-                if (fn.StartsWith("i64_") || fn.StartsWith("u64_") || fn.StartsWith("f64_"))
-                    emuFnCount++;
-            }
-            WGSLRegistry[methodName] = new WGSLEntry(
-                KernelName: methodName,
-                Source: wgslSource,
-                WorkgroupSize: regWorkgroupSize,
-                SharedMemoryBytes: regSharedBytes,
-                BindingCount: regBindingCount,
-                LineCount: wgslSource.Split('\n').Length,
-                EmulationFunctionCount: emuFnCount,
-                SharedMemoryVars: sharedVarNames.ToArray(),
-                UsesBarriers: wgslSource.Contains("workgroupBarrier()") || wgslSource.Contains("storageBarrier()"),
-                UsesAtomics: wgslSource.Contains("atomicAdd(") || wgslSource.Contains("atomicMax(") ||
-                    wgslSource.Contains("atomicMin(") || wgslSource.Contains("atomicStore(") ||
-                    wgslSource.Contains("atomicLoad(") || wgslSource.Contains("atomicCompareExchangeWeak(") ||
-                    wgslSource.Contains("atomicAnd(") || wgslSource.Contains("atomicOr(") ||
-                    wgslSource.Contains("atomicXor(") || wgslSource.Contains("atomicExchange("),
-                UsesSubgroups: wgslSource.Contains("enable subgroups;"),
-                UniformityTransformApplied: wgslSource.Contains("_uf_group_iter") || wgslSource.Contains("_uf_tile_iter"),
-                UsesI64Emulation: wgslSource.Contains("emu_i64"),
-                UsesF64Emulation: wgslSource.Contains("emu_f64"),
-                Timestamp: DateTime.UtcNow);
+            WGSLRegistry[methodName] = new WGSLEntry(methodName, wgslSource, data.ExpectedBindingCountHolder.Count > 0 ? data.ExpectedBindingCountHolder[0] : 0, DateTime.UtcNow);
 
             // Auto-dump WGSL to file if configured (desktop only)
             if (WGSLDumpPath != null && !OperatingSystem.IsBrowser())

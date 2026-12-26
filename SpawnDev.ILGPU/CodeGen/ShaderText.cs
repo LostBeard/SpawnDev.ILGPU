@@ -1,0 +1,89 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace SpawnDev.ILGPU
+{
+    /// <summary>
+    /// Searches in a finished shader text (5.4.101). They run for every kernel that is compiled in the browser, where .NET's
+    /// regular expressions are interpreted: those that were here before took 8 % of the time of a compile.
+    /// </summary>
+    internal static class ShaderText
+    {
+        // a number with the suffix h (1.5h, 0x1p3h)
+        static readonly Regex s_f16Literal = new(
+            @"(?<![\w.])(?:0[xX][0-9a-fA-F.]+(?:[pP][+-]?\d+)?|\d[\d.]*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)h$",
+            RegexOptions.CultureInvariant);
+
+        /// <summary>A letter, a digit or an underscore: what \b and \w take for a part of a word.</summary>
+        internal static bool IsWord(char c) => c < 128
+            ? (uint)((c | 0x20) - 'a') < 26 || (uint)(c - '0') < 10 || c == '_'
+            : IsOtherWord(c);
+
+        static bool IsOtherWord(char c) => char.IsLetter(c) || c is '\u200C' or '\u200D' ||
+            char.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark or UnicodeCategory.DecimalDigitNumber or UnicodeCategory.ConnectorPunctuation;
+
+        static bool IsWordAt(string text, int i) => (uint)i < (uint)text.Length && IsWord(text[i]);
+
+        /// <summary>
+        /// Whether WGSL uses the type f16 (also vec2&lt;f16&gt;; _f16_to_f32 is a name of the emulation library) or a literal of it.
+        /// </summary>
+        internal static bool UsesF16(string wgsl)
+        {
+            for (int i = 0; (i = wgsl.IndexOf("f16", i, StringComparison.Ordinal)) >= 0; i += 3)
+                if (!IsWordAt(wgsl, i - 1) && !IsWordAt(wgsl, i + 3)) return true;
+            for (int i = 1; i < wgsl.Length && (i = wgsl.IndexOf('h', i)) >= 0; i++)
+            {
+                char before = wgsl[i - 1];
+                if (before != '.' && !char.IsAsciiHexDigit(before) || IsWordAt(wgsl, i + 1)) continue;
+                // the word it ends, with dots and the sign of an exponent
+                int start = i;
+                while (start > 0 && (IsWord(wgsl[start - 1]) || wgsl[start - 1] == '.' ||
+                    wgsl[start - 1] is '+' or '-' && start > 1 && (wgsl[start - 2] | 0x20) is 'e' or 'p')) start--;
+                if (s_f16Literal.IsMatch(wgsl.AsSpan(start, i + 1 - start))) return true;
+            }
+            return false;
+        }
+
+        /// <summary>The names in <c>fn name(</c>.</summary>
+        internal static IEnumerable<string> FunctionNames(string text)
+        {
+            for (int i = 0; (i = text.IndexOf("fn", i, StringComparison.Ordinal)) >= 0;)
+            {
+                int name = SkipSpace(text, i += 2);
+                if (name == i) continue;
+                int end = SkipWord(text, name), next = SkipSpace(text, end);
+                if (end > name && next < text.Length && text[next] == '(') { yield return text[name..end]; i = next; }
+            }
+        }
+
+        /// <summary>The names in <c>var&lt;workgroup&gt; name :</c>.</summary>
+        internal static IEnumerable<string> WorkgroupVariables(string text)
+        {
+            const string Declaration = "var<workgroup>";
+            for (int i = 0; (i = text.IndexOf(Declaration, i, StringComparison.Ordinal)) >= 0;)
+            {
+                int name = SkipSpace(text, i += Declaration.Length);
+                if (name == i) continue;
+                int end = SkipWord(text, name), next = SkipSpace(text, end);
+                if (end > name && next < text.Length && text[next] == ':') { yield return text[name..end]; i = next; }
+            }
+        }
+
+        /// <summary>The names in <c>shared_12[</c>.</summary>
+        internal static IEnumerable<string> SharedMemoryUses(string text)
+        {
+            const string Prefix = "shared_";
+            for (int i = 0; (i = text.IndexOf(Prefix, i, StringComparison.Ordinal)) >= 0;)
+            {
+                int start = i, end = i += Prefix.Length;
+                while (end < text.Length && char.IsAsciiDigit(text[end])) end++;
+                int next = SkipSpace(text, end);
+                if (end > i && next < text.Length && text[next] == '[') yield return text[start..end];
+            }
+        }
+
+        static int SkipSpace(string text, int i) { while (i < text.Length && char.IsWhiteSpace(text[i])) i++; return i; }
+
+        static int SkipWord(string text, int i) { while (i < text.Length && IsWord(text[i])) i++; return i; }
+    }
+}
