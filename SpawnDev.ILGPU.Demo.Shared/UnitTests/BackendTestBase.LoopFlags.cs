@@ -146,6 +146,20 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 return state * 16 + found;
             }
         }
+        struct LoopFlagWhileGoing : ILoopFlag
+        {
+            public int Run(int x, int y, int n)
+            {
+                bool going = true;
+                int k = 0, sum = 0;
+                while (going)
+                {
+                    if (k >= n || !LoopFlagSame(x, y, k)) going = false;
+                    else { sum += 3 * k + 1; k++; }
+                }
+                return sum * 100 + k;
+            }
+        }
         struct LoopFlagWithExit : ILoopFlag
         {
             public int Run(int x, int y, int n)
@@ -228,6 +242,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         [TestMethod]
         public async Task LoopFlag_OfAFlag() => await RunTest(LoopFlagRuns<LoopFlagOfAFlag>);
+
+        [TestMethod]
+        public async Task LoopFlag_WhileGoing() => await RunTest(LoopFlagRuns<LoopFlagWhileGoing>);
 
         [TestMethod]
         public async Task LoopFlag_WithExit() => await RunTest(LoopFlagRuns<LoopFlagWithExit>);
