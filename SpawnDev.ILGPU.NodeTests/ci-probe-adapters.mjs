@@ -3,7 +3,12 @@
 import { create, globals } from 'webgpu'
 Object.assign(globalThis, globals)
 
-const attempts = [
+const attempts = process.platform === 'win32' ? [
+    ['create([]), {}', [], {}],
+    ['backend=d3d12, {}', ['backend=d3d12'], {}],
+    ['backend=d3d12, forceFallbackAdapter', ['backend=d3d12'], { forceFallbackAdapter: true }],
+    ['backend=d3d12 without DXC, {}', ['backend=d3d12', 'disable-dawn-features=use_dxc'], {}],
+] : [
     ['create([]), {}', [], {}],
     ['create([]), forceFallbackAdapter', [], { forceFallbackAdapter: true }],
     ['create([]), compatibility', [], { featureLevel: 'compatibility' }],
@@ -19,6 +24,7 @@ for (const [label, flags, options] of attempts) {
         const adapter = await gpu.requestAdapter(options)
         if (!adapter) { console.log(`${label}: null`); continue }
         const i = adapter.info || {}
+        console.log(`  ${[...adapter.features].sort().join(' ')}`)
         const device = await adapter.requestDevice().catch(e => { console.log(`  requestDevice failed: ${e.message}`); return null })
         console.log(`${label}: ${[i.vendor, i.architecture, i.device, i.description].filter(Boolean).join(' / ')} fallback=${i.isFallbackAdapter} device=${device ? 'ok' : 'none'}`)
         device?.destroy()
