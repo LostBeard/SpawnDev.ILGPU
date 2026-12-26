@@ -222,6 +222,7 @@ work, but each is compiled when it is first used, and the library's shaders are 
 | 5.4.98 | 11 |
 | 5.4.99 | 14 |
 | 5.4.100 | 15 |
+| 5.4.101 | 16 |
 
 `python Scripts/WgslScreen/embedded_shaders.py <library.dll or .nupkg> [folder]` says which version made the shaders of a library, and writes them into files.
 

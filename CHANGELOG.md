@@ -3,16 +3,23 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## 5.4.101 (forks 2.4.57) - unreleased
 
+- **Fixed (WebGL on Windows): a loop that asks "is everything equal so far?" was left out.** `int same = 1; for (...) if (a != b) same = 0;` gave 1 for every thread. FXC, the shader compiler of Direct3D 11, removes a loop that sets a variable to 0 which
+  started at a constant other than 0, of any type, and says nothing. The generated shader was right. Such start values are now written so that FXC cannot know them; pure counters stay as they were. Measured with random loops against the same in JavaScript
+  (Chrome, Direct3D 11): 803 of 8,000 were wrong before, none is now. WebGPU uses that compiler only with old graphics drivers, and the shaders are guarded there as well. Found by Tuvok with a kernel of SpawnDev.ILGPU.ML. Tests `LoopFlag_*`.
+- **Shader schema version 16** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when they are first used. Build such a library anew.
 - **OpenCL: devices without the optional parts of OpenCL 3.0, such as those of Mesa's driver (Rusticl) for AMD, Intel and Apple GPUs on Linux.** No kernel compiled there: ILGPU used C11 atomics, pointers without a named address space and work-group
   functions, which OpenCL 3.0 made optional, without asking the device. It asks now (`CLCapabilityContext.GenericAtomics`, `GroupFunctions`). Without them atomics are those of OpenCL 1.2, reductions, scans and broadcasts of a group go through shared
   memory, functions with a view as parameter are inlined, and a choice between two memories is a branch. Atomics on 64 bits, which that driver does not have, are a `CapabilityNotSupportedException`. The test suite runs on it on GitHub, on a
   processor; a graphics card with this driver was not at hand. What the driver itself cannot do is in [OpenCL](Docs/backends.md#opencl).
-- **WebGPU, WebGL: a kernel is compiled faster in the browser.** The finished shader text was searched with regular expressions, which .NET interprets there. That took 24 % of the time of a compile (14 kernels of the radix sort, scans and reductions, .NET WebAssembly without AOT). It is searched by hand now. The shaders are the same, byte by byte. Test
-  `ShaderText_SearchesMatchTheRegularExpressions`.
-- **WebGPU: the passes behind the code generation, too.** They move declarations to where WGSL needs them. Eight regular expressions ran over each kernel for that, one of them once more on every line: a fifth of the time of a compile in the same
-  measurement. One scanner finds the statements now (`WgslStatements`), and the three last passes (unused variables, variables that become `let`, constants) work on one list of the names in the function instead of
-  reading all lines three times (`WgslFunctionBody`). Text is compared character by character, not by the rules of a language. The shaders are the same. Tests `WgslStatements_MatchTheRegularExpressions`,
-  `WgslFunctionBody_UnusedVariablesLetsAndConstants`.
+- **WebGPU, WebGL: a kernel is compiled in 37 % less time in the browser.** 33 kernels (radix sort, scans and reductions) take 1.68 seconds instead of 2.68 in .NET WebAssembly without AOT, before the browser compiles the shader (both versions in turn on
+  one machine, medians of four), with half as many garbage collections.
+  - The finished shader text was searched with regular expressions, which .NET interprets there: 24 % of the time. It is searched by hand now, character by character and not by the rules of a language. Test `ShaderText_SearchesMatchTheRegularExpressions`.
+  - So were the passes that move declarations to where WGSL needs them, another fifth. One scanner finds the statements (`WgslStatements`), the last three passes work on one list of the names in a function (`WgslFunctionBody`), and all places of a
+    module are filled in at once (`WgslModule`). Tests `WgslStatements_MatchTheRegularExpressions`, `WgslFunctionBody_UnusedVariablesLetsAndConstants`, `WgslModule_FillsInThePlaces`.
+  - A shader's lines are put together without a string for each, and its text is copied half as often. Such copies are large objects, and the browser's runtime frees those only when it collects everything. Test `ShaderText_LinesFromTheirParts`.
+- **All backends: assertions that are turned off are no longer in a kernel's code.** The indexers of views and strides check their arguments with assertions. Without `Context.Builder.Assertions()` the backends removed them at the very end, and until then
+  they kept their 64-bit comparisons alive and hindered the optimizer. Of 945 WebGPU shaders of SpawnDev.ILGPU.ML 283 are shorter now, and 30 longer, because more loops are unrolled; their code has half as many calls of the emulated 64-bit integers
+  (4,956, before 9,422). Test `DebugAssertRemoval_NoAssertionsInTheOptimizer`.
 - **WebGPU: less memory for shader texts.** `WebGPUBackend.AllGeneratedWGSL` keeps the last 100 texts, not all since the start. The properties of a `WGSLEntry` are found when they are read; its constructor has four parameters now.
 - **OpenCL: reductions and scans with an operation of your own.** An `IScanReduceOperation` for which OpenCL has no function (`CLCommand` is empty) was refused, in kernels and in `CreateReduction` and `CreateScan`, while all other backends call its `Apply`.
   So was one for structures or for 8 and 16 bits. They work now: in a group through shared memory, in a warp through shuffles, or through broadcasts on devices without them (AMD's driver). See [An Operation of Your Own](Docs/advanced-patterns.md#an-operation-of-your-own). Tests `Algorithms_OwnOperation`,

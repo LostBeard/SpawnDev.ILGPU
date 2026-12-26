@@ -14,8 +14,8 @@ namespace SpawnDev.ILGPU.CodeGen;
 /// FXC compiles <c>same = 1; for (...) if (a != b) same = 0;</c> as if the loop never changed <c>same</c>, and removes the loop. It takes
 /// <c>same = a == b ? same : 0</c> for <c>same &amp; mask</c>, and gets that wrong if the start value is a constant other than 0. WebGL on
 /// Windows always goes through FXC, WebGPU only with old graphics drivers. Measured with random loops, compared with the same in JavaScript
-/// (Chrome's D3D11, December 2026): 511 of 5,000 were wrong; with start values that FXC cannot know, none; with hidden zeros in the loop
-/// instead, some still were. Counters keep their start value: compilers use it to unroll loops, and none was wrong.
+/// (Chrome's D3D11, December 2026): 803 of 8,000 were wrong, and none with the start values hidden that are found here. With hidden zeros in the
+/// loop instead some still were. Counters keep their start value: compilers use it to unroll loops, and none was wrong.
 /// </remarks>
 internal static class LoopStarts
 {

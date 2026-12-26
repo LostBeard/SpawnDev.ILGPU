@@ -59,8 +59,9 @@ public sealed record CapabilityProfile
     /// 12 (5.4.99): fills, sequences, transforms, reductions and scans of views with a stride read and wrote past the end of the view.
     /// 13 (5.4.99): 64-bit atomics with a lock lost updates on Apple's GPUs; <c>Pow</c> of a negative subnormal number.
     /// 14 (5.4.99): emulated doubles on WebGL could lose their low half, depending on the rest of the shader.
-    /// 15 (5.4.100): the kernels of the radix sort have the same names and other contents.</remarks>
-    public const int CurrentSchemaVersion = 15;
+    /// 15 (5.4.100): the kernels of the radix sort have the same names and other contents.
+    /// 16 (5.4.101): Direct3D's old shader compiler removed loops with a flag that starts at a constant (see <see cref="LoopStarts"/>).</remarks>
+    public const int CurrentSchemaVersion = 16;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's
