@@ -14,6 +14,9 @@ namespace SpawnDev.ILGPU
         /// <summary>An empty text with room for so many characters. It grows when it needs more.</summary>
         public PooledText(int capacity) => _chars = ArrayPool<char>.Shared.Rent(Math.Max(capacity, 16));
 
+        /// <summary>How many characters are written.</summary>
+        public int Length => _length;
+
         /// <summary>What is written so far. Not to be kept: the next Append can move it.</summary>
         public Span<char> Span => _chars.AsSpan(0, _length);
 

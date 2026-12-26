@@ -5,6 +5,7 @@ using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.Runtime;
 using SpawnDev.ILGPU.WebGPU.Backend;
 using SpawnDev.UnitTesting;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -81,6 +82,42 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             string slots = text, lets = WGSLKernelFunctionGenerator.HoistScalarParamLoads(ref slots);
             Same("reads of scalars", slots, StSlot.Replace(text, "_sp_$1"));
             Same("loads of scalars", lets, string.Concat(StSlot.Matches(text).Select(m => int.Parse(m.Groups[1].Value)).Distinct().Order().Select(s => $"    let _sp_{s} : u32 = _scalar_params[{s}];\n")));
+        }
+
+        static void StLine(StringBuilder to, PooledText text, [InterpolatedStringHandlerArgument(nameof(text))] LineText line) => line.AppendTo(to);
+
+        /// <summary>
+        /// A line given as an interpolated string has the text the string would have, a line written by one of its parts stands before it,
+        /// and a line that was never finished leaves nothing behind.
+        /// </summary>
+        [TestMethod]
+        public async Task ShaderText_LinesFromTheirParts() => await RunTest(async accelerator => { await Task.CompletedTask; LinesFromTheirParts(); });
+
+        static void LinesFromTheirParts()
+        {
+            var written = new StringBuilder();
+            var expected = new StringBuilder();
+            using var text = new PooledText(1);
+            object? nothing = null;
+            var name = new WGSLCodeGenerator.Variable("v_12", "vec2<u32>");
+            for (int i = -3; i < 1200; i += 401)
+            {
+                StLine(written, text, $"{name} = {name.Type}({i}u, {i + 0.5f}{nothing}{(string?)null}, {i:X4}, {'c'}{i > 0});{new string('x', i + 3)}");
+                expected.AppendLine($"{name} = {name.Type}({i}u, {i + 0.5f}{nothing}{(string?)null}, {i:X4}, {'c'}{i > 0});{new string('x', i + 3)}");
+            }
+            string Inner(int depth)
+            {
+                StLine(written, text, $"let i_{depth} = {(depth == 0 ? "0" : Inner(depth - 1))};");
+                return $"i_{depth}";
+            }
+            StLine(written, text, $"outer = {Inner(2)} + {Inner(0)};");
+            foreach (var line in new[] { "let i_0 = 0;", "let i_1 = i_0;", "let i_2 = i_1;", "let i_0 = 0;", "outer = i_2 + i_0;" }) expected.AppendLine(line);
+            static string Fail() => throw new NotSupportedException("no such part");
+            try { StLine(written, text, $"half a line {Fail()}"); throw new Exception("the part did not throw"); }
+            catch (NotSupportedException) { }
+            StLine(written, text, $"after {1}");
+            expected.AppendLine("after 1");
+            if (written.ToString() != expected.ToString()) throw new Exception($"written:\n{written}\nexpected:\n{expected}");
         }
 
         [TestMethod]

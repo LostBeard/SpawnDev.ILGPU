@@ -20,6 +20,7 @@ using global::ILGPU.IR.Values;
 using global::ILGPU.Util;
 using SpawnDev.ILGPU.CodeGen;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace SpawnDev.ILGPU.WebGPU.Backend
@@ -448,7 +449,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         protected Variable Allocate(Value value)
         {
-            var name = $"v_{varCounter++}";
+            var name = "v_" + varCounter++.ToString();
             var type = TypeGenerator[value.Type];
             if (type.StartsWith("ptr<", StringComparison.Ordinal))
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[DIAG-ALLOCATE] Allocated {name} with ptr type '{type}' for IR value type={value.Type} kind={value.GetType().Name} hash={value.GetHashCode()}");
@@ -462,7 +463,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         protected Variable AllocateType(TypeNode type)
         {
-            var name = $"v_{varCounter++}";
+            var name = "v_" + varCounter++.ToString();
             var wgslType = TypeGenerator[type];
             return new Variable(name, wgslType);
         }
@@ -614,6 +615,18 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendIndent();
             Builder.AppendLine(line);
         }
+
+        /// <summary>
+        /// Appends an interpolated string as a line with indentation.
+        /// </summary>
+        private protected void AppendLine([InterpolatedStringHandlerArgument("")] LineText line)
+        {
+            AppendIndent();
+            line.AppendTo(Builder);
+        }
+
+        /// <summary>The line that is being put together.</summary>
+        internal PooledText Line { get; } = new(256);
 
         /// <summary>
         /// Appends a line without indentation.

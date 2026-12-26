@@ -19,6 +19,7 @@ using global::ILGPU.IR.Types;
 using global::ILGPU.IR.Values;
 using global::ILGPU.Util;
 using SpawnDev.ILGPU.CodeGen;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Linq;
 
@@ -238,7 +239,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <returns>The new variable.</returns>
         protected Variable Allocate(Value value)
         {
-            var name = $"v_{varCounter++}";
+            var name = "v_" + varCounter++.ToString();
             var type = TypeGenerator[value.Type];
             var variable = new Variable(name, type);
             valueVariables[value] = variable;
@@ -250,7 +251,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <returns>The new variable.</returns>
         protected Variable AllocateType(TypeNode type)
         {
-            var name = $"v_{varCounter++}";
+            var name = "v_" + varCounter++.ToString();
             var glslType = TypeGenerator[type];
             return new Variable(name, glslType);
         }
@@ -509,6 +510,16 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             AppendIndent();
             Builder.AppendLine(line);
         }
+
+        /// <summary>Appends an interpolated string as an indented line to <see cref="Builder"/>.</summary>
+        private protected void AppendLine([InterpolatedStringHandlerArgument("")] LineText line)
+        {
+            AppendIndent();
+            line.AppendTo(Builder);
+        }
+
+        /// <summary>The line that is being put together.</summary>
+        internal PooledText Line { get; } = new(256);
 
         /// <summary>Appends a line to <see cref="Builder"/> without indentation.</summary>
         /// <param name="line">The line text.</param>
