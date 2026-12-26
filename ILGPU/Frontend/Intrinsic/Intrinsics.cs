@@ -235,6 +235,11 @@ namespace ILGPU.Frontend.Intrinsic
             var builder = context.Builder;
             var location = context.Location;
 
+            // Every backend would remove it, but only behind the optimizer: up to there an
+            // assertion is an access to memory that keeps all the values it checks.
+            if (!context.Properties.EnableAssertions)
+                return builder.CreateUndefined();
+
             return context.Method.Name switch
             {
                 nameof(Debug.Assert) when context.NumArguments == 1 =>

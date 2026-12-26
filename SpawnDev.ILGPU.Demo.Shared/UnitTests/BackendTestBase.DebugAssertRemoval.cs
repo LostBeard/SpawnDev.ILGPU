@@ -1,8 +1,17 @@
 using ILGPU;
+using ILGPU.Backends;
+using ILGPU.Backends.EntryPoints;
+using ILGPU.IR;
+using ILGPU.IR.Values;
 using ILGPU.Runtime;
+using ILGPU.Runtime.Cuda;
+using ILGPU.Runtime.OpenCL;
+using SpawnDev.ILGPU.Wasm;
+using SpawnDev.ILGPU.WebGL;
 using SpawnDev.ILGPU.WebGPU;
 using SpawnDev.ILGPU.WebGPU.Backend;
 using SpawnDev.UnitTesting;
+using System.Reflection;
 using System.Text.RegularExpressions;
 
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
@@ -50,6 +59,37 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     if (MathF.Abs(got[i * 8 + k] - (acc + k)) > 1e-3f)
                         throw new Exception($"o[{i * 8 + k}] = {got[i * 8 + k]}, expected {acc + k}");
             }
+        });
+
+        /// <summary>
+        /// Without Context.Builder.Assertions() the optimizer gets no assertion to work around (5.4.101): not in the kernel, and not in the
+        /// indexers of its views.
+        /// </summary>
+        [TestMethod]
+        public async Task DebugAssertRemoval_NoAssertionsInTheOptimizer() => await RunTest(async accelerator =>
+        {
+            await Task.CompletedTask;
+            Backend backend = accelerator switch
+            {
+                WebGPUAccelerator a => a.Backend,
+                WebGLAccelerator a => a.Backend,
+                WasmAccelerator a => a.Backend,
+                CLAccelerator a => a.Backend,
+                CudaAccelerator a => a.Backend,
+                _ => throw new UnsupportedTestException("The backend is not public")
+            };
+            if (accelerator.Context.Properties.EnableAssertions) throw new UnsupportedTestException("The context has assertions");
+            var kernel = typeof(BackendTestBase).GetMethod(nameof(DebugAssertViewKernel), BindingFlags.NonPublic | BindingFlags.Static)!;
+            var method = backend.PreCompileKernelMethod(EntryPointDescription.FromImplicitlyGroupedKernel(kernel));
+            int values = 0, assertions = 0, texts = 0;
+            method.Blocks.ForEachValue<Value>(value =>
+            {
+                values++;
+                if (value is DebugAssertOperation) assertions++;
+                if (value is StringValue) texts++;
+            });
+            if (values == 0 || assertions > 0 || texts > 0)
+                throw new Exception($"{nameof(DebugAssertViewKernel)} has {assertions} assertions and {texts} texts in {values} values");
         });
 
         // The shader must carry no emulated 64-bit work for plain 32-bit view indexing. Red-checked 2026-10-21 with the
