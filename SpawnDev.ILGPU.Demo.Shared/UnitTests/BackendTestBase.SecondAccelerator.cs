@@ -179,6 +179,35 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             s[n + i] = Math.Clamp((int)a, -1, 2) + Math.Sign((int)a);
         }
 
+        static void WithoutAlgorithmsMathKernel(Index1D i, ArrayView<float> x, ArrayView<float> r)
+        {
+            float a = x[i], b = MathF.Abs(a) + 0.5f, c = a * 0.1f;
+            int n = x.IntLength;
+            r[i] = MathF.Sin(a);
+            r[n + i] = MathF.Cos(a);
+            r[2 * n + i] = MathF.Tan(c);
+            r[3 * n + i] = MathF.Asin(c);
+            r[4 * n + i] = MathF.Acos(c);
+            r[5 * n + i] = MathF.Atan(a);
+            r[6 * n + i] = MathF.Sinh(a);
+            r[7 * n + i] = MathF.Cosh(a);
+            r[8 * n + i] = MathF.Tanh(a);
+            r[9 * n + i] = MathF.Exp(a);
+            r[10 * n + i] = MathF.Log(b);
+            r[11 * n + i] = MathF.Log2(b);
+            r[12 * n + i] = MathF.Log10(b);
+            r[13 * n + i] = MathF.Sqrt(b);
+            r[14 * n + i] = MathF.Pow(b, c);
+            r[15 * n + i] = MathF.Atan2(a, b);
+        }
+
+        static float[] WithoutAlgorithmsMath(float a)
+        {
+            float b = MathF.Abs(a) + 0.5f, c = a * 0.1f;
+            return new[] { MathF.Sin(a), MathF.Cos(a), MathF.Tan(c), MathF.Asin(c), MathF.Acos(c), MathF.Atan(a), MathF.Sinh(a), MathF.Cosh(a), MathF.Tanh(a), MathF.Exp(a),
+                MathF.Log(b), MathF.Log2(b), MathF.Log10(b), MathF.Sqrt(b), MathF.Pow(b, c), MathF.Atan2(a, b) };
+        }
+
         /// <summary>Some of .NET's functions check their arguments and throw, which no kernel can. They have to work without EnableAlgorithms(), too.</summary>
         [TestMethod]
         public async Task MathFunctions_WithoutEnableAlgorithms() => await RunTest(async accelerator =>
@@ -209,6 +238,18 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (signs[i] != MathF.Sign(a)) wrong.Add($"Sign({a:R}) = {signs[i]}");
                 int whole = Math.Clamp((int)a, -1, 2) + Math.Sign((int)a);
                 if (MathF.Abs(a) < 1e9f && signs[n + i] != whole) wrong.Add($"int {a:R}: {signs[n + i]} instead of {whole}");
+            }
+
+            var ms = new float[] { -7.25f, -3.5f, -1f, -0.25f, 0f, 0.125f, 0.5f, 1f, 2f, 3.1f, 6.5f, 9.75f };
+            int m = ms.Length;
+            using var mx = plain.Allocate1D(ms); using var mr = plain.Allocate1D<float>(m * 16);
+            plain.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>>(WithoutAlgorithmsMathKernel)(m, mx.View, mr.View);
+            var math = await mr.CopyToHostAsync();
+            for (int i = 0; i < m; i++)
+            {
+                var expected = WithoutAlgorithmsMath(ms[i]);
+                for (int k = 0; k < expected.Length; k++)
+                    if (!(MathF.Abs(math[k * m + i] - expected[k]) <= 2e-5f * MathF.Max(1f, MathF.Abs(expected[k])))) wrong.Add($"math {k} of {ms[i]:R}: {math[k * m + i]:R} instead of {expected[k]:R}");
             }
             if (wrong.Count > 0) throw new Exception($"{plain.AcceleratorType}: {string.Join("; ", wrong)}");
         });
