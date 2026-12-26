@@ -25,7 +25,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static readonly Regex StSubgroup = new(@"\bsubgroup(?:_size|_invocation_id|_id|[A-Z]\w*\()");
         static readonly Regex StFlag = new(@"\b_uf_if_[0-9]+\b");
         static readonly Regex StBroadcast = new(@"\b_broadcast_temp_\w+");
-        static readonly Regex StLet = new(@"\blet\s+v_12\s*(?::[^=;]+)?=\s*([^;]+);", RegexOptions.RightToLeft);
+        static readonly Regex StDeclaration = new(@"\blet\s+v_12\s*(?::[^=;]+)?=\s*([^;]+);", RegexOptions.RightToLeft);
         static readonly Regex StSlot = new(@"\b_scalar_params\[([0-9]+)\]");
 
         static string StNames(string source, Func<string, bool>? filter)
@@ -81,7 +81,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Same("flags", string.Join(' ', ShaderText.NamesWith(text, "_uf_if_", digitsOnly: true)), Names(StFlag));
             Same("broadcasts", string.Join(' ', ShaderText.NamesWith(text, "_broadcast_temp_")), Names(StBroadcast));
             Same("declaration", ShaderText.FindLet(text, "v_12", out int place, out int length) ? $"{place} {length}" : "none",
-                StLet.Match(text) is { Success: true } let ? $"{let.Groups[1].Index} {let.Groups[1].Length}" : "none");
+                StDeclaration.Match(text) is { Success: true } let ? $"{let.Groups[1].Index} {let.Groups[1].Length}" : "none");
             string slots = text, lets = WGSLKernelFunctionGenerator.HoistScalarParamLoads(ref slots);
             Same("reads of scalars", slots, StSlot.Replace(text, "_sp_$1"));
             Same("loads of scalars", lets, string.Concat(StSlot.Matches(text).Select(m => int.Parse(m.Groups[1].Value)).Distinct().Order().Select(s => $"    let _sp_{s} : u32 = _scalar_params[{s}];\n")));
