@@ -11,16 +11,16 @@ using System.Text.RegularExpressions;
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 {
     // The passes over a finished shader text search by hand since 5.4.101 (ShaderText, ShaderCanonicalNames): the regular expressions
-    // they replaced are the reference here. A name that comes out different would be another shader text for the caches, or a broken shader.
+    // they replaced are the reference here (with ASCII digits: \d also took those of other scripts, which are no numbers in WGSL). A name that comes out different would be another shader text for the caches, or a broken shader.
     public abstract partial class BackendTestBase
     {
         static readonly Regex StIdentifier = new(@"\b[A-Za-z_][A-Za-z0-9_]*\b", RegexOptions.CultureInvariant);
         static readonly Regex StNumber = new(@"_\d+(?=_|$)", RegexOptions.CultureInvariant);
         static readonly Regex StBlock = new(@"\b([A-Z]{1,2})(\d+)\b", RegexOptions.CultureInvariant);
-        static readonly Regex StF16 = new(@"\bf16\b|(?<![\w.])(?:0[xX][0-9a-fA-F.]+(?:[pP][+-]?\d+)?|\d[\d.]*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)h\b", RegexOptions.CultureInvariant);
+        static readonly Regex StF16 = new(@"\bf16\b|(?<![\w.])(?:0[xX][0-9a-fA-F.]+(?:[pP][+-]?[0-9]+)?|[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?|\.[0-9]+(?:[eE][+-]?[0-9]+)?)h\b", RegexOptions.CultureInvariant);
         static readonly Regex StFunction = new(@"fn\s+(\w+)\s*\(");
         static readonly Regex StWorkgroup = new(@"var<workgroup>\s+(\w+)\s*:");
-        static readonly Regex StShared = new(@"(shared_\d+)\s*\[");
+        static readonly Regex StShared = new(@"(shared_[0-9]+)\s*\[");
 
         static string StNames(string source, Func<string, bool>? filter)
         {

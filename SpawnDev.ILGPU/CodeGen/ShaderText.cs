@@ -11,7 +11,7 @@ namespace SpawnDev.ILGPU
     {
         // a number with the suffix h (1.5h, 0x1p3h)
         static readonly Regex s_f16Literal = new(
-            @"(?<![\w.])(?:0[xX][0-9a-fA-F.]+(?:[pP][+-]?\d+)?|\d[\d.]*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)h$",
+            @"(?<![\w.])(?:0[xX][0-9a-fA-F.]+(?:[pP][+-]?[0-9]+)?|[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?|\.[0-9]+(?:[eE][+-]?[0-9]+)?)h$",
             RegexOptions.CultureInvariant);
 
         /// <summary>A letter, a digit or an underscore: what \b and \w take for a part of a word.</summary>
