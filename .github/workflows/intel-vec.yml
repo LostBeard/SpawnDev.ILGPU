@@ -1,0 +1,19 @@
+name: Intel vectorizer probe
+on: { push: { branches: [data/intel-vec] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v5
+    - run: |
+        curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB | gpg --dearmor | sudo tee /usr/share/keyrings/oneapi.gpg > /dev/null
+        echo "deb [signed-by=/usr/share/keyrings/oneapi.gpg] https://apt.repos.intel.com/oneapi all main" | sudo tee /etc/apt/sources.list.d/oneAPI.list > /dev/null
+        sudo apt-get update -q > /dev/null; sudo apt-get install -y -q intel-oneapi-runtime-opencl ocl-icd-opencl-dev clinfo > /dev/null
+        dpkg-query -W intel-oneapi-runtime-opencl; lscpu | grep "Model name"
+        cc chosen_store.c -lOpenCL -o chosen_store
+        for mode in unset 0 1 4 8 16; do
+          echo "MODE $mode"
+          if [ $mode = unset ]; then ./chosen_store || echo "exit $?"; else CL_CONFIG_CPU_VECTORIZER_MODE=$mode ./chosen_store || echo "exit $?"; fi
+        done
