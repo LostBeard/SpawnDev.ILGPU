@@ -50,8 +50,10 @@ jobs:
         # Intel's driver has sub-groups, and its compiler refuses what others take in silence. Its optimizer loses a store through an address chosen from two elements of an array of the kernel
         # (the first two tests) and computes a wrong number in the third: right with -cl-opt-disable. It crashes on the fourth.
         - { driver: intel, package: intel-oneapi-runtime-opencl, skip: "ChosenAddress_OfAFieldAndOfALocalArray,LocalArrays_ChosenByACondition,LowWordNarrowing_CastsAndFullWidthReaders,WarpGroupOperations_GroupBroadcast" }
+        # Mesa's driver, for AMD, Intel and Apple GPUs on Linux: OpenCL 3.1 without C11 atomics, generic pointers and work-group functions, which are optional since 3.0
+        - { driver: rusticl, package: mesa-opencl-icd, skip: "MathCost_Report" }
     name: ubuntu-latest ${{ matrix.driver }}${{ matrix.without && ' without sub-groups' || format(' {0}', inputs.tests || 'OpenCLTests.') }}
-    env: { ILGPU_TEST_NO_SUBGROUPS: "${{ matrix.without }}" }
+    env: { ILGPU_TEST_NO_SUBGROUPS: "${{ matrix.without }}", RUSTICL_ENABLE: llvmpipe }
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
@@ -66,7 +68,7 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/oneapi.gpg] https://apt.repos.intel.com/oneapi all main" | sudo tee /etc/apt/sources.list.d/oneAPI.list > /dev/null
         fi
         sudo apt-get update -q > /dev/null; sudo apt-get install -y -q ${{ matrix.package }} ocl-icd-opencl-dev clinfo > /dev/null
-        clinfo | grep "Device Name\|Device Version\|Driver Version" | head -3
+        clinfo | grep "Device Name\|Device Version\|Driver Version\|Generic address\|collective functions\|Atomic memory\|Atomic fence" | head -8
     - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
     # MathCost_Report measures times
     - run: |

@@ -242,6 +242,7 @@ namespace ILGPU.Runtime.OpenCL
             // Init capabilities
             Capabilities = new CLCapabilityContext(this);
             InitGenericAddressSpaceSupport();
+            InitOptionalFunctions();
         }
 
         /// <summary>
@@ -463,6 +464,42 @@ namespace ILGPU.Runtime.OpenCL
             foreach (var extension in extensionString.ToLowerInvariant().Split(' '))
                 extensionSet.Add(extension);
             Extensions = extensionSet.ToImmutableArray();
+        }
+
+        /// <summary>
+        /// Asks for what OpenCL 3.0 made optional.
+        /// </summary>
+        private void InitOptionalFunctions()
+        {
+            // OpenCL 2.0 has them all, 3.0 made them optional. NVIDIA's driver says that it
+            // has none of them and compiles all of them (621.14).
+            if (DeviceVersion < CLDeviceVersion.CL30 || Vendor == CLDeviceVendor.Nvidia)
+                return;
+
+            // CL_DEVICE_ATOMIC_ORDER_SEQ_CST and CL_DEVICE_ATOMIC_SCOPE_DEVICE: what
+            // atomic_fetch_add without an order and a scope stands for
+            const long SeqCstForTheDevice = 1L << 2 | 1L << 5;
+            Capabilities.GenericAtomics =
+                Capabilities.GenericAddressSpace &&
+                CurrentAPI.GetDeviceInfo(
+                    DeviceId,
+                    CLDeviceInfoType.CL_DEVICE_ATOMIC_MEMORY_CAPABILITIES,
+                    out long atomics) == CLError.CL_SUCCESS &&
+                (atomics & SeqCstForTheDevice) == SeqCstForTheDevice;
+            Capabilities.GroupFunctions =
+                CurrentAPI.GetDeviceInfo(
+                    DeviceId,
+                    CLDeviceInfoType.CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT,
+                    out int groupFunctions) == CLError.CL_SUCCESS &&
+                groupFunctions != 0;
+
+            // Our own functions have shared memory for so many threads
+            if (!Capabilities.GroupFunctions)
+            {
+                MaxNumThreadsPerGroup = IntrinsicMath.Min(
+                    MaxNumThreadsPerGroup,
+                    CLIntrinsic.MaxNumThreadsWithoutGroupFunctions);
+            }
         }
 
         private void InitGenericAddressSpaceSupport()

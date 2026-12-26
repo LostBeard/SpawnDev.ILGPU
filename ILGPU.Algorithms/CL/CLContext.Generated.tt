@@ -91,6 +91,8 @@ namespace ILGPU.Algorithms.CL
                 "<#= name #>");
 <# } #>
 
+            RegisterWithoutGroupFunctions(manager);
+
             // Register warp intrinsics
 <# foreach (var name in WarpFunctions) { #>
             RegisterIntrinsicCodeGenerator(

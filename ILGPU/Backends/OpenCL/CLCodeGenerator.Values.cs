@@ -601,6 +601,11 @@ namespace ILGPU.Backends.OpenCL
             var target = Load(atomic.Target);
             var value = Load(atomic.Value);
             var result = Allocate(atomic);
+            if (!Backend.Capabilities.GenericAtomics)
+            {
+                AppendNamedSpaceAtomic(atomic, atomic.Kind, result, target, value, null);
+                return;
+            }
 
             var atomicOperation = CLInstructions.GetAtomicOperation(atomic.Kind);
             using var statement = BeginStatement(result, atomicOperation);
@@ -610,6 +615,43 @@ namespace ILGPU.Backends.OpenCL
             statement.AppendArgument();
             statement.AppendCast(atomic.ArithmeticBasicValueType);
             statement.Append(value);
+            statement.EndArguments();
+        }
+
+        /// <summary>
+        /// An atomic operation as in OpenCL 1.2. It names the address space of its pointer.
+        /// </summary>
+        /// <param name="atomic">The operation.</param>
+        /// <param name="kind">Its kind, null for a compare and exchange.</param>
+        /// <param name="result">Gets the old value.</param>
+        /// <param name="target">The address.</param>
+        /// <param name="first">The first operand.</param>
+        /// <param name="second">The second operand (if any).</param>
+        private void AppendNamedSpaceAtomic(
+            AtomicValue atomic,
+            AtomicKind? kind,
+            Variable result,
+            Variable target,
+            Variable first,
+            Variable? second)
+        {
+            var space = atomic.Target.Type.AsNotNullCast<AddressSpaceType>().AddressSpace;
+            if (space == MemoryAddressSpace.Generic)
+                throw CLCapabilityContext.GetNotSupportedGenericAddressSpaceException();
+
+            var type = atomic.ArithmeticBasicValueType;
+            bool is64Bit = atomic.BasicValueType == BasicValueType.Int64;
+            using var statement = BeginStatement(
+                result,
+                CLInstructions.GetNamedSpaceAtomicOperation(kind, is64Bit));
+            statement.BeginArguments();
+            statement.AppendCast(
+                "volatile " + CLInstructions.GetAddressSpacePrefix(space) + " " +
+                TypeGenerator.GetBasicValueType(type) + CLInstructions.DereferenceOperation);
+            statement.AppendArgument(target);
+            statement.AppendArgumentWithCast(first, type);
+            if (second is not null)
+                statement.AppendArgumentWithCast(second, type);
             statement.EndArguments();
         }
 
@@ -629,6 +671,17 @@ namespace ILGPU.Backends.OpenCL
             // "targetVariable". Consequently, we will always assign the value stored in
             // "targetVariable" the be the "result" of the computation.
             var targetVariable = Allocate(atomicCAS);
+            if (!Backend.Capabilities.GenericAtomics)
+            {
+                AppendNamedSpaceAtomic(
+                    atomicCAS,
+                    null,
+                    targetVariable,
+                    target,
+                    value,
+                    compare);
+                return;
+            }
 
             // Copy the compare value into the target variable to avoid modifications of
             // the input value
@@ -662,6 +715,14 @@ namespace ILGPU.Backends.OpenCL
         {
             // Local memory too: see GenerateCode(Barrier).
             var fenceFlags = CLInstructions.GetMemoryFenceFlags(true) + " | " + CLInstructions.GetMemoryFenceFlags(false);
+            if (!Backend.Capabilities.GenericAtomics)
+            {
+                using var fence = BeginStatement("mem_fence");
+                fence.BeginArguments();
+                fence.AppendCommand(fenceFlags);
+                fence.EndArguments();
+                return;
+            }
             var command = CLInstructions.GetMemoryBarrier(
                 barrier.Kind,
                 out string memoryScope);

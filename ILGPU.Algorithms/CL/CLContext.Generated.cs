@@ -137,6 +137,8 @@ namespace ILGPU.Algorithms.CL
                 CLGroupExtensionsType,
                 "InclusiveScanNextIteration");
 
+            RegisterWithoutGroupFunctions(manager);
+
             // Register warp intrinsics
             RegisterIntrinsicCodeGenerator(
                 manager,

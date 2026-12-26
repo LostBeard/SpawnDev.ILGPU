@@ -89,11 +89,29 @@ namespace ILGPU.Backends.OpenCL
 
         #endregion
 
+        #region Properties
+
+        /// <summary>
+        /// The largest group on a device without
+        /// <see cref="CLCapabilityContext.GroupFunctions"/>.
+        /// </summary>
+        public const int MaxNumThreadsWithoutGroupFunctions = 1024;
+
+        /// <summary>
+        /// True: only for devices without <see cref="CLCapabilityContext.GroupFunctions"/>.
+        /// To be registered after the implementation for the others, because the last one
+        /// that can handle a device is used.
+        /// </summary>
+        public bool WithoutGroupFunctions { get; init; }
+
+        #endregion
+
         #region Methods
 
         /// <summary cref="IntrinsicImplementation.CanHandleBackend(Backend)"/>
         protected internal override bool CanHandleBackend(Backend backend) =>
-            backend is CLBackend;
+            backend is CLBackend clBackend &&
+            !(WithoutGroupFunctions && clBackend.Capabilities.GroupFunctions);
 
         #endregion
     }

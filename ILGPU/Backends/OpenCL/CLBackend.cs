@@ -57,6 +57,16 @@ namespace ILGPU.Backends.OpenCL
         private readonly string extensions;
 
         /// <summary>
+        /// The helper that stores a packed 4-bit integer.
+        /// </summary>
+        private readonly string qint4Store;
+
+        /// <summary>
+        /// The name of the helper that stores a packed 4-bit integer.
+        /// </summary>
+        internal const string QInt4StoreName = "_qint4_store";
+
+        /// <summary>
         /// Constructs a new OpenCL source backend.
         /// </summary>
         /// <param name="context">The context to use.</param>
@@ -334,16 +344,23 @@ namespace ILGPU.Backends.OpenCL
             // for a sub-view at byte 1). Little-endian: nibble n of a word is bits 4n..4n+3.
             // Generic-address-space C11 atomics (atomic_uint / atomic_fetch_*), matching the rest of
             // the backend's atomics - the buffer pointers are __generic, so a __global-qualified
-            // helper param would reject them.
-            extensionBuilder.AppendLine(
-                "static inline void _qint4_store(uchar* base, int index, int value) {");
-            extensionBuilder.AppendLine("    size_t nib = ((size_t)base << 1) + (size_t)index;");
-            extensionBuilder.AppendLine("    volatile atomic_uint* w = (volatile atomic_uint*)((nib >> 3) << 2);");
-            extensionBuilder.AppendLine("    int shift = (int)(nib & 7) << 2;");
-            extensionBuilder.AppendLine("    atomic_fetch_and(w, ~(0xFu << shift));");
-            extensionBuilder.AppendLine("    atomic_fetch_or(w, ((uint)(value & 0xF)) << shift);");
-            extensionBuilder.AppendLine("}");
-            extensionBuilder.AppendLine();
+            // helper param would reject them. Devices without them have named address spaces only.
+            // Only in programs that call it (CreateKernel).
+            bool generic = Capabilities.GenericAtomics;
+            string space = generic ? "" : "global ";
+            string word = generic ? "volatile atomic_uint*" : "volatile global uint*";
+            string atomic = generic ? "atomic_fetch_" : "atomic_";
+            var storeBuilder = new StringBuilder();
+            storeBuilder.AppendLine(
+                $"static inline void {QInt4StoreName}({space}uchar* base, int index, int value) {{");
+            storeBuilder.AppendLine("    size_t nib = ((size_t)base << 1) + (size_t)index;");
+            storeBuilder.AppendLine($"    {word} w = ({word})((nib >> 3) << 2);");
+            storeBuilder.AppendLine("    int shift = (int)(nib & 7) << 2;");
+            storeBuilder.AppendLine($"    {atomic}and(w, ~(0xFu << shift));");
+            storeBuilder.AppendLine($"    {atomic}or(w, ((uint)(value & 0xF)) << shift);");
+            storeBuilder.AppendLine("}");
+            storeBuilder.AppendLine();
+            qint4Store = storeBuilder.ToString();
 
             extensions = extensionBuilder.ToString();
         }
@@ -526,7 +543,10 @@ namespace ILGPU.Backends.OpenCL
 
             builder.Insert(0, typeBuilder.ToString());
 
-            var clSource = NodeNames.Number(builder.ToString());
+            var source = builder.ToString();
+            if (source.Contains(QInt4StoreName + "(", System.StringComparison.Ordinal))
+                source = qint4Store + source;
+            var clSource = NodeNames.Number(source);
             return new CLCompiledKernel(
                 Context,
                 entryPoint.AsNotNullCast<SeparateViewEntryPoint>(),

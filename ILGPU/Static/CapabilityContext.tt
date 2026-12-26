@@ -364,6 +364,21 @@ namespace ILGPU.Runtime.OpenCL
         /// </summary>
         public bool Float16Native { get; internal set; }
 
+        /// <summary>
+        /// True when the device has the atomic functions of C11 (<c>atomic_fetch_add</c>)
+        /// for the whole device, and pointers without a named address space for them.
+        /// OpenCL 3.0 made both optional. Without them ILGPU uses the functions of
+        /// OpenCL 1.2 (<c>atomic_add</c>).
+        /// </summary>
+        public bool GenericAtomics { get; internal set; } = true;
+
+        /// <summary>
+        /// True when the device has the reductions, scans and broadcasts of a group
+        /// (<c>work_group_reduce_add</c>), which OpenCL 3.0 made optional. Without them
+        /// ILGPU computes them in shared memory.
+        /// </summary>
+        public bool GroupFunctions { get; internal set; } = true;
+
         #endregion
 
         #region Methods

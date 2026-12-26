@@ -116,6 +116,15 @@ namespace ILGPU.Backends.OpenCL
                 CreateIntrinsic(
                     nameof(BarrierOr),
                     IntrinsicImplementationMode.Redirect));
+            manager.RegisterBroadcast(
+                BroadcastKind.GroupLevel,
+                new CLIntrinsic(
+                    CLIntrinsicsType,
+                    nameof(GroupBroadcast),
+                    IntrinsicImplementationMode.Redirect)
+                {
+                    WithoutGroupFunctions = true,
+                });
 
             // IntrinsicMath
             RegisterBinaryLogMathIntrinsic(
@@ -307,6 +316,24 @@ namespace ILGPU.Backends.OpenCL
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool BarrierOr(bool predicate) =>
             BarrierPopCount(predicate) != 0;
+
+        /// <summary>
+        /// A broadcast for devices without <c>work_group_broadcast</c>.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static T GroupBroadcast<T>(T value, int groupIndex)
+            where T : unmanaged
+        {
+            ref var sharedMemory = ref SharedMemory.Allocate<T>();
+            if (Group.LinearIndex == groupIndex)
+                sharedMemory = value;
+            Group.Barrier();
+
+            // In a loop: not written again before every thread has read it
+            var result = sharedMemory;
+            Group.Barrier();
+            return result;
+        }
 
         #endregion
 

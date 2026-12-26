@@ -458,5 +458,21 @@ namespace ILGPU.Backends.OpenCL
                 { AtomicKind.Max, "atomic_fetch_max" },
                 { AtomicKind.Min, "atomic_fetch_min" },
             };
+
+        /// <summary>
+        /// The end of the names in OpenCL 1.2, after <c>atomic_</c> for 32 bits and
+        /// <c>atom_</c> for 64.
+        /// </summary>
+        private static readonly Dictionary<AtomicKind, string> NamedSpaceAtomicOperations =
+            new Dictionary<AtomicKind, string>()
+            {
+                { AtomicKind.Exchange, "xchg" },
+                { AtomicKind.Add, "add" },
+                { AtomicKind.And, "and" },
+                { AtomicKind.Or, "or" },
+                { AtomicKind.Xor, "xor" },
+                { AtomicKind.Max, "max" },
+                { AtomicKind.Min, "min" },
+            };
     }
 }

@@ -97,6 +97,38 @@ namespace ILGPU.Algorithms.CL
         }
 
         /// <summary>
+        /// Registers the reductions and scans of a group for devices without OpenCL's.
+        /// </summary>
+        /// <param name="manager">The current manager.</param>
+        [UnconditionalSuppressMessage("Trimming", "IL2111",
+            Justification = TrimmingAnnotations.SelfRegistrar)]
+        private static void RegisterWithoutGroupFunctions(
+            IntrinsicImplementationManager manager)
+        {
+            foreach (var name in new[]
+            {
+                nameof(GroupExtensions.Reduce),
+                nameof(GroupExtensions.AllReduce),
+                nameof(GroupExtensions.ExclusiveScan),
+                nameof(GroupExtensions.InclusiveScan),
+            })
+            {
+                manager.RegisterMethod(
+                    AlgorithmContext.GroupExtensionsType.GetMethod(
+                        name,
+                        AlgorithmContext.IntrinsicBindingFlags)
+                        .ThrowIfNull(),
+                    new CLIntrinsic(
+                        typeof(CLSharedMemoryGroupExtensions),
+                        name,
+                        IntrinsicImplementationMode.Redirect)
+                    {
+                        WithoutGroupFunctions = true,
+                    });
+            }
+        }
+
+        /// <summary>
         /// Registers an XMath replacement mapping using a code generator.
         /// </summary>
         /// <param name="manager">The current manager.</param>

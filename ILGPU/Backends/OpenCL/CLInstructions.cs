@@ -122,6 +122,17 @@ namespace ILGPU.Backends.OpenCL
             AtomicOperations[kind];
 
         /// <summary>
+        /// Resolves an atomic operation of OpenCL 1.2, for pointers with a named address
+        /// space.
+        /// </summary>
+        /// <param name="kind">The atomic kind, null for a compare and exchange.</param>
+        /// <param name="is64Bit">True, if the operands have 64 bits.</param>
+        /// <returns>The resolved OpenCL operation.</returns>
+        public static string GetNamedSpaceAtomicOperation(AtomicKind? kind, bool is64Bit) =>
+            (is64Bit ? "atom_" : "atomic_") +
+            (kind.HasValue ? NamedSpaceAtomicOperations[kind.Value] : "cmpxchg");
+
+        /// <summary>
         /// Resolves a barrier operation.
         /// </summary>
         /// <param name="kind">The barrier kind.</param>
