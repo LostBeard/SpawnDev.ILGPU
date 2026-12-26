@@ -127,6 +127,13 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             accelerator is global::ILGPU.Runtime.OpenCL.CLAccelerator { Capabilities.GenericAtomics: false }
             && ex.GetBaseException() is global::ILGPU.CapabilityNotSupportedException;
 
+        // For tests that collect what is wrong instead of throwing at the first
+        private static void NeedsInt64Atomics(Accelerator accelerator)
+        {
+            if (accelerator is global::ILGPU.Runtime.OpenCL.CLAccelerator { Capabilities.Int64_Atomics: false })
+                throw new UnsupportedTestException("The device has no atomics on 64 bits");
+        }
+
         // Helper to run a test body that requires 64-bit emulation
         protected async Task RunEmulatedTest(Func<Accelerator, Task> testBody)
         {
@@ -134,6 +141,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             try
             {
                 await testBody(accelerator);
+            }
+            catch (Exception ex) when (LacksCapability(accelerator, ex))
+            {
+                throw new UnsupportedTestException(ex.GetBaseException().Message);
             }
             catch
             {

@@ -1,5 +1,5 @@
 // Offline WGSL screen tool. No GPU, no browser, no network: only SpawnDev.ILGPU.ShaderCompiler.Generate.
-//   screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--webgl | --ptx] [--grouped] [--verify]
+//   screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--webgl | --ptx | --opencl] [--grouped] [--verify]
 //          [--switch-off <Type.FullName>.<StaticBoolMember>]... [--only <exactName>] [--skip-file <path>]
 //          [--batch N] [--timeout SECONDS]
 //   screen naga <folder> --naga <naga.exe> [--timeout SECONDS]
@@ -38,7 +38,7 @@ internal static class P
         public bool Generic;
     }
 
-    static bool Subgroups, Grouped, Verify, WebGL, Ptx;
+    static bool Subgroups, Grouped, Verify, WebGL, Ptx, OpenCL;
 
     // Direct calls only: every call instruction's token, wherever its byte value occurs in the method's IL.
     static bool UsesGroups(MethodInfo m)
@@ -65,7 +65,7 @@ internal static class P
         if (args.Length >= 2 && args[0] == "naga") return Naga(args);
         if (args.Length < 5)
         {
-            Console.Error.WriteLine("usage: screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--webgl | --ptx] [--grouped] [--switch-off Type.Member]... [--only <name>] [--skip-file <path>] [--batch N] [--timeout S]\n       screen naga <folder> --naga <naga.exe> [--timeout S]");
+            Console.Error.WriteLine("usage: screen <assemblyPath> <typeNameRegex> <methodNameRegex> <outDir> --refs <dir> [--no-narrow] [--subgroups] [--webgl | --ptx | --opencl] [--grouped] [--switch-off Type.Member]... [--only <name>] [--skip-file <path>] [--batch N] [--timeout S]\n       screen naga <folder> --naga <naga.exe> [--timeout S]");
             return 2;
         }
         string asmPath = Path.GetFullPath(args[0]);
@@ -86,6 +86,7 @@ internal static class P
                 case "--verify": Verify = true; break;         // check the IR after every pass (EXCEPTION: the pass and the value)
                 case "--webgl": WebGL = true; break;           // GLSL (.glsl files) instead of WGSL
                 case "--ptx": Ptx = true; break;               // NVIDIA's PTX (.ptx files) for CUDA: no driver, no GPU, nothing reads the text here
+                case "--opencl": OpenCL = true; break;         // OpenCL C (.cl files) for a device without the optional parts of OpenCL 3.0, such as Mesa's: no driver, no GPU
                 case "--refs": refs = args[++i]; break;
                 case "--child": child = true; break;
                 case "--only": only = args[++i]; break;
@@ -290,6 +291,7 @@ internal static class P
     static string? Gen(MethodInfo m)
     {
         if (Ptx) return GenPtx(m);
+        if (OpenCL) return GenOpenCL(m);
         var profile = WebGL ? SpawnDev.ILGPU.CapabilityProfiles.WebGL2Baseline
             : Subgroups ? SpawnDev.ILGPU.CapabilityProfiles.WebGPUSubgroups : SpawnDev.ILGPU.CapabilityProfiles.WebGPUBaseline;
         if (Verify) profile = profile with { EnabledFeatures = new HashSet<string>(profile.EnabledFeatures) { "ctx:verify" } };
@@ -311,6 +313,31 @@ internal static class P
             ? ILGPU.Backends.EntryPoints.EntryPointDescription.FromImplicitlyGroupedKernel(m)
             : ILGPU.Backends.EntryPoints.EntryPointDescription.FromExplicitlyGroupedKernel(m);
         return ((ILGPU.Backends.PTX.PTXCompiledKernel)PtxBackend.Compile(entry, new ILGPU.Runtime.KernelSpecialization(64, null))).PTXAssembly;
+    }
+
+    static ILGPU.Context? OpenCLContext;
+    static ILGPU.Backends.OpenCL.CLBackend? OpenCLBackend;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string? GenOpenCL(MethodInfo m)
+    {
+        OpenCLContext ??= ILGPU.Context.Create(b =>
+        {
+            ILGPU.AlgorithmContext.EnableAlgorithms(b);
+            if (Verify) b.DebugConfig(debugSymbolsMode: ILGPU.DebugSymbolsMode.Disabled, forceDebuggingOfOptimizedKernels: true, enableIRVerifier: true);
+        });
+        if (OpenCLBackend == null)
+        {
+            var has = new ILGPU.Runtime.OpenCL.CLCapabilityContext(float16: true, float64: true, genericAddressSpace: false, int64_Atomics: false, subGroups: true, subGroupShuffle: true);
+            // versions up to 5.4.100 do not ask for these
+            foreach (var part in new[] { "GenericAtomics", "GroupFunctions" }) has.GetType().GetProperty(part)?.SetValue(has, false);
+            OpenCLBackend = new ILGPU.Backends.OpenCL.CLBackend(OpenCLContext, has, ILGPU.Runtime.OpenCL.CLDeviceVendor.Other, ILGPU.Backends.OpenCL.CLCVersion.CL30);
+        }
+        var ps = m.GetParameters();
+        var entry = ps.Length > 0 && typeof(ILGPU.IIndex).IsAssignableFrom(ps[0].ParameterType)
+            ? ILGPU.Backends.EntryPoints.EntryPointDescription.FromImplicitlyGroupedKernel(m)
+            : ILGPU.Backends.EntryPoints.EntryPointDescription.FromExplicitlyGroupedKernel(m);
+        return ((ILGPU.Backends.OpenCL.CLCompiledKernel)OpenCLBackend.Compile(entry, new ILGPU.Runtime.KernelSpecialization(64, null))).Source;
     }
 
     static int RunChild(List<Cand> all, string outDir, List<string> switchesOff, string onlyList)
@@ -343,7 +370,7 @@ internal static class P
             }
             if (err == null && src != null)
             {
-                File.WriteAllText(Path.Combine(outDir, c.File + (Ptx ? ".ptx" : WebGL ? ".glsl" : ".wgsl")), src, new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(outDir, c.File + (Ptx ? ".ptx" : OpenCL ? ".cl" : WebGL ? ".glsl" : ".wgsl")), src, new UTF8Encoding(false));
                 int lines = src.Count(ch => ch == '\n') + (src.Length > 0 && src[^1] != '\n' ? 1 : 0);
                 int bytes = Encoding.UTF8.GetByteCount(src);
                 Append(tsv, c, "OK", lines.ToString(), bytes.ToString(), ms, "", "");
@@ -452,6 +479,7 @@ internal static class P
         if (Verify) psi.ArgumentList.Add("--verify");
         if (WebGL) psi.ArgumentList.Add("--webgl");
         if (Ptx) psi.ArgumentList.Add("--ptx");
+        if (OpenCL) psi.ArgumentList.Add("--opencl");
         foreach (var s in switchesOff) { psi.ArgumentList.Add("--switch-off"); psi.ArgumentList.Add(s); }
 
         var errTail = new Queue<string>();

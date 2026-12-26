@@ -107,6 +107,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Atomic_EveryOperation_Long_AlsoInFunctions() => await RunEmulatedTest(async accelerator =>
         {
+            NeedsInt64Atomics(accelerator);
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no atomic operations");
             string wrong = "";
             wrong += await AtomicStepCheck<long, AtomicAddLong>(accelerator, "Atomic.Add of long", k => k * 0x123456789ABCDEFL ^ (long)k << 33);
@@ -121,6 +122,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Atomic_EveryOperation_ULong_AlsoInFunctions() => await RunEmulatedTest(async accelerator =>
         {
+            NeedsInt64Atomics(accelerator);
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no atomic operations");
             string wrong = "";
             wrong += await AtomicStepCheck<ulong, AtomicAddULong>(accelerator, "Atomic.Add of ulong", k => (ulong)k * 0x923456789ABCDEFUL ^ (ulong)k << 33);
@@ -146,6 +148,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         [TestMethod]
         public async Task Atomic_EveryOperation_Double_AlsoInFunctions() => await RunEmulatedTest(async accelerator =>
         {
+            NeedsInt64Atomics(accelerator);
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no atomic operations");
             string wrong = "";
             wrong += await AtomicStepCheck<double, AtomicAddDouble>(accelerator, "Atomic.Add of double", k => (k * 37 % 101 - 50) * 0.25);
