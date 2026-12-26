@@ -107,9 +107,16 @@ namespace ILGPU.Algorithms.CL
                     AlgorithmContext.IntrinsicBindingFlags)
                     .ThrowIfNull();
                 manager.RegisterMethod(ofWarp, new CLIntrinsic(
-                    typeof(CLShuffleWarpExtensions),
+                    typeof(CLBroadcastWarpExtensions),
                     name,
                     IntrinsicImplementationMode.Redirect));
+                manager.RegisterMethod(ofWarp, new CLIntrinsic(
+                    typeof(CLShuffleWarpExtensions),
+                    name,
+                    IntrinsicImplementationMode.Redirect)
+                {
+                    Devices = capabilities => capabilities.SubGroupShuffle,
+                });
                 manager.RegisterMethod(ofWarp, new CLIntrinsic(
                     CLWarpExtensionsType,
                     "Generate" + name,

@@ -337,6 +337,8 @@ foreach (var device in context)
 - NVIDIA GPUs with OpenCL 3.0 drivers are now compatible — the `GenericAddressSpace` requirement that previously blocked these devices has been relaxed
 - **Sub-groups:** a warp is a sub-group. A device without sub-groups (NVIDIA's driver) has warps of one thread: `Warp.WarpSize` is 1, and shuffles, broadcasts, reductions and scans of a warp give the thread its own value.
   `AppContext.SetSwitch(CLAccelerator.NoSubGroupsSwitch, true)` before an accelerator is created makes any OpenCL device such a one, for a test
+- **Shuffles** of a warp are extensions of their own: `cl_intel_subgroups`, or `cl_khr_subgroup_shuffle` and `cl_khr_subgroup_shuffle_relative`. AMD's driver has sub-groups but no shuffles (seen in the list of its ROCm 5.3 for Radeon RX 560 and RX 6700):
+  `Warp.Shuffle` is refused there, reductions, scans and broadcasts of a warp work (with operations of your own since 5.4.101). `CLAccelerator.NoSubGroupShuffleSwitch` makes any device such a one
 - **Mesa's driver (Rusticl), and others without the optional parts of OpenCL 3.0** (since 5.4.101): without C11 atomics, pointers without a named address space and work-group functions ILGPU writes other code. Atomics on 64 bits are refused with
   a `CapabilityNotSupportedException`. Tested with Mesa 26.2 on a processor, where the device appears only with `RUSTICL_ENABLE=llvmpipe` and doubles only with `RUSTICL_FEATURES=fp64` (for graphics cards see Mesa's documentation). With the `libclc` of Ubuntu 26.04, about
   which Mesa prints a warning, `Sin`, `Cos`, `Tan` and `FusedMultiplyAdd` do not compile and most functions of `double` crash its compiler; it also regroups products with constants, so that the last digit of `x * 3 * 7` can differ.

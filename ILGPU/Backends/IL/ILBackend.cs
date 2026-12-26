@@ -402,6 +402,7 @@ namespace ILGPU.Backends.IL
             {
                 using var scopedLock = RuntimeSystem.DefineRuntimeClass(
                     acceleratorTaskType,
+                    parameters,
                     out var taskBuilder);
 
                 var ctor = taskBuilder.DefineConstructor(

@@ -47,6 +47,8 @@ jobs:
         - { driver: pocl, package: pocl-opencl-icd, skip: "ChosenInALoop,GroupModel_GroupBroadcast_,WarpGroupOperations_GroupsOfOneAndTwoThreads,Algorithms_SortInsideASmallGroup,Algorithms_PermuteInsideASmallGroup" }
         # As on NVIDIA's driver, which has no sub-groups: a warp is one thread
         - { driver: pocl, package: pocl-opencl-icd, without: 1, tests: "OpenCLTests.WarpGroupOperations_,OpenCLTests.Algorithms_,OpenCLTests.GroupModel_,OpenCLTests.SubgroupShuffleTest,OpenCLTests.ReduceMinMaxTest,OpenCLTests.RegisterAttnShuffle,OpenCLTests.OpenCL_LaterAccelerators", skip: "ChosenInALoop,GroupModel_GroupBroadcast_,WarpGroupOperations_GroupsOfOneAndTwoThreads,Algorithms_SortInsideASmallGroup,Algorithms_PermuteInsideASmallGroup" }
+        # As on AMD's driver, which has sub-groups but no shuffles
+        - { driver: intel, package: intel-oneapi-runtime-opencl, noshuffle: 1, tests: "OpenCLTests.WarpGroupOperations_,OpenCLTests.WarpShuffle_,OpenCLTests.SubgroupShuffleTest,OpenCLTests.Algorithms_OwnOperation,OpenCLTests.GroupModel_", skip: "WarpGroupOperations_GroupBroadcast" }
         # Intel's driver has sub-groups, and its compiler refuses what others take in silence. Its optimizer loses a store through an address chosen from two elements of an array of the kernel
         # (the first two tests) and computes a wrong number in the third: right with -cl-opt-disable. It crashes on the fourth.
         - { driver: intel, package: intel-oneapi-runtime-opencl, skip: "ChosenAddress_OfAFieldAndOfALocalArray,LocalArrays_ChosenByACondition,LowWordNarrowing_CastsAndFullWidthReaders,WarpGroupOperations_GroupBroadcast" }
@@ -57,8 +59,8 @@ jobs:
         # Shown with C programs, too: threads that launch at the same time, each on a queue of its own, crash it (ConcurrentLaunches), and one text with many gotos,
         # built five times in one process, gives different programs, some of which leave out the store at the end (RandomControlFlow_41_48).
         - { driver: rusticl, package: mesa-opencl-icd, skip: "ConcurrentLaunches_OfOneKernel,RandomControlFlow_41_48,FloatContraction_ExplicitFusedMultiplyAdd,FloatContraction_MultiplyAddEstimate,HelperFunction_FloatDivisionSqrtSinLog,HelperCalledWithLiteralAndRuntimeValue,MathFunctions_All_Float,MdctShape_FourBlocks,Numerics_Vector2,Numerics_Vector3,Numerics_Quaternion,Numerics_Rotations,SubWordComputedStore_KvCacheRoundTrip_ProductionSize,Tests.MathTest,Tests.AdvancedMathTest,Trig_LargeArguments,WithinThreadSimd_NeighbouringSums,Atan2_PairsOfSpecialNumbers,F64Emulation_AllMathOps,F64Emulation_MathOperations,F64Emulation_Transcendentals,Remainder_IsExact,MathFunctions_WithoutILBody_Double,MathFunctions_All_Double,DoubleRemainders_MultiplesAndTies,LowPrecisionFromDouble_RoundsOnce,Expressions_Floats,Autolykos2" }
-    name: ubuntu-latest ${{ matrix.driver }}${{ matrix.without && ' without sub-groups' || format(' {0}', inputs.tests || 'OpenCLTests.') }}
-    env: { ILGPU_TEST_NO_SUBGROUPS: "${{ matrix.without }}", RUSTICL_ENABLE: llvmpipe, RUSTICL_FEATURES: fp64 }
+    name: ubuntu-latest ${{ matrix.driver }}${{ matrix.without && ' without sub-groups' || matrix.noshuffle && ' without shuffles' || format(' {0}', inputs.tests || 'OpenCLTests.') }}
+    env: { ILGPU_TEST_NO_SUBGROUPS: "${{ matrix.without }}", ILGPU_TEST_NO_SUBGROUP_SHUFFLE: "${{ matrix.noshuffle }}", RUSTICL_ENABLE: llvmpipe, RUSTICL_FEATURES: fp64 }
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults: { run: { shell: bash } }

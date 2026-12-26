@@ -20,6 +20,9 @@ public class OpenCLTests : BackendTestBase
         // what NVIDIA's driver is like, on a driver that has sub-groups (console-tests.yml)
         if (Environment.GetEnvironmentVariable("ILGPU_TEST_NO_SUBGROUPS") == "1")
             AppContext.SetSwitch(CLAccelerator.NoSubGroupsSwitch, true);
+        // what AMD's driver is like
+        if (Environment.GetEnvironmentVariable("ILGPU_TEST_NO_SUBGROUP_SHUFFLE") == "1")
+            AppContext.SetSwitch(CLAccelerator.NoSubGroupShuffleSwitch, true);
         var context = Context.Create(builder => builder.AllAccelerators().EnableAlgorithms());
         var clDevices = context.GetCLDevices();
         if (clDevices.Count == 0)

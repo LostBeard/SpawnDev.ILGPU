@@ -95,24 +95,37 @@ namespace ILGPU.Runtime
                     target.DeclaringType!.Assembly.GetName().Name!);
 
             // Build assembly with IgnoresAccessChecksTo attributes
-            var customAttrs = new List<CustomAttributeBuilder>();
-            var ignoreAttrCtor = GetOrCreateIgnoresAccessChecksCtor();
-            if (ignoreAttrCtor != null)
-            {
-                foreach (var asm in accessAssemblies)
-                    customAttrs.Add(new CustomAttributeBuilder(
-                        ignoreAttrCtor, new object[] { asm }));
-            }
-
             var asmBuilder = AssemblyBuilder.DefineDynamicAssembly(
                 asmName, AssemblyBuilderAccess.Run,
-                customAttrs);
+                GetIgnoresAccessChecksAttributes(accessAssemblies));
 
             var modBuilder = asmBuilder.DefineDynamicModule(asmName.Name!);
             return modBuilder.DefineType(
                 "DelegateSpecKernel",
                 TypeAttributes.Public | TypeAttributes.Abstract |
                 TypeAttributes.Sealed);
+        }
+
+        /// <summary>
+        /// Returns the attributes with which a dynamic assembly can use what is not public
+        /// in others.
+        /// </summary>
+        /// <param name="assemblies">The names of the other assemblies.</param>
+        internal static List<CustomAttributeBuilder> GetIgnoresAccessChecksAttributes(
+            IEnumerable<string> assemblies)
+        {
+            var attributes = new List<CustomAttributeBuilder>();
+            var constructor = GetOrCreateIgnoresAccessChecksCtor();
+            if (constructor != null)
+            {
+                foreach (var assembly in assemblies)
+                {
+                    attributes.Add(new CustomAttributeBuilder(
+                        constructor,
+                        new object[] { assembly }));
+                }
+            }
+            return attributes;
         }
 
         private static ConstructorInfo? _ignoresAccessCtor;

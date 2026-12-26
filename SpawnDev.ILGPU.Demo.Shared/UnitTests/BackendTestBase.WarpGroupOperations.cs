@@ -193,8 +193,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         async Task WgAllTypes(Accelerator accelerator, WgOp op)
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
-            if (accelerator.AcceleratorType == AcceleratorType.OpenCL && op is WgOp.Shuffle or WgOp.WarpBroadcast or WgOp.WarpReduce or WgOp.WarpScan && !accelerator.SupportsWarpShuffle())
-                throw new UnsupportedTestException("the OpenCL device has no subgroup shuffle");
+            if (accelerator is global::ILGPU.Runtime.OpenCL.CLAccelerator cl)
+            {
+                if (op == WgOp.Shuffle && !accelerator.SupportsWarpShuffle()) throw new UnsupportedTestException("the OpenCL device has no subgroup shuffle");
+                if (op is WgOp.WarpBroadcast or WgOp.WarpReduce or WgOp.WarpScan && !cl.Capabilities.SubGroups) throw new UnsupportedTestException("the OpenCL device has no subgroups");
+            }
             var wrong = new List<string>();
             var ran = new List<string>();
             // sums stay exact in every type: integers in float, double and Half, wrap-around in the integer types

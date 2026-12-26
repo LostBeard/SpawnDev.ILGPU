@@ -320,7 +320,7 @@ namespace ILGPU.Runtime.OpenCL
         if (c.Name == "SubGroupShuffle") {
 #>
             SubGroupShuffle = SubGroups
-                && (device.Vendor == CLDeviceVendor.Intel || device.HasAnyExtension(SubGroupShuffleExtensions));
+                && (device.Vendor == CLDeviceVendor.Intel || device.HasAllExtensions(SubGroupShuffleExtensions));
 <#
             continue;
         }

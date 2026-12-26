@@ -313,7 +313,7 @@ namespace ILGPU.Runtime.OpenCL
             // narrows these. Until 2026-11-09 both were false here, so RequiresSubGroups ruled out every OpenCL device.
             SubGroups = device.HasAnyExtension(SubGroupDeviceExtensions);
             SubGroupShuffle = SubGroups
-                && (device.Vendor == CLDeviceVendor.Intel || device.HasAnyExtension(SubGroupShuffleExtensions));
+                && (device.Vendor == CLDeviceVendor.Intel || device.HasAllExtensions(SubGroupShuffleExtensions));
             Extensions = extensions.ToImmutable();
         }
 

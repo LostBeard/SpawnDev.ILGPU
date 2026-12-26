@@ -109,6 +109,17 @@ namespace ILGPU.Runtime.OpenCL
         public const string NoSubGroupsSwitch = "ILGPU.OpenCL.NoSubGroups";
 
         /// <summary>
+        /// The name of an <see cref="AppContext"/> switch: if it is on, accelerators are
+        /// created as if their device had sub-groups but no shuffles.
+        /// </summary>
+        /// <remarks>
+        /// Shuffles are extensions of their own, which AMD's driver does not have.
+        /// <see cref="Warp.Shuffle{T}(T, int)"/> is refused on such devices. The switch is
+        /// there to test a program for them on another one.
+        /// </remarks>
+        public const string NoSubGroupShuffleSwitch = "ILGPU.OpenCL.NoSubGroupShuffle";
+
+        /// <summary>
         /// The second dummy kernel that is compiled during accelerator initialization.
         /// </summary>
         private const string DummySubGroupKernelSource =
@@ -126,14 +137,6 @@ namespace ILGPU.Runtime.OpenCL
             ImmutableArray.Create(
                 "cl_khr_subgroups",
                 "cl_intel_subgroups");
-
-        /// <summary>
-        /// Khronos subgroup shuffle extensions (sub_group_shuffle, sub_group_shuffle_up/down/xor).
-        /// </summary>
-        private static readonly ImmutableArray<string> SubGroupShuffleExtensions =
-            ImmutableArray.Create(
-                "cl_khr_subgroup_shuffle",
-                "cl_khr_subgroup_shuffle_relative");
 
         /// <summary>
         /// The warp size the first dummy kernel gave for a device. The answers of the
@@ -259,9 +262,13 @@ namespace ILGPU.Runtime.OpenCL
                 WarpSize = subGroups.WarpSize;
 
             // Shuffle: Intel has it in cl_intel_subgroups; others need Khronos extensions
-            bool hasKhronosShuffle = acceleratorId.HasAnyExtension(SubGroupShuffleExtensions);
+            // (one for shuffles to any lane, one for those up and down)
+            bool hasKhronosShuffle = acceleratorId.HasAllExtensions(
+                CLCapabilityContext.SubGroupShuffleExtensions);
             bool hasIntelShuffle = Device.Vendor == CLDeviceVendor.Intel;
-            Capabilities.SubGroupShuffle = hasIntelShuffle || hasKhronosShuffle;
+            Capabilities.SubGroupShuffle = (hasIntelShuffle || hasKhronosShuffle) &&
+                !(AppContext.TryGetSwitch(NoSubGroupShuffleSwitch, out bool noShuffle) &&
+                noShuffle);
 
             // Add extension pragmas for codegen
             var subgroupExts = Device.Vendor == CLDeviceVendor.Intel &&

@@ -229,7 +229,7 @@ Not all ILGPU features work on all backends:
 | i64 emulation | ✅ | ✅ | N/A (native) | N/A (native) | N/A (native) | N/A (native) |
 | ILGPU Algorithms | ✅⁴ | ⚠️³ | ✅⁵ | ✅ | ✅ | ✅ |
 
-¹ Requires device subgroup support. OpenCL shuffle needs `cl_intel_subgroups` (Intel) or `cl_khr_subgroup_shuffle` + `cl_khr_subgroup_shuffle_relative` (NVIDIA/AMD). Dynamically detected. An OpenCL device without sub-groups (NVIDIA's driver) has warps of one thread: `Warp.WarpSize` is 1, and a shuffle gives the thread its own value.  
+¹ Requires device subgroup support. OpenCL shuffle needs `cl_intel_subgroups` (Intel) or `cl_khr_subgroup_shuffle` + `cl_khr_subgroup_shuffle_relative` (others; AMD's driver has sub-groups without them). Dynamically detected. An OpenCL device without sub-groups (NVIDIA's driver) has warps of one thread: `Warp.WarpSize` is 1, and a shuffle gives the thread its own value.  
 ² Requires the adapter's `subgroups` feature  
 ³ Host-level only: `CreateRadixSort` / `CreateRadixSortPairs` (all key types), `CreateScan` and `CreateReduction` / `Reduce` run as shared-memory-free multi-pass dispatches. In-kernel group/warp algorithms and Histogram need shared memory or atomics and throw `UnsupportedKernelFeatureException`  
 ⁴ WebGPU: RadixSort, Scan, Reduce, Histogram fully supported and tested  

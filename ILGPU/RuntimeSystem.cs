@@ -10,8 +10,10 @@
 // ---------------------------------------------------------------------------------------
 
 using ILGPU.Resources;
+using ILGPU.Runtime;
 using ILGPU.Util;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
@@ -184,13 +186,56 @@ namespace ILGPU
         }
 
         /// <summary>
+        /// Returns the module for a class that uses the given types: the common one, or if
+        /// a type is not public a new one that can use it nevertheless.
+        /// </summary>
+        /// <param name="usedTypes">The types.</param>
+        private ModuleBuilder GetModuleBuilder(IEnumerable<Type> usedTypes)
+        {
+            var assemblies = new HashSet<string>();
+            foreach (var type in usedTypes)
+            {
+                if (!type.IsVisible)
+                    AddAssemblies(type, assemblies);
+            }
+            if (assemblies.Count < 1)
+                return moduleBuilder;
+
+            // The runtime reads the attributes once for each assembly
+            var assemblyName = new AssemblyName(AssemblyName)
+            {
+                Version = new Version(1, GetNextAssemblyVersion()),
+            };
+            return AssemblyBuilder.DefineDynamicAssembly(
+                assemblyName,
+                AssemblyBuilderAccess.RunAndCollect,
+                DelegateSpecializationRewriter.GetIgnoresAccessChecksAttributes(
+                    assemblies))
+                .DefineDynamicModule(assemblyName.Name.AsNotNull());
+        }
+
+        /// <summary>
+        /// Adds the names of the assemblies of a type and of its type arguments.
+        /// </summary>
+        private static void AddAssemblies(Type type, HashSet<string> assemblies)
+        {
+            while (type.HasElementType)
+                type = type.GetElementType().AsNotNull();
+            assemblies.Add(type.Assembly.GetName().Name.AsNotNull());
+            foreach (var argument in type.GetGenericArguments())
+                AddAssemblies(argument, assemblies);
+        }
+
+        /// <summary>
         /// Defines a new runtime type.
         /// </summary>
+        /// <param name="usedTypes">The types it has to be able to use.</param>
         /// <param name="attributes">The custom type attributes.</param>
         /// <param name="baseClass">The base class.</param>
         /// <param name="typeBuilder">The type builder.</param>
         /// <returns>The acquired scoped lock.</returns>
         private ScopedLock DefineRuntimeType(
+            IEnumerable<Type> usedTypes,
             TypeAttributes attributes,
             [DynamicallyAccessedMembers(TrimmingAnnotations.RuntimeSubclass)]
             Type baseClass,
@@ -198,7 +243,7 @@ namespace ILGPU
         {
             var scopedLock = new ScopedLock(this);
 
-            typeBuilder = moduleBuilder.DefineType(
+            typeBuilder = GetModuleBuilder(usedTypes).DefineType(
                 CustomTypeName + typeBuilderIdx++,
                 attributes,
                 baseClass);
@@ -216,7 +261,24 @@ namespace ILGPU
             [DynamicallyAccessedMembers(TrimmingAnnotations.RuntimeSubclass)]
             Type baseClass,
             out TypeBuilder typeBuilder) =>
+            DefineRuntimeClass(baseClass, Type.EmptyTypes, out typeBuilder);
+
+        /// <summary>
+        /// Defines a new runtime class.
+        /// </summary>
+        /// <param name="baseClass">The base class.</param>
+        /// <param name="usedTypes">
+        /// The types the class has to be able to use, public or not.
+        /// </param>
+        /// <param name="typeBuilder">The type builder.</param>
+        /// <returns>The acquired scoped lock.</returns>
+        internal ScopedLock DefineRuntimeClass(
+            [DynamicallyAccessedMembers(TrimmingAnnotations.RuntimeSubclass)]
+            Type baseClass,
+            IEnumerable<Type> usedTypes,
+            out TypeBuilder typeBuilder) =>
             DefineRuntimeType(
+                usedTypes,
                 TypeAttributes.Public |
                 TypeAttributes.Class |
                 TypeAttributes.AutoClass |
@@ -247,6 +309,7 @@ namespace ILGPU
             bool explicitLayout,
             out TypeBuilder typeBuilder) =>
             DefineRuntimeType(
+                Type.EmptyTypes,
                 TypeAttributes.Public |
                 TypeAttributes.Class |
                 TypeAttributes.AnsiClass |
