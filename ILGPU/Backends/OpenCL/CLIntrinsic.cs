@@ -11,6 +11,7 @@
 
 using ILGPU.IR;
 using ILGPU.IR.Intrinsics;
+using ILGPU.Runtime.OpenCL;
 using ILGPU.Util;
 using System;
 using System.Diagnostics.CodeAnalysis;
