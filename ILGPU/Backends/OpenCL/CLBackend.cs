@@ -90,6 +90,21 @@ namespace ILGPU.Backends.OpenCL
             InitIntrinsicProvider();
             InitializeKernelTransformers(builder =>
             {
+                if (!Capabilities.GenericAtomics)
+                {
+                    // Such a device has no pointers without a named address space: no
+                    // functions that take one, and no choice between two memories
+                    builder.Add(Transformer.Create(
+                        TransformerConfiguration.Empty,
+                        new InlineAddressParameterCalls(),
+                        new SSAConstruction(),
+                        new RedundantPhiElimination(),
+                        new LowerStructures(),
+                        new UnreachableCodeElimination(),
+                        new SimplifyControlFlow(),
+                        new BranchOnChosenMemory(minimum: 2),
+                        new DeadCodeElimination()));
+                }
                 var transformerBuilder = Transformer.CreateBuilder(
                     TransformerConfiguration.Empty);
                 transformerBuilder.AddBackendOptimizations<CodePlacement.GroupOperands>(

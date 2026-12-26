@@ -97,6 +97,10 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 // Wasm failures, since the localizer is installed on Wasm and wrapped the skip).
                 throw;
             }
+            catch (Exception ex) when (LacksCapability(accelerator, ex))
+            {
+                throw new UnsupportedTestException(ex.GetBaseException().Message);
+            }
             catch (Exception ex)
             {
                 string locReport = null;
@@ -117,6 +121,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 ReleaseAcceleratorResources(accelerator);
             }
         }
+
+        // Mesa's OpenCL driver leaves parts out that all others have, such as atomics on 64 bits. Only there: on another device that would be a fault to see.
+        private static bool LacksCapability(Accelerator accelerator, Exception ex) =>
+            accelerator is global::ILGPU.Runtime.OpenCL.CLAccelerator { Capabilities.GenericAtomics: false }
+            && ex.GetBaseException() is global::ILGPU.CapabilityNotSupportedException;
 
         // Helper to run a test body that requires 64-bit emulation
         protected async Task RunEmulatedTest(Func<Accelerator, Task> testBody)
