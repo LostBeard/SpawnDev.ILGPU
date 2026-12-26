@@ -784,7 +784,8 @@ namespace ILGPU.IR.Transformations
                 return;
             }
 
-            // The last access leaves its block with the split. A removed value counts as undefined: it is replaced first.
+            // The last access leaves its block with the split, the others when they are removed. A removed value counts as
+            // undefined: a load is replaced first
             var first = builder[last.BasicBlock];
             if (accesses.Moved.Count > 0)
                 first.MoveBehind(last, accesses.Moved);
@@ -828,6 +829,9 @@ namespace ILGPU.IR.Transformations
                     phi.AddArgument(block, values[j]);
                 access.Replace(phi.Seal());
             }
+            // Out of its block, but it would still count as a user of its operands: code placement waits for all users
+            if (last is Store)
+                last.Replace(join.CreateUndefined());
             for (int j = 0; j < run.Count - 1; ++j)
                 first.Remove(run[j]);
         }
