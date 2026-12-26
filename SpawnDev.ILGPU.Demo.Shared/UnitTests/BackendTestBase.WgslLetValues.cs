@@ -13,8 +13,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
     // shader MODULE of Vp8KeyframeDecodeStepKernel (66k lines) and was killed ("A valid external Instance reference no
     // longer exists"); the VP8/VP9 entropy kernels died the same way. Tint's module step costs about (function-scope vars
     // in scope) x (branches + loops), and nothing for a `let`; the WGSL generator hoisted EVERY value to a function-scope
-    // var. Now a value assigned once per scope is a `let` at its assignment (WGSLKernelFunctionGenerator
-    // .ConvertSingleAssignmentVarsToLet): this kernel had 168 vars and 11 lets on 5.4.5, and has 3 vars and 176 lets.
+    // var. Now a value assigned once per scope is a `let` at its assignment (WgslFunctionBody): this kernel had 168 vars and 11 lets on 5.4.5, and has 3 vars and 176 lets.
     public abstract partial class BackendTestBase
     {
         private const int WLV_Steps = 64;
@@ -46,7 +45,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 int lets = Regex.Matches(wgsl, @"(?m)^\s*let v_").Count;
                 if (lets < 100 || vars * 10 > lets)
                     throw new Exception($"WgslLetValues: generated WGSL has {vars} `var v_` and {lets} `let v_` declarations; single-assignment values must be lets (5.4.5: 168 vars, 11 lets).");
-                // each constant is written once (WgslLiterals): the browser reads and compiles a fifth less in SpawnDev.Codecs' kernels
+                // each constant is written once (WgslFunctionBody): the browser reads and compiles a fifth less in SpawnDev.Codecs' kernels
                 var twice = Regex.Matches(wgsl, @"(?m)^\s*let \w+ : (\w+ = \w+\(-?\d[\w.]*\));").GroupBy(m => m.Groups[1].Value).Where(g => g.Count() > 1).Select(g => $"{g.Key} ({g.Count()} times)").ToArray();
                 if (twice.Length > 0) throw new Exception("constants written more than once: " + string.Join(", ", twice));
             }

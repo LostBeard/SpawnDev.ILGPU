@@ -50,7 +50,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             return s.Length > 1 && s[0] == '&' && IsAllWordChars(s.AsSpan(1));
         }
 
-        private protected static bool IsAllWordChars(ReadOnlySpan<char> s)
+        private static bool IsAllWordChars(ReadOnlySpan<char> s)
         {
             for (int i = 0; i < s.Length; i++)
             {
@@ -518,8 +518,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         protected virtual void Declare(Variable variable)
         {
-            if (declaredVariables.Contains(variable.Name)) return;
-            declaredVariables.Add(variable.Name);
+            if (!declaredVariables.Add(variable.Name)) return;
 
             // WGSL: pointer types (ptr<workgroup, ...>, ptr<storage, ...>, ptr<function, ...>)
             // are not constructible and cannot be declared with 'var'. Skip declaration — these

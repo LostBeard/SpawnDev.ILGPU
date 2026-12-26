@@ -10,8 +10,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **WebGPU, WebGL: a kernel is compiled faster in the browser.** The finished shader text was searched with regular expressions, which .NET interprets there. That took 24 % of the time of a compile (14 kernels of the radix sort, scans and reductions, .NET WebAssembly without AOT). It is searched by hand now. The shaders are the same, byte by byte. Test
   `ShaderText_SearchesMatchTheRegularExpressions`.
 - **WebGPU: the passes behind the code generation, too.** They move declarations to where WGSL needs them. Eight regular expressions ran over each kernel for that, one of them once more on every line: a fifth of the time of a compile in the same
-  measurement. One scanner finds the statements now (`WgslStatements`), and only names that are declared are counted. Text is compared character by character, not by the rules of a language. The shaders are the same. Test
-  `WgslStatements_MatchTheRegularExpressions`.
+  measurement. One scanner finds the statements now (`WgslStatements`), and the three last passes (unused variables, variables that become `let`, constants) work on one list of the names in the function instead of
+  reading all lines three times (`WgslFunctionBody`). Text is compared character by character, not by the rules of a language. The shaders are the same. Tests `WgslStatements_MatchTheRegularExpressions`,
+  `WgslFunctionBody_UnusedVariablesLetsAndConstants`.
 - **WebGPU: less memory for shader texts.** `WebGPUBackend.AllGeneratedWGSL` keeps the last 100 texts, not all since the start. The properties of a `WGSLEntry` are found when they are read; its constructor has four parameters now.
 - **OpenCL: reductions and scans with an operation of your own.** An `IScanReduceOperation` for which OpenCL has no function (`CLCommand` is empty) was refused, in kernels and in `CreateReduction` and `CreateScan`, while all other backends call its `Apply`.
   So was one for structures or for 8 and 16 bits. They work now: in a group through shared memory, in a warp through shuffles, or through broadcasts on devices without them (AMD's driver). See [An Operation of Your Own](Docs/advanced-patterns.md#an-operation-of-your-own). Tests `Algorithms_OwnOperation`,

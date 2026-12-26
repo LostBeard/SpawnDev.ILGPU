@@ -420,11 +420,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             FixStructuredBodyScoping(codeGenStartPosition, blockList.Count > 1);
 
             // PHASE 4 to 6 of the kernel body: unused hoisted declarations go, single-assignment vars become lets, each constant is written once
-            var bodyLines = fn.ToString().Split('\n');
-            EliminateDeadVarDeclarations(bodyLines);
-            ConvertSingleAssignmentVarsToLet(bodyLines);
-            string constants = WgslLiterals.Merge(bodyLines);
-            string body = string.Join("\n", bodyLines.Where(l => l != null));
+            string body = WgslFunctionBody.Finish(fn.ToString(), out string constants);
             if (!body.EndsWith('\n')) body += "\n";
 
             string returnType = callee.ReturnType.IsVoidType ? "" : $" -> {TypeGenerator[callee.ReturnType]}";

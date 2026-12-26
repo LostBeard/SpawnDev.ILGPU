@@ -59,25 +59,27 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public static Dictionary<Value, WgslBarrierKinds> Of(Method method)
         {
             var result = new Dictionary<Value, WgslBarrierKinds>();
-            var blocks = new List<BasicBlock>();
-            bool any = false;
-            foreach (var block in method.Blocks)
-            {
-                blocks.Add(block);
-                foreach (var entry in block)
-                    any |= IsGroupBarrier(entry.Value);
-            }
-            if (!any) return result;
+            if (!HasGroupBarrier(method)) return result;
 
-            // What a block does to memory after its last barrier, in the whole of it, and before it on any path since a barrier
+            // The values of each block that matter, those that touch memory or make the group wait, with what they touch. What a block does
+            // to memory in the whole of it, and before it on any path since a barrier, and after it.
+            var steps = new List<(BasicBlock Block, List<(Value Value, Access Access)> Values)>();
             var own = new Dictionary<BasicBlock, Access>();
             var entryPending = new Dictionary<BasicBlock, Access>();
             var later = new Dictionary<BasicBlock, Access>();
             var known = new Known(method, new Dictionary<Method, Access>(), new Dictionary<Value, Access>());
-            foreach (var block in blocks)
+            foreach (var block in method.Blocks)
             {
                 Access all = Access.None;
-                foreach (var entry in block) all |= AccessOf(entry.Value, known);
+                var values = new List<(Value, Access)>();
+                foreach (var entry in block)
+                {
+                    var access = AccessOf(entry.Value, known);
+                    if (access == Access.None && !IsGroupBarrier(entry.Value) && entry.Value is not Broadcast) continue;
+                    values.Add((entry.Value, access));
+                    all |= access;
+                }
+                steps.Add((block, values));
                 own[block] = all;
                 entryPending[block] = later[block] = Access.None;
             }
@@ -85,10 +87,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             for (bool changed = true; changed;)
             {
                 changed = false;
-                foreach (var block in blocks)
+                foreach (var (block, values) in steps)
                 {
                     Access pending = entryPending[block];
-                    foreach (var entry in block) pending = After(entry.Value, pending, known);
+                    foreach (var (value, access) in values) pending = After(value, access, pending);
                     Access ahead = later[block];
                     foreach (var next in block.CurrentSuccessors)
                     {
@@ -105,29 +107,36 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 }
             }
 
-            foreach (var block in blocks)
+            foreach (var (block, values) in steps)
             {
                 // The accesses behind each value of the block, from its end on
-                var values = new List<Value>();
-                foreach (var entry in block) values.Add(entry.Value);
                 var ahead = new Access[values.Count];
                 Access behind = later[block];
                 for (int i = values.Count - 1; i >= 0; i--)
                 {
                     ahead[i] = behind;
-                    behind |= AccessOf(values[i], known);
+                    behind |= values[i].Access;
                 }
                 Access pending = entryPending[block];
                 for (int i = 0; i < values.Count; i++)
                 {
-                    if (IsGroupBarrier(values[i]))
-                        result[values[i]] =
+                    var (value, access) = values[i];
+                    if (IsGroupBarrier(value))
+                        result[value] =
                             (Conflict(pending, ahead[i], Access.ReadShared, Access.WriteShared) ? WgslBarrierKinds.Workgroup : WgslBarrierKinds.None) |
                             (Conflict(pending, ahead[i], Access.ReadStorage, Access.WriteStorage) ? WgslBarrierKinds.Storage : WgslBarrierKinds.None);
-                    pending = After(values[i], pending, known);
+                    pending = After(value, access, pending);
                 }
             }
             return result;
+        }
+
+        private static bool HasGroupBarrier(Method method)
+        {
+            foreach (var block in method.Blocks)
+                foreach (var entry in block)
+                    if (IsGroupBarrier(entry.Value)) return true;
+            return false;
         }
 
         /// <summary>What is known already: the accesses of functions, and the memory of addresses.</summary>
@@ -138,13 +147,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         private static bool IsGroupBarrier(Value value) => value is global::ILGPU.IR.Values.Barrier { Kind: BarrierKind.GroupLevel } or PredicateBarrier;
 
-        /// <summary>The accesses since the last barrier behind <paramref name="value"/>.</summary>
-        private static Access After(Value value, Access pending, Known known) =>
+        /// <summary>The accesses since the last barrier behind <paramref name="value"/>, which touches <paramref name="access"/> itself.</summary>
+        private static Access After(Value value, Access access, Access pending) =>
             // What a barrier does not order has no counterpart after it, so there is nothing to keep either
             IsGroupBarrier(value) ? Access.None
             // Written with two workgroup barriers, and nothing for the buffers
             : value is Broadcast { Kind: BroadcastKind.GroupLevel } ? pending & ~Access.Shared
-            : pending | AccessOf(value, known);
+            : pending | access;
 
         private static Access AccessOf(Value value, Known known)
         {

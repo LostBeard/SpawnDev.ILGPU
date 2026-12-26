@@ -162,6 +162,91 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         [TestMethod]
+        public async Task WgslFunctionBody_UnusedVariablesLetsAndConstants() => await RunTest(async accelerator =>
+        {
+            await Task.CompletedTask;
+            void Check(string what, string body, string wantConstants, string want)
+            {
+                body = body.Replace("\r", ""); want = want.Replace("\r", "");
+                var got = WgslFunctionBody.Finish(body, out var constants);
+                if (got != want || constants != wantConstants) throw new Exception($"{what}:\n{constants}{got}\nexpected:\n{wantConstants}{want}");
+            }
+            // v_4 is not used; it read v_2, whose line was looked at before: v_2 stays. v_3 is read behind the place where two assignments meet.
+            Check("the three passes", """
+                    var v_1 : i32;
+                    var v_2 : i32;
+                    var v_3 : i32;
+                    var v_4 : i32 = v_2;
+                    let v_5 : i32 = i32(1);
+                    let v_6 : i32 = i32(1);
+                    v_1 = v_5 + v_6;
+                    if (v_1 > v_5) {
+                        v_3 = v_6;
+                    } else {
+                        v_3 = 4;
+                    }
+                    f(v_3);
+
+                """, "    let _k_0 : i32 = i32(1);\n", """
+                    var v_2 : i32;
+                    var v_3 : i32;
+                    let v_1 : i32 = _k_0 + _k_0;
+                    if (v_1 > _k_0) {
+                        v_3 = _k_0;
+                    } else {
+                        v_3 = 4;
+                    }
+                    f(v_3);
+
+                """);
+            // A let for each of two scopes; constants that become lets first; what keeps a variable: an address, an element, +=, a read in another scope, a value that is assigned twice
+            Check("scopes", """
+                    var v_1 : i32;
+                    var v_10 : u32;
+                    var v_11 : u32;
+                    var v_12_f0 : f32;
+                    var v_13 : array<i32, 4>;
+                    var v_14 : i32;
+                    var v_15 : i32;
+                    {
+                        v_1 = 5;
+                        g(v_1);
+                    }
+                    {
+                        v_1 = 6; // } v_14
+                        v_15 = v_1;
+                    }
+                    v_10 = u32(7);
+                    v_11 = u32(7);
+                    v_12_f0 = 0.5;
+                    v_13[v_10] = 2;
+                    v_14 = 1;
+                    v_14 += 1;
+                    h(&v_12_f0, v_11, v_15);
+                """, "    let _k_0 : u32 = u32(7);\n", """
+                    var v_12_f0 : f32;
+                    var v_13 : array<i32, 4>;
+                    var v_14 : i32;
+                    var v_15 : i32;
+                    {
+                        let v_1 : i32 = 5;
+                        g(v_1);
+                    }
+                    {
+                        let v_1 : i32 = 6; // } v_14
+                        v_15 = v_1;
+                    }
+                    v_12_f0 = 0.5;
+                    v_13[_k_0] = 2;
+                    v_14 = 1;
+                    v_14 += 1;
+                    h(&v_12_f0, _k_0, v_15);
+                """);
+            Check("nothing to do", "    x = 1;\n    return;\n", "", "    x = 1;\n    return;\n");
+            Check("the last line goes", "    x = 1;\n    var v_7 : i32;", "", "    x = 1;");
+        });
+
+        [TestMethod]
         public async Task ShaderText_SearchesMatchTheRegularExpressions() => await RunTest(async accelerator =>
         {
             await Task.CompletedTask;

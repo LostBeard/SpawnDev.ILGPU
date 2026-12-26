@@ -47,26 +47,30 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             for (int at = from; (at = text.IndexOf("var v_", at, StringComparison.Ordinal)) >= 0; at += 6)
             {
                 int start = LineStart(text, from, at);
-                if (start < 0 || at + 6 >= text.Length || !char.IsAsciiDigit(text[at + 6])) continue;
-                int end = SkipWord(text, at + 6), type = SkipSpace(text, end);
-                if (type >= text.Length || text[type] != ':') continue;
-                type = SkipSpace(text, type + 1);
-                int typeEnd = type;
-                while (typeEnd < text.Length && text[typeEnd] != ';' && text[typeEnd] != '=') typeEnd++;
-                if (typeEnd == type || typeEnd == text.Length) continue;
-                found = new() { Start = start, Keyword = at, Name = at + 4, NameEnd = end, Type = type, TypeEnd = TrimEnd(text, type, typeEnd), Value = -1, ValueEnd = -1 };
-                if (text[typeEnd] == ';')
-                {
-                    if ((found.End = EndOfLine(text, typeEnd + 1)) >= 0) return true;
-                    continue;
-                }
-                int value = SkipSpace(text, typeEnd + 1), line = LineEnd(text, value);
-                for (int semicolon = value; semicolon + 1 < line && (semicolon = text.IndexOf(';', semicolon + 1, line - semicolon - 1)) >= 0;)
-                {
-                    if ((found.End = EndOfLine(text, semicolon + 1)) < 0) continue;
-                    found.Value = value; found.ValueEnd = TrimEnd(text, value, semicolon);
-                    return true;
-                }
+                if (start >= 0 && VarAt(text, start, at, out found)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>The <c>var v_1 : type = value;</c> with the keyword at <paramref name="at"/>, in a line that begins at <paramref name="start"/>.</summary>
+        internal static bool VarAt(string text, int start, int at, out Statement found)
+        {
+            found = default;
+            if (at + 6 >= text.Length || !char.IsAsciiDigit(text[at + 6])) return false;
+            int end = SkipWord(text, at + 6), type = SkipSpace(text, end);
+            if (type >= text.Length || text[type] != ':') return false;
+            type = SkipSpace(text, type + 1);
+            int typeEnd = type;
+            while (typeEnd < text.Length && text[typeEnd] != ';' && text[typeEnd] != '=') typeEnd++;
+            if (typeEnd == type || typeEnd == text.Length) return false;
+            found = new() { Start = start, Keyword = at, Name = at + 4, NameEnd = end, Type = type, TypeEnd = TrimEnd(text, type, typeEnd), Value = -1, ValueEnd = -1 };
+            if (text[typeEnd] == ';') return (found.End = EndOfLine(text, typeEnd + 1)) >= 0;
+            int value = SkipSpace(text, typeEnd + 1), line = LineEnd(text, value);
+            for (int semicolon = value; semicolon + 1 < line && (semicolon = text.IndexOf(';', semicolon + 1, line - semicolon - 1)) >= 0;)
+            {
+                if ((found.End = EndOfLine(text, semicolon + 1)) < 0) continue;
+                found.Value = value; found.ValueEnd = TrimEnd(text, value, semicolon);
+                return true;
             }
             return false;
         }
