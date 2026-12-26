@@ -1,0 +1,21 @@
+name: fxc-loop-probe
+on:
+  push:
+    branches: [data/fxc-loop]
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: .github/probe }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: probe
+        shell: bash
+        run: |
+          mkdir -p out; cd out
+          node ../.github/probe/probe7.mjs d3d11-warp | tee probe.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: probe, path: out }
