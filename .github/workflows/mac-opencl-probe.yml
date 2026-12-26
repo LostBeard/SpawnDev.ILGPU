@@ -1,0 +1,22 @@
+name: mac opencl probe
+on: { push: { branches: [data/mac-opencl] } }
+permissions: { contents: read, actions: read }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-26, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/download-artifact@v5
+      with: { name: suite-opencl, path: cl, run-id: 51913383718, github-token: "${{ github.token }}" }
+      continue-on-error: true
+    - run: |
+        set +e
+        sw_vers; system_profiler SPDisplaysDataType | head -20; ls /System/Library/Extensions | grep -i -E "opencl|gpu|metal" | head -20
+        clang -O1 -Wno-deprecated-declarations .github/probe/mac.c -o mac -framework OpenCL || exit 1
+        ls cl | head; find cl/new -name "*.cl" | sort > list; wc -l list
+        ./mac > devices.txt 2>&1; echo "exit $?"; cat devices.txt
+        xargs ./mac < list > taken.txt 2>&1; echo "exit $?"; grep -E "TAKEN|exit" taken.txt
+        grep REFUSED taken.txt | cut -d"|" -f2 | sed "s/[0-9][0-9]*/N/g; s/'[a-zA-Z_]*N[a-zA-Z_0-9]*'/'X'/g" | sort | uniq -c | sort -rn | head -40
+        grep REFUSED taken.txt | head -40
