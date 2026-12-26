@@ -310,7 +310,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         static string Write(string text, List<int> lines, List<Word> words, int[] first, Kind[] kinds)
         {
-            var result = new StringBuilder(text.Length + 256);
+            using var result = new PooledText(text.Length + 256);
             int copied = 0, count = kinds.Length;
             for (int line = 0; line < count; line++)
             {
@@ -318,26 +318,26 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 var declared = words[first[line]];
                 if (kinds[line] == Kind.Gone || kinds[line] != Kind.Other && declared.Name.Constant?.Name != null)
                 {
-                    result.Append(text, copied, lines[line] - copied);
+                    result.Append(text.AsSpan(copied, lines[line] - copied));
                     copied = lines[line + 1];
                     // the last line: the line break in front of it goes, too
-                    if (line == count - 1) { if (result.Length > 0) result.Length--; return result.ToString(); }
+                    if (line == count - 1) { result.Truncate(Math.Max(0, result.Span.Length - 1)); return result.ToString(); }
                     continue;
                 }
                 if (kinds[line] == Kind.BecomesLet)
                 {
-                    result.Append(text, copied, declared.Start - copied).Append("let ").Append(text, declared.Start, declared.End - declared.Start).Append(" : ").Append(declared.Name.Type).Append(" =");
+                    result.Append(text.AsSpan(copied, declared.Start - copied)).Append("let ").Append(text.AsSpan(declared.Start, declared.End - declared.Start)).Append(" : ").Append(declared.Name.Type).Append(" =");
                     copied = text.IndexOf('=', declared.End) + 1;
                 }
                 for (int w = first[line]; w < first[line + 1]; w++)
                 {
                     var word = words[w];
                     if (word.Name.Constant?.Name is not string constant) continue;
-                    result.Append(text, copied, word.Start - copied).Append(constant);
+                    result.Append(text.AsSpan(copied, word.Start - copied)).Append(constant);
                     copied = word.End;
                 }
             }
-            return result.Append(text, copied, text.Length - copied).ToString();
+            return result.Append(text.AsSpan(copied)).ToString();
         }
 
         static int Next(int found, int from = 0) => found < 0 ? int.MaxValue : from + found;

@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace SpawnDev.ILGPU.WebGPU.Backend
 {
     /// <summary>
@@ -94,17 +92,20 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>Replaces each statement found by what <paramref name="replacement"/> returns; null leaves it as it is.</summary>
-        internal static string Replace(string text, Finder next, Func<Statement, string?> replacement)
+        internal static string Replace(string text, Finder next, Func<Statement, string?> replacement) => Replace(text, 0, next, replacement) ?? text;
+
+        /// <summary>The text behind <paramref name="start"/>, the beginning of a line, with its statements replaced. Null when all of them stay as they are.</summary>
+        internal static string? Replace(string text, int start, Finder next, Func<Statement, string?> replacement)
         {
-            StringBuilder? changed = null;
-            int copied = 0;
-            for (int from = 0; next(text, from, out var statement); from = statement.End)
+            using var changed = new PooledText(text.Length - start + 256);
+            int copied = start;
+            for (int from = start; next(text, from, out var statement); from = statement.End)
             {
                 if (replacement(statement) is not string with) continue;
-                (changed ??= new(text.Length)).Append(text, copied, statement.Start - copied).Append(with);
+                changed.Append(text.AsSpan(copied, statement.Start - copied)).Append(with);
                 copied = statement.End;
             }
-            return changed == null ? text : changed.Append(text, copied, text.Length - copied).ToString();
+            return copied == start ? null : changed.Append(text.AsSpan(copied)).ToString();
         }
 
         /// <summary>
@@ -152,16 +153,16 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         internal static string ReplaceDereferences(string text, string name, string with)
         {
             var use = "*" + name;
-            StringBuilder? changed = null;
+            using var changed = new PooledText(text.Length + 256);
             int copied = 0;
             for (int at = 0; (at = text.IndexOf(use, at, StringComparison.Ordinal)) >= 0;)
             {
                 int end = at + use.Length;
                 if (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] == '_')) { at++; continue; }
-                (changed ??= new(text.Length)).Append(text, copied, at - copied).Append(with);
+                changed.Append(text.AsSpan(copied, at - copied)).Append(with);
                 copied = at = end;
             }
-            return changed == null ? text : changed.Append(text, copied, text.Length - copied).ToString();
+            return copied == 0 ? text : changed.Append(text.AsSpan(copied)).ToString();
         }
 
         /// <summary>Where the first of the lines begins that have nothing but space up to <paramref name="at"/>, or -1.</summary>

@@ -3564,11 +3564,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Save the current builder position so we can inject the signature before the body.
             int signatureInsertPosition = Builder.Length;
 
-            // Emit a placeholder for the signature (we'll replace it after generating the body).
-            // We use a unique sentinel that we'll replace with the real signature.
-            const string signatureSentinel = "/*__WGSL_SIGNATURE_PLACEHOLDER__*/";
-            Builder.AppendLine(signatureSentinel);
-
             PushIndent();
 
             // workgroup_size is a module-scope const — no runtime assignment needed.
@@ -3696,25 +3691,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             FixStructuredBodyScoping(codeGenStartPosition, Method.Blocks.Count > 1);
 
             // PHASE 4 to 6: unused variables go, variables that are assigned once become lets, each constant is written once
-            {
-                int bodyStart = signatureInsertPosition + signatureSentinel.Length + Environment.NewLine.Length;
-                string body = Builder.ToString(bodyStart, Builder.Length - bodyStart);
-                string finished = WgslFunctionBody.Finish(body, out string constants);
-                if (!ReferenceEquals(finished, body))
-                {
-                    Builder.Length = bodyStart;
-                    Builder.Append(constants).Append(finished);
-                }
-            }
-
+            string bodyText = WgslFunctionBody.Finish(Builder.ToString(signatureInsertPosition, Builder.Length - signatureInsertPosition), out string bodyConstants);
             PopIndent();
-            Builder.AppendLine("}"); // End Function
 
             // --- NOW BUILD THE REAL SIGNATURE ---
             // Check the generated body to see if it actually uses subgroup builtins.
             // This is more reliable than the IR pre-scan which may miss inlined methods.
-            string bodyText = Builder.ToString(signatureInsertPosition + signatureSentinel.Length + Environment.NewLine.Length,
-                Builder.Length - signatureInsertPosition - signatureSentinel.Length - Environment.NewLine.Length);
             bool bodyUsesSubgroups = Backend.HasSubgroups &&
                 (bodyText.Contains("subgroup_size") || bodyText.Contains("subgroup_invocation_id") ||
                  bodyText.Contains("subgroupShuffle") || bodyText.Contains("subgroupAdd") ||
@@ -3762,14 +3744,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // (in any nested or sibling block) sees the declaration.
                 string.Concat(_declaredSyntheticCounters.OrderBy(n => n, StringComparer.Ordinal).Select(n => $"    var {n} : i32 = 0;\n"));
 
-            // Replace the sentinel with the real signature + builtin copies
-            string fullOutput = Builder.ToString(signatureInsertPosition, Builder.Length - signatureInsertPosition);
-            string scalarParamLets = HoistScalarParamLoads(ref fullOutput);
-            fullOutput = fullOutput.Replace(signatureSentinel, signature + builtinCopies + scalarParamLets
-                + (EntryPoint.IsExplicitlyGrouped ? SurplusGroupReturn : ""));
-
-            Builder.Remove(signatureInsertPosition, Builder.Length - signatureInsertPosition);
-            Builder.Append(fullOutput);
+            // The real signature + builtin copies, then the body
+            string scalarParamLets = HoistScalarParamLoads(ref bodyText);
+            Builder.Length = signatureInsertPosition;
+            Builder.Append(signature).Append(builtinCopies).Append(scalarParamLets).AppendLine(EntryPoint.IsExplicitlyGrouped ? SurplusGroupReturn : "");
+            Builder.Append(bodyConstants).Append(bodyText).AppendLine("}"); // End Function
             // after the entry point and after its scalar-slot hoist (the helpers read the slots themselves)
             AppendMonomorphizedHelpers();
             // NOTE: The enable subgroups placeholder is resolved in WebGPUBackend.CreateKernel()
@@ -3782,9 +3761,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             //     Console.WriteLine($"WGSL_DUMP[{_kernelMethodName}|loops={_loops.Count}]:{escaped}:END_WGSL_DUMP");
             // }
         }
-        // "_scalar_params[N]" with a literal slot (the dynamic-index forms are left alone)
-        [System.Text.RegularExpressions.GeneratedRegex(@"\b_scalar_params\[(\d+)\]")]
-        private static partial System.Text.RegularExpressions.Regex ScalarParamLoadPattern();
 
         /// <summary>
         /// Replaces every literal-slot read of <c>_scalar_params[N]</c> in the kernel body by <c>_sp_N</c> and returns the
@@ -3801,14 +3777,26 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// slots are loaded in the entry block only, where there is nothing to merge. The values are dispatch constants, so
         /// hoisting changes no result; it also drops the repeated loads from hot loops.
         /// </summary>
-        private static string HoistScalarParamLoads(ref string body)
+        internal static string HoistScalarParamLoads(ref string body)
         {
+            const string Read = "_scalar_params[";
             var slots = new SortedSet<int>();
-            foreach (System.Text.RegularExpressions.Match m in ScalarParamLoadPattern().Matches(body))
-                slots.Add(int.Parse(m.Groups[1].Value));
+            using var hoisted = new PooledText(body.Length + 256);
+            int copied = 0;
+            for (int at = 0; (at = body.IndexOf(Read, at, StringComparison.Ordinal)) >= 0;)
+            {
+                int start = at, digits = at += Read.Length;
+                while (at < body.Length && char.IsAsciiDigit(body[at])) at++;
+                // the dynamic-index forms are left alone
+                if (at == digits || at == body.Length || body[at] != ']' || start > 0 && ShaderText.IsWord(body[start - 1])) continue;
+                var slot = body.AsSpan(digits, at - digits);
+                slots.Add(int.Parse(slot, System.Globalization.CultureInfo.InvariantCulture));
+                hoisted.Append(body.AsSpan(copied, start - copied)).Append("_sp_").Append(slot);
+                copied = ++at;
+            }
             if (slots.Count == 0)
                 return "";
-            body = ScalarParamLoadPattern().Replace(body, "_sp_$1");
+            body = hoisted.Append(body.AsSpan(copied)).ToString();
             var lets = new StringBuilder();
             foreach (int slot in slots)
                 lets.Append("    let _sp_").Append(slot).Append(" : u32 = _scalar_params[").Append(slot).Append("];\n");
@@ -3829,211 +3817,201 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // block-scoped bindings that shadow hoisted vars. Fix: unconditionally convert ALL
             // "let v_N = expr;" to assignments, and add missing var declarations at function scope.
             // Pointer references (&param, &temp_) must remain as 'let' since they're immutable bindings.
-            if (multiBlock)
+            if (!multiBlock) return;
+
+            // Each step reads the text of the one before, and the builder gets the last one. The scan below covers everything emitted so
+            // far, not just the body from codeGenStartPosition on: the view parameter aliases (`let v_2487 = &param8;`) are emitted ahead of it.
+            string everything = Builder.ToString();
+            var missingDeclarations = new List<string>(); // var declarations to add
+            var hoistedLetDeclarations = new List<string>(); // pointer-alias lets to hoist
+            // Name -> WGSL type for resolving arithmetic operand types in the missing-decl path.
+            // Seeded with the ALREADY-EMITTED `var v_N : type;` declarations (the hoisted
+            // inlined-helper temps - these are inlining-generated, NOT kernel IR values, so they
+            // are absent from valueVariables), then extended as we declare each missing-decl temp.
+            // This lets a LATER temp's arithmetic inherit the type of an EARLIER hoisted OR
+            // missing-decl operand (the inlined-helper temps chain: v_a = acc+bias (f32);
+            // v_b = v_a * v_c (f32); ...). Without it, the 2nd+ link falls back to the i32 default.
+            var missingDeclInferredTypes = new Dictionary<string, string>(System.StringComparer.Ordinal);
+            // Every name bound as a pointer alias (`let v_N = &x;`) anywhere in the body. A later `let v_M = v_N;`
+            // (a SubView of a view parameter, a plain alias of a view) copies a POINTER, which WGSL cannot assign to
+            // a `var`, so it must stay a `let`. _viewPointerVarNames only knows the struct-field view pointers: the
+            // view PARAMETER alias `let v_2487 = &param8;` was missed, so `let v_2491 = v_2487;` became an assignment
+            // to a variable nothing declared - Tint: "unresolved value 'v_2491'" (SpawnDev.Codecs
+            // Av1CoefRoundTripKernel, which passes encDecInfo.SubView(2, 1); the SubView registers its target in
+            // declaredVariables, so the missing-declaration step below never adds a `var` either).
+            // simple = `&identifier` (hoistable to function scope); blockLocal = `&identifier[index]` etc. (depends
+            // on block-local values, stays in its block, and so must anything that copies it).
+            var simplePtrAliases = new HashSet<string>(_viewPointerVarNames, System.StringComparer.Ordinal);
+            var blockLocalPtrAliases = new HashSet<string>(System.StringComparer.Ordinal);
+            WgslStatements.Addresses(everything, simplePtrAliases, blockLocalPtrAliases);
+            // Names that already have a `var v_N : type` declaration in the text, and the subset that are local
+            // arrays. A SubView of a LOCAL array (`view.SubView(...)` on a LocalMemory/stackalloc view) registers its
+            // target in declaredVariables but has no declaration; see the safety net below.
+            var declaredByText = new HashSet<string>(System.StringComparer.Ordinal);
+            var localArrayVars = new HashSet<string>(System.StringComparer.Ordinal);
+            WgslStatements.Variables(everything, codeGenStartPosition, declaredByText, localArrayVars, missingDeclInferredTypes);
+            Dictionary<string, string> typeOfVariable = null; // name -> type of valueVariables, when a declaration is missing
+            string processed = WgslStatements.Replace(everything, codeGenStartPosition, WgslStatements.NextLet, found =>
             {
-                string generatedCode = Builder.ToString(codeGenStartPosition, Builder.Length - codeGenStartPosition);
-                var missingDeclarations = new List<string>(); // var declarations to add
-                var hoistedLetDeclarations = new List<string>(); // pointer-alias lets to hoist
-                // Name -> WGSL type for resolving arithmetic operand types in the missing-decl path.
-                // Seeded with the ALREADY-EMITTED `var v_N : type;` declarations (the hoisted
-                // inlined-helper temps - these are inlining-generated, NOT kernel IR values, so they
-                // are absent from valueVariables), then extended as we declare each missing-decl temp.
-                // This lets a LATER temp's arithmetic inherit the type of an EARLIER hoisted OR
-                // missing-decl operand (the inlined-helper temps chain: v_a = acc+bias (f32);
-                // v_b = v_a * v_c (f32); ...). Without it, the 2nd+ link falls back to the i32 default.
-                var missingDeclInferredTypes = new Dictionary<string, string>(System.StringComparer.Ordinal);
-                // Every name bound as a pointer alias (`let v_N = &x;`) anywhere in the body. A later `let v_M = v_N;`
-                // (a SubView of a view parameter, a plain alias of a view) copies a POINTER, which WGSL cannot assign to
-                // a `var`, so it must stay a `let`. _viewPointerVarNames only knows the struct-field view pointers: the
-                // view PARAMETER alias `let v_2487 = &param8;` was missed, so `let v_2491 = v_2487;` became an assignment
-                // to a variable nothing declared - Tint: "unresolved value 'v_2491'" (SpawnDev.Codecs
-                // Av1CoefRoundTripKernel, which passes encDecInfo.SubView(2, 1); the SubView registers its target in
-                // declaredVariables, so the missing-declaration step below never adds a `var` either).
-                // simple = `&identifier` (hoistable to function scope); blockLocal = `&identifier[index]` etc. (depends
-                // on block-local values, stays in its block, and so must anything that copies it).
-                var simplePtrAliases = new HashSet<string>(_viewPointerVarNames, System.StringComparer.Ordinal);
-                var blockLocalPtrAliases = new HashSet<string>(System.StringComparer.Ordinal);
-                // The scan covers everything emitted so far, not just the body after codeGenStartPosition: the view
-                // parameter aliases (`let v_2487 = &param8;`) are emitted ahead of it.
-                string everything = Builder.ToString();
-                WgslStatements.Addresses(everything, simplePtrAliases, blockLocalPtrAliases);
-                // Names that already have a `var v_N : type` declaration in the text, and the subset that are local
-                // arrays. A SubView of a LOCAL array (`view.SubView(...)` on a LocalMemory/stackalloc view) registers its
-                // target in declaredVariables but has no declaration; see the safety net below.
-                var declaredByText = new HashSet<string>(System.StringComparer.Ordinal);
-                var localArrayVars = new HashSet<string>(System.StringComparer.Ordinal);
-                WgslStatements.Variables(everything, codeGenStartPosition, declaredByText, localArrayVars, missingDeclInferredTypes);
-                Dictionary<string, string> typeOfVariable = null; // name -> type of valueVariables, when a declaration is missing
-                bool anyReplacements = false;
-                string processed = WgslStatements.Replace(generatedCode, WgslStatements.NextLet, found =>
+                string varName = everything[found.Name..found.NameEnd];
+                string expr = everything[found.Value..found.ValueEnd];
+                string exprTrimmed = expr.Trim();
+
+                // A copy of a pointer into block-local state must stay where its source is.
+                if (blockLocalPtrAliases.Contains(exprTrimmed))
                 {
-                    string varName = generatedCode[found.Name..found.NameEnd];
-                    string expr = generatedCode[found.Value..found.ValueEnd];
-                    string exprTrimmed = expr.Trim();
-
-                    // A copy of a pointer into block-local state must stay where its source is.
-                    if (blockLocalPtrAliases.Contains(exprTrimmed))
-                    {
-                        blockLocalPtrAliases.Add(varName);
-                        return null;
-                    }
-
-                    // Pointer aliases (expressions starting with '&') can't be declared as 'var'
-                    // in WGSL — they must remain as 'let'. But 'let' has block scope, so if they're
-                    // inside a case block and used from other case blocks, we must hoist them to
-                    // function scope. ONLY hoist simple pointer aliases like &v_67 (references to
-                    // module-scope shared memory). DO NOT hoist indexed expressions like &v_66[v_82]
-                    // since those depend on block-local variables.
-                    if (expr[0] == '&' || simplePtrAliases.Contains(exprTrimmed))
-                    {
-                        var trimmed = expr;
-                        if (simplePtrAliases.Contains(exprTrimmed))
-                        {
-                            // The RHS is a pointer alias variable (e.g. v_27_f0, which is 'let v_27_f0 = &param1_f0;').
-                            // WGSL cannot assign pointers to 'var' variables — keep as 'let' and hoist to function scope.
-                            hoistedLetDeclarations.Add($"    let {varName} = {trimmed};");
-                            _viewPointerVarNames.Add(varName); // Also track v_28 as a pointer alias
-                            simplePtrAliases.Add(varName);
-                            anyReplacements = true;
-                            return ""; // Remove from case block; will be emitted at function scope
-                        }
-                        // Simple pointer alias: &identifier (no brackets, no dots, no operators)
-                        // e.g. &v_67, &param0 — these reference module-scope or function-scope vars
-                        bool isSimpleRef = IsAmpersandWordChars(trimmed);
-                        if (isSimpleRef)
-                        {
-                            hoistedLetDeclarations.Add($"    let {varName} = {trimmed};");
-                            anyReplacements = true;
-                            return ""; // Remove from case block; will be emitted at function scope
-                        }
-                        // Complex pointer expression (e.g. &v_66[v_82]) — keep as-is in block
-                        return null;
-                    }
-
-                    // Safety net: a name registered in declaredVariables WITHOUT a declaration anywhere in the text
-                    // (GenerateCode(SubViewValue) registers its target and emits only a `let`). Turning that `let` into an
-                    // assignment leaves the name undeclared - Tint: "unresolved value" (SpawnDev.Codecs
-                    // Vp9FrameSequentialEncodeKernel.EncodeWavefrontBatchKernel: SubView of a local array). The source is
-                    // a function-scope local array, so the alias is its address; hoisted like the other pointer aliases.
-                    if (declaredVariables.Contains(varName) && !declaredByText.Contains(varName)
-                        && localArrayVars.Contains(exprTrimmed))
-                    {
-                        hoistedLetDeclarations.Add($"    let {varName} = &{exprTrimmed};");
-                        _viewPointerVarNames.Add(varName);
-                        simplePtrAliases.Add(varName);
-                        anyReplacements = true;
-                        return ""; // Remove from case block; will be emitted at function scope
-                    }
-
-                    anyReplacements = true;
-
-                    // If this variable wasn't already declared by HoistCrossBlockVariables,
-                    // we need to add a var declaration at function scope
-                    if (!declaredVariables.Contains(varName))
-                    {
-                        // Infer type from expression patterns
-                        string inferredType = InferWgslType(expr);
-
-                        // Try valueVariables lookup for more accurate type
-                        if (typeOfVariable == null)
-                        {
-                            typeOfVariable = new(valueVariables.Count, StringComparer.Ordinal);
-                            foreach (var kvp in valueVariables) typeOfVariable.TryAdd(kvp.Value.Name, kvp.Value.Type);
-                        }
-                        if (typeOfVariable.TryGetValue(varName, out var typeOfName)) inferredType = typeOfName;
-
-                        // RHS-lookup fallback: when `expr` is a bare identifier naming
-                        // another tracked variable, inherit THAT variable's type instead
-                        // of guessing from expression shape. This fixes the case where
-                        // `let v_X = v_alloca;` aliases a LocalMemory `array<T, N>` alloca
-                        // through a ViewType IR value. TypeGenerator maps ViewType to its
-                        // element type (i32), which is wrong for `var` declarations that
-                        // will then be indexed via `&v_X[i]`. Propagating the underlying
-                        // alloca's array type preserves indexability. Without this, the
-                        // subsequent `*&v_X[i] = ...;` stores write into a scalar and get
-                        // silently discarded (Tuvok's 2026-04-24 VP9 iDCT 8x8 report).
-                        if (IsSimpleIdentifier(exprTrimmed) && typeOfVariable.TryGetValue(exprTrimmed, out var typeOfSource))
-                            inferredType = typeOfSource;
-
-                        // Binary-arithmetic operand-type lookup: InferWgslType defaults
-                        // arithmetic (A + B, A * B, ...) to i32 from expression SHAPE alone,
-                        // which is wrong for float/u32 operands. WGSL requires both operands of
-                        // an arithmetic op to share the result type, so inherit the type of a
-                        // tracked non-i32 operand. Fixes inlined-helper temps like FusedActivate's
-                        // `v = acc + bias` (f32+f32) being declared i32 and rejected by Tint
-                        // ("cannot assign f32 to i32"). Bug #3 (FusedRegBlockedLinearActivation),
-                        // 2026-06-09.
-                        if (inferredType == "i32"
-                            && TryInferArithmeticOperandType(exprTrimmed, missingDeclInferredTypes, typeOfVariable, out var arithOperandType))
-                        {
-                            inferredType = arithOperandType;
-                        }
-                        // Record this temp's resolved type so a later missing-decl temp that does
-                        // arithmetic on it (the inlined-helper chain) can inherit it.
-                        missingDeclInferredTypes[varName] = inferredType;
-
-                        // WGSL: pointer types are not constructible and can't be declared
-                        // as 'var'. They will be bound as 'let' at their point of use.
-                        if (!inferredType.StartsWith("ptr<", StringComparison.Ordinal))
-                        {
-                            if (WebGPU.Backend.WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[DIAG-MISSING-DECL] Adding var {varName} : {inferredType}");
-                            missingDeclarations.Add($"    var {varName} : {inferredType};");
-                        }
-                        else
-                        {
-                            if (WebGPU.Backend.WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[DIAG-MISSING-SKIP] Skipping ptr var {varName} : {inferredType}");
-                        }
-                        declaredVariables.Add(varName);
-                    }
-
-                    // Convert "let v_N = expr;" to "v_N = expr;" (assignment only)
-                    return $"{generatedCode.AsSpan(found.Start, found.Keyword - found.Start)}{varName} = {expr};";
-                });
-
-                if (anyReplacements)
-                {
-                    Builder.Remove(codeGenStartPosition, Builder.Length - codeGenStartPosition);
-
-                    // Insert missing var declarations at the function scope (before generated code)
-                    if (missingDeclarations.Count > 0)
-                    {
-                        foreach (var decl in missingDeclarations)
-                            Builder.AppendLine(decl);
-                    }
-
-                    // Insert hoisted pointer-alias let declarations at function scope - ONCE per name. The
-                    // structured emitter can emit the same IR value's code in two branches (legal while each copy
-                    // was block-scoped); lifted to function scope, the second copy was a redeclaration:
-                    // "redeclaration of 'v_421'" (SpawnScene GpuBundleAdjuster.PointSolveKernel, 2026-09-28; test
-                    // BackendTestBase.PointerAlias_ViewStoredInTwoBranches_DeclaredOnce). A name bound to two
-                    // DIFFERENT expressions would be a real codegen conflict: fail loud, never emit it.
-                    if (hoistedLetDeclarations.Count > 0)
-                    {
-                        var hoistedByName = new Dictionary<string, string>(System.StringComparer.Ordinal);
-                        foreach (var decl in hoistedLetDeclarations)
-                        {
-                            const int NameAt = 8; // "    let name = "
-                            string name = decl[NameAt..decl.IndexOf(' ', NameAt)];
-                            if (hoistedByName.TryGetValue(name, out var previous))
-                            {
-                                if (previous.Trim() != decl.Trim())
-                                    throw new InvalidOperationException(
-                                        $"WGSL codegen: pointer alias '{name}' bound twice with different expressions: '{previous.Trim()}' and '{decl.Trim()}'");
-                                continue;
-                            }
-                            hoistedByName[name] = decl;
-                            Builder.AppendLine(decl);
-                        }
-                    }
-
-                    Builder.Append(processed);
+                    blockLocalPtrAliases.Add(varName);
+                    return null;
                 }
 
-                // Note: Barrier extraction post-processing is no longer needed.
-                // With structured loop generation, barriers are emitted directly
-                // in the loop body at the correct scope, ensuring uniform control flow.
+                // Pointer aliases (expressions starting with '&') can't be declared as 'var'
+                // in WGSL — they must remain as 'let'. But 'let' has block scope, so if they're
+                // inside a case block and used from other case blocks, we must hoist them to
+                // function scope. ONLY hoist simple pointer aliases like &v_67 (references to
+                // module-scope shared memory). DO NOT hoist indexed expressions like &v_66[v_82]
+                // since those depend on block-local variables.
+                if (expr[0] == '&' || simplePtrAliases.Contains(exprTrimmed))
+                {
+                    var trimmed = expr;
+                    if (simplePtrAliases.Contains(exprTrimmed))
+                    {
+                        // The RHS is a pointer alias variable (e.g. v_27_f0, which is 'let v_27_f0 = &param1_f0;').
+                        // WGSL cannot assign pointers to 'var' variables — keep as 'let' and hoist to function scope.
+                        hoistedLetDeclarations.Add($"    let {varName} = {trimmed};");
+                        _viewPointerVarNames.Add(varName); // Also track v_28 as a pointer alias
+                        simplePtrAliases.Add(varName);
+                        return ""; // Remove from case block; will be emitted at function scope
+                    }
+                    // Simple pointer alias: &identifier (no brackets, no dots, no operators)
+                    // e.g. &v_67, &param0 — these reference module-scope or function-scope vars
+                    bool isSimpleRef = IsAmpersandWordChars(trimmed);
+                    if (isSimpleRef)
+                    {
+                        hoistedLetDeclarations.Add($"    let {varName} = {trimmed};");
+                        return ""; // Remove from case block; will be emitted at function scope
+                    }
+                    // Complex pointer expression (e.g. &v_66[v_82]) — keep as-is in block
+                    return null;
+                }
 
+                // Safety net: a name registered in declaredVariables WITHOUT a declaration anywhere in the text
+                // (GenerateCode(SubViewValue) registers its target and emits only a `let`). Turning that `let` into an
+                // assignment leaves the name undeclared - Tint: "unresolved value" (SpawnDev.Codecs
+                // Vp9FrameSequentialEncodeKernel.EncodeWavefrontBatchKernel: SubView of a local array). The source is
+                // a function-scope local array, so the alias is its address; hoisted like the other pointer aliases.
+                if (declaredVariables.Contains(varName) && !declaredByText.Contains(varName)
+                    && localArrayVars.Contains(exprTrimmed))
+                {
+                    hoistedLetDeclarations.Add($"    let {varName} = &{exprTrimmed};");
+                    _viewPointerVarNames.Add(varName);
+                    simplePtrAliases.Add(varName);
+                    return ""; // Remove from case block; will be emitted at function scope
+                }
+
+                // If this variable wasn't already declared by HoistCrossBlockVariables,
+                // we need to add a var declaration at function scope
+                if (!declaredVariables.Contains(varName))
+                {
+                    // Infer type from expression patterns
+                    string inferredType = InferWgslType(expr);
+
+                    // Try valueVariables lookup for more accurate type
+                    if (typeOfVariable == null)
+                    {
+                        typeOfVariable = new(valueVariables.Count, StringComparer.Ordinal);
+                        foreach (var kvp in valueVariables) typeOfVariable.TryAdd(kvp.Value.Name, kvp.Value.Type);
+                    }
+                    if (typeOfVariable.TryGetValue(varName, out var typeOfName)) inferredType = typeOfName;
+
+                    // RHS-lookup fallback: when `expr` is a bare identifier naming
+                    // another tracked variable, inherit THAT variable's type instead
+                    // of guessing from expression shape. This fixes the case where
+                    // `let v_X = v_alloca;` aliases a LocalMemory `array<T, N>` alloca
+                    // through a ViewType IR value. TypeGenerator maps ViewType to its
+                    // element type (i32), which is wrong for `var` declarations that
+                    // will then be indexed via `&v_X[i]`. Propagating the underlying
+                    // alloca's array type preserves indexability. Without this, the
+                    // subsequent `*&v_X[i] = ...;` stores write into a scalar and get
+                    // silently discarded (Tuvok's 2026-04-24 VP9 iDCT 8x8 report).
+                    if (IsSimpleIdentifier(exprTrimmed) && typeOfVariable.TryGetValue(exprTrimmed, out var typeOfSource))
+                        inferredType = typeOfSource;
+
+                    // Binary-arithmetic operand-type lookup: InferWgslType defaults
+                    // arithmetic (A + B, A * B, ...) to i32 from expression SHAPE alone,
+                    // which is wrong for float/u32 operands. WGSL requires both operands of
+                    // an arithmetic op to share the result type, so inherit the type of a
+                    // tracked non-i32 operand. Fixes inlined-helper temps like FusedActivate's
+                    // `v = acc + bias` (f32+f32) being declared i32 and rejected by Tint
+                    // ("cannot assign f32 to i32"). Bug #3 (FusedRegBlockedLinearActivation),
+                    // 2026-06-09.
+                    if (inferredType == "i32"
+                        && TryInferArithmeticOperandType(exprTrimmed, missingDeclInferredTypes, typeOfVariable, out var arithOperandType))
+                    {
+                        inferredType = arithOperandType;
+                    }
+                    // Record this temp's resolved type so a later missing-decl temp that does
+                    // arithmetic on it (the inlined-helper chain) can inherit it.
+                    missingDeclInferredTypes[varName] = inferredType;
+
+                    // WGSL: pointer types are not constructible and can't be declared
+                    // as 'var'. They will be bound as 'let' at their point of use.
+                    if (!inferredType.StartsWith("ptr<", StringComparison.Ordinal))
+                    {
+                        if (WebGPU.Backend.WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[DIAG-MISSING-DECL] Adding var {varName} : {inferredType}");
+                        missingDeclarations.Add($"    var {varName} : {inferredType};");
+                    }
+                    else
+                    {
+                        if (WebGPU.Backend.WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[DIAG-MISSING-SKIP] Skipping ptr var {varName} : {inferredType}");
+                    }
+                    declaredVariables.Add(varName);
+                }
+
+                // Convert "let v_N = expr;" to "v_N = expr;" (assignment only)
+                return $"{everything.AsSpan(found.Start, found.Keyword - found.Start)}{varName} = {expr};";
+            });
+
+            string code = everything; // and where the body begins in it
+            int codeStart = codeGenStartPosition;
+            if (processed != null)
+            {
+                // Insert missing var declarations at the function scope (before generated code)
+                var declarations = new StringBuilder();
+                foreach (var decl in missingDeclarations)
+                    declarations.AppendLine(decl);
+
+                // Insert hoisted pointer-alias let declarations at function scope - ONCE per name. The
+                // structured emitter can emit the same IR value's code in two branches (legal while each copy
+                // was block-scoped); lifted to function scope, the second copy was a redeclaration:
+                // "redeclaration of 'v_421'" (SpawnScene GpuBundleAdjuster.PointSolveKernel, 2026-09-28; test
+                // BackendTestBase.PointerAlias_ViewStoredInTwoBranches_DeclaredOnce). A name bound to two
+                // DIFFERENT expressions would be a real codegen conflict: fail loud, never emit it.
+                if (hoistedLetDeclarations.Count > 0)
+                {
+                    var hoistedByName = new Dictionary<string, string>(System.StringComparer.Ordinal);
+                    foreach (var decl in hoistedLetDeclarations)
+                    {
+                        const int NameAt = 8; // "    let name = "
+                        string name = decl[NameAt..decl.IndexOf(' ', NameAt)];
+                        if (hoistedByName.TryGetValue(name, out var previous))
+                        {
+                            if (previous.Trim() != decl.Trim())
+                                throw new InvalidOperationException(
+                                    $"WGSL codegen: pointer alias '{name}' bound twice with different expressions: '{previous.Trim()}' and '{decl.Trim()}'");
+                            continue;
+                        }
+                        hoistedByName[name] = decl;
+                        declarations.AppendLine(decl);
+                    }
+                }
+
+                code = declarations.Append(processed).ToString();
+                codeStart = 0;
             }
+
+            // Note: Barrier extraction post-processing is no longer needed.
+            // With structured loop generation, barriers are emitted directly
+            // in the loop body at the correct scope, ensuring uniform control flow.
 
             // PHASE 3: Hoist ALL 'var v_N' declarations to function scope.
             //
@@ -4048,78 +4026,77 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Fix: unconditionally move every 'var v_N' declaration to function
             // scope. Only v_N-prefixed variables are touched — local arrays, structs,
             // and other naming conventions are left in place.
-            if (multiBlock)
+            var hoistedVars = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            string hoisted = WgslStatements.Replace(code, codeStart, WgslStatements.NextVar, found =>
             {
-                string code = Builder.ToString(codeGenStartPosition, Builder.Length - codeGenStartPosition);
+                string varName = code[found.Name..found.NameEnd];
+                hoistedVars.TryAdd(varName, code[found.Type..found.TypeEnd]);
+                return found.Value < 0 ? "" : $"{code.AsSpan(found.Start, found.Keyword - found.Start)}{varName} = {code.AsSpan(found.Value, found.ValueEnd - found.Value)};";
+            });
 
-                var hoistedVars = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (hoisted == null)
+            {
+                if (processed == null) return;
+                Builder.Length = codeGenStartPosition;
+                Builder.Append(code);
+                return;
+            }
 
-                string hoisted = WgslStatements.Replace(code, WgslStatements.NextVar, found =>
+            // Bug #3 fixpoint: a temp declared `i32` but assigned binary ARITHMETIC whose
+            // operand is non-i32 must take the operand's type (WGSL requires both arithmetic
+            // operands to share the result type). The string-heuristic that typed missing-decl
+            // temps can't see operand types across the inlined-helper f32 chain (acc+bias ->
+            // v_b = v_a * v_c -> ...). Here the COMPLETE name->type map exists, so resolve to a
+            // fixpoint over the assignments. Monotonic (i32 -> non-i32 only) => terminates.
+            {
+                // COMPLETE operand-type map: hoistedVars (the code-window decls just scanned)
+                // PLUS the HoistCrossBlockVariables declarations emitted BEFORE
+                // codeGenStartPosition (absent from `code`, hence absent from hoistedVars - this
+                // is exactly why the f32 operand v_10015 was invisible). Corrections update both
+                // maps so the chain resolves in any order.
+                var allKnownTypes = new Dictionary<string, string>(hoistedVars, System.StringComparer.Ordinal);
+                for (int from = 0; WgslStatements.NextVar(everything, from, out var declared) && declared.Keyword < codeGenStartPosition; from = declared.End)
+                    allKnownTypes[everything[declared.Name..declared.NameEnd]] = everything[declared.Type..declared.TypeEnd];
+                // the assignments of arithmetic to a variable that is an i32 so far, with their operands
+                var arithOps = new[] { " + ", " - ", " * ", " / ", " % " };
+                var assignments = new List<(string Name, string[] Operands)>();
+                var typeByName = hoistedVars.GetAlternateLookup<ReadOnlySpan<char>>();
+                for (int from = 0; WgslStatements.NextAssignment(hoisted, from, out var assignment); from = assignment.End)
                 {
-                    string varName = code[found.Name..found.NameEnd];
-                    hoistedVars.TryAdd(varName, code[found.Type..found.TypeEnd]);
-                    return found.Value < 0 ? "" : $"{code.AsSpan(found.Start, found.Keyword - found.Start)}{varName} = {code.AsSpan(found.Value, found.ValueEnd - found.Value)};";
-                });
-
-                // Bug #3 fixpoint: a temp declared `i32` but assigned binary ARITHMETIC whose
-                // operand is non-i32 must take the operand's type (WGSL requires both arithmetic
-                // operands to share the result type). The string-heuristic that typed missing-decl
-                // temps can't see operand types across the inlined-helper f32 chain (acc+bias ->
-                // v_b = v_a * v_c -> ...). Here the COMPLETE name->type map exists, so resolve to a
-                // fixpoint over the assignments. Monotonic (i32 -> non-i32 only) => terminates.
+                    if (!typeByName.TryGetValue(hoisted.AsSpan(assignment.Name, assignment.NameEnd - assignment.Name), out var name, out var lhsType) || lhsType != "i32")
+                        continue;
+                    var rhs = hoisted[assignment.Value..assignment.ValueEnd];
+                    if (rhs.Contains("==") || rhs.Contains("i32(")) continue;
+                    if (rhs.Contains(" + ") || rhs.Contains(" - ") || rhs.Contains(" * ") || rhs.Contains(" / ") || rhs.Contains(" % "))
+                        assignments.Add((name, Array.ConvertAll(rhs.Split(arithOps, StringSplitOptions.RemoveEmptyEntries), op => op.Trim().Trim('(', ')').Trim())));
+                }
+                bool changed = assignments.Count > 0;
+                while (changed)
                 {
-                    // COMPLETE operand-type map: hoistedVars (the code-window decls just scanned)
-                    // PLUS the HoistCrossBlockVariables declarations emitted BEFORE
-                    // codeGenStartPosition (absent from `code`, hence absent from hoistedVars - this
-                    // is exactly why the f32 operand v_10015 was invisible). Corrections update both
-                    // maps so the chain resolves in any order.
-                    var allKnownTypes = new Dictionary<string, string>(hoistedVars, System.StringComparer.Ordinal);
-                    string head = Builder.ToString(0, codeGenStartPosition);
-                    for (int from = 0; WgslStatements.NextVar(head, from, out var declared); from = declared.End)
-                        allKnownTypes[head[declared.Name..declared.NameEnd]] = head[declared.Type..declared.TypeEnd];
-                    // the assignments of arithmetic to a variable that is an i32 so far, with their operands
-                    var arithOps = new[] { " + ", " - ", " * ", " / ", " % " };
-                    var assignments = new List<(string Name, string[] Operands)>();
-                    var typeByName = hoistedVars.GetAlternateLookup<ReadOnlySpan<char>>();
-                    for (int from = 0; WgslStatements.NextAssignment(hoisted, from, out var assignment); from = assignment.End)
+                    changed = false;
+                    foreach (var (lhs, operands) in assignments)
                     {
-                        if (!typeByName.TryGetValue(hoisted.AsSpan(assignment.Name, assignment.NameEnd - assignment.Name), out var name, out var lhsType) || lhsType != "i32")
-                            continue;
-                        var rhs = hoisted[assignment.Value..assignment.ValueEnd];
-                        if (rhs.Contains("==") || rhs.Contains("i32(")) continue;
-                        if (rhs.Contains(" + ") || rhs.Contains(" - ") || rhs.Contains(" * ") || rhs.Contains(" / ") || rhs.Contains(" % "))
-                            assignments.Add((name, Array.ConvertAll(rhs.Split(arithOps, StringSplitOptions.RemoveEmptyEntries), op => op.Trim().Trim('(', ')').Trim())));
-                    }
-                    bool changed = assignments.Count > 0;
-                    while (changed)
-                    {
-                        changed = false;
-                        foreach (var (lhs, operands) in assignments)
+                        if (hoistedVars[lhs] != "i32") continue;
+                        foreach (var tok in operands)
                         {
-                            if (hoistedVars[lhs] != "i32") continue;
-                            foreach (var tok in operands)
+                            if (allKnownTypes.TryGetValue(tok, out var ot)
+                                && ot != "i32" && ot != "bool" && !ot.StartsWith("ptr<", StringComparison.Ordinal))
                             {
-                                if (allKnownTypes.TryGetValue(tok, out var ot)
-                                    && ot != "i32" && ot != "bool" && !ot.StartsWith("ptr<", StringComparison.Ordinal))
-                                {
-                                    hoistedVars[lhs] = ot;
-                                    allKnownTypes[lhs] = ot;
-                                    changed = true;
-                                    break;
-                                }
+                                hoistedVars[lhs] = ot;
+                                allKnownTypes[lhs] = ot;
+                                changed = true;
+                                break;
                             }
                         }
                     }
                 }
-
-                if (hoistedVars.Count > 0)
-                {
-                    Builder.Remove(codeGenStartPosition, Builder.Length - codeGenStartPosition);
-                    foreach (var kvp in hoistedVars)
-                        Builder.AppendLine($"    var {kvp.Key} : {kvp.Value};");
-                    Builder.Append(hoisted);
-                }
             }
+
+            Builder.Length = codeGenStartPosition;
+            foreach (var kvp in hoistedVars)
+                Builder.AppendLine($"    var {kvp.Key} : {kvp.Value};");
+            Builder.Append(hoisted);
         }
 
         private string GetPrefix(Value value)

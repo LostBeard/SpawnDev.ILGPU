@@ -24,6 +24,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static readonly Regex StSubgroup = new(@"\bsubgroup(?:_size|_invocation_id|_id|[A-Z]\w*\()");
         static readonly Regex StFlag = new(@"\b_uf_if_[0-9]+\b");
         static readonly Regex StBroadcast = new(@"\b_broadcast_temp_\w+");
+        static readonly Regex StSlot = new(@"\b_scalar_params\[([0-9]+)\]");
 
         static string StNames(string source, Func<string, bool>? filter)
         {
@@ -77,6 +78,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             string Names(Regex of) => string.Join(' ', of.Matches(text).Select(m => m.Value).Distinct().OrderBy(n => n, StringComparer.Ordinal));
             Same("flags", string.Join(' ', ShaderText.NamesWith(text, "_uf_if_", digitsOnly: true)), Names(StFlag));
             Same("broadcasts", string.Join(' ', ShaderText.NamesWith(text, "_broadcast_temp_")), Names(StBroadcast));
+            string slots = text, lets = WGSLKernelFunctionGenerator.HoistScalarParamLoads(ref slots);
+            Same("reads of scalars", slots, StSlot.Replace(text, "_sp_$1"));
+            Same("loads of scalars", lets, string.Concat(StSlot.Matches(text).Select(m => int.Parse(m.Groups[1].Value)).Distinct().Order().Select(s => $"    let _sp_{s} : u32 = _scalar_params[{s}];\n")));
         }
 
         [TestMethod]
@@ -299,6 +303,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             var parts = new[] { "v_", "v_12", "_", "_", "12", "7", "a", "B124", "AB7", "ABC8", "A", "L_5_3", "field_3", "struct_7", "struct_8_m0", "fn_Add_41", "1_2", "x1_2", "x_1a_2", "__3", "gr\u00F6\u00DFe_4", "\u00E4", "\u0663",
                 "shared_4", "shared_", "[", "]", "fn", "fn ", "(", ")", ":", " ", " ", " ", "\n", "\n", "//", "/*", "*/", "/", "*", "var<workgroup>", "var<workgroup> ", "1.5h", "0x1p3h", "0x1fh", "0x1p-3h", "switch", "each", "h", "f16", "vec2<f16>",
                 "subgroup", "subgroup", "subgroup_size", "subgroup_i", "subgroupAdd", "subgroupAdd(", "Shuffle", "_id", "_uf_if_", "_uf_if_12", "_uf_if_3", "_broadcast_temp_", "_broadcast_temp_i32",
+                "_scalar_params[", "_scalar_params[12]", "_scalar_params[3]", "_scalar_params[_ilgpu_oz]",
                 "_f16_to_f32", "e", "-3h", "2e-3h", "2e+", ".5h", "1h2", ".", "-", "+", ";", ",", "=", "0x", "p", "9" };
             var random = new Random(5);
             for (int round = 0; round < 3000; round++)
