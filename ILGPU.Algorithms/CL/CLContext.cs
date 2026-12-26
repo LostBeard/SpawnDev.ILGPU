@@ -179,7 +179,9 @@ namespace ILGPU.Algorithms.CL
             if (string.IsNullOrWhiteSpace(clCommand))
                 throw new InvalidCodeGenerationException();
 
-            // WORKAROUND: NVIDIA's work_group_reduce_min and work_group_reduce_max count
+            // NVIDIA's driver compiles the work-group functions, but says that the device
+            // has none (CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT is 0), so this is
+            // no fault to report: work_group_reduce_min and work_group_reduce_max count
             // the threads that are missing in a group's last 32 as 0 (driver 621.14):
             // the minimum of positive numbers and the maximum of negative ones are 0 in
             // a group of 100. The scans are right, and the last thread's inclusive scan

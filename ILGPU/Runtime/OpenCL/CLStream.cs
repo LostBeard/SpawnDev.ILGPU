@@ -94,11 +94,10 @@ namespace ILGPU.Runtime.OpenCL
             using var binding = Accelerator.BindScoped();
 
             IntPtr* profilingEvent = stackalloc IntPtr[1];
+            // Not a barrier: NVIDIA's driver gives the event of a barrier no times, they are
+            // all 0 (621.14). Test: ProfilingMarkers_TimeBetweenTwoMarks.
             CLException.ThrowIfFailed(
-                CurrentAPI.EnqueueBarrierWithWaitList(
-                    queuePtr,
-                    Array.Empty<IntPtr>(),
-                    profilingEvent));
+                CurrentAPI.EnqueueMarker(queuePtr, profilingEvent));
 
             // WORKAROUND: The OpenCL event needs to be awaited now, otherwise
             // it does not contain the correct timing - it appears to have the timing

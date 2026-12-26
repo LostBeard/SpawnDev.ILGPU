@@ -1260,6 +1260,16 @@ namespace ILGPU.Runtime.OpenCL
         }
 
         /// <summary>
+        /// Enqueues a marker command on the given command queue, which completes when all
+        /// previously enqueued commands have. Unlike a barrier it holds nothing back.
+        /// </summary>
+        /// <param name="queue">The command queue.</param>
+        /// <param name="resultEvent">The returned event object.</param>
+        /// <returns>The error code.</returns>
+        internal CLError EnqueueMarker(IntPtr queue, IntPtr* resultEvent) =>
+            clEnqueueMarkerWithWaitList(queue, 0, null, resultEvent);
+
+        /// <summary>
         /// Returns profiling information for the command associated with event,
         /// if profiling is enabled.
         /// </summary>

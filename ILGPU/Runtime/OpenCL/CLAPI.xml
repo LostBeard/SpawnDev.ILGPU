@@ -269,6 +269,12 @@
         <Parameter Name="events" Type="IntPtr*" />
         <Parameter Name="resultEvent" Type="IntPtr*" DllFlags="InOut" />
     </Import>
+    <Import Name="clEnqueueMarkerWithWaitList">
+        <Parameter Name="queue" Type="IntPtr" />
+        <Parameter Name="numEvents" Type="int" />
+        <Parameter Name="events" Type="IntPtr*" />
+        <Parameter Name="resultEvent" Type="IntPtr*" DllFlags="InOut" />
+    </Import>
 
     <!-- Profiling -->
     <Import Name="clGetEventProfilingInfo">

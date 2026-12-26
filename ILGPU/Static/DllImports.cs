@@ -3754,6 +3754,12 @@ namespace ILGPU.Runtime.OpenCL
             [In] IntPtr* events,
             [In, Out] IntPtr* resultEvent);
 
+        internal abstract CLError clEnqueueMarkerWithWaitList(
+            [In] IntPtr queue,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent);
+
         internal abstract CLError clGetEventProfilingInfo(
             [In] IntPtr @event,
             [In] CLProfilingInfo param_name,
@@ -4743,6 +4749,31 @@ namespace ILGPU.Runtime.OpenCL
         #endif
         #if NET7_0_OR_GREATER
         [LibraryImport(LibNameWindows,
+            EntryPoint = "clEnqueueMarkerWithWaitList"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static partial
+         CLError clEnqueueMarkerWithWaitList_Import(
+             IntPtr queue,
+             int numEvents,
+             IntPtr* events,
+             IntPtr* resultEvent);
+
+        #else
+        [DllImport(LibNameWindows,
+            EntryPoint = "clEnqueueMarkerWithWaitList"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static extern
+         CLError clEnqueueMarkerWithWaitList_Import(
+            [In] IntPtr queue,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent);
+
+        #endif
+        #if NET7_0_OR_GREATER
+        [LibraryImport(LibNameWindows,
             EntryPoint = "clGetEventProfilingInfo"
             )]
         [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
@@ -5208,6 +5239,17 @@ namespace ILGPU.Runtime.OpenCL
             [In] IntPtr* events,
             [In, Out] IntPtr* resultEvent) =>
             clEnqueueBarrierWithWaitList_Import(
+                queue,
+                numEvents,
+                events,
+                resultEvent);
+
+        internal sealed override CLError clEnqueueMarkerWithWaitList(
+            [In] IntPtr queue,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent) =>
+            clEnqueueMarkerWithWaitList_Import(
                 queue,
                 numEvents,
                 events,
@@ -6191,6 +6233,31 @@ namespace ILGPU.Runtime.OpenCL
         #endif
         #if NET7_0_OR_GREATER
         [LibraryImport(LibNameLinux,
+            EntryPoint = "clEnqueueMarkerWithWaitList"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static partial
+         CLError clEnqueueMarkerWithWaitList_Import(
+             IntPtr queue,
+             int numEvents,
+             IntPtr* events,
+             IntPtr* resultEvent);
+
+        #else
+        [DllImport(LibNameLinux,
+            EntryPoint = "clEnqueueMarkerWithWaitList"
+            )]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
+        internal static extern
+         CLError clEnqueueMarkerWithWaitList_Import(
+            [In] IntPtr queue,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent);
+
+        #endif
+        #if NET7_0_OR_GREATER
+        [LibraryImport(LibNameLinux,
             EntryPoint = "clGetEventProfilingInfo"
             )]
         [DefaultDllImportSearchPaths(DllImportSearchPath.LegacyBehavior)]
@@ -6661,6 +6728,17 @@ namespace ILGPU.Runtime.OpenCL
                 events,
                 resultEvent);
 
+        internal sealed override CLError clEnqueueMarkerWithWaitList(
+            [In] IntPtr queue,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent) =>
+            clEnqueueMarkerWithWaitList_Import(
+                queue,
+                numEvents,
+                events,
+                resultEvent);
+
         internal sealed override CLError clGetEventProfilingInfo(
             [In] IntPtr @event,
             [In] CLProfilingInfo param_name,
@@ -6993,6 +7071,14 @@ namespace ILGPU.Runtime.OpenCL
         
         internal sealed override CLError
             clEnqueueBarrierWithWaitList(
+            [In] IntPtr queue,
+            [In] int numEvents,
+            [In] IntPtr* events,
+            [In, Out] IntPtr* resultEvent) =>
+            throw new NotSupportedException(RuntimeErrorMessages.CLNotSupported);
+        
+        internal sealed override CLError
+            clEnqueueMarkerWithWaitList(
             [In] IntPtr queue,
             [In] int numEvents,
             [In] IntPtr* events,

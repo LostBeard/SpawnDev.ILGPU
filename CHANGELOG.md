@@ -15,6 +15,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   one (Worf). Tests `LaunchMeasurement_*`, `CudaGraph_RecordedWhileLaunchesAreMeasured`.
 - **Fixed (CUDA): `AddProfilingMarker` on a stream that records a graph is refused** with an `InvalidOperationException`. The marker went into the graph, and to measure with it was an error or a crash in the driver.
   Test `CudaGraph_AProfilingMarkerInARecording_IsRefused`.
+- **Fixed (OpenCL on NVIDIA): the time between two marks of `AddProfilingMarker`** was 0 or a number without meaning. ILGPU marked with a barrier, and NVIDIA's driver gives the event of a barrier no times (621.14). It is a marker command now.
+  Test `ProfilingMarkers_TimeBetweenTwoMarks`.
 - **`try` with `finally` in kernels, and with it `using` and `foreach` over a struct enumerator that has `Dispose`.** All of it was refused as an unknown IL instruction. No exception runs through a kernel, so a `finally` block is code on the way out of
   its `try` block, and each `return`, `break` or `continue` that leaves the block gets a copy of it (new `FinallyBlocks` in the frontend, all backends). A `catch` block is still refused, now with a message that says so. Tests `FinallyBlocks_*`; see
   [Exceptions in Kernels](Docs/kernels.md#exceptions-in-kernels-5498).
