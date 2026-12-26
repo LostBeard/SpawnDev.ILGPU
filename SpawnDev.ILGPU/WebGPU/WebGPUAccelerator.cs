@@ -156,14 +156,14 @@ namespace SpawnDev.ILGPU.WebGPU
             }
             foreach (var (kernelId, artifactProfile, specKey, artifact) in ShaderArtifactCache.Snapshot())
             {
-                if (artifact.Backend != AcceleratorType.WebGPU || artifact.Source is null) continue;
+                if (artifact.Backend != AcceleratorType.WebGPU || artifact.PackedSource is not { } text) continue;
                 if (artifactProfile != profileKey) continue;   // another device
                 if (artifact.SourceAssemblies is null && !artifact.Precompiled) continue;   // generated this session: built at its first dispatch
                 embeddedUsedLastVisit.TryGetValue((kernelId, specKey), out var embeddedSizes);
                 if (artifact.Embedded && !includeEmbedded && !embeddedUsedLastVisit.ContainsKey((kernelId, specKey))) continue;   // a library's whole kernel set: what the last visit used, or all on request
                 if (!includeShadersUnusedLastVisit && artifact.UnusedVisits > 0) continue;
                 if (artifact.CodegenMetadata is WebGPUBackend.WebGPUKernelMetadata meta && meta.DynamicSharedOverrides.Count > 0) continue;
-                Build(artifact.Source, artifact.Embedded ? embeddedSizes : artifact.DispatchedGroupSizes, artifact.EntryPointName);
+                Build(text.Value, artifact.Embedded ? embeddedSizes : artifact.DispatchedGroupSizes, artifact.EntryPointName);
             }
             await Task.WhenAll(builds);
             return builds.Count;
@@ -646,13 +646,35 @@ namespace SpawnDev.ILGPU.WebGPU
 
         /// <summary>True when the default stream holds a command encoder with recorded work that has not
         /// been submitted yet - i.e. destroying a GPU resource it references would be a use-after-free.</summary>
-        private bool HasPendingBatch => ((WebGPUStream)DefaultStream).HasPendingWork;
+        private bool HasPendingBatch => HasPendingWorkAny;
+
+        /// <summary>
+        /// The streams that have recorded something since their last submit, in the order of their first record: the default stream and those of
+        /// <see cref="Accelerator.CreateStream()"/>. Until 5.4.98 only the default stream was submitted before a buffer was read, written by the host or disposed.
+        /// </summary>
+        private readonly List<WebGPUStream> _streamsWithWork = new();
 
         /// <summary>True while plain-dispatch records (which name buffers by id) wait for submission.</summary>
-        internal bool HasPendingRecordBatch => DefaultStream is WebGPUStream ws && ws.HasBatch;
+        internal bool HasPendingRecordBatch
+        {
+            get
+            {
+                foreach (var stream in _streamsWithWork)
+                    if (stream.HasBatch) return true;
+                return false;
+            }
+        }
 
         /// <summary>True while ANY recorded-but-unsubmitted work exists (record batch or open command encoder).</summary>
-        internal bool HasPendingWorkAny => DefaultStream is WebGPUStream ws && ws.HasPendingWork;
+        internal bool HasPendingWorkAny
+        {
+            get
+            {
+                foreach (var stream in _streamsWithWork)
+                    if (stream.HasPendingWork) return true;
+                return false;
+            }
+        }
 
         #endregion
 
@@ -704,9 +726,12 @@ namespace SpawnDev.ILGPU.WebGPU
         {
             public readonly uint UserDim;
             public readonly int GroupX, GroupY, GroupZ, SmNumElements, SmElementSize;
+            /// <summary>The variant for a launch with one buffer behind several parameters (<see cref="WebGPUBindingAliases"/>), else null.</summary>
+            public readonly string? Aliases;
 
-            public ShaderResolveKey(uint userDim, int gx, int gy, int gz, int smNum, int smElem)
+            public ShaderResolveKey(uint userDim, int gx, int gy, int gz, int smNum, int smElem, string? aliases = null)
             {
+                Aliases = aliases;
                 UserDim = userDim;
                 GroupX = gx; GroupY = gy; GroupZ = gz;
                 SmNumElements = smNum; SmElementSize = smElem;
@@ -715,12 +740,14 @@ namespace SpawnDev.ILGPU.WebGPU
             public bool Equals(ShaderResolveKey o) =>
                 UserDim == o.UserDim &&
                 GroupX == o.GroupX && GroupY == o.GroupY && GroupZ == o.GroupZ &&
-                SmNumElements == o.SmNumElements && SmElementSize == o.SmElementSize;
+                SmNumElements == o.SmNumElements && SmElementSize == o.SmElementSize && Aliases == o.Aliases;
+
+            public ShaderResolveKey WithAliases(string aliases) => new(UserDim, GroupX, GroupY, GroupZ, SmNumElements, SmElementSize, aliases);
 
             public override bool Equals(object? obj) => obj is ShaderResolveKey k && Equals(k);
 
             public override int GetHashCode() => System.HashCode.Combine(
-                UserDim, GroupX, GroupY, GroupZ, SmNumElements, SmElementSize);
+                UserDim, GroupX, GroupY, GroupZ, SmNumElements, SmElementSize, Aliases);
         }
 
         // Builds the resolution key from (compiled kernel, dispatch dimension). MUST mirror RunKernel's
@@ -778,7 +805,7 @@ namespace SpawnDev.ILGPU.WebGPU
             // A record batch names this shader's pipeline and layout by SpawnJS id and only resolves them at
             // submit; the legacy encoder captured the JS objects when the pass was encoded. Submit first, so the
             // Dispose that follows this callback cannot release a pipeline a recorded dispatch still needs.
-            if (DefaultStream is WebGPUStream evictStream && evictStream.HasBatch) evictStream.FlushPending();
+            if (HasPendingRecordBatch) FlushPendingCommands();
             List<ShaderResolveKey>? stale = null;
             foreach (var perKernel in _shaderResolveCache)
             {
@@ -1777,6 +1804,23 @@ namespace SpawnDev.ILGPU.WebGPU
             buffers.Clear();
         }
 
+        /// <summary>The groups of a portion of a launch with locks (WGSLKernelFunctionGenerator.PortionsPrologue).</summary>
+        private static uint GroupsPerPortion((int X, int Y, int Z) size) =>
+            (uint)Math.Max(1, WGSLKernelFunctionGenerator.ThreadsPerPortion / (size.X * size.Y * size.Z));
+
+        /// <summary>
+        /// The first lock buffer of a launch: free locks, and behind them the count of the groups that have started, the groups
+        /// of the launch in each dimension and those of a portion. A kernel with locks makes its group id of them
+        /// (WGSLKernelFunctionGenerator.PortionsPrologue).
+        /// </summary>
+        private static byte[] WriteLaunchPortions((uint X, uint Y, uint Z) groups, (int X, int Y, int Z) size)
+        {
+            var bytes = new byte[256];
+            var launch = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(bytes.AsSpan())[WGSLKernelFunctionGenerator.NumLocksPerParameter..];
+            (launch[1], launch[2], launch[3], launch[4]) = (groups.X, groups.Y, groups.Z, GroupsPerPortion(size));
+            return bytes;
+        }
+
         /// <summary>The workgroup counts of a launch, folded where one dimension is over WebGPU's 65535. <paramref name="size"/>: the workgroup size the kernel
         /// was compiled with (64, 8 x 8 or 4 x 4 x 4, unless it was loaded with a group size of its own).</summary>
         private static (uint X, uint Y, uint Z) GetWorkgroupCounts(object dimension, (int X, int Y, int Z) size)
@@ -1822,7 +1866,8 @@ namespace SpawnDev.ILGPU.WebGPU
             }
             else if (dimension is LongIndex2D l2) { workX = Groups(l2.X, size.X); workY = Groups(l2.Y, size.Y); }
             else if (dimension is LongIndex3D l3) { workX = Groups(l3.X, size.X); workY = Groups(l3.Y, size.Y); workZ = Groups(l3.Z, size.Z); }
-            return (workX, workY, workZ);
+            // No layers, no threads. Z = 0 says that a launch goes out in portions (webgpuDispatchPlan.js "launch").
+            return workZ == 0u ? (0u, 0u, 1u) : (workX, workY, workZ);
         }
 
         private static void LogDispatch(WebGPUAccelerator webGpuAccel, WebGPUStream webGpuStream, WebGPUCompiledKernel compiledKernel,
@@ -1890,6 +1935,7 @@ namespace SpawnDev.ILGPU.WebGPU
 
             if (webGpuAccel.IsDeviceLost)
                 throw new InvalidOperationException("WebGPU device has been lost — cannot dispatch kernel.");
+            LaunchExtent.Verify(dimension);    // an empty launch goes on, with 0 workgroups
 
             var webGpuKernel = (WebGPUKernel)kernel;
             var compiledKernel = webGpuKernel.CompiledKernel;
@@ -2987,15 +3033,17 @@ namespace SpawnDev.ILGPU.WebGPU
                 // Allocate and bind spinlock buffers for i64 Min/Max/Exchange atomics
                 if (compiledKernel.HasI64Spinlocks)
                 {
+                    byte[]? portions = WriteLaunchPortions(GetWorkgroupCounts(dimension, compiledKernel.CompiledWorkgroupSize), compiledKernel.CompiledWorkgroupSize);
                     foreach (var lockKey in compiledKernel.I64SpinlockParamIndices.OrderBy(k => k.ParamIdx).ThenBy(k => k.FieldIdx))
                     {
                         // Find the data buffer for this param to determine lock count
                         // Each i64 element = 2 u32s, so lock count = data buffer element count / 2
                         // Use a fixed size that covers any reasonable buffer
                         var lockBuffer = GetPooledScalarBuffer(device);
-                        // Zero the lock buffer before dispatch (all locks start unlocked)
-                        if (batchMode) batchStream.BatchWrite(lockBuffer, new byte[256]);
-                        else device.Queue.WriteBuffer(lockBuffer, 0, new byte[256]);
+                        // Zero the lock buffer before dispatch (all locks start unlocked); the first one also has the launch's size
+                        if (batchMode) batchStream.BatchWrite(lockBuffer, portions ?? new byte[256]);
+                        else device.Queue.WriteBuffer(lockBuffer, 0, portions ?? new byte[256]);
+                        portions = null;
                         scalarBuffersToReturn.Add(lockBuffer);
                         entries.Add(new GPUBindGroupEntry
                         {
@@ -3099,8 +3147,9 @@ namespace SpawnDev.ILGPU.WebGPU
                 // WebGPU forbids binding the same buffer region to multiple
                 // read_write storage bindings in the same dispatch. This happens
                 // when the caller passes the same ArrayView as two different
-                // kernel parameters. Detect and throw a clear error instead of
-                // silently producing zeros.
+                // kernel parameters. Such a launch gets a variant of the shader
+                // (WebGPUBindingAliases); where there is none, a clear error
+                // instead of silently producing zeros.
                 {
                     var entryArr = entries;
                     // The buffers first, once each: every pair is compared, and nearly all pairs are two different buffers.
@@ -3108,12 +3157,13 @@ namespace SpawnDev.ILGPU.WebGPU
                     var bound = _reusableBoundBuffers;
                     if (bound == null || bound.Length < boundCount) _reusableBoundBuffers = bound = new GPUBuffer?[Math.Max(boundCount, 16)];
                     for (int ei = 0; ei < boundCount; ei++) bound[ei] = (entryArr[ei].Resource?.Value as GPUBufferBinding)?.Buffer;
-                    for (int ei = 0; ei < boundCount; ei++)
+                    bool aliased = false;
+                    for (int ei = 0; ei < boundCount && !aliased; ei++)
                     {
                         var bufferA = bound[ei];
                         if (bufferA == null) continue;
 
-                        for (int ej = ei + 1; ej < boundCount; ej++)
+                        for (int ej = ei + 1; ej < boundCount && !aliased; ej++)
                         {
                             if (!ReferenceEquals(bufferA, bound[ej])) continue;   // different GPU buffers
                             var bindA = (GPUBufferBinding)entryArr[ei].Resource!.Value!;
@@ -3128,13 +3178,29 @@ namespace SpawnDev.ILGPU.WebGPU
                             if (startA < endB && startB < endA)
                             {
                                 var kernelName = compiledKernel.Name ?? "unknown";
+                                if (WebGPUBindingAliases.Resolve(compiledKernel, entries, bound.AsSpan(0, boundCount)) is { } aliases)
+                                {
+                                    var variantKey = BuildShaderResolveKey(compiledKernel, dimension).WithAliases(aliases);
+                                    var variants = webGpuAccel._shaderResolveCache.GetValue(compiledKernel, static _ => new());
+                                    if (!variants.TryGetValue(variantKey, out var variant))
+                                    {
+                                        variant = nativeAccel.GetOrCreateComputeShader(WebGPUBindingAliases.Rewrite(ResolveSource(), aliases), "main", overrideConstants,
+                                            compiledKernel.EntryPoint?.Name, deferBuild: WebGPUBackend.DeferPipelineBuilds && webGpuAccel.RecordingPlan == null, trim: false);
+                                        variants[variantKey] = variant;
+                                    }
+                                    shader = variant;
+                                    aliased = true;
+                                    break;
+                                }
+                                Array.Clear(bound, 0, boundCount);
                                 throw new InvalidOperationException(
                                     $"[WebGPU] Storage buffer aliasing detected in kernel '{kernelName}': " +
                                     $"binding {entryArr[ei].Binding} and binding {entryArr[ej].Binding} " +
                                     $"reference the same GPU buffer with overlapping ranges " +
                                     $"([{startA}..{endA}) and [{startB}..{endB})). " +
                                     $"WebGPU forbids binding the same buffer to multiple read_write storage slots. " +
-                                    $"Use separate buffers for each kernel parameter.");
+                                    $"The same view may be passed for several parameters of one type, and overlapping views that the kernel only reads; " +
+                                    $"use separate buffers for everything else.");
                             }
                         }
                     }
@@ -3213,6 +3279,10 @@ namespace SpawnDev.ILGPU.WebGPU
                 }
 
                 var (workX, workY, workZ) = GetWorkgroupCounts(dimension, compiledKernel.CompiledWorkgroupSize);
+                // What goes to WebGPU: the same, or all groups and those of a portion, with Z = 0 (webgpuDispatchPlan.js "launch")
+                var (sendX, sendY, sendZ) = compiledKernel.HasI64Spinlocks
+                    ? (checked(workX * workY * workZ), GroupsPerPortion(compiledKernel.CompiledWorkgroupSize), 0u)
+                    : (workX, workY, workZ);
 
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU] Dispatching: ({workX}, {workY}, {workZ})");
 
@@ -3229,7 +3299,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 var webGpuStream = batchStream;
                 if (batchMode)
                 {
-                    webGpuStream.BatchDispatch(shader.BatchPipelineRef, shader.BatchLayoutRef, entries, workX, workY, workZ);
+                    webGpuStream.BatchDispatch(shader.BatchPipelineRef, shader.BatchLayoutRef, entries, sendX, sendY, sendZ);
                     if (WebGPUBackend.VerifyScalarPacking && WebGPUBackend.ReuseArgumentLayout && compiledKernel.ArgumentLayout?.Direct is { } checkedLaunch
                         && webGpuStream.CompareDirectDispatch(checkedLaunch, args, dispatchUserDim, dispatchUserDimY, dispatchUserDimZ, dispatchGridX, packedDataForCache, compiledKernel.Name))
                         webGpuAccel._directLaunchChecks++;
@@ -3240,7 +3310,8 @@ namespace SpawnDev.ILGPU.WebGPU
                     using var pass = encoder.BeginComputePass();
                     pass.SetPipeline(shader.Pipeline);
                     pass.SetBindGroup(0, bindGroup!);
-                    pass.DispatchWorkgroups(workX, workY, workZ);
+                    if (sendZ != 0u) pass.DispatchWorkgroups(sendX, sendY, sendZ);
+                    else for (uint left = sendX; left > 0u; left -= Math.Min(left, sendY)) pass.DispatchWorkgroups(Math.Min(left, sendY));
                     pass.End();
                 }
                 webGpuStream.IncrementPassCount();
@@ -3265,7 +3336,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 var capturePlan = webGpuAccel.RecordingPlan;
                 if (capturePlan != null)
                 {
-                    capturePlan.Record(shader.Pipeline!, bindGroup!, workX, workY, workZ);
+                    capturePlan.Record(shader.Pipeline!, bindGroup!, sendX, sendY, sendZ);
                     capturePlan.RetainScalarBuffers(scalarBuffersToReturn);
                     if (coalescedBuffersToDestroyAfterDispatch != null)
                         capturePlan.RetainCoalesceBuffers(coalescedBuffersToDestroyAfterDispatch);
@@ -3448,13 +3519,12 @@ namespace SpawnDev.ILGPU.WebGPU
         /// <param name="provider">The extension provider (unused).</param>
         /// <returns><c>default</c>.</returns>
         public override TExtension CreateExtension<TExtension, TExtensionProvider>(TExtensionProvider provider) => default;
-        /// <summary>Page-locked host memory is not supported on WebGPU.</summary>
+        /// <summary>Pinned memory as it is: a browser has no page locks, and a copy to the device has read the memory when it returns.</summary>
         /// <typeparam name="T">The element type.</typeparam>
         /// <param name="ptr">The pinned host pointer.</param>
         /// <param name="numElements">The number of elements.</param>
-        /// <returns>Never returns.</returns>
-        /// <exception cref="NotSupportedException">Always.</exception>
-        protected override PageLockScope<T> CreatePageLockFromPinnedInternal<T>(IntPtr ptr, long numElements) => throw new NotSupportedException();
+        /// <returns>A scope that locks nothing.</returns>
+        protected override PageLockScope<T> CreatePageLockFromPinnedInternal<T>(IntPtr ptr, long numElements) => new NullPageLockScope<T>(this, ptr, numElements);
         /// <summary>Returns a fixed group size of 64 (no occupancy calculation).</summary>
         /// <param name="kernel">The kernel.</param>
         /// <param name="dynamicSharedMemorySize">Dynamic shared memory size in bytes (unused).</param>
@@ -3490,7 +3560,11 @@ namespace SpawnDev.ILGPU.WebGPU
         /// Flush any pending batched kernel dispatches to the GPU.
         /// Call this after kernel sequences before consuming results externally.
         /// </summary>
-        public void FlushPendingCommands() => ((WebGPUStream)DefaultStream).FlushPending();
+        public void FlushPendingCommands()
+        {
+            // each stream takes itself off the list before it submits, also when the submit throws
+            while (_streamsWithWork.Count > 0) _streamsWithWork[0].FlushPending();
+        }
 
         // Eager dispatches timed on the GPU (WebGPUBackend.EnableDispatchTimestamps), in dispatch order: what the JS side
         // times per pass, zipped with this at DrainDispatchTimestampsAsync. Kernel name and group size are known here only.
@@ -3796,8 +3870,19 @@ namespace SpawnDev.ILGPU.WebGPU
             internal void EnsureNoOpenEncoder() { if (_encoder != null) FlushPending(); }
             internal void EnsureNoBatch() { if (_batchLen > 0) FlushPending(); }
 
+            private bool _listed;
+
+            /// <summary>Called before anything is recorded: the accelerator submits this stream's work, too, when a buffer needs it.</summary>
+            private void ListAsWorking()
+            {
+                if (_listed) return;
+                _listed = true;
+                _webGpuAccelerator._streamsWithWork.Add(this);
+            }
+
             private void EnsureRecords(int count)
             {
+                ListAsWorking();
                 if (_batchLen + count <= _batchRec.Length) return;
                 GrowPinned(ref _batchRec, _batchLen + count);
             }
@@ -4158,6 +4243,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 if (_encoder == null)
                 {
                     var device = _webGpuAccelerator.NativeAccelerator.NativeDevice!;
+                    ListAsWorking();
                     _encoder = device.CreateCommandEncoder();
                     _pendingPassCount = 0;
                 }
@@ -4191,6 +4277,11 @@ namespace SpawnDev.ILGPU.WebGPU
             [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = global::ILGPU.Util.TrimmingAnnotations.DiagnosticStackFrame)]
         public void FlushPending()
             {
+                if (_listed)
+                {
+                    _listed = false;
+                    _webGpuAccelerator._streamsWithWork.Remove(this);
+                }
                 if (_encoder == null && _batchLen == 0) return;
 
                 if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WebGPU] Flushing batch: {_pendingPassCount} compute passes");
@@ -4225,7 +4316,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 // Clearing these marks here - at the ONE place dispatches are submitted - is what lets the
                 // fixed-shape decode loop keep rewriting its scalars every step while a batched graph
                 // cannot corrupt an in-flight dispatch. See BindGroupCacheEntry.UsedSinceFlush.
-                _webGpuAccelerator.MarkBindGroupCacheFlushed();
+                if (!_webGpuAccelerator.HasPendingWorkAny) _webGpuAccelerator.MarkBindGroupCacheFlushed();   // another stream may hold one
                 _webGpuAccelerator.StreamSubmitCount++;
 
                 // Clean up deferred resources

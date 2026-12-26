@@ -587,7 +587,7 @@ namespace ILGPU.Runtime
             Index1D index,
             Index1D extent)
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.X >= 0,
                     Bitwise.Or(
@@ -623,7 +623,7 @@ namespace ILGPU.Runtime
             LongIndex1D index,
             LongIndex1D extent)
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.X >= 0,
                     Bitwise.Or(
@@ -670,7 +670,7 @@ namespace ILGPU.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ArrayView1D<T, Stride1D.Dense> AsDense()
         {
-            Trace.Assert(
+            HostCheck.AssertOperation(
                 Stride.StrideExtent == Index1D.One,
                 "Incompatible dense stride");
             return new ArrayView1D<T, Stride1D.Dense>(
@@ -944,14 +944,14 @@ namespace ILGPU.Runtime
             Index2D index,
             Index2D extent)
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.X >= 0,
                     Bitwise.Or(
                         index.X + extent.X <= (int)Extent.X,
                         Bitwise.And(index.X == 0, extent.X == 0))),
                 "Index/Extent X out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.Y >= 0,
                     Bitwise.Or(
@@ -987,14 +987,14 @@ namespace ILGPU.Runtime
             LongIndex2D index,
             LongIndex2D extent)
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.X >= 0,
                     Bitwise.Or(
                         index.X + extent.X <= (long)Extent.X,
                         Bitwise.And(index.X == 0, extent.X == 0))),
                 "Index/Extent X out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.Y >= 0,
                     Bitwise.Or(
@@ -1306,21 +1306,21 @@ namespace ILGPU.Runtime
             Index3D index,
             Index3D extent)
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.X >= 0,
                     Bitwise.Or(
                         index.X + extent.X <= (int)Extent.X,
                         Bitwise.And(index.X == 0, extent.X == 0))),
                 "Index/Extent X out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.Y >= 0,
                     Bitwise.Or(
                         index.Y + extent.Y <= (int)Extent.Y,
                         Bitwise.And(index.Y == 0, extent.Y == 0))),
                 "Index/Extent Y out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.Z >= 0,
                     Bitwise.Or(
@@ -1356,21 +1356,21 @@ namespace ILGPU.Runtime
             LongIndex3D index,
             LongIndex3D extent)
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.X >= 0,
                     Bitwise.Or(
                         index.X + extent.X <= (long)Extent.X,
                         Bitwise.And(index.X == 0, extent.X == 0))),
                 "Index/Extent X out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.Y >= 0,
                     Bitwise.Or(
                         index.Y + extent.Y <= (long)Extent.Y,
                         Bitwise.And(index.Y == 0, extent.Y == 0))),
                 "Index/Extent Y out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.Z >= 0,
                     Bitwise.Or(

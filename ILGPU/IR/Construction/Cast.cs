@@ -74,7 +74,11 @@ namespace ILGPU.IR.Construction
 
             // Check whether we are casting a nested pointer cast
             if (node is PointerCast pointerCast)
+            {
                 node = pointerCast.Value;
+                if (node.Type.As<PointerType>(location).ElementType == targetElementType)
+                    return node;
+            }
 
             // Try to match casts of the initial base field to the its parent type
             if (
@@ -114,6 +118,14 @@ namespace ILGPU.IR.Construction
             {
                 node = cast.Value;
                 type = cast.SourceType;
+            }
+
+            // Null has no number that is right in every address space
+            if (type is PointerType pointerType && AddressComparison.IsNull(node))
+            {
+                return CreateNull(
+                    location,
+                    CreatePointerType(pointerType.ElementType, targetAddressSpace));
             }
 
             var sourceAddressSpace = type.AddressSpace;

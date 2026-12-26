@@ -258,11 +258,16 @@ namespace ILGPU.Algorithms.PTX
             where TScanOperation : struct, IScanReduceOperation<T>
             where TScanImplementation : struct, IScanImplementation<T, TScanOperation>
         {
+            // The shared memory of the scan has the right boundary of each warp only
+            var first = SharedMemory.Allocate<T>(1);
+            if (Group.LinearIndex == 0)
+                first[0] = value;
+
             var result = ComputeScan<T, TScanOperation, TScanImplementation>(
                 value,
                 out var sharedMemory);
             boundaries = new ScanBoundaries<T>(
-                sharedMemory[0],
+                first[0],
                 sharedMemory[(Group.Dimension.Size - 1) / Warp.WarpSize]);
             Group.Barrier();
             return result;
@@ -323,6 +328,27 @@ namespace ILGPU.Algorithms.PTX
                 InclusiveScanImplementation<T, TScanOperation>>(
                     value,
                     out boundaries);
+
+        /// <summary cref="GroupExtensions.ExclusiveScanWithTotal{T, TScanOperation}(
+        /// T, out T)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            // The right boundary of this backend's exclusive scan is the total
+            var result = ComputeScan<
+                T,
+                TScanOperation,
+                ExclusiveScanImplementation<T, TScanOperation>>(
+                    value,
+                    out var sharedMemory);
+            total = sharedMemory[(Group.Dimension.Size - 1) / Warp.WarpSize];
+            Group.Barrier();
+            return result;
+        }
 
         /// <summary>
         /// Prepares for the next iteration of a group-wide exclusive scan within the

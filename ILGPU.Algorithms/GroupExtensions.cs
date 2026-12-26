@@ -14,6 +14,7 @@ using ILGPU.Algorithms.RadixSortOperations;
 using ILGPU.Algorithms.Random;
 using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.IR.Intrinsics;
+using ILGPU.Runtime;
 using ILGPU.Util;
 using System.Runtime.CompilerServices;
 
@@ -122,6 +123,28 @@ namespace ILGPU.Algorithms
             ILGroupExtensions.InclusiveScanWithBoundaries<T, TScanOperation>(
                 value,
                 out boundaries);
+
+        /// <summary>
+        /// Performs a group-wide exclusive scan that also gives the total of the group: one
+        /// call instead of a scan and a reduction (or a broadcast of the last value).
+        /// </summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <typeparam name="TScanOperation">The type of the warp scan logic.</typeparam>
+        /// <param name="value">The value to scan.</param>
+        /// <param name="total">
+        /// The combined values of all threads of the group, the same for all of them.
+        /// </param>
+        /// <returns>The resulting value for the current lane.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [IntrinsicImplementation]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T> =>
+            ILGroupExtensions.ExclusiveScanWithTotal<T, TScanOperation>(
+                value,
+                out total);
 
         /// <summary>
         /// Prepares for the next iteration of a group-wide exclusive scan within the
@@ -267,7 +290,10 @@ namespace ILGPU.Algorithms
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TRadixSortOperation">The radix sort operation.</typeparam>
         /// <param name="value">The original value in the current lane.</param>
-        /// <param name="sharedMemoryArray">The shared memory used for sorting.</param>
+        /// <param name="sharedMemoryArray">
+        /// The shared memory used for sorting, see <see cref="RadixSortExtensions
+        /// .ComputeGroupWideRadixSortSharedMemorySize{T}(Accelerator, int)"/>.
+        /// </param>
         /// <returns>The sorted value in the current lane.</returns>
         public static T RadixSort<T, TRadixSortOperation>(
             T value,
@@ -275,90 +301,29 @@ namespace ILGPU.Algorithms
             where T : unmanaged
             where TRadixSortOperation : struct, IRadixSortOperation<T>
         {
-            var arrayLength = Interop.SizeOf<T>() * Group.Dimension.Size;
-            var keyOffset = arrayLength + arrayLength % sizeof(int);
-            var keyLength = Warp.WarpSize * sizeof(int);
-
-            var sharedArray = sharedMemoryArray.SubView(0, arrayLength).Cast<T>();
-            var keys0 = sharedMemoryArray.SubView(keyOffset, keyLength).Cast<int>();
-            var keys1 = sharedMemoryArray.SubView(
-                keyOffset + keyLength,
-                keyLength).Cast<int>();
-            ref var bitChangePosition = ref sharedMemoryArray.SubView(
-                keyOffset + 2 * keyLength,
-                sizeof(int)).Cast<int>()[0];
+            var sharedArray = sharedMemoryArray.SubView(
+                0,
+                Interop.SizeOf<T>() * Group.Dimension.Size).Cast<T>();
+            TRadixSortOperation operation = default;
 
             int i = Group.LinearIndex;
             sharedArray[i] = value;
             Group.Barrier();
-            TRadixSortOperation operation = default;
 
             for (int bitIdx = 0; bitIdx < operation.NumBits; bitIdx++)
             {
-                if (Warp.WarpIdx < 1)
-                {
-                    keys0[i] = 0;
-                    keys1[i] = 0;
-                }
-                Group.Barrier();
                 var element = sharedArray[i];
-                int key = operation.ExtractRadixBits(element, bitIdx, 1);
-                int key0 = key == 0 ? 1 : 0;
-                int key1 = 1 - key0;
+                int isZero = operation.ExtractRadixBits(element, bitIdx, 1) == 0 ? 1 : 0;
 
-                for (int offset = 1; offset < Warp.WarpSize - 1; offset <<= 1)
-                {
-                    var partialKey0 = Warp.ShuffleUp(key0, offset);
-                    var partialKey1 = Warp.ShuffleUp(key1, offset);
-                    key0 += Utilities.Select(Warp.LaneIdx >= offset, partialKey0, 0);
-                    key1 += Utilities.Select(Warp.LaneIdx >= offset, partialKey1, 0);
-                }
-                if (Warp.IsLastLane)
-                {
-                    keys0[Warp.WarpIdx] = key0;
-                    keys1[Warp.WarpIdx] = key1;
-                }
+                // Elements with a cleared bit come first, all of them in their order
+                int zerosBefore = ExclusiveScanWithTotal<int, AddInt32>(
+                    isZero,
+                    out int numZeros);
+                int target = isZero != 0
+                    ? zerosBefore
+                    : numZeros + i - zerosBefore;
+
                 Group.Barrier();
-
-                if (Warp.WarpIdx == 0)
-                {
-                    var globalKey0 = keys0[Warp.LaneIdx];
-                    var globalKey1 = keys1[Warp.LaneIdx];
-
-                    for (int offset = 1; offset < Warp.WarpSize - 1; offset <<= 1)
-                    {
-                        var partialKey0 = Warp.ShuffleUp(globalKey0, offset);
-                        var partialKey1 = Warp.ShuffleUp(globalKey1, offset);
-                        globalKey0 += Utilities.Select(
-                            Warp.LaneIdx >= offset,
-                            partialKey0,
-                            0);
-                        globalKey1 += Utilities.Select(
-                            Warp.LaneIdx >= offset,
-                            partialKey1,
-                            0);
-                    }
-
-                    if (Warp.IsLastLane)
-                        bitChangePosition = globalKey0;
-                    Warp.Barrier();
-
-                    globalKey0 = Warp.ShuffleUp(globalKey0, 1);
-                    globalKey1 = Warp.ShuffleUp(globalKey1, 1);
-                    keys0[Warp.LaneIdx] = globalKey0;
-                    keys1[Warp.LaneIdx] = globalKey1;
-
-                    if (Warp.IsFirstLane)
-                    {
-                        keys0[0] = 0;
-                        keys1[0] = 0;
-                    }
-                }
-                Group.Barrier();
-
-                var target = key == 0 ?
-                    keys0[Warp.WarpIdx] + key0 - 1 :
-                    bitChangePosition + keys1[Warp.WarpIdx] + key1 - 1;
                 sharedArray[target] = element;
                 Group.Barrier();
             }
@@ -378,7 +343,11 @@ namespace ILGPU.Algorithms
         /// The random number provider type.
         /// </typeparam>
         /// <param name="value">The value to permute.</param>
-        /// <param name="sharedMemoryArray">The shared memory used for sorting.</param>
+        /// <param name="sharedMemoryArray">
+        /// The shared memory used for sorting, see
+        /// <see cref="PermutationExtensions
+        /// .ComputeGroupWidePermutationSharedMemorySize{T}(Accelerator, int)"/>.
+        /// </param>
         /// <param name="rngView">The random number generator.</param>
         /// <returns>A permuted value from another random group index.</returns>
         public static T Permute<T, TRandomProvider>(
@@ -389,17 +358,22 @@ namespace ILGPU.Algorithms
             where TRandomProvider : unmanaged, IRandomProvider<TRandomProvider>
         {
             var arrayLength = Interop.SizeOf<T>() * Group.Dimension.Size;
-            var radixMemory = arrayLength + arrayLength % sizeof(int);
+            var radixMemory = (arrayLength + sizeof(int) - 1) & ~(sizeof(int) - 1);
             var sharedArray = sharedMemoryArray.SubView(0, arrayLength).Cast<T>();
 
             sharedArray[Group.LinearIndex] = value;
             Group.Barrier();
 
-            int lane = (rngView.Next() & 0x7ffffc00) + Group.LinearIndex;
+            // The index of the thread in the low bits, random bits above them
+            int indexMask = 1;
+            while (indexMask < Group.Dimension.Size)
+                indexMask <<= 1;
+            --indexMask;
+            int lane = (rngView.Next() & ~indexMask) | Group.LinearIndex;
             lane = GroupExtensions.RadixSort<int, AscendingInt32>(
                 lane,
                 sharedMemoryArray.SubView(radixMemory));
-            return sharedArray[lane & 0x000003ff];
+            return sharedArray[lane & indexMask];
         }
 
         #endregion

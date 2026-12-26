@@ -111,7 +111,7 @@ namespace ILGPU.Backends.OpenCL
         #region Instance
 
         /// <summary>
-        /// All globally accessible shared allocations inside the kernel module.
+        /// All shared allocations of functions, and all dynamic ones.
         /// </summary>
         private readonly List<AllocaInformation> globallySharedAllocations;
 
@@ -177,26 +177,7 @@ namespace ILGPU.Backends.OpenCL
         /// </summary>
         public override void GenerateHeader(StringBuilder builder)
         {
-            // Emit shared-memory declarations for all functions
-            var addressSpacePrefix = CLInstructions.GetAddressSpacePrefix(
-                MemoryAddressSpace.Shared);
-            foreach (var allocaInfo in globallySharedAllocations)
-            {
-                builder.Append(addressSpacePrefix);
-                builder.Append(' ');
-                builder.Append(TypeGenerator[allocaInfo.ElementType]);
-                builder.Append(CLInstructions.DereferenceOperation);
-                builder.Append(' ');
-                builder.Append(GetSharedMemoryAllocationName(allocaInfo));
-                builder.AppendLine(";");
-                if (allocaInfo.IsDynamicArray)
-                {
-                    builder.Append(TypeGenerator[allocaInfo.Alloca.ArrayLength.Type]);
-                    builder.Append(' ');
-                    builder.Append(GetSharedMemoryAllocationLengthName(allocaInfo));
-                    builder.AppendLine(";");
-                }
-            }
+            // Nothing outside of the kernel: the shared arrays of functions are parameters
         }
 
         /// <summary>
@@ -321,36 +302,32 @@ namespace ILGPU.Backends.OpenCL
                     allocaInfo,
                     MemoryAddressSpace.Shared);
 
-                // We have to bind the local allocations to the shared variables in
-                // order to make them visible to all other functions in this module
-                using var statement = new StatementEmitter(this);
-                statement.AppendTarget(
-                    GetSharedMemoryAllocationVariable(allocaInfo),
-                    newTarget: false);
-                statement.Append(allocationVariable);
+                // The functions get a pointer to it
+                AppendIndent();
+                AppendSharedMemoryAllocation(Builder, allocaInfo);
+                Builder.Append(" = &");
+                Builder.Append(allocationVariable.VariableName);
+                if (allocaInfo.IsArray)
+                    Builder.Append("[0]");
+                Builder.AppendLine(";");
             }
 
             // Emit special dynamic shared memory "allocations"
-            foreach (var dynamicAllocaInfo in DynamicSharedAllocations)
+            foreach (var allocaInfo in DynamicSharedAllocations)
             {
-                // We have to bind the local allocations to the shared variables in
-                // order to make them visible to all other functions in this module
-                using (var statement = new StatementEmitter(this))
-                {
-                    statement.AppendTarget(
-                        GetSharedMemoryAllocationVariable(dynamicAllocaInfo),
-                        newTarget: false);
-                    statement.AppendCast(dynamicAllocaInfo.Alloca.Type);
-                    statement.AppendCommand(DynamicSharedMemoryParamName);
-                }
-                using (var statement = new StatementEmitter(this))
-                {
-                    statement.AppendTarget(
-                        GetSharedMemoryAllocationLengthVariable(dynamicAllocaInfo),
-                        newTarget: false);
-                    statement.AppendCast(dynamicAllocaInfo.Alloca.ArrayLength.Type);
-                    statement.AppendCommand(DynamicSharedMemoryLengthParamName);
-                }
+                AppendIndent();
+                AppendSharedMemoryAllocation(Builder, allocaInfo);
+                Builder.Append(" = (");
+                Builder.Append(TypeGenerator[allocaInfo.Alloca.Type]);
+                Builder.Append(')');
+                Builder.Append(DynamicSharedMemoryParamName);
+                Builder.AppendLine(";");
+
+                AppendIndent();
+                AppendSharedMemoryAllocationLength(Builder, allocaInfo);
+                Builder.Append(" = ");
+                Builder.Append(DynamicSharedMemoryLengthParamName);
+                Builder.AppendLine(";");
             }
 
             // Bind all dynamic shared memory allocations

@@ -40,7 +40,6 @@ namespace ILGPU.Frontend.Intrinsic
             var location = context.Location;
             return context.Method.Name switch
             {
-                ".ctor" => CreateNewArray(ref context),
                 "Get" => CreateGetArrayElement(ref context),
                 "Set" => CreateSetArrayElement(ref context),
                 "get_Length" => builder.CreateGetArrayLength(
@@ -58,41 +57,6 @@ namespace ILGPU.Frontend.Intrinsic
                     ErrorMessages.NotSupportedIntrinsic,
                     context.Method.Name),
             };
-        }
-
-        /// <summary>
-        /// Creates a new nD array instance.
-        /// </summary>
-        /// <param name="context">The current invocation context.</param>
-        /// <returns>The resulting value.</returns>
-        private static ValueReference CreateNewArray(ref InvocationContext context)
-        {
-            var location = context.Location;
-            var builder = context.Builder;
-
-            int dimension = context.NumArguments - 1;
-            if (dimension < 1)
-            {
-                throw context.Location.GetNotSupportedException(
-                    ErrorMessages.NotSupportedArrayDimension,
-                    dimension.ToString());
-            }
-
-            // Create an array view type of the appropriate dimension
-            var managedElementType =
-                context.Method.DeclaringType.AsNotNull().GetElementType().AsNotNull();
-            var elementType = builder.CreateType(managedElementType);
-            var arrayType = builder.CreateArrayType(elementType, dimension);
-
-            // Create array instance
-            var arrayBuilder = builder.CreateNewArray(location, arrayType);
-            for (int i = 0; i < dimension; ++i)
-                arrayBuilder.Add(context.Arguments[i + 1]);
-            var newArray = arrayBuilder.Seal();
-
-            // Store instance
-            builder.CreateStore(location, context[0], newArray);
-            return default;
         }
 
         /// <summary>

@@ -1,0 +1,62 @@
+name: Packages
+
+# The three packages of a commit, as 5.4.99-<suffix>, and a program and a library that use them as a customer does, on Windows and Linux.
+# They are not published: the run keeps them for a few days, for tests of unreleased versions and for a look at them before a release.
+on:
+  workflow_dispatch:
+    inputs:
+      suffix:
+        description: what follows the version
+        default: 'ci'
+  push:
+    branches: [data/packages]
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    outputs: { version: "${{ steps.pack.outputs.version }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      # The image also ships SDK 11, whose wasm-tools do not build net10.0. Written in CI only.
+      - run: |
+          echo '{"sdk":{"version":"10.0.100","rollForward":"latestFeature"}}' > global.json
+          dotnet workload install wasm-tools > /dev/null
+      - id: pack
+        run: python .github/scripts/pack_packages.py packages ${{ inputs.suffix || 'ci' }}
+      - uses: actions/upload-artifact@v4
+        with: { name: packages, path: packages/*.nupkg, retention-days: 14 }
+
+  use:
+    needs: pack
+    strategy: { fail-fast: false, matrix: { os: [windows-latest, ubuntu-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/download-artifact@v4
+        with: { name: packages, path: packages }
+      - run: python .github/scripts/use_packages.py packages ${{ needs.pack.outputs.version }}
+
+  # The console tests, built: a machine with a GPU runs them without building anything (Scripts/ConsoleTests/console_tests.py <folder>/SpawnDev.ILGPU.DemoConsole CudaTests.)
+  console:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
+      - run: git rev-parse HEAD > SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0/commit.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: console, path: SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0, retention-days: 7 }

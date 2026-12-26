@@ -112,6 +112,8 @@ namespace ILGPU.Runtime.OpenCL
         public CLError GetNumPlatforms(out int numPlatforms)
         {
             Debug.Assert(Backends.Backend.RunningOnNativePlatform);
+            // The first call: it loads the drivers
+            using var faultHandlers = new CLFaultHandlerScope();
             return clGetPlatformIDs(
                 short.MaxValue,
                 null,
@@ -367,6 +369,7 @@ namespace ILGPU.Runtime.OpenCL
         /// <returns>The error code.</returns>
         public CLError CreateContext(IntPtr device, out IntPtr context)
         {
+            using var faultHandlers = new CLFaultHandlerScope();
             context = clCreateContext(
                 null,
                 1,
@@ -526,13 +529,7 @@ namespace ILGPU.Runtime.OpenCL
             IntPtr program,
             IntPtr device,
             string options) =>
-            clBuildProgram(
-                program,
-                1,
-                &device,
-                options,
-                IntPtr.Zero,
-                IntPtr.Zero);
+            BuildProgram(program, &device, 1, options);
 
         /// <summary>
         /// Builds a program.
@@ -548,14 +545,17 @@ namespace ILGPU.Runtime.OpenCL
             IntPtr program,
             IntPtr* devices,
             int numDevices,
-            string options) =>
-            clBuildProgram(
+            string options)
+        {
+            using var faultHandlers = new CLFaultHandlerScope();
+            return clBuildProgram(
                 program,
                 numDevices,
                 devices,
                 options,
                 IntPtr.Zero,
                 IntPtr.Zero);
+        }
 
         /// <summary>
         /// Builds a program.

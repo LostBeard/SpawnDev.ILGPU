@@ -197,6 +197,10 @@ namespace ILGPU.Frontend
                     AppendInstruction(ILInstructionType.Ret, (ushort)MethodBase.GetParameterOffset(), 0, OpCodes.Ret);
                     return true;
 
+                case ILOpCode.Throw:
+                    AppendInstruction(ILInstructionType.Throw, 1, 0);
+                    return true;
+
                     // Branch
                 case ILOpCode.Br_S:
                     AppendInstruction(ILInstructionType.Br, 0, 0, new ILInstructionBranchTargets(ReadShortBranchTarget()));
@@ -420,7 +424,7 @@ namespace ILGPU.Frontend
                     AppendInstructionWithFlags(ILInstructionType.Conv, 1, 1, ILInstructionFlags.None, typeof(ulong));
                     return true;
                 case ILOpCode.Conv_U:
-                    AppendInstructionWithFlags(ILInstructionType.Conv, 1, 1, ILInstructionFlags.None, NativePtrType);
+                    AppendInstructionWithFlags(ILInstructionType.Conv, 1, 1, ILInstructionFlags.Unsigned, NativePtrType);
                     return true;
                 case ILOpCode.Conv_Ovf_U1:
                     AppendInstructionWithFlags(ILInstructionType.Conv, 1, 1, ILInstructionFlags.Overflow, typeof(byte));
@@ -664,7 +668,7 @@ namespace ILGPU.Frontend
                     AppendInstruction(ILInstructionType.Stind, 2, 0, typeof(object));
                     return true;
                 case ILOpCode.Localloc:
-                    AppendInstruction(ILInstructionType.Localloc, 1, 1, ReadTypeArg());
+                    AppendInstruction(ILInstructionType.Localloc, 1, 1);
                     return true;
 
                     // Blk
@@ -697,9 +701,13 @@ namespace ILGPU.Frontend
             {
                 case ILOpCode.No:
                     AddFlags(ILInstructionFlags.Unchecked);
+                    // Which checks: a byte, that is not an instruction
+                    ReadByteArg();
                     return true;
                 case ILOpCode.Unaligned:
                     AddFlags(ILInstructionFlags.Unaligned);
+                    // The alignment: a byte, that is not an instruction
+                    ReadByteArg();
                     return true;
                 case ILOpCode.Volatile:
                     AddFlags(ILInstructionFlags.Volatile);

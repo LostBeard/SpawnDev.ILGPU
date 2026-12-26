@@ -17,9 +17,13 @@ public sealed record ShaderArtifact
     /// <summary>The capability-profile cache key this artifact was generated for.</summary>
     public required string ProfileCacheKey { get; init; }
     /// <summary>Generated shader SOURCE (WGSL/GLSL). Null for Wasm.</summary>
-    public string? Source { get; init; }
+    public string? Source { get => PackedSource?.Value; init => PackedSource = value is null ? null : new(value); }
     /// <summary>Generated module BYTES (Wasm). Null for WebGPU/WebGL.</summary>
-    public byte[]? Binary { get; init; }
+    public byte[]? Binary { get => PackedBinary?.Value; init => PackedBinary = value is null ? null : new(value); }
+    /// <summary><see cref="Source"/> without reading it: a library's embedded shader is unpacked when it is first needed.</summary>
+    internal LazyShaderData<string>? PackedSource { get; init; }
+    /// <summary><see cref="Binary"/> without reading it.</summary>
+    internal LazyShaderData<byte[]>? PackedBinary { get; init; }
 
     /// <summary>
     /// Opaque, backend-specific codegen metadata needed to RECONSTRUCT the compiled kernel

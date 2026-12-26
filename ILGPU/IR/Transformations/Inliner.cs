@@ -199,6 +199,8 @@ namespace ILGPU.IR.Transformations
                 }
 
                 var blockBuilder = builder[currentBlock];
+                if (call.Target.HasFlags(MethodFlags.MayThrow))
+                    builder.Method.AddFlags(MethodFlags.MayThrow);
                 var tempBlock = blockBuilder.SpecializeCall(call);
 
                 // We can continue our search in the temp block

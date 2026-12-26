@@ -278,9 +278,16 @@ namespace ILGPU.Algorithms.Optimization
         /// <param name="data">The page-locked target to load the particles into.</param>
         public async Task LoadParticlesAsync(PageLockedArray2D<TNumericType> data)
         {
-            Optimizer.Engine.PositionsView.DataView.BaseView.CopyTo(
-                Stream,
-                data.ArrayView);
+            var positions = Optimizer.Engine.PositionsView.DataView.BaseView;
+            if (Stream.Accelerator.AcceleratorType is
+                AcceleratorType.WebGPU or AcceleratorType.WebGL or AcceleratorType.Wasm)
+            {
+                // A browser gives data back through a promise only
+                var host = await positions.CopyToCPUAsync(Stream).ConfigureAwait(false);
+                host.AsSpan().CopyTo(data.Span);
+                return;
+            }
+            positions.CopyTo(Stream, data.ArrayView);
             await Stream.SynchronizeAsync().ConfigureAwait(false);
         }
 

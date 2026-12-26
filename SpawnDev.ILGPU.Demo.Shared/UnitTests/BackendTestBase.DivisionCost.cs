@@ -33,6 +33,21 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             io[i] = x;
         }
 
+        public static void SquareRootCostKernel(Index1D i, ArrayView<float> io, int iterations)
+        {
+            float x = io[i];
+            for (int k = 0; k < iterations; k++)
+                x = MathF.Sqrt(x + 3.0f + (k & 3) * 0.25f);
+            io[i] = x;
+        }
+
+        static float SquareRootCostHost(float x, int iterations)
+        {
+            for (int k = 0; k < iterations; k++)
+                x = MathF.Sqrt(x + 3.0f + (k & 3) * 0.25f);
+            return x;
+        }
+
         static float DivisionCostHost(float x, int iterations)
         {
             for (int k = 0; k < iterations; k++)
@@ -40,38 +55,22 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             return x;
         }
 
-        /// <summary>Times both kernels (best of 3 after a warm-up); checks the division against the host when asked.</summary>
-        public static async Task<(double DivNs, double MulNs, int Mismatches)> DivisionCostAsync(Accelerator acc, bool checkExact)
+        /// <summary>Times the three kernels; checks the division and the square root against the host when asked.</summary>
+        public static async Task<(double DivNs, double MulNs, double RootNs, int Mismatches)> DivisionCostAsync(Accelerator acc, bool checkExact)
         {
             var input = new float[DivisionCostThreads];
             var rng = new Random(7);
             for (int t = 0; t < input.Length; t++) input[t] = (float)(rng.NextDouble() * 100);
             using var io = acc.Allocate1D<float>(DivisionCostThreads);
-            async Task<(double, float[])> Time(Action<Index1D, ArrayView<float>, int> method)
-            {
-                var k = acc.LoadAutoGroupedStreamKernel(method);
-                double best = double.MaxValue;
-                float[] result = Array.Empty<float>();
-                for (int r = 0; r < 4; r++)
-                {
-                    io.View.CopyFromCPU(input);
-                    await acc.SynchronizeAsync();
-                    var sw = System.Diagnostics.Stopwatch.StartNew();
-                    k((Index1D)DivisionCostThreads, io.View, DivisionCostIterations);
-                    await acc.SynchronizeAsync();
-                    sw.Stop();
-                    if (r > 0) best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
-                    if (r == 3) result = await io.CopyToHostAsync<float>();
-                }
-                return (best * 1e6 / ((double)DivisionCostThreads * DivisionCostIterations), result);
-            }
-            var (divNs, divOut) = await Time(DivisionCostKernel);
-            var (mulNs, _) = await Time(MultiplyCostKernel);
+            var (divNs, divCount, divOut) = await LoopCostAsync(acc, io, input, DivisionCostKernel, DivisionCostIterations);
+            var (mulNs, _, _) = await LoopCostAsync(acc, io, input, MultiplyCostKernel, DivisionCostIterations);
+            var (rootNs, rootCount, rootOut) = await LoopCostAsync(acc, io, input, SquareRootCostKernel, DivisionCostIterations);
             int bad = 0;
             if (checkExact)
                 for (int t = 0; t < input.Length; t++)
-                    if (BitConverter.SingleToInt32Bits(divOut[t]) != BitConverter.SingleToInt32Bits(DivisionCostHost(input[t], DivisionCostIterations))) bad++;
-            return (divNs, mulNs, bad);
+                    if (BitConverter.SingleToInt32Bits(divOut[t]) != BitConverter.SingleToInt32Bits(DivisionCostHost(input[t], divCount))
+                        || BitConverter.SingleToInt32Bits(rootOut[t]) != BitConverter.SingleToInt32Bits(SquareRootCostHost(input[t], rootCount))) bad++;
+            return (divNs, mulNs, rootNs, bad);
         }
 
         [TestMethod]
@@ -79,11 +78,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         {
             if (accelerator.AcceleratorType == AcceleratorType.CPU)
                 throw new UnsupportedTestException("CPU accelerator: the debugging backend runs one OS thread per GPU thread; the probe is for the compiled backends");
-            var (div, mul, bad) = await DivisionCostAsync(accelerator, checkExact: true);
+            var (div, mul, root, bad) = await DivisionCostAsync(accelerator, checkExact: true);
             string F(double v) => v.ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
-            Console.WriteLine($"[report] {accelerator.AcceleratorType} division cost, ns per op ({DivisionCostThreads} threads x {DivisionCostIterations}): divide {F(div)}, multiply {F(mul)}");
+            Console.WriteLine($"[report] {accelerator.AcceleratorType} division cost, ns per op ({DivisionCostThreads} threads x up to {DivisionCostIterations}): divide {F(div)}, square root {F(root)}, multiply {F(mul)}");
             if (bad > 0)
-                throw new Exception($"{accelerator.AcceleratorType}: {bad} of {DivisionCostThreads} division chains differ from .NET");
+                throw new Exception($"{accelerator.AcceleratorType}: {bad} of {DivisionCostThreads} chains of divisions or square roots differ from .NET");
         });
     }
 }

@@ -161,7 +161,12 @@ namespace ILGPU.Frontend
         /// <param name="field">The field.</param>
         private void MakeLoadStaticFieldAddress(FieldInfo field)
         {
-            var fieldValue = CreateLoadStaticFieldValue(field);
+            if (field != null && ConstantData.IsConstantData(field))
+            {
+                MakeLoadConstantDataAddress(field);
+                return;
+            }
+            var fieldValue = CreateLoadStaticFieldValue(field!);
             var tempAlloca = CreateTempAlloca(fieldValue.Type);
             Builder.CreateStore(Location, tempAlloca, fieldValue);
             Block.Push(tempAlloca);

@@ -9,12 +9,15 @@ on:
   workflow_dispatch:
     inputs:
       filter:
-        description: run tests whose name contains one of these, separated by commas (empty for all)
+        description: run tests whose name contains one of these, separated by commas (empty for all; ! in front of a name leaves its tests out)
         default: ''
+      os:
+        description: ubuntu-24.04 (Mesa's software Vulkan) or macos-15 (Metal on the virtual machine's Apple GPU)
+        default: ubuntu-24.04
 
 jobs:
   node-webgpu:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.os }}
     timeout-minutes: 120
     steps:
     - uses: actions/checkout@v4
@@ -40,6 +43,7 @@ jobs:
         node-version: '24'
 
     - name: Software Vulkan (Mesa lavapipe)
+      if: runner.os == 'Linux'
       run: |
         sudo apt-get update
         sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
@@ -50,6 +54,7 @@ jobs:
       run: npm ci
 
     - name: Probe WebGPU adapters
+      if: runner.os == 'Linux'
       working-directory: SpawnDev.ILGPU.NodeTests
       env:
         DAWN_OPTIONS: backend=vulkan
@@ -66,7 +71,7 @@ jobs:
       # A plain requestAdapter() returns Mesa's llvmpipe here (it reports isFallbackAdapter = true), while one that asks for
       # forceFallbackAdapter gets null: measured by the probe step above (2026-11-26). So no fallback request.
       env:
-        DAWN_OPTIONS: backend=vulkan
+        DAWN_OPTIONS: ${{ runner.os == 'macOS' && 'backend=metal' || 'backend=vulkan' }}
         FILTER: ${{ inputs.filter }}
       run: |
         set +e
@@ -75,7 +80,7 @@ jobs:
         set -e
         grep -E '^HOST:|^READY|^RESULTS|\|Failed\|' node-tests.log | cut -c1-600 || true
         {
-          echo '## Node WebGPU tests (Dawn on lavapipe)'
+          echo '## Node WebGPU tests (Dawn, $RUNNER_OS)'
           echo
           grep -E '^HOST: node|^RESULTS' node-tests.log | sed 's/^/    /' || echo '    no RESULTS line (the host did not finish)'
           echo

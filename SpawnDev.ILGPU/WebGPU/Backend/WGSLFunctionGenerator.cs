@@ -394,13 +394,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (Method.HasFlags(MethodFlagsToSkip))
                 return;
 
-            // Skip code generation for helpers that will be inlined by the kernel generator.
-            // The kernel's GenerateCode(MethodCall) handles inlining these methods directly
-            // at the call site. Emitting them here as standalone functions would place their
-            // code at module scope (outside fn main), causing WGSL validation errors.
+            // Skip helpers that take views: the kernel generator writes them, once per binding tuple.
             if (_args.HelperMethods.ContainsKey(Method))
             {
-                if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-FuncGen] Skipping code gen for inlined helper: {Method.Handle.Name}_{Method.Id}");
+                if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-FuncGen] Skipping code gen for view helper: {Method.Handle.Name}_{Method.Id}");
                 return;
             }
 
@@ -1075,21 +1072,15 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// or external get a real WGSL fn call to the standalone fn definition.
         /// (rc.16 Bug D phase 3, 2026-05-05.)
         ///
-        /// The Inline-into-helper case (target is in HelperMethods) is intentionally
-        /// not handled here yet - that requires the kernel's full inline machinery
-        /// (200+ lines: alloca setup, structured CFG, varCounter offset, scoped
-        /// declaredVariables snapshot). Codec helpers in the rc.16 test set are
-        /// all NoInlining so this case does not fire. If a future test mixes Inline
-        /// helpers called from NoInlining helpers, extend this branch.
+        /// A target in HelperMethods takes views: only the kernel's generator can call it
+        /// (InlineAddressParameterCalls inlines all other calls of that kind).
         /// </summary>
         public override void GenerateCode(MethodCall methodCall)
         {
             var targetMethod = methodCall.Target;
 
-            // Inline-into-helper case: not supported (yet). Fall through to base
-            // and let the "Unmapped fallback" diagnostic surface; if the IR places
-            // an Inline helper inside a NoInlining helper, we want a clear signal,
-            // not silently-wrong code.
+            // Fall through to base and let the "Unmapped fallback" diagnostic surface:
+            // a clear signal, not silently-wrong code.
             if (_args.HelperMethods.ContainsKey(targetMethod))
             {
                 base.GenerateCode(methodCall);

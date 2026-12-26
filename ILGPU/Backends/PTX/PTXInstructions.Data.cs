@@ -112,7 +112,8 @@ namespace ILGPU.Backends.PTX
             new Dictionary<ArithmeticBasicValueType, string>()
             {
                 { ArithmeticBasicValueType.UInt32, "mul.u32" },
-                { ArithmeticBasicValueType.UInt64, "mul.wide.u32" },
+                // A 32-bit index is signed
+                { ArithmeticBasicValueType.UInt64, "mul.wide.s32" },
             };
 
         private static readonly string[] AddressSpaceCastOperations =

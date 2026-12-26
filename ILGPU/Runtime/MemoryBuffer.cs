@@ -763,21 +763,21 @@ namespace ILGPU.Runtime
             AcceleratorStream stream,
             byte value,
             in ArrayView<byte> targetView) =>
-            Buffer.MemSet(stream, value, targetView);
+            Buffer?.MemSet(stream, value, targetView);
 
         /// <inheritdoc/>
         protected internal override void CopyTo(
             AcceleratorStream stream,
             in ArrayView<byte> sourceView,
             in ArrayView<byte> targetView) =>
-            Buffer.CopyTo(stream, sourceView, targetView);
+            Buffer?.CopyTo(stream, sourceView, targetView);
 
         /// <inheritdoc/>
         protected internal override void CopyFrom(
             AcceleratorStream stream,
             in ArrayView<byte> sourceView,
             in ArrayView<byte> targetView) =>
-            Buffer.CopyFrom(stream, sourceView, targetView);
+            Buffer?.CopyFrom(stream, sourceView, targetView);
 
         /// <summary>
         /// Returns an array view that can access this array.
@@ -795,7 +795,8 @@ namespace ILGPU.Runtime
             if (!disposing)
                 return;
 
-            Buffer.Dispose();
+            // Null for a view without memory: the empty one, for example
+            Buffer?.Dispose();
             NativePtr = default;
             View = default;
         }

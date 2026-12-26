@@ -23,10 +23,9 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <summary>
         /// Correctly rounded fp32 division and square root, as .NET computes them (GLSL ES allows 2.5 ulp for `/`;
         /// ANGLE / D3D differed from .NET in 4,529 of 16,384 quotients and 3,060 roots on an RTX 4070,
-        /// FloatDivision_AndSqrt_CorrectlyRounded_MatchHost 2026-11-14). The same integer algorithms as
-        /// WGSLEmulationLibrary.F32CorrectlyRoundedFunctions (long division of the significands in 8-bit uint chunks,
-        /// restoring integer square root, round to nearest even with round + sticky bits, subnormals included),
-        /// written for GLSL ES 3.0: no countLeadingZeros (a binary search), no division of negative ints, and the
+        /// FloatDivision_AndSqrt_CorrectlyRounded_MatchHost 2026-11-14). The same functions as
+        /// WGSLEmulationLibrary.F32CorrectlyRoundedFunctions (the device's own result, corrected by its exact remainder,
+        /// subnormals included), written for GLSL ES 3.0: no countLeadingZeros (a binary search), and the
         /// non-finite results built with a zero the compiler cannot fold (gl_VertexID >> 31). MathMode.Fast keeps `/`.
         /// </summary>
         public const string F32CorrectlyRoundedPlaceholder = "/*__GLSL_F32_CORRECTLY_ROUNDED_PLACEHOLDER__*/";
@@ -52,16 +51,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             "float _f32_atan_core(float z);",
         };
 
-        /// <summary>The Apple-guarded <c>_f64_keep</c> of the double-float and quad-float libraries.</summary>
-        private const string AppleF64KeepFunction = "float _f64_keep(float x) { return uintBitsToFloat(floatBitsToUint(x) | uint(gl_VertexID >> 31)); }";
-
-        /// <summary>
-        /// The f64 library with <c>_f64_keep</c> as the identity, for a device whose compiler does not regroup the error
-        /// terms (WebGLBackend.GuardAppleCompiler off): the guard roughly doubled D3D's compile time of heavy double kernels.
-        /// </summary>
-        internal static string WithoutAppleF64Guard(string glsl) =>
-            glsl.Replace(AppleF64KeepFunction, "float _f64_keep(float x) { return x; }");
-
         /// <summary>
         /// Replaces <see cref="F32CorrectlyRoundedPlaceholder"/> in a finished shader with
         /// <see cref="F32CorrectlyRoundedFunctions"/> when it calls _f32_div_rn or _f32_sqrt_rn, else removes it.
@@ -78,13 +67,13 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 return false;
             }
             bool log = Calls("_f32_log") || Calls("_f32_log2") || Calls("_f32_log10");
-            bool used = log || Calls("_f32_div_rn") || Calls("_f32_sqrt_rn");
+            bool used = Calls("_f32_div_rn") || Calls("_f32_sqrt_rn");
             bool trig = Calls("_f32_sin") || Calls("_f32_cos") || Calls("_f32_tan");
             bool powAtan2 = Calls("_f32_pow") || Calls("_f32_atan2");
             // _f32_pow calls _f32_log2, _f32_atan2 calls _f32_div_rn
             log |= powAtan2;
             used |= powAtan2;
-            // GLSL declares before use: the log functions call _f32_div_rn, so they come after it, and pow / atan2 last
+            // GLSL declares before use: pow calls _f32_log2 and atan2 _f32_div_rn, so they come last
             return glsl.Replace(F32CorrectlyRoundedPlaceholder,
                 (used ? F32CorrectlyRoundedFunctions : "") + (trig ? F32TrigFunctions : "") + (log ? F32LogFunctions : "") + (powAtan2 ? F32PowAtan2Functions : ""));
         }
@@ -190,33 +179,24 @@ float _f32_atan2(float y, float x) {
         public const string F32LogFunctions = @"
 // log / log2 / log10: see GLSLEmulationLibrary.F32LogFunctions
 float _f32_klog1p(float f) {
-    float s = _f32_div_rn(f, 2.0 + f);
-    float z = s * s;
-    float w = z * z;
-    float t1 = w * (0.40000972151756287 + w * 0.24279078841209412);
-    float t2 = z * (0.6666666269302368 + w * 0.2849878668785095);
-    float hfsq = 0.5 * f * f;
-    return s * (hfsq + (t2 + t1));
+    // log(1 + f) - f + f^2 / 2 = f^3 q
+    float q = 0.14220361411571503 + f * (-0.12406203895807266 + f * (0.11883486807346344 + f * (-0.11670244485139847 + f * 0.06749583780765533)));
+    return f * f * f * (0.3333331346511841 + f * (-0.25000008940696716 + f * (0.2000207155942917 + f * (-0.16667990386486053 + f * q))));
 }
 // (f, k, 1) with x = 2^k (1 + f), 1 + f in [sqrt(2)/2, sqrt(2)); (result, 0, 0) for zero, negative, Inf and NaN
-vec3 _f32_log_reduce(float x0) {
-    float x = x0;
+vec3 _f32_log_reduce(float x) {
     uint hx = floatBitsToUint(x);
-    int k = 0;
-    if (hx < 0x00800000u || (hx >> 31u) != 0u) {
+    float k = -127.0;
+    if (hx - 0x00800000u >= 0x7f000000u) {
         if ((hx & 0x7fffffffu) == 0u) { return vec3(uintBitsToFloat(0xFF800000u), 0.0, 0.0); }
-        if ((hx >> 31u) != 0u) { return vec3(uintBitsToFloat(0x7FC00000u), 0.0, 0.0); }
-        k = -25;
-        x = x * 33554432.0;
-        hx = floatBitsToUint(x);
-        if (hx < 0x00800000u) { return vec3(uintBitsToFloat(0xFF800000u), 0.0, 0.0); }
+        if (hx > 0x80000000u && hx <= 0xff800000u) { return vec3(uintBitsToFloat(0x7FC00000u), 0.0, 0.0); }
+        if (hx >= 0x7f800000u) { return vec3(x + x, 0.0, 0.0); }
+        // subnormal: hx units of 2^-149
+        hx = floatBitsToUint(float(hx));
+        k = -276.0;
     }
-    if (hx >= 0x7f800000u) { return vec3(x + x, 0.0, 0.0); }
-    k = k + int(hx >> 23u) - 127;
-    hx = hx & 0x007fffffu;
-    uint i = (hx + 0x4afb0du) & 0x800000u;
-    k = k + int(i >> 23u);
-    return vec3(uintBitsToFloat(hx | (i ^ 0x3f800000u)) - 1.0, float(k), 1.0);
+    hx = hx + 0x004afb0du;
+    return vec3(uintBitsToFloat((hx & 0x007fffffu) + 0x3f3504f3u) - 1.0, k + float(hx >> 23u), 1.0);
 }
 float _f32_log(float x) {
     vec3 r = _f32_log_reduce(x);
@@ -372,81 +352,76 @@ uint _f32_clz(uint x) {
 
 float _f32_bits(uint b) { return uintBitsToFloat(b | uint(gl_VertexID >> 31)); }
 
-float _f32_round_pack(uint sgn, int ex, uint q, bool sticky) {
-    if (ex >= 1) {
-        uint m = q >> 1u;
-        bool r = (q & 1u) != 0u;
-        if (r && (sticky || (m & 1u) != 0u)) { m = m + 1u; }
-        int e = ex;
-        if (m == 0x1000000u) { m = m >> 1u; e = e + 1; }
-        if (e >= 255) { return _f32_bits(sgn | 0x7F800000u); }
-        return _f32_bits(sgn | (uint(e) << 23u) | (m & 0x7FFFFFu));
-    }
-    uint s = uint(2 - ex);
-    if (s > 26u) { return _f32_bits(sgn); }
-    uint m = q >> s;
-    bool r = ((q >> (s - 1u)) & 1u) != 0u;
-    bool st = sticky || (q & ((1u << (s - 1u)) - 1u)) != 0u;
-    if (r && (st || (m & 1u) != 0u)) { m = m + 1u; }
-    return _f32_bits(sgn | m);
-}
-
 float _f32_div_rn(float a, float b) {
     uint ua = floatBitsToUint(a);
     uint ub = floatBitsToUint(b);
     uint sgn = (ua ^ ub) & 0x80000000u;
-    int ea = int((ua >> 23u) & 0xFFu);
-    int eb = int((ub >> 23u) & 0xFFu);
+    uint ea = ua & 0x7F800000u;
+    uint eb = ub & 0x7F800000u;
     uint ma = ua & 0x7FFFFFu;
     uint mb = ub & 0x7FFFFFu;
-    if (ea == 255 && ma != 0u) { return _f32_bits(ua | 0x400000u); }
-    if (eb == 255 && mb != 0u) { return _f32_bits(ub | 0x400000u); }
-    bool aInf = ea == 255;
-    bool bInf = eb == 255;
-    bool aZero = ea == 0 && ma == 0u;
-    bool bZero = eb == 0 && mb == 0u;
-    if ((aInf && bInf) || (aZero && bZero)) { return _f32_bits(0xFFC00000u); }
-    if (aInf || bZero) { return _f32_bits(sgn | 0x7F800000u); }
-    if (bInf || aZero) { return _f32_bits(sgn); }
-    if (ea == 0) { uint z = _f32_clz(ma) - 8u; ma = ma << z; ea = 1 - int(z); } else { ma = ma | 0x800000u; }
-    if (eb == 0) { uint z = _f32_clz(mb) - 8u; mb = mb << z; eb = 1 - int(z); } else { mb = mb | 0x800000u; }
-    int ex = ea - eb + 127;
-    if (ma < mb) { ma = ma << 1u; ex = ex - 1; }
-    uint r = ma - mb;
-    uint frac = 0u;
-    uint d;
-    r = r << 8u; d = r / mb; r = r - d * mb; frac = d;
-    r = r << 8u; d = r / mb; r = r - d * mb; frac = (frac << 8u) | d;
-    r = r << 8u; d = r / mb; r = r - d * mb; frac = (frac << 8u) | d;
-    return _f32_round_pack(sgn, ex, 0x1000000u | frac, r != 0u);
+    if (ea - 0x800000u > 0x7E800000u || eb - 0x800000u > 0x7E800000u) {
+        uint na = ua & 0x7FFFFFFFu;
+        uint nb = ub & 0x7FFFFFFFu;
+        if (na == 0u || nb == 0u || na >= 0x7F800000u || nb >= 0x7F800000u) {
+            if (na > 0x7F800000u) { return _f32_bits(ua | 0x400000u); }
+            if (nb > 0x7F800000u) { return _f32_bits(ub | 0x400000u); }
+            if (na == nb) { return _f32_bits(0xFFC00000u); } // 0 / 0, inf / inf
+            return _f32_bits(sgn | (na > nb ? 0x7F800000u : 0u));
+        }
+        // subnormal: shift the leading 1 to bit 23, the exponent may be below 0
+        if (ea == 0u) { uint z = _f32_clz(ma) - 8u; ma = (ma << z) & 0x7FFFFFu; ea = 0x800000u - (z << 23u); }
+        if (eb == 0u) { uint z = _f32_clz(mb) - 8u; mb = (mb << z) & 0x7FFFFFu; eb = 0x800000u - (z << 23u); }
+    }
+    // the quotient of the significands in [1, 2) as the device divides, a few units of 2^-23 off
+    uint less = (ma < mb ? 1u : 0u);
+    uint fb = mb | 0x3F800000u;
+    float r = 1.0 / uintBitsToFloat(fb);
+    float q = uintBitsToFloat((ma | 0x3F800000u) + (less << 23u)) * r;
+    // n: that in units, less 16, so the rest is above 0; it is small, so 32 bits hold it exactly
+    uint n = floatBitsToUint(q) - 0x3F000010u;
+    mb = mb | 0x800000u;
+    uint rest = (ma << (23u + less)) - n * mb;
+    // d: rest / mb rounded, sometimes 1 too small, never too large. A tie is not possible
+    uint d = floatBitsToUint(float(rest) * (r * 1.19209170341e-7) + 8388608.0) - 0x4B000000u;
+    int last = int(rest - d * mb);
+    uint m = n + d + (2 * last > int(mb) ? 1u : 0u);
+    uint e = ea - eb + 0x3F000000u - (less << 23u);
+    if (e <= 0x7E800000u) { return _f32_bits(sgn | (e + m)); }
+    int ex = (int(ea) >> 23u) - (int(eb) >> 23u) + 127 - int(less);
+    if (ex > 0) { return _f32_bits(sgn | 0x7F800000u); }
+    // subnormal: m with one more bit for the side the quotient is on, then round to nearest even
+    uint s = uint(2 - ex);
+    if (s > 26u) { return _f32_bits(sgn); }
+    int side = last - int(m - n - d) * int(mb);
+    uint t = 2u * m + (side > 0 ? 1u : 0u) - (side < 0 ? 1u : 0u);
+    return _f32_bits(sgn | ((t + (1u << (s - 1u)) - 1u + ((t >> s) & 1u)) >> s));
 }
 
 float _f32_sqrt_rn(float x) {
     uint ux = floatBitsToUint(x);
-    int e = int((ux >> 23u) & 0xFFu);
-    uint m = ux & 0x7FFFFFu;
-    if (e == 255 && m != 0u) { return _f32_bits(ux | 0x400000u); }
-    if ((ux & 0x7FFFFFFFu) == 0u) { return x; }
-    if ((ux & 0x80000000u) != 0u) { return _f32_bits(0xFFC00000u); }
-    if (e == 255) { return x; }
-    if (e == 0) { uint z = _f32_clz(m) - 8u; m = m << z; e = 1 - int(z); } else { m = m | 0x800000u; }
-    int k = e - 150;
-    if (((k + 400) & 1) == 0) { m = m << 1u; k = k - 1; }
-    uint hi = m >> 7u;
-    uint lo = m << 25u;
-    uint rem = 0u;
-    uint root = 0u;
-    for (int i = 24; i >= 0; i--) {
-        uint bit = uint(2 * i);
-        uint pair = bit >= 32u ? ((hi >> (bit - 32u)) & 3u) : ((lo >> bit) & 3u);
-        rem = (rem << 2u) | pair;
-        uint trial = (root << 2u) | 1u;
-        root = root << 1u;
-        if (rem >= trial) { rem = rem - trial; root = root | 1u; }
+    uint half_ = 0u;
+    if (ux - 0x800000u >= 0x7F000000u) {
+        uint nx = ux & 0x7FFFFFFFu;
+        if (nx > 0x7F800000u) { return _f32_bits(ux | 0x400000u); }
+        if (nx == 0u || ux == 0x7F800000u) { return x; }
+        if (ux != nx) { return _f32_bits(0xFFC00000u); }
+        // subnormal: the root of 2^24 x, less 12 in the exponent
+        uint z = _f32_clz(ux) - 8u;
+        ux = ((ux << z) & 0x7FFFFFu) + ((25u - z) << 23u);
+        half_ = 0x6000000u;
     }
-    // (k - 25) is even and >= -200: halve a non-negative number (GLSL leaves negative int division undefined)
-    int half_k = (k - 25 + 400) / 2 - 200;
-    return _f32_round_pack(0u, 151 + half_k, root, rem != 0u);
+    // x = f times an even power of 2, 1 <= f < 4; its root as the device computes it, a few units of 2^-23 off
+    float f = uintBitsToFloat(((ux & 0xFFFFFFu) ^ 0x800000u) + 0x3F800000u);
+    float y = inversesqrt(f);
+    // n: that in units, less 16, so the rest is above 0; it is small, so 32 bits hold it exactly
+    uint n = floatBitsToUint(f * y) - 0x3F000010u;
+    uint rest = (ux << (24u - ((ux >> 23u) & 1u))) - n * n;
+    // d: rest / 2n rounded, sometimes 1 too small, never too large. A tie is not possible
+    uint d = floatBitsToUint(float(rest) * (y * 5.9604406e-8) + 8388608.0) - 0x4B000000u;
+    int last = int(rest - d * (2u * n + d));
+    uint m = n + d;
+    return _f32_bits((((ux + 0x3F800000u) >> 1u) & 0x7F800000u) - 0x800000u - half_ + m + (last > int(m) ? 1u : 0u));
 }
 ";
 
@@ -697,25 +672,22 @@ uvec2 _f64_bits_round_nearest(uvec2 b, bool away) {
 }
 ";
 
+        /// <summary>
+        /// Emulated doubles as a sum of two floats. The low half is the rounding error of the high one, computed by exact sums
+        /// and products such as <c>s = a + b; v = s - a; (a - (s - v)) + (b - v)</c>. A compiler that calculates with real
+        /// numbers in mind makes 0 of that, and GLSL ES 3.0 has no <c>precise</c> to forbid it. Apple's Metal did it, and so did
+        /// D3D's FXC: products with a uniform that is 1 at run time protected some steps, and which of the others FXC
+        /// regrouped changed with the rest of the shader. With another logarithm in the same shader Log1P lost the low
+        /// half of its doubles (gate of 5.4.99 on an RTX 4070, the same on WARP, 2026-12-25). So every rounded step inside
+        /// those functions goes through <c>_f64_keep</c>, on every device, and the products by one are gone.
+        /// </summary>
         public const string F64Functions = @"
 // ============================================================================
 // emu_f64 Emulation Functions (Double-Float: vec2 where x=high, y=low)
 // ============================================================================
-// ANTI-OPTIMIZATION: Uses the luma.gl/deck.gl 'ONE' technique to prevent
-// GLSL compilers (especially ANGLE/D3D11) from optimizing away the error
-// terms in double-float arithmetic. The uniform u_one is set to 1.0 at
-// runtime but is unknown to the compiler at compile time, so the compiler
-// cannot simplify expressions like (s * u_one - a) into (s - a).
-// Without this, ANGLE collapses the two-sum error computation, reducing
-// ~48-bit precision back to ~24-bit (regular float).
-// ============================================================================
 
-// Runtime constant: always 1.0, but opaque to the compiler
-uniform highp float u_one;
-// _f64_keep: a rounded value kept as computed, an OR with a zero the compiler cannot see (gl_VertexID >> 31). u_one alone
-// did not stop Apple's Metal (through ANGLE) from regrouping l - (s * u_one - c) into (l + c) - s, which reuses s and
-// cancels to 0: a double lost its low half on load, store and every add (Apple M4 / M6, 2026-12-15). Every error-term
-// subtraction goes through it, as the WGSL library's _f32_opq does.
+// _f64_keep: a rounded value as it was computed, an OR with a zero the compiler cannot see (gl_VertexID >> 31). Every
+// rounded step of the exact sums and products goes through it.
 float _f64_keep(float x) { return uintBitsToFloat(floatBitsToUint(x) | uint(gl_VertexID >> 31)); }
 
 " + F64IntegerCoreFunctions + @"
@@ -724,7 +696,7 @@ vec2 f64_from_ieee754_bits(uint lo, uint hi) {
     vec4 c = _f64_bits_to_components(lo, hi);
     float l = _f64_keep(c.y + c.z);
     float s = _f64_keep(c.x + l);
-    vec2 pair = vec2(s, l - _f64_keep(s * u_one - c.x));
+    vec2 pair = vec2(s, _f64_keep(l - _f64_keep(s - c.x)));
     // c.x alone when exact, zero, Inf or NaN (the error term of an Inf would be NaN). (c.x, l) unrenormalised when the
     // sum overflows: a double within half an f32 ulp of 2^128 loaded as (Inf, -Inf), NaN in everything after.
     bool s_finite = (floatBitsToUint(s) & 0x7F800000u) != 0x7F800000u;
@@ -736,10 +708,10 @@ vec2 f64_from_ieee754_bits(uint lo, uint hi) {
 // LINE on purpose: inlined into every store, and ANGLE compiles with D3D FXC, whose compile
 // time grows superlinearly with branches (a 19-op kernel with a NoInlining helper hung).
 uvec2 f64_to_ieee754_bits(vec2 v) {
-    // TwoSum renormalisation (u_one keeps ANGLE from folding the error term away).
+    // TwoSum renormalisation
     float s = _f64_keep(v.x + v.y);
-    float bb = _f64_keep((s * u_one - v.x) * u_one);
-    float e = _f64_keep(_f64_keep(v.x - _f64_keep(s - bb) * u_one) * u_one + _f64_keep(v.y - bb));
+    float bb = _f64_keep(s - v.x);
+    float e = _f64_keep(_f64_keep(v.x - _f64_keep(s - bb)) + _f64_keep(v.y - bb));
     bool s_finite = (floatBitsToUint(s) & 0x7F800000u) != 0x7F800000u;
     float hi = s_finite ? s : v.x;
     float lo = s_finite ? e : v.y; // an unrenormalised pair at the overflow edge keeps its lo
@@ -784,7 +756,8 @@ uvec2 f64_to_ieee754_bits(vec2 v) {
 }
 
 
-vec2 f64_from_f32(float v) { return vec2(v, 0.0); }
+// The guard: v may be a product the driver joins with the sums to come (see f64_div)
+vec2 f64_from_f32(float v) { return vec2(_f64_keep(v), 0.0); }
 // -0 + 0 is +0: a zero sum takes v.x's sign, in integer bits (a float select of v.x vs v.x + v.y lost it on WebGL)
 float f64_to_f32(vec2 v) {
     float s = v.x + v.y;
@@ -794,45 +767,40 @@ vec2 f64_new(float hi, float lo) { return vec2(hi, lo); }
 vec2 f64_neg(vec2 a) { return vec2(-a.x, -a.y); }
 
 // ============================================================================
-// Double-float arithmetic with ANGLE code-elimination workaround.
-// u_one = 1.0 at runtime but opaque to compiler, preventing simplification.
-// Based on the battle-tested luma.gl/deck.gl fp64 implementation.
+// Double-float arithmetic
 // ============================================================================
 
 // Dekker split: a = a_hi + a_lo, a_hi has <= 12 significant bits
 vec2 f64_split(float a) {
     float c = _f64_keep(4097.0 * a);
-    float a_hi = _f64_keep(c * u_one - _f64_keep(c - a));
-    float a_lo = a * u_one - a_hi;
+    float a_hi = _f64_keep(c - _f64_keep(c - a));
+    float a_lo = _f64_keep(a - a_hi);
     return vec2(a_hi, a_lo);
 }
 
 // Two-sum: s = a + b exactly as (sum, error) — Knuth's algorithm
 vec2 f64_two_sum(float a, float b) {
     float s = _f64_keep(a + b);
-    float v = _f64_keep((s * u_one - a) * u_one);
-    float err = _f64_keep(_f64_keep(a - _f64_keep(s - v) * u_one) * u_one * u_one * u_one + _f64_keep(b - v));
+    float v = _f64_keep(s - a);
+    float err = _f64_keep(_f64_keep(a - _f64_keep(s - v)) + _f64_keep(b - v));
     return vec2(s, err);
 }
 
 // Quick two-sum: assumes |a| >= |b|
 vec2 f64_quick_two_sum(float a, float b) {
-    float s = _f64_keep((a + b) * u_one);
-    float err = b - _f64_keep((s - a) * u_one);
+    float s = _f64_keep(a + b);
+    float err = _f64_keep(b - _f64_keep(s - a));
     return vec2(s, err);
 }
 
 // Two-product: p = a * b exactly as (product, error)
 vec2 f64_two_prod(float a, float b) {
-    // (a * b) * u_one: the product is ROUNDED on its own before any add sees it. ANGLE compiles
-    // without IEEE strictness, so D3D may fuse a bare a * b into a following add (mad); the
-    // two-sum error terms downstream then describe a sum that was never computed (Ozaki
-    // sqrt(x * x) came out 1 ULP low). Multiplying the rounded product by 1 cannot fuse wrongly.
-    float p = _f64_keep((a * b) * u_one);
+    // The product is ROUNDED on its own before any add sees it. D3D may fuse a bare a * b into a following add (mad);
+    // the two-sum error terms downstream then describe a sum that was never computed (Ozaki sqrt(x * x) came out 1 ULP low).
+    float p = _f64_keep(a * b);
     vec2 a_s = f64_split(a);
     vec2 b_s = f64_split(b);
-    float err = _f64_keep(_f64_keep(_f64_keep(_f64_keep(a_s.x * b_s.x - p) * u_one) + a_s.x * b_s.y * u_one * u_one)
-        + a_s.y * b_s.x) + a_s.y * b_s.y * u_one * u_one * u_one;
+    float err = _f64_keep(_f64_keep(_f64_keep(_f64_keep(a_s.x * b_s.x - p) + a_s.x * b_s.y) + a_s.y * b_s.x) + a_s.y * b_s.y);
     return vec2(p, err);
 }
 
@@ -869,7 +837,9 @@ vec2 f64_div(vec2 a, vec2 b) {
     // Non-finite quotient or divisor: the IEEE result (see f64_add).
     float _nf = a.x / b.x;
     float xn = 1.0 / b.x;
-    vec2 yn = a * xn;
+    // Rounded on their own: NVIDIA's D3D11 driver used the exact product in some of the sums below and the rounded one
+    // in others, and a quotient was right to about 25 bits (RTX 2060, 2026-12-25)
+    vec2 yn = vec2(_f64_keep(a.x * xn), _f64_keep(a.y * xn));
     float diff = (f64_sub(a, f64_mul(b, yn))).x;
     vec2 prod = f64_two_prod(xn, diff);
     vec2 q = f64_add(yn, prod);
@@ -1975,36 +1945,29 @@ emu_f64i f64_atan2(emu_f64i a, emu_f64i b) { return f64_from_f32(_f32_atan2(f64_
 
         /// <summary>
         /// GLSL ES 3.0 helper functions for Ozaki emu_f64 emulation.
-        /// Uses quad-double arithmetic (vec4 = 4x float) with u_one anti-optimization.
+        /// Uses quad-double arithmetic (vec4 = 4x float), every rounded step guarded (see <see cref="F64Functions"/>).
         /// Ported from WGSLEmulationLibrary.OzakiF64Functions.
         /// </summary>
         public const string OzakiF64Functions = @"
 // ============================================================================
 // emu_f64 Emulation Functions (Ozaki Scheme: vec4)
 // Implementing Quad-Double arithmetic based on Hida, Li, and Bailey's qd library.
-// Uses u_one anti-optimization barrier to prevent ANGLE/D3D11 from collapsing
-// error terms in double-float arithmetic.
 // ============================================================================
 
-// Anti-optimization barrier: u_one is set to 1.0 at runtime but is opaque to the
-// compiler, preventing it from simplifying expressions like (s * u_one - a).
-uniform highp float u_one;
-// _f64_keep: a rounded value kept as computed, an OR with a zero the compiler cannot see (gl_VertexID >> 31). u_one alone
-// did not stop Apple's Metal (through ANGLE) from regrouping l - (s * u_one - c) into (l + c) - s, which reuses s and
-// cancels to 0: a double lost its low half on load, store and every add (Apple M4 / M6, 2026-12-15). Every error-term
-// subtraction goes through it, as the WGSL library's _f32_opq does.
+// _f64_keep: a rounded value as it was computed, an OR with a zero the compiler cannot see (gl_VertexID >> 31). Every
+// rounded step of the exact sums and products goes through it.
 float _f64_keep(float x) { return uintBitsToFloat(floatBitsToUint(x) | uint(gl_VertexID >> 31)); }
 
 vec2 f32_two_sum(float a, float b) {
     float s = _f64_keep(a + b);
-    float v = _f64_keep((s * u_one - a) * u_one);
-    float e = _f64_keep(_f64_keep(a - _f64_keep(s - v) * u_one) * u_one * u_one * u_one + _f64_keep(b - v));
+    float v = _f64_keep(s - a);
+    float e = _f64_keep(_f64_keep(a - _f64_keep(s - v)) + _f64_keep(b - v));
     return vec2(s, e);
 }
 
 vec2 f32_quick_two_sum(float a, float b) {
-    float s = _f64_keep((a + b) * u_one);
-    float e = b - _f64_keep((s - a) * u_one);
+    float s = _f64_keep(a + b);
+    float e = _f64_keep(b - _f64_keep(s - a));
     return vec2(s, e);
 }
 
@@ -2083,15 +2046,15 @@ uvec2 f64_to_ieee754_bits(vec4 v) {
 }
 
 
-vec4 f64_from_f32(float v) { return vec4(v, 0.0, 0.0, 0.0); }
+vec4 f64_from_f32(float v) { return vec4(_f64_keep(v), 0.0, 0.0, 0.0); }
 // Nearest f32, ties to even: x + y rounded, and on an exact tie the bits below (z + w) decide. Left to right,
 // x + y + z + w tied to even on a double just past an f32 midpoint (wrong on 1 in 7 of the cases near one; 2026-11-15).
 // v.x alone when the rest is zero: -0 + 0 is +0.
 float f64_to_f32(vec4 v) {
     vec2 ts = f32_two_sum(v.x, v.y);
     float rest = v.z + v.w;
-    float away = _f64_keep((ts.x + 2.0 * ts.y) * u_one);
-    bool tie = ts.y != 0.0 && _f64_keep((away - ts.x) * u_one) == 2.0 * ts.y;
+    float away = _f64_keep(ts.x + 2.0 * ts.y);
+    bool tie = ts.y != 0.0 && _f64_keep(away - ts.x) == 2.0 * ts.y;
     bool push = (ts.y > 0.0 && rest > 0.0) || (ts.y < 0.0 && rest < 0.0);
     float r = (tie && push) ? away : ts.x;
     // a zero result takes v.x's sign, in integer bits (a float select lost -0 on WebGL)
@@ -2104,7 +2067,7 @@ vec4 f64_add(vec4 a, vec4 b) {
     // A non-finite sum returns the IEEE result (the error terms would compute Inf - Inf = NaN).
     // A select, not an early return: FXC compiles branches superlinearly.
     float _nf = a.x + b.x;
-    // Component-wise two-sums through f32_two_sum: its u_one barriers keep ANGLE/D3D from folding
+    // Component-wise two-sums through f32_two_sum: its guards keep ANGLE/D3D from folding
     // the error terms away. The inline form (v = s - a; u = s - v; ...) had none, and D3D reduced
     // it to zero error - 12345678.75 + 0.25 came out 12345678.75.
     vec2 c0 = f32_two_sum(a.x, b.x);
@@ -2132,21 +2095,18 @@ vec4 f64_sub(vec4 a, vec4 b) {
 
 vec2 f64_split_oz(float a) {
     float c = _f64_keep(4097.0 * a);
-    float a_hi = _f64_keep(c * u_one - _f64_keep(c - a));
-    float a_lo = a * u_one - a_hi;
+    float a_hi = _f64_keep(c - _f64_keep(c - a));
+    float a_lo = _f64_keep(a - a_hi);
     return vec2(a_hi, a_lo);
 }
 
 vec2 f64_two_prod_oz(float a, float b) {
-    // (a * b) * u_one: the product is ROUNDED on its own before any add sees it. ANGLE compiles
-    // without IEEE strictness, so D3D may fuse a bare a * b into a following add (mad); the
-    // two-sum error terms downstream then describe a sum that was never computed (Ozaki
-    // sqrt(x * x) came out 1 ULP low). Multiplying the rounded product by 1 cannot fuse wrongly.
-    float p = _f64_keep((a * b) * u_one);
+    // The product is ROUNDED on its own before any add sees it. D3D may fuse a bare a * b into a following add (mad);
+    // the two-sum error terms downstream then describe a sum that was never computed (Ozaki sqrt(x * x) came out 1 ULP low).
+    float p = _f64_keep(a * b);
     vec2 a_s = f64_split_oz(a);
     vec2 b_s = f64_split_oz(b);
-    float e = _f64_keep(_f64_keep(_f64_keep(_f64_keep(a_s.x * b_s.x - p) * u_one) + a_s.x * b_s.y * u_one * u_one)
-        + a_s.y * b_s.x) + a_s.y * b_s.y * u_one * u_one * u_one;
+    float e = _f64_keep(_f64_keep(_f64_keep(_f64_keep(a_s.x * b_s.x - p) + a_s.x * b_s.y) + a_s.y * b_s.x) + a_s.y * b_s.y);
     return vec2(p, e);
 }
 
@@ -2185,7 +2145,7 @@ vec4 _f64_mul_f32(vec4 a, float b) {
     vec2 t0 = f64_two_prod_oz(a.x, b);
     vec2 t1 = f64_two_prod_oz(a.y, b);
     vec2 t2 = f64_two_prod_oz(a.z, b);
-    float p3 = _f64_keep((a.w * b) * u_one); // rounded alone (see f64_two_prod_oz)
+    float p3 = _f64_keep(a.w * b); // rounded alone (see f64_two_prod_oz)
     vec2 ts = f32_two_sum(t0.y, t1.x);
     vec3 th = f32_three_sum(ts.y, t1.y, t2.x);
     vec2 u1 = f32_two_sum(th.y, t2.y);
@@ -2196,11 +2156,12 @@ vec4 _f64_mul_f32(vec4 a, float b) {
 vec4 f64_div(vec4 a, vec4 b) {
     // Non-finite quotient or divisor: the IEEE result (see f64_add).
     float _nf = a.x / b.x;
-    float q0_d = a.x / b.x;
+    // Each estimate rounded on its own (see the double-float f64_div)
+    float q0_d = _f64_keep(a.x / b.x);
     vec4 r = f64_sub(a, _f64_mul_f32(b, q0_d));
-    float q1_d = r.x / b.x;
+    float q1_d = _f64_keep(r.x / b.x);
     r = f64_sub(r, _f64_mul_f32(b, q1_d));
-    float q2_d = r.x / b.x;
+    float q2_d = _f64_keep(r.x / b.x);
     r = f64_sub(r, _f64_mul_f32(b, q2_d));
     float q3_d = r.x / b.x;
     vec4 qs1 = f64_add(f64_from_f32(q0_d), f64_from_f32(q1_d));
@@ -2331,10 +2292,10 @@ vec4 f64_sqrt(vec4 a) {
     uint hb = floatBitsToUint(hi);
     bool ok = hi > 0.0 && (hb & 0x7FFFFFFFu) != 0x7F800000u;
     vec4 x = ok ? a : vec4(1.0, 0.0, 0.0, 0.0);
-    float y0 = sqrt(x.x);
+    float y0 = _f64_keep(sqrt(x.x)); // a product in some drivers (see f64_div)
     vec2 p = f64_two_prod_oz(y0, y0);
     vec4 r0 = f64_sub(x, vec4(p.x, p.y, 0.0, 0.0));
-    vec4 y1 = f64_add(f64_from_f32(y0), f64_from_f32(_f64_keep((r0.x * (0.5 / y0)) * u_one))); // rounded alone (see f64_two_prod_oz)
+    vec4 y1 = f64_add(f64_from_f32(y0), f64_from_f32(_f64_keep(r0.x * (0.5 / y0)))); // rounded alone (see f64_two_prod_oz)
     vec4 y = f64_mul(f64_add(y1, f64_div(x, y1)), f64_from_f32(0.5));
     // Negative -> NaN; +-0, +Inf and NaN are their own roots.
     vec4 nan_v = f64_from_f32(uintBitsToFloat(0xFFC00000u | (hb & 0u)));

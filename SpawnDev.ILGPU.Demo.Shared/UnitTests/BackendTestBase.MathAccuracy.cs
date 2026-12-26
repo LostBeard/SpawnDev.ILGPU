@@ -101,6 +101,9 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 0f, -0f, 1f, -1f, 2f, -2f, 0.5f, -0.5f, 0.99999994f, 1.0000001f, 10f, 100f, 1e-7f, -1e-7f, 1e-30f, 1e30f, -1e30f,
                 float.MaxValue, float.MinValue, float.Epsilon, float.PositiveInfinity, float.NegativeInfinity, float.NaN,
                 3.14159274f, 1.57079637f, -1994.874f, 1968.3124f, 88.7f, -103.9f, 0.70710677f,
+                // where the functions change their formula, overflow or underflow
+                88.72283f, 88.72284f, -87.33655f, -88.0f, -103.97207f, -103.97208f, 89.415985f, 89.41599f, -89.415985f, 0.3465736f, 0.34657362f,
+                0.49999997f, 0.50000006f, -0.49999997f, 0.6249999f, 0.625f, -0.625f, 0.9999999f, -0.99999994f, 9.999999f, 10.000001f, 0.00024414062f,
             };
             // every 16384th bit pattern: both signs, every exponent, subnormals and NaN payloads
             for (ulong u = 0; u < 0x1_0000_0000UL; u += 16384)

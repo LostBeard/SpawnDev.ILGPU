@@ -920,10 +920,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // A helper taking a pointer/view must never survive as a call: the fn-def generator cannot
                 // marshal addresses (it typed a LocalMemory view ptr<storage> and Tint rejected the shader -
                 // InlineAddressParameterCalls). Inline them past the Inliner's budget, then tidy the CFG.
-                // Budget survivors too: this generator would inline them at emission time anyway, through a
-                // structurizer that mis-emits early exits; IR inlining sends them through the kernel walker -
-                // except helpers that allocate shared memory, which the emission inliner maps onto ONE workgroup
-                // array per helper (IR copies each get their own and blew radix sort past 32 KB).
+                // Budget survivors too, and the implementations of reductions and scans, with ONE workgroup array per
+                // helper for all its copies (a copy for each blew radix sort past 32 KB).
                 // .Empty: run on every method, not only ones an earlier pass flagged.
                 builder.Add(Transformer.Create(
                     TransformerConfiguration.Empty,
@@ -944,6 +942,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     // 2026-10-29, Codecs CELT band decode with CeltModeGpu.EBandsOf calls past the inlining budget).
                     new SSAConstruction(),
                     new RedundantPhiElimination(),
+                    // `fixed int V[4]` and inline arrays in a local structure, with an index: they become arrays of the kernel.
+                    new LowerStructureArrays(),
                     new LowerStructures(),
                     // A call inlined above can turn a branch condition into a constant (SSA of a getter on
                     // `default(T)`); fold it before codegen (Tuvok's `if (default(TStruct).Flag)`, 2026-11-09).
@@ -951,6 +951,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     new SimplifyControlFlow(),
                     // `var t = a; a = b; b = t;` with two arrays of the kernel: they become one, and its part is chosen.
                     new MergeChosenArrays(),
+                    // Working memory taken as bytes and cast (GroupExtensions.RadixSort): WGSL has no other view of an array.
+                    new TypeSharedBytes(),
+                    // `*(int*)((byte*)p + 4)`, `p++`: there is no pointer arithmetic; from the bytes follow index and field.
+                    new LowerPointerArithmetic(),
                     // `ref (c ? ref a[i] : ref a[j])`: WGSL has no pointer variables; the index is chosen instead.
                     new ChooseElementIndices(),
                     // `view[(long)u]` with a uint is indexed with 32 bits, as with an int.
@@ -1703,7 +1707,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // emission path with body-codegen fixes for cross-scope identifier
             // resolution. Methods marked [MethodImpl(NoInlining)] (no IR Inline
             // flag) get emitted as standalone WGSL `fn` definitions; methods
-            // with the Inline flag stay on the codegen-time inline path.
+            // with the Inline flag that are still called take views, and the
+            // kernel generator writes them (WGSLKernelFunctionGenerator.ViewHelpers.cs).
             // Tracks `Plans/rc16-fn-def-codegen-harden.md`.
             data.FunctionAllocas[method] = allocas;
             if (method.HasFlags(MethodFlags.Inline))
@@ -2006,6 +2011,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     if (wgslSource.Contains($"_exchange{words}["))
                         flagDecls.Append(flagDecls.Length > 0 ? "\n" : "").Append($"var<workgroup> _exchange{words} : array<u32, {WGSLCodeGenerator.GroupThreads} * {words}u>;");
                 wgslSource = wgslSource.Replace(UniformBreakFlagPlaceholder, flagDecls.ToString());
+                // a kernel that fills the workgroup storage by itself lends the flags one of its elements
+                var size = s_workgroupSizePattern.Match(wgslSource);
+                long Threads(int part) => size.Groups[part].Success ? long.Parse(size.Groups[part].Value) : 1;
+                if (size.Success) wgslSource = WgslBorrowedFlags.Apply(wgslSource, Threads(1) * Threads(2) * Threads(3));
             }
 
             // Every placeholder of the uniform-if / uniform-break scheme is resolved by now; one left over is a generator bug
@@ -2120,7 +2129,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 LineCount: wgslSource.Split('\n').Length,
                 EmulationFunctionCount: emuFnCount,
                 SharedMemoryVars: sharedVarNames.ToArray(),
-                UsesBarriers: wgslSource.Contains("workgroupBarrier()"),
+                UsesBarriers: wgslSource.Contains("workgroupBarrier()") || wgslSource.Contains("storageBarrier()"),
                 UsesAtomics: wgslSource.Contains("atomicAdd(") || wgslSource.Contains("atomicMax(") ||
                     wgslSource.Contains("atomicMin(") || wgslSource.Contains("atomicStore(") ||
                     wgslSource.Contains("atomicLoad(") || wgslSource.Contains("atomicCompareExchangeWeak(") ||

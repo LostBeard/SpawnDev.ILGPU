@@ -336,7 +336,7 @@ namespace ILGPU.Runtime
 <#      for (int i = 0; i < dim.Dimension; ++i) { #>
 <#          var iName = IndexDimensions[i].PropertyName; #>
 <#          var thisExtent = $"({baseType})Extent.{iName}"; #>
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.<#= iName #> >= 0,
                     Bitwise.Or(
@@ -386,7 +386,7 @@ namespace ILGPU.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly <#= typeName #><T, <#= strideName #>.Dense> AsDense()
         {
-            Trace.Assert(
+            HostCheck.AssertOperation(
                 Stride.StrideExtent == <#= intIndexType #>.One,
                 "Incompatible dense stride");
             return new <#= typeName #><T, <#= strideName #>.Dense>(

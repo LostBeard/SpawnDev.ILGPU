@@ -173,9 +173,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         // Tracks `let` bindings already emitted (e.g. shared memory pointers from NewView).
         // SEPARATE from declaredVariables to avoid poisoning Declare() — see NV1080 audit.
         private readonly HashSet<string> _emittedLetBindings = new HashSet<string>();
-        // Counter for unique inlining namespaces — each inlining gets a unique offset
-        // to avoid variable name collisions with kernel-scope declarations.
-        private int _inlineCounter = 0;
         // Scalar packing manifest — populated during GenerateHeader(), used by SetupParameterBindings()
         private List<ScalarPackingEntry> _scalarManifest = new List<ScalarPackingEntry>();
         // View offset scalar slots — maps param.Index → slot index in _scalar_params
@@ -2590,6 +2587,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Track view (buffer) params and their binding indices for view offset entries
             var viewParamBindingIndices = new List<(int paramIndex, int bindingIndex)>();
 
+            var onlyRead = SpawnDev.ILGPU.Wasm.Backend.WasmParamAccess.ReadOnlyParameters(Method);   // by position in the list; nothing in it is Wasm's
             foreach (var param in Method.Parameters)
             {
                 if (param.Index < paramOffset) continue;
@@ -2780,7 +2778,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                                 {
                                     builder.AppendLine($"// Body struct field {fi}: {fieldType} (view)");
                                 }
-                                builder.AppendLine($"@group(0) @binding({bindingIdx}) var<storage, read_write> {bindingName} : array<{bindingWgslType}>;");
+                                builder.AppendLine($"@group(0) @binding({bindingIdx}) var<storage, read_write> {bindingName} : array<{bindingWgslType}>;{(onlyRead.Contains(param.Index) ? WebGPUBindingAliases.OnlyReadMark : "")}");
                                 if (!isCoalesceLeader) _bindingElementWords[bindingIdx] = WordsPerIndexedElement(GetBufferElementType(fieldType), bindingWgslType);
                                 recordedBindingIdx = bindingIdx;
                                 bindingIdx++;
@@ -2996,7 +2994,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         continue;
                     }
 
-                    var bindingDecl = $"@group(0) @binding({bindingIdx}) var<storage, {accessMode}> param{param.Index} : array<{bindingWgslType}>;";
+                    var bindingDecl = $"@group(0) @binding({bindingIdx}) var<storage, {accessMode}> param{param.Index} : array<{bindingWgslType}>;{(isView && onlyRead.Contains(param.Index) ? WebGPUBindingAliases.OnlyReadMark : "")}";
                     builder.AppendLine(bindingDecl);
                     if (isView) _bindingElementWords[bindingIdx] = WordsPerIndexedElement(GetBufferElementType(param.ParameterType), bindingWgslType);
                     viewParamBindingIndices.Add((param.Index, bindingIdx));
@@ -3261,6 +3259,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Emit spinlock companion buffers for i64/f64 Min/Max/Exchange atomics.
             // One lock buffer per (ParamIdx, FieldIdx) pair. One atomic<u32> per emulated-64 element.
             // Emission order must match runtime's OrderBy in WebGPUAccelerator.
+            if (_i64SpinlockParams.Count > 0)
+                builder.AppendLine("var<workgroup> _launch_groups : vec3<u32>;\nvar<workgroup> _launch_portion : u32;");
             foreach (var key in _i64SpinlockParams.OrderBy(x => x.ParamIdx).ThenBy(x => x.FieldIdx))
             {
                 var lockName = key.FieldIdx >= 0
@@ -3370,10 +3370,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             _usesSubgroups = false;
             _usesBarriers = false;
 
-            // Scan the kernel method, all inlined helper methods, AND all non-inlined
-            // (standalone fn def) helpers for subgroup/barrier usage. Inlined helpers
-            // become part of the main shader so their IR affects uniformity directly;
-            // non-inlined helpers also affect feature flags because the kernel still
+            // Scan the kernel method AND all helpers that became functions for
+            // subgroup/barrier usage: they affect feature flags because the kernel
             // calls them and any subgroup/broadcast use inside them must be visible
             // to enable-subgroups + uniformity decisions. (rc.16 Bug D follow-up.)
             var methodsToScan = new List<Method> { Method };
@@ -3417,13 +3415,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// Override MethodCall to inline helper functions (e.g., scan/reduce algorithm helpers)
-        /// directly into the kernel. Helper functions that use workgroupBarrier() cannot be
-        /// called as separate WGSL functions because WGSL requires all threads to reach barriers
-        /// uniformly. Calling a barrier-using function from conditional code causes GPU deadlock.
-        /// 
-        /// This mirrors the Wasm backend's inlining approach: instead of emitting a function call,
-        /// we walk the helper method's IR blocks and emit their code inline at the call site.
+        /// A call that <see cref="global::ILGPU.IR.Transformations.InlineAddressParameterCalls"/> kept: to a function for each
+        /// tuple of bindings when it takes views, or to a plain function.
         /// </summary>
         public override void GenerateCode(MethodCall methodCall)
         {
@@ -3433,144 +3426,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             if (TryEmitMonomorphizedHelperCall(methodCall))
                 return;
 
-            // Check if this is a helper function we should inline
-            if (_generatorArgs.HelperMethods.TryGetValue(targetMethod, out var helperAllocas))
-            {
-                if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Inline] Inlining helper: {targetMethod.Name} (id={targetMethod.Id}, {targetMethod.Parameters.Count} params, {methodCall.Nodes.Length} args)");
-
-                // Step 1: Map call arguments to helper's parameters in valueVariables.
-                // This ensures that when the inlined code calls Load(param), it resolves
-                // to the caller's argument variable.
-                for (int i = 0; i < targetMethod.Parameters.Count && i < methodCall.Nodes.Length; i++)
-                {
-                    var param = targetMethod.Parameters[i];
-                    var arg = methodCall.Nodes[i].Resolve();
-
-                    // Load the argument to get its Variable, then register the parameter
-                    // to point to the same Variable
-                    var argVar = Load(arg);
-                    valueVariables[param] = argVar;
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Inline]   param[{i}] '{param}' -> {argVar.Name}");
-                }
-
-                // Step 2: Allocate result variable if the call has a non-void return
-                Variable? resultVar = null;
-                if (!methodCall.Type.IsVoidType)
-                {
-                    resultVar = Load(methodCall);
-                    Declare(resultVar);
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Inline]   result -> {resultVar.Name}");
-                }
-
-                // Step 2.5: Set up the helper's local allocations (accumulators, loop counters, etc.)
-                // Without this, the helper's local variables would not be registered in valueVariables,
-                // causing the inlined code to create fresh variables instead of using the correct ones.
-                if (helperAllocas.LocalAllocations.Length > 0)
-                {
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Inline]   Setting up {helperAllocas.LocalAllocations.Length} local allocations");
-                    SetupAllocations(helperAllocas.LocalAllocations, MemoryAddressSpace.Local);
-                }
-
-                // Step 2.6: Register helper's shared memory alloca references via SharedMemoryResolver.
-                // The helper's IR may reference shared Alloca nodes that are different object
-                // instances from those in the resolver. Pre-register them here so that
-                // Load() finds the correct module-scope variable without relying on the fallback.
-                _generatorArgs.SharedMemoryResolver.RegisterHelperAllocas(
-                    helperAllocas.SharedAllocations,
-                    TypeGenerator,
-                    (allocaNode, varName, wgslType) =>
-                    {
-                        valueVariables[allocaNode] = new Variable(varName, wgslType);
-                    });
-
-                // Step 3: Walk the helper's IR blocks and emit their code inline.
-                // We handle single-block helpers directly, and multi-block helpers
-                // using the same GenerateStructuredCode approach as the kernel.
-                var blocks = targetMethod.Blocks;
-                var blockList = blocks.ToList();
-
-                // CRITICAL: Disable state machine mode during inlining.
-                // When IsStateMachineActive=true, Declare() defers vars to VariableBuilder.
-                // But the kernel's hoisting pass already flushed VariableBuilder, so new vars
-                // added during inlining would be lost (never emitted in WGSL).
-                // Setting to false makes Declare() emit 'var' declarations inline.
-                var savedStateMachineActive = IsStateMachineActive;
-                IsStateMachineActive = false;
-
-                // CRITICAL FIX: Save declaredVariables state before inlining.
-                // When a helper is inlined multiple times in the same kernel, the { } block-
-                // scoped `var` declarations from the first inlining are invisible to later blocks.
-                // But declaredVariables persists across inlinings, so Declare() skips the `var`
-                // on the 2nd+ inlining → "unresolved value" errors (v_199, v_64, v_195).
-                // Fix: snapshot declaredVariables before each inlining and restore after,
-                // so scoped `var` declarations can be re-emitted in subsequent inlinings.
-                var savedDeclaredVariables = new HashSet<string>(declaredVariables);
-                var savedEmittedLetBindings = new HashSet<string>(_emittedLetBindings);
-
-                // Variable names: varCounter only ever grows, so an inlined helper's names never repeat one the kernel's
-                // hoisting pass pre-declared at function scope (e.g. `var v_214 : bool` then an i32 `v_214` inside the
-                // { } block: type mismatch). It used to jump to 10000 x (inlining count) and drop back afterwards, which
-                // collided as soon as a body passed 10,000 values (SpawnDev.Codecs' VP9 InverseTransformAdd emitted as a
-                // function: two `v_30002` of different types in one fn, 2026-11-09).
-                _inlineCounter++;
-
-                // Also remove helper's IR values from valueVariables so Load() allocates
-                // fresh variable names for each inlining (avoids name collisions in { } scopes).
-                foreach (var block in blockList)
-                    foreach (var valueEntry in block)
-                        valueVariables.Remove(valueEntry.Value);
-
-                AppendLine($"// --- BEGIN inlined helper: {targetMethod.Name} ---");
-                AppendLine("{"); // Block-scope all let bindings to prevent redeclaration
-
-                if (blockList.Count <= 1)
-                {
-                    // Single block: emit values inline
-                    if (blockList.Count == 1)
-                    {
-                        var block = blockList[0];
-                        foreach (var valueEntry in block)
-                        {
-                            GenerateCodeFor(valueEntry.Value);
-                        }
-                        // Handle terminator separately (not in enumeration)
-                        if (block.Terminator is ReturnTerminator ret)
-                        {
-                            if (resultVar != null && !ret.IsVoidReturn)
-                            {
-                                var retVal = Load(ret.ReturnValue.Resolve());
-                                AppendLine($"{resultVar} = {retVal};");
-                            }
-                            // Don't emit the actual return — we're inlining, not returning
-                        }
-                    }
-                }
-                else
-                {
-                    // Multi-block helper: use post-dominator-based structured code generation.
-                    // This maintains uniform control flow for barriers.
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log($"[WGSL-Inline] Multi-block helper with {blockList.Count} blocks");
-
-                    // Save the current Method context — GenerateStructuredCode uses Method
-                    // internally, but we need to process the helper's blocks, not the kernel's.
-                    // Since GenerateStructuredCode takes explicit block parameters, we
-                    // generate code by walking blocks directly with the same approach.
-                    InlineMultiBlockHelper(targetMethod, blockList, resultVar);
-                }
-
-                AppendLine("}"); // End block scope for inlined helper
-                AppendLine($"// --- END inlined helper: {targetMethod.Name} ---");
-
-                // Restore state machine mode
-                IsStateMachineActive = savedStateMachineActive;
-
-                // Restore declaredVariables and _emittedLetBindings so the next inlining
-                // of the same helper can re-emit { }-scoped var/let declarations.
-                // Both are readonly, so we remove entries added during inlining.
-                declaredVariables.ExceptWith(declaredVariables.Except(savedDeclaredVariables).ToList());
-                _emittedLetBindings.ExceptWith(_emittedLetBindings.Except(savedEmittedLetBindings).ToList());
-                return;
-            }
+            if (_generatorArgs.HelperMethods.ContainsKey(targetMethod))
+                throw new InvalidOperationException(
+                    $"WGSL: the call to '{targetMethod.Name}' in kernel '{Method.Name}' was not inlined (InlineAddressParameterCalls)");
 
             // rc.16 work-in-progress: re-activating the rc.14 fn-call branch.
             // For methods that the IR Inliner skipped (NoInlining / body-size
@@ -3656,78 +3514,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine($"{target} = {fnName}({argList});");
         }
 
-        /// <summary>
-        /// Inline a multi-block helper method using STRUCTURED control flow.
-        /// 
-        /// CRITICAL: We CANNOT use a loop/switch state machine here because it violates
-        /// WGSL's barrier uniformity requirement. Different threads would reach
-        /// workgroupBarrier() at different loop iterations (e.g., thread 0 doing a 
-        /// sequential reduction loop vs threads 1-63 skipping to the final barrier).
-        /// 
-        /// Instead, we use the same recursive structured code generation approach as 
-        /// the kernel's GenerateStructuredCode: build post-dominators for the helper's
-        /// CFG, then recursively emit if/else for IfBranch terminators, 
-        /// loop { } for back-edges, and flat code for UnconditionalBranch.
-        /// This ensures barriers appear at the SAME textual depth for ALL threads.
-        /// </summary>
-        private void InlineMultiBlockHelper(Method helperMethod, List<BasicBlock> blockList, Variable? resultVar)
-        {
-            // Build post-dominators from the helper's blocks to find merge points
-            var helperCfg = helperMethod.Blocks.CreateCFG();
-            var helperPostDom = helperCfg.Blocks.CreatePostDominators();
-            
-            // Track which blocks have been visited to avoid double-emission
-            var helperVisited = new HashSet<BasicBlock>();
-            
-            // Track loop headers: a back-edge from B→A where A dominates B means A is a loop header
-            var loopHeaders = new HashSet<BasicBlock>();
-            foreach (var block in blockList)
-            {
-                if (block.Terminator is UnconditionalBranch ub && blockList.IndexOf(ub.Target) <= blockList.IndexOf(block))
-                    loopHeaders.Add(ub.Target);
-                if (block.Terminator is IfBranch ifb)
-                {
-                    if (blockList.IndexOf(ifb.TrueTarget) <= blockList.IndexOf(block))
-                        loopHeaders.Add(ifb.TrueTarget);
-                    if (blockList.IndexOf(ifb.FalseTarget) <= blockList.IndexOf(block))
-                        loopHeaders.Add(ifb.FalseTarget);
-                }
-            }
-            
-            // Pre-declare ALL phi variables from the helper's blocks.
-            // CRITICAL: Phi variables are shared across branches (e.g., used in both
-            // if and else sides of a structured if/else). If we rely on lazy declaration
-            // inside PushPhiValues, the var may be declared inside one branch scope
-            // but referenced from the other branch or after the merge — a WGSL scoping
-            // violation. Pre-declaring them here ensures they're at the correct outer scope.
-            foreach (var block in blockList)
-            {
-                foreach (var valueEntry in block)
-                {
-                    if (valueEntry.Value is PhiValue phi)
-                    {
-                        var phiVar = Load(phi);
-                        Declare(phiVar);
-                    }
-                    else break; // Phis are always at the start of a block
-                }
-            }
-            
-            // Recursively emit structured code starting from the entry block
-            InlineStructuredBlock(blockList[0], null, helperPostDom, helperVisited, loopHeaders, resultVar);
-        }
-        
-        /// <summary>
-        /// Recursively generates structured WGSL code for an inlined helper block.
-        /// This mirrors the kernel's GenerateStructuredCode pattern.
-        /// </summary>
-        /// <summary>
-        /// Stack of loop exit targets. When inside a loop, any unconditional branch
-        /// to the loop's exit block should emit "break;" instead of recursing.
-        /// Pushed when entering a loop header, popped when exiting.
-        /// </summary>
-        private readonly Stack<BasicBlock> _loopExitStack = new();
-
         /// <summary>Return-aware if/else merges for the kernel walker (reachability cached per kernel).</summary>
         private SpawnDev.ILGPU.CodeGen.StructuredReturnMerge? _returnMerge;
 
@@ -3745,14 +3531,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 _joins[block.Method] = joins = new SpawnDev.ILGPU.CodeGen.StructuredJoins(block.Method);
             return joins;
         }
-
-        /// <summary>
-        /// The current loop's header exit target. Set by GenerateLoopConstruct so that
-        /// EmitIntermediateBlocksToExit can distinguish body-break-specific blocks from
-        /// the shared merge block. Body-break exit chain blocks whose code is NOT the
-        /// header exit target get emitted inside the break scope and marked visited.
-        /// </summary>
-        private BasicBlock? _currentLoopHeaderExitTarget;
 
         /// <summary>
         /// Per emitted loop: its normal exit (the header's exit target, where post-loop code starts) and the
@@ -3775,274 +3553,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
         private readonly Dictionary<Loops<ReversePostOrder, Forwards>.Node, LoopExitInfo> _loopExitInfo = new();
         private int _loopExitFlagCounter;
-
-        private void InlineStructuredBlock(
-            BasicBlock current,
-            BasicBlock? stop,
-            global::ILGPU.IR.Analyses.Dominators<global::ILGPU.IR.Analyses.ControlFlowDirection.Backwards> postDom,
-            HashSet<BasicBlock> visited,
-            HashSet<BasicBlock> loopHeaders,
-            Variable? resultVar)
-        {
-            if (current == null || current == stop || visited.Contains(current)) return;
-            visited.Add(current);
-            
-            // If this is a loop header, wrap in a WGSL loop
-            bool isLoopHeader = loopHeaders.Contains(current);
-            if (isLoopHeader)
-            {
-                AppendLine("loop {");
-                PushIndent();
-            }
-            
-            // Emit the block's non-terminator values
-            foreach (var valueEntry in current)
-            {
-                GenerateCodeFor(valueEntry.Value);
-            }
-            
-            // Handle the block's terminator
-            var terminator = current.Terminator;
-            
-            if (terminator is ReturnTerminator ret)
-            {
-                if (resultVar != null && !ret.IsVoidReturn)
-                {
-                    var retVal = Load(ret.ReturnValue.Resolve());
-                    AppendLine($"{resultVar} = {retVal};");
-                }
-                // No code needed after return — structured flow naturally ends
-                if (isLoopHeader)
-                {
-                    AppendLine("break;");
-                    PopIndent();
-                    AppendLine("}");
-                }
-            }
-            else if (terminator is UnconditionalBranch ub)
-            {
-                PushPhiValues(ub);
-
-                // Check if this branch exits a loop (targets a loop exit block).
-                // This handles "break from inside if-block within a loop" — the PHI
-                // values were pushed above, now we need to emit the actual "break;".
-                bool isLoopExit = _loopExitStack.Count > 0 && _loopExitStack.Contains(ub.Target);
-
-                if (isLoopExit)
-                {
-                    // Branch exits the enclosing loop — emit break
-                    AppendLine("break;");
-                    if (isLoopHeader)
-                    {
-                        PopIndent();
-                        AppendLine("}");
-                    }
-                }
-                else if (visited.Contains(ub.Target))
-                {
-                    // Back-edge: continue the loop (implicit in WGSL loop)
-                    AppendLine("// loop continue (back-edge)");
-                    if (isLoopHeader)
-                    {
-                        PopIndent();
-                        AppendLine("}");
-                    }
-                }
-                else
-                {
-                    // Forward edge: continue structured flow
-                    if (isLoopHeader)
-                    {
-                        PopIndent();
-                        AppendLine("}");
-                    }
-                    InlineStructuredBlock(ub.Target, stop, postDom, visited, loopHeaders, resultVar);
-                }
-            }
-            else if (terminator is IfBranch ifb)
-            {
-                var trueTarget = ifb.TrueTarget;
-                var falseTarget = ifb.FalseTarget;
-                
-                // Find the merge point where both branches converge
-                var merge = postDom.GetImmediateDominator(current);
-                
-                var cond = Load(ifb.Condition.Resolve());
-                
-                // LOOP HEADER with IfBranch: one branch is the loop body (back-edge),
-                // the other exits the loop. Emit as: if(!exitCond){break;} bodyCode;
-                if (isLoopHeader)
-                {
-                    bool trueIsBackEdge = visited.Contains(trueTarget) || loopHeaders.Contains(trueTarget);
-                    bool falseIsBackEdge = visited.Contains(falseTarget) || loopHeaders.Contains(falseTarget);
-                    
-                    BasicBlock bodyTarget, exitTarget;
-                    string breakCond;
-                    
-                    if (!trueIsBackEdge && falseIsBackEdge)
-                    {
-                        // True exits, false continues → break if condition is true
-                        bodyTarget = falseTarget;
-                        exitTarget = trueTarget;
-                        breakCond = $"{cond}";
-                    }
-                    else if (trueIsBackEdge && !falseIsBackEdge)
-                    {
-                        // False exits, true continues → break if condition is false
-                        bodyTarget = trueTarget;
-                        exitTarget = falseTarget;
-                        breakCond = $"!{cond}";
-                    }
-                    else
-                    {
-                        // Both or neither are back-edges (unusual) — figure out by
-                        // checking which target has already been visited
-                        // Default: treat true as body
-                        bodyTarget = trueTarget;
-                        exitTarget = falseTarget;
-                        breakCond = $"!{cond}";
-                    }
-                    
-                    // Emit break condition
-                    PushPhiValues(ifb, exitTarget);
-                    AppendLine($"if ({breakCond}) {{ break; }}");
-                    
-                    // Emit phi values for loop body
-                    PushPhiValues(ifb, bodyTarget);
-                    
-                    // Track loop exit so inner unconditional branches to it emit "break;"
-                    _loopExitStack.Push(exitTarget);
-
-                    // Emit loop body (recurse into body target, stop at this loop header)
-                    if (!visited.Contains(bodyTarget))
-                    {
-                        InlineStructuredBlock(bodyTarget, current, postDom, visited, loopHeaders, resultVar);
-                    }
-
-                    _loopExitStack.Pop();
-
-                    // Close the loop
-                    PopIndent();
-                    AppendLine("}"); // end loop { }
-                    
-                    // Emit exit path code AFTER the loop
-                    if (!visited.Contains(exitTarget))
-                    {
-                        InlineStructuredBlock(exitTarget, stop, postDom, visited, loopHeaders, resultVar);
-                    }
-                    
-                    // Continue from merge point (if different from exit target)
-                    if (merge != null && merge != stop && !visited.Contains(merge))
-                    {
-                        InlineStructuredBlock(merge, stop, postDom, visited, loopHeaders, resultVar);
-                    }
-                }
-                else
-                {
-                    // Non-loop IfBranch: standard structured if/else
-                    // Save visited state before true branch for short-circuit patterns
-                    var visitedBeforeTrueBranch = new HashSet<BasicBlock>(visited);
-                    
-                    // Push phi values for true branch
-                    PushPhiValues(ifb, trueTarget);
-                    AppendLine($"if ({cond}) {{");
-                    PushIndent();
-                    
-                    // Check if true target is a back-edge
-                    if (visited.Contains(trueTarget))
-                    {
-                        AppendLine("// loop continue (true branch back-edge)");
-                    }
-                    else
-                    {
-                        InlineStructuredBlock(trueTarget, merge, postDom, visited, loopHeaders, resultVar);
-                    }
-                    
-                    PopIndent();
-                    AppendLine("} else {");
-                    PushIndent();
-                    
-                    // Push phi values for false branch
-                    PushPhiValues(ifb, falseTarget);
-                    
-                    // Restore visited state for false branch
-                    visited.IntersectWith(visitedBeforeTrueBranch);
-                    
-                    // Check if false target is a back-edge
-                    if (visited.Contains(falseTarget))
-                    {
-                        AppendLine("// loop continue (false branch back-edge)");
-                    }
-                    else
-                    {
-                        InlineStructuredBlock(falseTarget, merge, postDom, visited, loopHeaders, resultVar);
-                    }
-                    
-                    PopIndent();
-                    AppendLine("}");
-                    
-                    // Continue from merge point
-                    if (merge != null && merge != stop)
-                    {
-                        InlineStructuredBlock(merge, stop, postDom, visited, loopHeaders, resultVar);
-                    }
-                }
-            }
-            else if (terminator is SwitchBranch sb)
-            {
-                var selector = Load(sb.Condition.Resolve());
-                var merge = postDom.GetImmediateDominator(current);
-                
-                AppendLine($"switch (i32({selector})) {{");
-                PushIndent();
-                
-                for (int i = 0; i < sb.NumCasesWithoutDefault; i++)
-                {
-                    AppendLine($"case {i}: {{");
-                    PushIndent();
-                    var caseTarget = sb.GetCaseTarget(i);
-                    if (!visited.Contains(caseTarget))
-                    {
-                        InlineStructuredBlock(caseTarget, merge, postDom, visited, loopHeaders, resultVar);
-                    }
-                    PopIndent();
-                    AppendLine("}");
-                }
-                
-                AppendLine("default: {");
-                PushIndent();
-                if (!visited.Contains(sb.DefaultBlock))
-                {
-                    InlineStructuredBlock(sb.DefaultBlock, merge, postDom, visited, loopHeaders, resultVar);
-                }
-                PopIndent();
-                AppendLine("}");
-                
-                PopIndent();
-                AppendLine("}");
-                
-                if (isLoopHeader)
-                {
-                    PopIndent();
-                    AppendLine("}");
-                }
-                
-                if (merge != null && merge != stop)
-                {
-                    InlineStructuredBlock(merge, stop, postDom, visited, loopHeaders, resultVar);
-                }
-            }
-            else if (terminator != null)
-            {
-                // Fallback
-                GenerateCodeFor(terminator);
-                if (isLoopHeader)
-                {
-                    PopIndent();
-                    AppendLine("}");
-                }
-            }
-        }
 
         /// <summary>
         /// Push phi values for a branch terminator (unconditional branch).
@@ -4305,11 +3815,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
             if (EntryPoint.IsExplicitlyGrouped) _bodyReferencesScalarParams = true;   // GridPrologue
             // Rename entry point builtins to _ep_xxx to avoid clashing with module-scope var<private>
+            bool inPortions = _i64SpinlockParams.Count > 0;
             string signature = $"@compute @workgroup_size({workgroupSize})\n" +
-                "fn main(@builtin(global_invocation_id) _ep_global_id : vec3<u32>, " +
+                "fn main(" + (inPortions ? "" : "@builtin(global_invocation_id) _ep_global_id : vec3<u32>, ") +
                 "@builtin(local_invocation_id) _ep_local_id : vec3<u32>, " +
-                "@builtin(workgroup_id) _ep_group_id : vec3<u32>, " +
-                "@builtin(num_workgroups) _ep_num_workgroups : vec3<u32>, " +
+                (inPortions ? "@builtin(workgroup_id) _portion_group_id : vec3<u32>, "
+                    : "@builtin(workgroup_id) _ep_group_id : vec3<u32>, @builtin(num_workgroups) _ep_num_workgroups : vec3<u32>, ") +
                 "@builtin(local_invocation_index) _ep_local_index : u32" +
                 (bodyNeedsSubgroups ? ", @builtin(subgroup_invocation_id) subgroup_invocation_id : u32, @builtin(subgroup_size) subgroup_size : u32" : "") +
                 ") {";
@@ -4317,6 +3828,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             string builtinCopies = "\n" +
                 "    // All builtins use 'let' (not var<private>) for WGSL uniformity analysis.\n" +
                 "    // 'let' preserves uniformity tracking from @builtin parameters.\n" +
+                (inPortions ? PortionsPrologue(_lockBufferNames[_i64SpinlockParams.OrderBy(x => x.ParamIdx).ThenBy(x => x.FieldIdx).First()]) : "") +
                 "    let global_id = _ep_global_id;\n" +
                 "    let local_id = _ep_local_id;\n" +
                 (EntryPoint.IsExplicitlyGrouped ? GridPrologue
@@ -6353,6 +5865,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         public override void GenerateCode(LoadElementAddress value)
         {
+            SpawnDev.ILGPU.UnsupportedKernelFeatureException.ThrowIfMovedPointer(global::ILGPU.Runtime.AcceleratorType.WebGPU, value);
             var target = Load(value);
             var offset = Load(value.Offset);
 
@@ -7404,460 +6917,208 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
                  string valWgslType = TypeGenerator[value.Value.Type];
                  
-                 string prefix = valWgslType switch
-                 {
-                     "emu_f64" => "f64",
-                     "emu_u64" => "u64",
-                     "emu_i64" => value.IsUnsigned ? "u64" : "i64",
-                     _ => value.IsUnsigned ? "u64" : "i64"
-                 };
-
-                 string emuOp = value.Kind switch
-                 {
-                     global::ILGPU.IR.Values.AtomicKind.Max => $"{prefix}_max",
-                     global::ILGPU.IR.Values.AtomicKind.Min => $"{prefix}_min",
-                     global::ILGPU.IR.Values.AtomicKind.Add => $"{prefix}_add",
-                     global::ILGPU.IR.Values.AtomicKind.Exchange => null,
-                     _ => $"{prefix}_add"
-                 };
-
                  string baseIdxVar = $"{ptrStr}_base_idx";
-
-                 if (emuOp != null)
+                 if (_lockBufferNames.TryGetValue((emulInfo.ParamIndex, emulInfo.FieldIdx), out var lockName))
                  {
-                     string oldVar = $"_emu64_old_{target.Name}";
-                     if (valWgslType == "emu_f64")
-                     {
-                         // f64 atomics: stored as two u32 words (IEEE-754 bits).
-                         // Min/Max/Exchange/Add all need spinlock (both words must be consistent).
-                         bool needsF64Lock = value.Kind == global::ILGPU.IR.Values.AtomicKind.Min
-                             || value.Kind == global::ILGPU.IR.Values.AtomicKind.Max
-                             || value.Kind == global::ILGPU.IR.Values.AtomicKind.Exchange
-                             || value.Kind == global::ILGPU.IR.Values.AtomicKind.Add;
-                         if (needsF64Lock)
-                         {
-                             var lockKeyF64 = (emulInfo.ParamIndex, emulInfo.FieldIdx);
-                             if (!_lockBufferNames.TryGetValue(lockKeyF64, out var lockNameF64))
-                                 throw new System.InvalidOperationException($"No lock buffer for param{emulInfo.ParamIndex} field{emulInfo.FieldIdx} - ScanForAtomicUsage should have detected f64 {value.Kind}");
-                             string lockIdxF64 = $"u32({baseIdxVar}) / 2u";
-                             string oldLoF64 = $"_sl_old_lo_{target.Name}";
-                             string oldHiF64 = $"_sl_old_hi_{target.Name}";
-
-                             AppendLine($"// f64 {value.Kind}: spinlock on {lockNameF64}");
-                             AppendLine($"loop {{");
-                             PushIndent();
-                             AppendLine($"let _sl_cas_{target.Name} = atomicCompareExchangeWeak(&{lockNameF64}[{lockIdxF64}], 0u, 1u);");
-                             AppendLine($"if (_sl_cas_{target.Name}.exchanged) {{");
-                             PushIndent();
-                             // Critical section: read raw bits, convert to f64, compare, write if needed
-                             AppendLine($"let {oldLoF64} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar})]);");
-                             AppendLine($"let {oldHiF64} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar}) + 1u]);");
-                             AppendLine($"let _sl_old_f64_{target.Name} = f64_from_ieee754_bits({oldLoF64}, {oldHiF64});");
-                             if (value.Kind == global::ILGPU.IR.Values.AtomicKind.Exchange)
-                             {
-                                 string ieeeBitsExch = $"_sl_ieee_{target.Name}";
-                                 AppendLine($"let {ieeeBitsExch} = f64_to_ieee754_bits({val});");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {ieeeBitsExch}.x);");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {ieeeBitsExch}.y);");
-                             }
-                             else if (value.Kind == global::ILGPU.IR.Values.AtomicKind.Add)
-                             {
-                                 // Add: compute new = f64_add(old, val), store unconditionally
-                                 string ieeeBitsNew = $"_sl_ieee_{target.Name}";
-                                 AppendLine($"let _sl_new_f64_{target.Name} = f64_add(_sl_old_f64_{target.Name}, {val});");
-                                 AppendLine($"let {ieeeBitsNew} = f64_to_ieee754_bits(_sl_new_f64_{target.Name});");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {ieeeBitsNew}.x);");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {ieeeBitsNew}.y);");
-                             }
-                             else
-                             {
-                                 // Min/Max: compare using f64 emulation, conditionally write
-                                 string cmpFnF64 = value.Kind == global::ILGPU.IR.Values.AtomicKind.Max ? "f64_gt" : "f64_lt";
-                                 AppendLine($"if ({cmpFnF64}({val}, _sl_old_f64_{target.Name})) {{");
-                                 PushIndent();
-                                 string ieeeBitsNew = $"_sl_ieee_{target.Name}";
-                                 AppendLine($"let {ieeeBitsNew} = f64_to_ieee754_bits({val});");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {ieeeBitsNew}.x);");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {ieeeBitsNew}.y);");
-                                 PopIndent();
-                                 AppendLine($"}}");
-                             }
-                             AppendLine($"{target} = _sl_old_f64_{target.Name};");
-                             AppendLine($"atomicStore(&{lockNameF64}[{lockIdxF64}], 0u);");
-                             AppendLine($"break;");
-                             PopIndent();
-                             AppendLine($"}}");
-                             PopIndent();
-                             AppendLine($"}}");
-                         }
-                     }
-                     else
-                     {
-                         // emu_i64 / emu_u64
-                         // Check if this is a bitwise op (And/Or/Xor) - these can use
-                         // independent i32 atomics on lo/hi halves (no carry between halves)
-                         bool isBitwiseOp = value.Kind == global::ILGPU.IR.Values.AtomicKind.And
-                             || value.Kind == global::ILGPU.IR.Values.AtomicKind.Or
-                             || value.Kind == global::ILGPU.IR.Values.AtomicKind.Xor;
-
-                         if (isBitwiseOp)
-                         {
-                             // Bitwise atomics on emulated i64: two independent i32 atomics
-                             // No carry between halves - each bit is independent
-                             string atomicOp = value.Kind switch
-                             {
-                                 global::ILGPU.IR.Values.AtomicKind.And => "atomicAnd",
-                                 global::ILGPU.IR.Values.AtomicKind.Or => "atomicOr",
-                                 global::ILGPU.IR.Values.AtomicKind.Xor => "atomicXor",
-                                 _ => "atomicAnd" // unreachable
-                             };
-                             string oldLoVar = $"_emu64_old_lo_{target.Name}";
-                             string oldHiVar = $"_emu64_old_hi_{target.Name}";
-                             AppendLine($"let {oldLoVar} = {atomicOp}(&(*{ptrStr})[u32({baseIdxVar})], {val}.x);");
-                             AppendLine($"let {oldHiVar} = {atomicOp}(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y);");
-                             AppendLine($"{target} = {valWgslType}({oldLoVar}, {oldHiVar});");
-                         }
-                         else if (value.Kind == global::ILGPU.IR.Values.AtomicKind.Add)
-                         {
-                             // i64 atomicAdd: lock-free CAS loop on lo half + atomicAdd on hi half.
-                             // CAS on lo serializes low-half updates. atomicAdd on hi is commutative,
-                             // so concurrent carries produce the correct result regardless of order.
-                             string oldLoVar = $"_emu64_old_lo_{target.Name}";
-                             string newLoVar = $"_emu64_new_lo_{target.Name}";
-                             string carryVar = $"_emu64_carry_{target.Name}";
-                             string casResVar = $"_emu64_cas_{target.Name}";
-                             AppendLine($"// i64 atomicAdd: CAS-lo + atomicAdd-hi (lock-free)");
-                             AppendLine($"var {oldLoVar} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar})]);");
-                             AppendLine($"loop {{");
-                             PushIndent();
-                             AppendLine($"let {newLoVar} = {oldLoVar} + {val}.x;");
-                             AppendLine($"let {carryVar} = select(0u, 1u, {newLoVar} < {oldLoVar});");
-                             AppendLine($"let {casResVar} = atomicCompareExchangeWeak(&(*{ptrStr})[u32({baseIdxVar})], {oldLoVar}, {newLoVar});");
-                             AppendLine($"if ({casResVar}.exchanged) {{");
-                             PushIndent();
-                             AppendLine($"let _old_hi_{target.Name} = atomicAdd(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y + {carryVar});");
-                             AppendLine($"{target} = {valWgslType}({oldLoVar}, _old_hi_{target.Name});");
-                             AppendLine($"break;");
-                             PopIndent();
-                             AppendLine($"}}");
-                             AppendLine($"{oldLoVar} = {casResVar}.old_value;");
-                             PopIndent();
-                             AppendLine($"}}");
-                         }
-                         else
-                         {
-                             // i64 Min/Max/Exchange: spinlock on companion lock buffer.
-                             // Both halves must be read/written atomically. A per-element
-                             // spinlock serializes access to the i64 value.
-                             var lockKey = (emulInfo.ParamIndex, emulInfo.FieldIdx);
-                             if (!_lockBufferNames.TryGetValue(lockKey, out var lockName))
-                                 throw new System.InvalidOperationException($"No lock buffer for param{emulInfo.ParamIndex} field{emulInfo.FieldIdx} - ScanForAtomicUsage should have detected i64 {value.Kind}");
-                             string lockIdx = $"u32({baseIdxVar}) / 2u"; // one lock per i64 element (2 u32s)
-                             string oldLoVar2 = $"_sl_old_lo_{target.Name}";
-                             string oldHiVar2 = $"_sl_old_hi_{target.Name}";
-                             string prefix2 = valWgslType == "emu_u64" || value.IsUnsigned ? "u64" : "i64";
-
-                             AppendLine($"// i64 {value.Kind}: spinlock on {lockName}");
-                             AppendLine($"loop {{");
-                             PushIndent();
-                             AppendLine($"let _sl_cas_{target.Name} = atomicCompareExchangeWeak(&{lockName}[{lockIdx}], 0u, 1u);");
-                             AppendLine($"if (_sl_cas_{target.Name}.exchanged) {{");
-                             PushIndent();
-                             // Critical section: read both halves, compute, write if needed
-                             AppendLine($"let {oldLoVar2} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar})]);");
-                             AppendLine($"let {oldHiVar2} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar}) + 1u]);");
-                             AppendLine($"let _sl_old_{target.Name} = {valWgslType}({oldLoVar2}, {oldHiVar2});");
-                             if (value.Kind == global::ILGPU.IR.Values.AtomicKind.Exchange)
-                             {
-                                 // Exchange: unconditionally write new value
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {val}.x);");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y);");
-                             }
-                             else
-                             {
-                                 // Min/Max: compare and conditionally write
-                                 string cmpFn = value.Kind == global::ILGPU.IR.Values.AtomicKind.Max
-                                     ? $"{prefix2}_gt" : $"{prefix2}_lt";
-                                 AppendLine($"if ({cmpFn}({val}, _sl_old_{target.Name})) {{");
-                                 PushIndent();
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {val}.x);");
-                                 AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y);");
-                                 PopIndent();
-                                 AppendLine($"}}");
-                             }
-                             AppendLine($"{target} = _sl_old_{target.Name};");
-                             // Release lock
-                             AppendLine($"atomicStore(&{lockName}[{lockIdx}], 0u);");
-                             AppendLine($"break;");
-                             PopIndent();
-                             AppendLine($"}}");
-                             PopIndent();
-                             AppendLine($"}}");
-                         }
-                     }
+                     GenerateLocked64BitAtomic(value, target.ToString(), val.ToString(), valWgslType, ptrStr, baseIdxVar, lockName);
                  }
-                 else
+                 else if (value.Kind is global::ILGPU.IR.Values.AtomicKind.And or global::ILGPU.IR.Values.AtomicKind.Or or global::ILGPU.IR.Values.AtomicKind.Xor)
                  {
-                     // Exchange on i64/f64: uses the same spinlock pattern
-                     var lockKey2 = (emulInfo.ParamIndex, emulInfo.FieldIdx);
-                     if (!_lockBufferNames.TryGetValue(lockKey2, out var lockName2))
-                         throw new System.InvalidOperationException($"No lock buffer for param{emulInfo.ParamIndex} field{emulInfo.FieldIdx} - ScanForAtomicUsage should have detected i64 Exchange");
-                     string lockIdx2 = $"u32({baseIdxVar}) / 2u";
-                     string oldLoVar3 = $"_sl_old_lo_{target.Name}";
-                     string oldHiVar3 = $"_sl_old_hi_{target.Name}";
-
-                     AppendLine($"// i64 Exchange: spinlock on {lockName2}");
+                     // Bitwise atomics on emulated i64: two independent 32-bit atomics, there is no carry between the halves
+                     string atomicOp = value.Kind switch
+                     {
+                         global::ILGPU.IR.Values.AtomicKind.And => "atomicAnd",
+                         global::ILGPU.IR.Values.AtomicKind.Or => "atomicOr",
+                         _ => "atomicXor",
+                     };
+                     string oldLoVar = $"_emu64_old_lo_{target.Name}";
+                     string oldHiVar = $"_emu64_old_hi_{target.Name}";
+                     AppendLine($"let {oldLoVar} = {atomicOp}(&(*{ptrStr})[u32({baseIdxVar})], {val}.x);");
+                     AppendLine($"let {oldHiVar} = {atomicOp}(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y);");
+                     AppendLine($"{target} = {valWgslType}({oldLoVar}, {oldHiVar});");
+                 }
+                 else if (value.Kind == global::ILGPU.IR.Values.AtomicKind.Add && valWgslType != "emu_f64")
+                 {
+                     // i64 atomicAdd: lock-free CAS loop on lo half + atomicAdd on hi half.
+                     // CAS on lo serializes low-half updates. atomicAdd on hi is commutative,
+                     // so concurrent carries produce the correct result regardless of order.
+                     string oldLoVar = $"_emu64_old_lo_{target.Name}";
+                     string newLoVar = $"_emu64_new_lo_{target.Name}";
+                     string carryVar = $"_emu64_carry_{target.Name}";
+                     string casResVar = $"_emu64_cas_{target.Name}";
+                     AppendLine($"// i64 atomicAdd: CAS-lo + atomicAdd-hi (lock-free)");
+                     AppendLine($"var {oldLoVar} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar})]);");
                      AppendLine($"loop {{");
                      PushIndent();
-                     AppendLine($"let _sl_cas_{target.Name} = atomicCompareExchangeWeak(&{lockName2}[{lockIdx2}], 0u, 1u);");
-                     AppendLine($"if (_sl_cas_{target.Name}.exchanged) {{");
+                     AppendLine($"let {newLoVar} = {oldLoVar} + {val}.x;");
+                     AppendLine($"let {carryVar} = select(0u, 1u, {newLoVar} < {oldLoVar});");
+                     AppendLine($"let {casResVar} = atomicCompareExchangeWeak(&(*{ptrStr})[u32({baseIdxVar})], {oldLoVar}, {newLoVar});");
+                     AppendLine($"if ({casResVar}.exchanged) {{");
                      PushIndent();
-                     AppendLine($"let {oldLoVar3} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar})]);");
-                     AppendLine($"let {oldHiVar3} = atomicLoad(&(*{ptrStr})[u32({baseIdxVar}) + 1u]);");
-                     AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar})], {val}.x);");
-                     AppendLine($"atomicStore(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y);");
-                     AppendLine($"{target} = {valWgslType}({oldLoVar3}, {oldHiVar3});");
-                     AppendLine($"atomicStore(&{lockName2}[{lockIdx2}], 0u);");
+                     AppendLine($"let _old_hi_{target.Name} = atomicAdd(&(*{ptrStr})[u32({baseIdxVar}) + 1u], {val}.y + {carryVar});");
+                     AppendLine($"{target} = {valWgslType}({oldLoVar}, _old_hi_{target.Name});");
                      AppendLine($"break;");
                      PopIndent();
                      AppendLine($"}}");
+                     AppendLine($"{oldLoVar} = {casResVar}.old_value;");
                      PopIndent();
                      AppendLine($"}}");
                  }
+                 else
+                     throw new System.InvalidOperationException($"No lock buffer for param{emulInfo.ParamIndex} field{emulInfo.FieldIdx} - ScanForAtomicUsage should have detected 64-bit {value.Kind}");
                  return;
             }
             
             base.GenerateCode(value);
         }
 
+        /// <summary>
+        /// The number of locks for the 64-bit elements of one parameter: the runtime binds 256 bytes, and the last five words
+        /// are the launch's (<see cref="PortionsPrologue"/>).
+        /// </summary>
+        internal const int NumLocksPerParameter = 59;
 
+        /// <summary>
+        /// So many threads of a launch with locks are on the GPU at once (<see cref="PortionsPrologue"/>).
+        /// </summary>
+        internal const int ThreadsPerPortion = 4096;
+
+        /// <summary>
+        /// The first lines of main in a kernel with locks. WebGPU promises nothing about the order in which the groups of a
+        /// launch get their turn. When there are more than the GPU has room for, Apple's GPUs can put one aside that holds a lock
+        /// while all others wait for it: 65,536 threads that wanted one element took 20 seconds on one Mac and never came back on
+        /// another. So the runtime sends the launch in portions, one after the other (WebGPUAccelerator.WriteLaunchPortions):
+        /// 262,144 threads and one element take 61 ms that way. Each group counts itself in the first lock buffer. As a portion
+        /// is over when the next one starts, the count tells which portion this is, and so the group's place in the whole launch.
+        /// The last group sets the count back for a replay of the launch (WebGPUDispatchPlan).
+        /// </summary>
+        private string PortionsPrologue(string lockName) =>
+            "    if (_ep_local_index == 0u) {\n" +
+            $"        let _started = atomicAdd(&{lockName}[{NumLocksPerParameter}], 1u);\n" +
+            $"        let _groups = vec3<u32>(atomicLoad(&{lockName}[{NumLocksPerParameter + 1}]), atomicLoad(&{lockName}[{NumLocksPerParameter + 2}]), atomicLoad(&{lockName}[{NumLocksPerParameter + 3}]));\n" +
+            $"        if (_started + 1u == _groups.x * _groups.y * _groups.z) {{ atomicStore(&{lockName}[{NumLocksPerParameter}], 0u); }}\n" +
+            $"        _launch_groups = _groups;\n" +
+            $"        _launch_portion = _started - _started % atomicLoad(&{lockName}[{NumLocksPerParameter + 4}]);\n" +
+            "    }\n" +
+            "    let _ep_num_workgroups = workgroupUniformLoad(&_launch_groups);\n" +
+            "    let _launch_group = workgroupUniformLoad(&_launch_portion) + _portion_group_id.x;\n" +
+            "    let _ep_group_id = vec3<u32>(_launch_group % _ep_num_workgroups.x, _launch_group / _ep_num_workgroups.x % _ep_num_workgroups.y, _launch_group / (_ep_num_workgroups.x * _ep_num_workgroups.y));\n" +
+            "    let _ep_global_id = _ep_group_id * workgroup_size + _ep_local_id;\n";
+
+        /// <summary>
+        /// So many threads of a group with numbers in a row go for a lock one after the other: a GPU runs up to 64 threads in
+        /// step. When several of them wait in one loop, the one that got the lock can be made to wait behind the loop for the
+        /// others, with its work, and the others wait for the lock: a launch of 1,000 threads never came back on a Mac. One of
+        /// them alone in the loop cannot be held up. It is also the fastest way, as 64 times fewer threads want the lock at
+        /// once: 5 ms for 12,000 threads and six elements.
+        /// </summary>
+        private const int NumThreadsInStep = 64;
+
+        /// <summary>
+        /// Emits an atomic operation on a 64-bit element, which WGSL has no atomic for, under one of the locks of its
+        /// parameter. All atomic functions of WGSL are relaxed: they put nothing in order between different memory cells
+        /// (the only functions that do are control barriers, which need uniform control flow). A thread that gets the lock
+        /// could still load the halves from before the last holder's stores; on Apple's GPUs it does. So the halves are read
+        /// and written by functions that read, change and write the memory at once and see its latest number, and the lock is
+        /// released with a number computed from what those returned: they are done by then. An even number is a free lock.
+        /// The loop waits with a function that changes the memory, too: a load could give an old number again and again.
+        /// </summary>
+        private void GenerateLocked64BitAtomic(
+            global::ILGPU.IR.Values.GenericAtomic value,
+            string target,
+            string operand,
+            string valWgslType,
+            string memory,
+            string baseIdxVar,
+            string lockName)
+        {
+            bool isDouble = valWgslType == "emu_f64";
+            string prefix = isDouble ? "f64" : valWgslType == "emu_u64" || value.IsUnsigned ? "u64" : "i64";
+            string lockVar = $"_sl_lock_{target}", lo = $"_sl_old_lo_{target}", hi = $"_sl_old_hi_{target}";
+            string old = $"_sl_old_{target}", seen = $"_sl_seen_{target}", stored = $"_sl_new_{target}";
+            string low = $"&(*{memory})[u32({baseIdxVar})]", high = $"&(*{memory})[u32({baseIdxVar}) + 1u]";
+
+            AppendLine($"// 64-bit {value.Kind}: under a lock of {lockName}");
+            // Min and Max change nothing when the element has a better number, as it has for most threads. Its high half
+            // tells that without a lock: the element had that number at some time, which is all that counts when nobody
+            // wants to know the old one
+            bool looksFirst = !value.Uses.HasAny
+                && value.Kind is global::ILGPU.IR.Values.AtomicKind.Min or global::ILGPU.IR.Values.AtomicKind.Max;
+            if (looksFirst)
+            {
+                string current = $"atomicLoad({high})", own = $"{operand}.y";
+                if (isDouble)
+                {
+                    // the high words of doubles are in the order of signed numbers once those of negative numbers are turned round
+                    AppendLine($"let _sl_high_{target} = vec2<u32>({current}, f64_to_ieee754_bits({operand}).y);");
+                    AppendLine($"let _sl_order_{target} = bitcast<vec2<i32>>(_sl_high_{target} ^ (vec2<u32>(bitcast<vec2<i32>>(_sl_high_{target}) >> vec2<u32>(31u)) >> vec2<u32>(1u)));");
+                    current = $"_sl_order_{target}.x";
+                    own = $"_sl_order_{target}.y";
+                }
+                else if (prefix == "i64")
+                {
+                    current = $"bitcast<i32>({current})";
+                    own = $"bitcast<i32>({own})";
+                }
+                AppendLine($"if ({current} {(value.Kind == global::ILGPU.IR.Values.AtomicKind.Max ? "<=" : ">=")} {own}) {{");
+                PushIndent();
+            }
+            string turn = $"_sl_turn_{target}";
+            AppendLine($"for (var {turn} = 0u; {turn} < {NumThreadsInStep}u; {turn}++) {{");
+            PushIndent();
+            AppendLine($"if ({turn} == local_index % {NumThreadsInStep}u) {{");
+            PushIndent();
+            AppendLine($"let {lockVar} = (u32({baseIdxVar}) / 2u) % {NumLocksPerParameter}u;");
+            AppendLine("loop {");
+            PushIndent();
+            AppendLine($"if ((atomicOr(&{lockName}[{lockVar}], 1u) & 1u) == 0u) {{");
+            PushIndent();
+            AppendLine($"let {lo} = atomicCompareExchangeWeak({low}, 0u, 0u).old_value;");
+            AppendLine($"let {hi} = atomicCompareExchangeWeak({high}, 0u, 0u).old_value;");
+            AppendLine($"let {old} = {(isDouble ? $"f64_from_ieee754_bits({lo}, {hi})" : $"{valWgslType}({lo}, {hi})")};");
+            AppendLine($"var {seen} = {lo} ^ {hi};");
+            string? condition = value.Kind switch
+            {
+                global::ILGPU.IR.Values.AtomicKind.Max => $"{prefix}_gt({operand}, {old})",
+                global::ILGPU.IR.Values.AtomicKind.Min => $"{prefix}_lt({operand}, {old})",
+                _ => null,
+            };
+            string result = value.Kind switch
+            {
+                global::ILGPU.IR.Values.AtomicKind.Add => $"{prefix}_add({old}, {operand})",
+                global::ILGPU.IR.Values.AtomicKind.And => $"({old} & {operand})",
+                global::ILGPU.IR.Values.AtomicKind.Or => $"({old} | {operand})",
+                global::ILGPU.IR.Values.AtomicKind.Xor => $"({old} ^ {operand})",
+                _ => operand,
+            };
+            if (condition != null)
+            {
+                AppendLine($"if ({condition}) {{");
+                PushIndent();
+            }
+            AppendLine($"let {stored} = {(isDouble ? $"f64_to_ieee754_bits({result})" : result)};");
+            AppendLine($"{seen} = atomicExchange({low}, {stored}.x) ^ atomicExchange({high}, {stored}.y);");
+            if (condition != null)
+            {
+                PopIndent();
+                AppendLine("}");
+            }
+            AppendLine($"{target} = {old};");
+            AppendLine($"atomicStore(&{lockName}[{lockVar}], {seen} << 1u);");
+            AppendLine("break;");
+            for (int i = 0; i < (looksFirst ? 5 : 4); i++)
+            {
+                PopIndent();
+                AppendLine("}");
+            }
+        }
 
         public override void GenerateCode(BinaryArithmeticValue value)
         {
             var target = Load(value);
             var left = Load(value.Left);
             var right = Load(value.Right);
-            string prefix = GetPrefix(value);
-
-            // Check if this is an emulated 64-bit operation
-            var leftType = TypeGenerator[value.Left.Type];
-            var rightType = TypeGenerator[value.Right.Type];
-            bool isEmulatedF64 = Backend.EnableF64Emulation && (leftType == "emu_f64" || rightType == "emu_f64");
-            bool isEmulatedI64 = Backend.EnableI64Emulation && (leftType == "emu_i64" || leftType == "emu_u64" || rightType == "emu_i64" || rightType == "emu_u64");
-            
-            // Fallback: check BasicValueType when emulation options are enabled.
-            // TypeGenerator may not return "emu_i64" for IR intermediate values (e.g., reduce accumulators).
-            if (!isEmulatedF64 && !isEmulatedI64)
-            {
-                if (Backend.EnableI64Emulation && value.BasicValueType == BasicValueType.Int64)
-                {
-                    isEmulatedI64 = true;
-                    leftType = value.IsUnsigned ? "emu_u64" : "emu_i64";
-                }
-                else if (Backend.EnableF64Emulation && value.BasicValueType == BasicValueType.Float64)
-                {
-                    isEmulatedF64 = true;
-                    leftType = "emu_f64";
-                }
-            }
-
-            if (isEmulatedF64)
-            {
-                // Use emu_f64 emulation functions
-                string? emulFunc = value.Kind switch
-                {
-                    BinaryArithmeticKind.Add => "f64_add",
-                    BinaryArithmeticKind.Sub => "f64_sub",
-                    BinaryArithmeticKind.Mul => "f64_mul",
-                    BinaryArithmeticKind.Div => "f64_div",
-                    BinaryArithmeticKind.Min => "f64_min",
-                    BinaryArithmeticKind.Max => "f64_max",
-                    BinaryArithmeticKind.Rem => "f64_rem",
-                    BinaryArithmeticKind.PowF => "f64_pow",
-                    BinaryArithmeticKind.Atan2F => "f64_atan2",
-                    BinaryArithmeticKind.CopySignF => "f64_copysign",
-                    _ => null
-                };
-
-                if (emulFunc != null)
-                {
-                    AppendLine($"{prefix}{target} = {emulFunc}({left}, {right});");
-                    return;
-                }
-                // Fall through to standard ops for unsupported kinds
-            }
-
-            if (isEmulatedI64)
-            {
-                // both operands widened from 32 bits: a 32 x 32 -> 64 multiply (TryWideningMultiplyExpr)
-                if (TryWideningMultiplyExpr(value) is string wideningMultiply)
-                {
-                    AppendLine($"{prefix}{target} = {wideningMultiply};");
-                    return;
-                }
-                // Use emu_i64 emulation functions
-                // NOTE: TypeGenerator returns "emu_i64" for BOTH long AND ulong, because ILGPU's
-                // BasicValueType enum has no UInt64 member (only Int64). Signedness is tracked
-                // by the arithmetic type, so we must also check value.IsUnsigned.
-                bool isUnsigned = leftType == "emu_u64" || rightType == "emu_u64" || value.IsUnsigned;
-                string? emulFunc = value.Kind switch
-                {
-                    BinaryArithmeticKind.Add => "i64_add",
-                    BinaryArithmeticKind.Sub => "i64_sub",
-                    BinaryArithmeticKind.Mul => isUnsigned ? "u64_mul" : "i64_mul",
-                    // `/` and `%` on the vec2<u32> divided the two words independently
-                    BinaryArithmeticKind.Div => isUnsigned ? "u64_div" : "i64_div",
-                    BinaryArithmeticKind.Rem => isUnsigned ? "u64_rem" : "i64_rem",
-                    BinaryArithmeticKind.And => "i64_and",
-                    BinaryArithmeticKind.Or => "i64_or",
-                    BinaryArithmeticKind.Xor => "i64_xor",
-                    BinaryArithmeticKind.Shl => "i64_shl",
-                    BinaryArithmeticKind.Shr => isUnsigned ? "u64_shr" : "i64_shr",
-                    BinaryArithmeticKind.Min => isUnsigned ? "u64_min" : "i64_min",
-                    BinaryArithmeticKind.Max => isUnsigned ? "u64_max" : "i64_max",
-                    _ => null
-                };
-
-                if (emulFunc != null)
-                {
-                    if (value.Kind == BinaryArithmeticKind.Shl || value.Kind == BinaryArithmeticKind.Shr)
-                    {
-                        // Shift amount should be u32
-                        AppendLine($"{prefix}{target} = {ConstantEmulatedShiftOrCall(emulFunc, left.ToString(), value.Right, right.ToString())};");
-                    }
-                    else
-                    {
-                        AppendLine($"{prefix}{target} = {emulFunc}({left}, {right});");
-                    }
-                    return;
-                }
-                // Fall through to standard ops for unsupported kinds
-            }
-
-            // Standard (non-emulated) path
-            if (value.Kind == BinaryArithmeticKind.PowF)
-            {
-                // WGSL pow(x, y) is undefined for x < 0 and returns NaN.
-                // Runtime-safe guard: always use pow(abs(x), y), then apply sign
-                // correction for odd integer exponents. Uses abs(y) % 2.0 instead of
-                // y % 2.0 because WGSL % is IEEE remainder (can be negative for neg y)
-                // while we need the "is odd" test to work for negative exponents too.
-                // Matches the WebGL GLSLCodeGenerator fix (rc.21, mod(y,2.0)>=1 path).
-                AppendLine($"{prefix}{target} = pow(abs({left}), {right}) * select(1.0, -1.0, ({left} < 0.0) && ((abs({right}) % 2.0) >= 1.0));");
-                return;
-            }
-            if (value.Kind == BinaryArithmeticKind.Min || value.Kind == BinaryArithmeticKind.Max || value.Kind == BinaryArithmeticKind.Atan2F)
-            {
-                string func = value.Kind switch
-                {
-                    BinaryArithmeticKind.Min => "min",
-                    BinaryArithmeticKind.Max => "max",
-                    BinaryArithmeticKind.Atan2F => "atan2",
-                    _ => "min"
-                };
-                // For unsigned integer min/max, WGSL's min()/max() are type-overloaded:
-                // min(i32, i32) is signed, min(u32, u32) is unsigned.
-                // When ILGPU flags the operation as unsigned, bitcast operands to u32
-                // and the result back to i32.
-                if (value.IsUnsigned && value.BasicValueType == BasicValueType.Int32
-                    && (value.Kind == BinaryArithmeticKind.Min || value.Kind == BinaryArithmeticKind.Max))
-                {
-                    AppendLine($"{prefix}{target} = bitcast<i32>({func}(bitcast<u32>({left}), bitcast<u32>({right})));");
-                }
-                else
-                {
-                    AppendLine($"{prefix}{target} = {func}({left}, {right});");
-                }
-                return;
-            }
-
-            // BinaryLogF: log(left) / log(right)
-            if (value.Kind == BinaryArithmeticKind.BinaryLogF)
-            {
-                AppendLine($"{prefix}{target} = {BinaryLogExpression(value, left.ToString(), right.ToString())};");
-                return;
-            }
-
-            // CopySign: WGSL has no copysign built-in.
-            if (value.Kind == BinaryArithmeticKind.CopySignF)
-            {
-                AppendLine($"{prefix}{target} = {CopySignExpression(left.ToString(), right.ToString())};");
-                return;
-            }
-
-            // When AND/OR/XOR operates on bool (Int1) operands, WGSL returns bool.
-            // If the IR result type is Int32, we must convert: select(0, 1, bool_expr)
-            if ((value.Kind == BinaryArithmeticKind.And ||
-                 value.Kind == BinaryArithmeticKind.Or ||
-                 value.Kind == BinaryArithmeticKind.Xor) &&
-                value.Left.BasicValueType == BasicValueType.Int1 &&
-                value.Right.BasicValueType == BasicValueType.Int1 &&
-                value.BasicValueType != BasicValueType.Int1)
-            {
-                // WGSL has no `^` on bool: XOR of two bools is `!=`
-                var boolOp = value.Kind == BinaryArithmeticKind.Xor ? "!=" : GetArithmeticOp(value.Kind);
-                AppendLine($"{prefix}{target} = select(0, 1, {left} {boolOp} {right});");
-                return;
-            }
-
-            // WGSL has no `^` on bool: XOR of two bools is `!=` (naga: "ExclusiveOr can't work with Bool"; SpawnDev.Codecs'
-            // VP9 ParseBlock emitted as a function, 2026-11-09)
-            var op = value.Kind == BinaryArithmeticKind.Xor
-                && value.Left.BasicValueType == BasicValueType.Int1 && value.Right.BasicValueType == BasicValueType.Int1
-                ? "!="
-                : GetArithmeticOp(value.Kind);
-
-            if (value.Kind == BinaryArithmeticKind.Shl || value.Kind == BinaryArithmeticKind.Shr)
-            {
-                // WGSL `i32 >> u32` is arithmetic (sign-extending) shift; `i32 << u32`
-                // pushing into the sign bit can also trigger validator UB. ILGPU stores
-                // uint as i32 (BasicValueType has no UInt32). For unsigned shift right,
-                // we MUST bitcast through u32 to get logical (zero-fill) shift; otherwise
-                // a high-bit-set uint like 0x80000000 shifts to 0xFFFF0000 instead of
-                // 0x00010000 — silently wrong.
-                //
-                // Tuvok's OpusRangeDecoderGpu_DecodeBitLogP_LogP15Mixed surfaced this on
-                // 2026-05-04: post-Init Normalize, libopus state.Rng = 0x80000000, then
-                // `s = r >> 15` returned 0xFFFF0000, flipping the first-bit decode result.
-                //
-                // For Shl, always cast through u32 to avoid signed-shift UB on high bits.
-                bool isInt32 = value.Left.BasicValueType == BasicValueType.Int32;
-                if (isInt32 && (value.IsUnsigned || value.Kind == BinaryArithmeticKind.Shl))
-                {
-                    AppendLine($"{prefix}{target} = bitcast<i32>(bitcast<u32>({left}) {op} u32({right}));");
-                }
-                else
-                {
-                    AppendLine($"{prefix}{target} = {left} {op} u32({right});");
-                }
-            }
-            else if ((value.Kind == BinaryArithmeticKind.Div || value.Kind == BinaryArithmeticKind.Rem)
-                && value.IsUnsigned
-                && value.Left.BasicValueType == BasicValueType.Int32
-                && !leftType.StartsWith("vec") && !rightType.StartsWith("vec"))
-            {
-                // Same bitcast pattern as Shr. WGSL `i32 / i32` and `i32 % i32` are
-                // SIGNED div/rem; for high-bit-set i32-as-uint operands they produce
-                // the wrong result. Tuvok's `OpusRangeDecoderGpu_DecodeUint_*` on
-                // WebGPU 2026-05-04: post-Init `state.Rng = 0x80000000` divided by
-                // `ft = 6u` should give `0x15555555` (unsigned), not `0xEAAAAAAB`
-                // (signed two's complement). Bitcast through u32 fixes both Div and
-                // Rem for any high-bit-set uint operand.
-                AppendLine($"{prefix}{target} = bitcast<i32>(bitcast<u32>({left}) {op} bitcast<u32>({right}));");
-            }
-            else if (value.Kind == BinaryArithmeticKind.Div && leftType == "f32" && rightType == "f32" && CorrectlyRoundedF32)
-            {
-                // correctly rounded, as .NET (WGSL allows 2.5 ulp; WGSLEmulationLibrary.F32CorrectlyRoundedFunctions)
-                AppendLine($"{prefix}{target} = _f32_div_rn({left}, {right});");
-            }
-            else if (value.Kind == BinaryArithmeticKind.Div && leftType == "f16" && rightType == "f16" && CorrectlyRoundedF32)
-            {
-                // native f16 division is not correctly rounded (1,160 of 4,096 quotients 1 ulp off .NET); .NET divides in
-                // float and rounds, which equals the correctly rounded f16 quotient (24 >= 2 * 11 + 2 bits)
-                AppendLine($"{prefix}{target} = f16(_f32_div_rn(f32({left}), f32({right})));");
-            }
-            else
-                AppendLine($"{prefix}{target} = {left} {op} {right};");
+            AppendLine($"{GetPrefix(value)}{target} = {BuildArithmeticExpression(value, left.ToString(), right.ToString())};");
         }
 
 
@@ -8181,113 +7442,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var target = Load(value);
             var left = Load(value.Left);
             var right = Load(value.Right);
-            var op = GetCompareOp(value.Kind);
-
-            string prefix = GetPrefix(value);
-
-            // Fix: Handle Vector vs Scalar comparison (e.g. vec2 >= i32)
-            string leftType = TypeGenerator[value.Left.Type];
-            string rightType = TypeGenerator[value.Right.Type];
-
-            // Check for emulated 64-bit compare
-            bool isEmulatedF64 = Backend.EnableF64Emulation && (leftType == "emu_f64" || rightType == "emu_f64");
-            bool isEmulatedI64 = Backend.EnableI64Emulation && (leftType == "emu_i64" || leftType == "emu_u64" || rightType == "emu_i64" || rightType == "emu_u64");
-
-            if (isEmulatedF64)
-            {
-                string? emulFunc = value.Kind switch
-                {
-                    CompareKind.LessThan => "f64_lt",
-                    CompareKind.LessEqual => "f64_le",
-                    CompareKind.GreaterThan => "f64_gt",
-                    CompareKind.GreaterEqual => "f64_ge",
-                    CompareKind.Equal => "f64_eq",
-                    CompareKind.NotEqual => "f64_ne",
-                    _ => null
-                };
-
-                if (emulFunc != null)
-                {
-                    // IEEE 754 unordered compare: NaN operand forces result TRUE
-                    // (except NotEqual which is already TRUE for NaN under ordered).
-                    // ILGPU's IR negation pass rewrites `clt + brfalse` as
-                    // `cge + brtrue` and toggles UnsignedOrUnordered to keep the
-                    // semantics. Backends that ignore the flag set bits for NaN
-                    // (DoubleNaNComparisonTest 2026-04-29).
-                    if (value.IsUnsignedOrUnordered && value.Kind != CompareKind.NotEqual)
-                    {
-                        AppendLine(
-                            $"{prefix}{target} = f64_is_nan({left}) | f64_is_nan({right}) | {emulFunc}({left}, {right});");
-                    }
-                    else
-                    {
-                        AppendLine($"{prefix}{target} = {emulFunc}({left}, {right});");
-                    }
-                    return;
-                }
-            }
-
-            if (isEmulatedI64)
-            {
-                // NOTE: TypeGenerator returns "emu_i64" for BOTH long AND ulong, because ILGPU's
-                // BasicValueType enum has no UInt64 member. Must also check value.IsUnsignedOrUnordered.
-                bool isUnsigned = leftType == "emu_u64" || rightType == "emu_u64" || value.IsUnsignedOrUnordered;
-                string? emulFunc = value.Kind switch
-                {
-                    CompareKind.LessThan => isUnsigned ? "u64_lt" : "i64_lt",
-                    CompareKind.LessEqual => isUnsigned ? "u64_le" : "i64_le",
-                    CompareKind.GreaterThan => isUnsigned ? "u64_gt" : "i64_gt",
-                    CompareKind.GreaterEqual => isUnsigned ? "u64_ge" : "i64_ge",
-                    CompareKind.Equal => "i64_eq",
-                    CompareKind.NotEqual => "i64_ne",
-                    _ => null
-                };
-
-                if (emulFunc != null)
-                {
-                    AppendLine($"{prefix}{target} = {emulFunc}({left}, {right});");
-                    return;
-                }
-            }
-
-            // Standard comparison:
-            bool leftIsVec = leftType.StartsWith("vec");
-            bool rightIsVec = rightType.StartsWith("vec");
-
-            // For unsigned integer comparisons, WGSL operators are type-sensitive:
-            // i32 < i32 is signed, u32 < u32 is unsigned.
-            // When ILGPU flags the comparison as unsigned, bitcast operands to u32.
-            bool needsUnsignedCast = value.IsUnsignedOrUnordered
-                && value.Left.BasicValueType == BasicValueType.Int32
-                && !leftIsVec && !rightIsVec
-                && value.Kind != CompareKind.Equal
-                && value.Kind != CompareKind.NotEqual;
-
-            bool isFloatScalar = value.Left.BasicValueType.IsFloat() && !leftIsVec && !rightIsVec;
-
-            if (needsUnsignedCast)
-            {
-                AppendLine($"{prefix}{target} = bitcast<u32>({left}) {op} bitcast<u32>({right});");
-            }
-            else if (isFloatScalar && NaNSafeCompare(value, $"{left}", $"{right}", leftType, rightType, op) is string compare)
-            {
-                AppendLine($"{prefix}{target} = {compare};");
-            }
-            else if (leftIsVec && !rightIsVec)
-            {
-                // vec op scalar -> all(vec op vec(scalar))
-                // Use vector type of the vector operand to splat the scalar
-                AppendLine($"{prefix}{target} = all({left} {op} {leftType}({right}));");
-            }
-            else if (!leftIsVec && rightIsVec)
-            {
-                // scalar op vec -> all(vec(scalar) op vec)
-                AppendLine($"{prefix}{target} = all({rightType}({left}) {op} {right});");
-            }
-            else
-            {
-                AppendLine($"{prefix}{target} = {left} {op} {right};");
-            }
+            AppendLine($"{GetPrefix(value)}{target} = {BuildCompareExpression(value, left.ToString(), right.ToString())};");
         }
         public override void GenerateCode(global::ILGPU.IR.Values.PointerCast value)
         {
@@ -8694,36 +7849,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine($"{res.Name} = {target};");
         }
 
-        private static string GetArithmeticOp(BinaryArithmeticKind kind)
-        {
-            switch (kind)
-            {
-                case BinaryArithmeticKind.Add: return "+";
-                case BinaryArithmeticKind.Sub: return "-";
-                case BinaryArithmeticKind.Mul: return "*";
-                case BinaryArithmeticKind.Div: return "/";
-                case BinaryArithmeticKind.Rem: return "%";
-                case BinaryArithmeticKind.And: return "&";
-                case BinaryArithmeticKind.Or: return "|";
-                case BinaryArithmeticKind.Xor: return "^";
-                case BinaryArithmeticKind.Shl: return "<<";
-                case BinaryArithmeticKind.Shr: return ">>";
-                default: throw new NotSupportedException($"Binary op {kind} not supported.");
-            }
-        }
-        private static string GetCompareOp(CompareKind kind)
-        {
-            switch (kind)
-            {
-                case CompareKind.Equal: return "==";
-                case CompareKind.NotEqual: return "!=";
-                case CompareKind.LessThan: return "<";
-                case CompareKind.LessEqual: return "<=";
-                case CompareKind.GreaterThan: return ">";
-                case CompareKind.GreaterEqual: return ">=";
-                default: throw new NotSupportedException($"Compare op {kind} not supported.");
-            }
-        }
         public override void GenerateCode(LoadFieldAddress value)
         {
             if (ResolveToParameter(value.Source) is global::ILGPU.IR.Values.Parameter param)
@@ -10630,7 +9755,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // that the header's normal exit leads to. Used for post-loop
                 // continuation (not body-break-specific intermediate blocks).
                 headerExitTarget = trueIsExit ? trueTarget : (falseIsExit ? falseTarget : null);
-                _currentLoopHeaderExitTarget = headerExitTarget;
                 exitInfo.HeaderExit = headerExitTarget;
                 if (headerExitTarget != null) exitInfo.NormalExit = headerExitTarget;
 
@@ -10907,7 +10031,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     + $"var {exitInfo.Flag} : i32 = 0;" + Environment.NewLine
                 : "");
 
-            _currentLoopHeaderExitTarget = null;
             return headerExitTarget;
         }
 

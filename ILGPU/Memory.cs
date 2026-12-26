@@ -22,7 +22,6 @@
 
 using ILGPU.Runtime;
 using ILGPU.Util;
-using System.Diagnostics;
 
 namespace ILGPU
 {
@@ -59,7 +58,7 @@ namespace ILGPU
             where T : unmanaged
             where TStride : struct, IStride1D
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 extent.X >= 0,
                 "Extent out of bounds");
 
@@ -89,7 +88,7 @@ namespace ILGPU
             where T : unmanaged
             where TStride : struct, IStride2D
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 Bitwise.And(extent.X >= 0, extent.Y >= 0),
                 "Extent out of bounds");
 
@@ -119,7 +118,7 @@ namespace ILGPU
             where T : unmanaged
             where TStride : struct, IStride3D
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 Bitwise.And(extent.X >= 0, extent.Y >= 0, extent.Z >= 0),
                 "Extent out of bounds");
 
@@ -164,7 +163,7 @@ namespace ILGPU
             where T : unmanaged
             where TStride : struct, IStride1D
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 extent.X >= 0,
                 "Extent out of bounds");
 
@@ -194,7 +193,7 @@ namespace ILGPU
             where T : unmanaged
             where TStride : struct, IStride2D
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 Bitwise.And(extent.X >= 0, extent.Y >= 0),
                 "Extent out of bounds");
 
@@ -224,7 +223,7 @@ namespace ILGPU
             where T : unmanaged
             where TStride : struct, IStride3D
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 Bitwise.And(extent.X >= 0, extent.Y >= 0, extent.Z >= 0),
                 "Extent out of bounds");
 

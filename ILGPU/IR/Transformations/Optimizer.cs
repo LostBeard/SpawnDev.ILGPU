@@ -70,6 +70,7 @@ namespace ILGPU.IR.Transformations
             builder.Add(new RedundantPhiElimination());
             builder.Add(new SSAConstruction());
             builder.Add(new RedundantPhiElimination());
+            builder.Add(new LowerNullTests());
             builder.Add(new DeadCodeElimination());
         }
 
@@ -218,6 +219,8 @@ namespace ILGPU.IR.Transformations
 
             // Converts local memory arrays into compile-time known structures
             builder.Add(new SSAStructureConstruction());
+            // Pointers in fields are values of their own now
+            builder.Add(new LowerNullTests());
             builder.Add(new DeadCodeElimination());
 
             // Infer all specialized address spaces

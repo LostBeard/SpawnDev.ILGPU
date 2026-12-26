@@ -110,11 +110,15 @@ namespace ILGPU.Algorithms.IL
             where TScanOperation : struct, IScanReduceOperation<T>
         {
             var sharedMemory = InclusiveScanImplementation<T, TScanOperation>(value);
+            T identity = default(TScanOperation).Identity;
+            // Nothing is before the only thread of a group of one
             boundaries = new ScanBoundaries<T>(
                 sharedMemory[0],
-                sharedMemory[Math.Max(0, Group.Dimension.Size - 2)]);
+                Group.Dimension.Size > 1
+                ? sharedMemory[Group.Dimension.Size - 2]
+                : identity);
             return Group.IsFirstThread
-                ? default(TScanOperation).Identity
+                ? identity
                 : sharedMemory[Group.LinearIndex - 1];
         }
 
@@ -133,6 +137,23 @@ namespace ILGPU.Algorithms.IL
                 sharedMemory[0],
                 sharedMemory[Group.Dimension.Size - 1]);
             return sharedMemory[Group.LinearIndex];
+        }
+
+        /// <summary cref="GroupExtensions.ExclusiveScanWithTotal{T, TScanOperation}(
+        /// T, out T)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            var sharedMemory = InclusiveScanImplementation<T, TScanOperation>(
+                value);
+            total = sharedMemory[Group.Dimension.Size - 1];
+            return Group.IsFirstThread
+                ? default(TScanOperation).Identity
+                : sharedMemory[Group.LinearIndex - 1];
         }
 
         /// <summary>

@@ -1,6 +1,203 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.99 (forks 2.4.55) - 2026-12-25
+
+- **Radix sort: eight bits per pass instead of two, on all backends but the CPU debug backend and WebGL**, which sort in other ways. 32-bit keys take 4 passes instead of 16. A pass counts the 256 kinds of elements in each group, scans the
+  counters, and moves every element once: it is read three times and written once for eight bits, before it was read and written twice for two. The groups sort small numbers in their shared memory, not the elements, so pairs and structures of
+  any size need no more of it. Each thread works on four elements at a time, in groups of up to 256 threads, because the scans over a group cost the same for one element per thread and for four; in long sorts a group works on four such blocks
+  with one set of counters. The working memory has another size: take it from `ComputeRadixSortTempStorageSize` as before; the size for the largest number of elements is enough for every smaller one (test `Algorithms_WorkingMemoryForMoreElements`). From 524,288 elements on each pass is submitted on its own in browsers, so that no command buffer gets long.
+  8,388,608 ints on an RTX 4070 take 2.3 ms on CUDA and 2.4 on OpenCL, pairs of ints 3.6 ms.
+- **WebGPU: `Reduce`, scans, radix sorts and random fills use up to 65,536 threads instead of 4,096.** They launch as many threads as the device says it has, and WebGPU does not tell; the guess was 16 processors with one group each, so
+  most of a larger GPU had nothing to do. On a Mac with an Apple GPU (Chrome), 5.4.98 against 5.4.99 for 8,388,608 ints: radix sort 1,957 ms and 11.3 ms, pairs 1,976 ms and 14.2 ms, scan 57 ms and 1.6 ms; for 1,048,576 ints: 247 ms and 1.8 ms, 7.5 ms and
+  0.6 ms (`AlgorithmCost_Report`). `Accelerator.NumMultiprocessors` is 64 and `MaxNumThreadsPerMultiprocessor` 1,024 now. `RNG` has more generators for it: the numbers of a seed are others than before on WebGPU.
+- **Scans take two launches and nothing else** on WebGPU, OpenCL and Velocity: between them they allocated a buffer, copied and submitted, for an order that launches of a stream have anyway. Each thread scans 16 consecutive elements between two
+  barriers, before it was one (on all backends but WebGL).
+- **New: `GroupExtensions.ExclusiveScanWithTotal`**, an exclusive scan over a group that also gives the group's total. It costs what the scan alone costs (on OpenCL one broadcast more); a scan and an `AllReduce` need twice the barriers. The
+  scans and `GroupExtensions.RadixSort` use it. Test `WarpGroupOperations_GroupsOfManySizes`.
+- **`MathF.Pow` with a third of the instructions and a smaller error**: at most 0.8 ulp off instead of 1.1, on WebGPU and on CUDA without NVIDIA's libdevice. On an RTX 40 about 105 machine instructions run for a call instead of about 330 (counted, not
+  timed). On the Mac with WebGPU a call takes 0.045 ns, before 0.263. On an RTX 2060 without libdevice 0.021 ns on CUDA, before 0.049, and 0.04 on WebGPU, before 0.18; 1.75 % of the results are not the nearest float, before 10.4 % (`x` from exp(-6) to exp(6), exponents
+  from -8 to 8).
+- **WebGPU and WebGL: a correctly rounded `/` in less than half the time**, and `MathF.Sqrt` in the same way. Both take the device's own result and correct it by its exact remainder. Before, a division was a long division in integers, and a
+  square root a loop over its 25 bits. Checked against .NET on 341 million values, subnormal ones included. A division on a Mac with an Apple GPU, 5.4.98 and now: 0.056 and 0.025 ns on WebGPU, 0.073 and 0.019 ns on WebGL
+  (`DivisionCost_CorrectlyRounded_Report`).
+- **`Log`, `Log2` and `Log10` without a division** on WebGPU, WebGL and CUDA without libdevice: a polynomial in its place, and errors that are a little smaller (at most 0.83, 0.85 and 0.82 ulp). On the same Mac with WebGPU a `Log` took
+  0.057 ns and takes 0.006, a `Log2` 0.058 and 0.007.
+- **`Exp`, `Sinh`, `Cosh`, `Asin` and `Acos` (for the most part) without a division, `Tanh` with one at most**, on WebGPU and on CUDA without libdevice (which has another `Exp`), and no less exact. Largest errors in ulp, before and now: `Exp` 0.90 and 0.88, `Sinh` 1.80 and
+  0.88, `Cosh` 1.33 and 0.99, `Tanh` 2.16 and 1.31, `Asin` 2.96 and 1.10, `Acos` 0.90 and 0.88. ns a call on the same Mac with WebGPU, 5.4.98 and now: `Exp` 0.066 and 0.007, `Sinh` 0.121 and 0.007, `Cosh` 0.106 and 0.007, `Tanh` 0.121 and 0.020,
+  `Asin` 0.115 and 0.010, `Acos` 0.102 and 0.015, and, by the new division alone, `Atan` 0.052 and 0.030, `Atan2` 0.086 and 0.056 (`MathCost_Report`).
+- **WebGPU: `Group.Barrier()` makes a group wait once, not twice.** WGSL has one barrier for shared memory and one for buffers, and each `Group.Barrier()` was written as both. The compiler now looks at the memory used before and after a barrier and writes the one
+  that is needed, both, or none. A group scan has 5 barriers instead of 8. On the Mac our sorts and scans gained less than the runs differ among themselves; other GPUs are not measured yet. Test `Barrier_OnlyTheMemoryThatNeedsIt`.
+- **Fixed: `Unique` gave wrong results on WebGPU, and none for large views.** Its groups waited for each other, which WebGPU does not promise to work: on a Mac 1,568 of 20,000 different numbers were left. One thread of a group collected the elements in shared
+  memory, too many for a million ints: WebGPU refused the shader, and OpenCL on a CPU ran out of resources. `Unique` is two launches now in which every thread works. On that Mac 65,536 ints take 0.29 ms instead of 9.1, and 8,388,608 take 1.3 ms. The working
+  memory holds the elements: take its size from `ComputeUniqueTempStorageSize` as before. Tests `Algorithms_Unique`, `Algorithms_WithoutElements`.
+- **Fixed: `Reduce` of `Half` on a stream of one's own.** Two of its three launches went to the default stream, so on CUDA and OpenCL nothing put them in order with the third. It also copied all elements to 32 bits first, in a buffer it left to the garbage
+  collector. The kernel loads the halves itself now, views with a stride work, too, and the result of nothing is the identity. Test `Algorithms_ReduceHalf`.
+- **Fixed: `MathF.Asin` was up to 2 ulp too large between 0.5 and 0.975**, on CUDA without libdevice and since 5.4.98 on WebGPU: it mixed the constants of two versions of fdlibm. Test `MathFunctions_All_Float_MatchHost`.
+- **`Round` without a number of digits is one instruction on CUDA** (`cvt.rni`); it was a routine with branches. On all backends it multiplied and divided by 1 before.
+- **Fixed: an exclusive scan of several rounds in groups of one thread** (`ExclusiveScanWithBoundaries` and `ExclusiveScanNextIteration`) counted elements twice on the CPU and Velocity. Test `WarpGroupOperations_GroupsOfOneAndTwoThreads`.
+- **WebGPU: reductions and scans of a group take about 32 steps instead of 255 in a group of 256 threads.** One thread combined all values while the others waited. Now blocks of 16 threads (32 in groups of more than 512) combine theirs at the same time, and one
+  thread the results of the blocks. `Reduce`, all scans and the radix sort use them. Sums of floats can differ in their last bits from before, because they are added in another order. Test `WarpGroupOperations_GroupsOfManySizes`.
+- **The algorithms take views without elements.** Sorting, scanning, transforming or filling nothing does nothing, as `Array.Sort` does; a reduction of nothing is the identity of its operation (0 for a sum), and `Unique`
+  finds 0 elements. Most of them threw an `ArgumentNullException`, and on WebGL some did not. A view without a buffer, such as that of a disposed buffer, still throws. Test `Algorithms_WithoutElements`.
+- **`CreatePermutation` works.** The working memory the library computed for it was too small for itself, so it threw on every backend; behind that, lengths that are not a multiple of the group size reached past the end
+  of the view, and groups of more than 1,024 threads lost elements. It now sorts random numbers together with the places of the elements and fetches them in that order: right for every length and element type. The size from
+  `ComputePermutationTempStorageSize` is larger than before. `ComputePermutationKernel2SharedMemorySize`, a detail of the old way, is gone. Test `Algorithms_Permutation`.
+- **`GroupExtensions.RadixSort` and `Permute`, `WarpExtensions.RadixSort` and `Permute`:** wrong for warps of 2 threads, and in a group for more warps than a warp has threads. The sort in a group needs only the elements
+  themselves in shared memory. Tests `Algorithms_SortInsideAGroup`, `_SortInsideAWarp`, `_PermuteInsideAGroup`, `_PermuteInsideAWarp`.
+- **Random integers from large ranges reach every value.** `RandomExtensions.Next` took a `float` (24 bits) for `long` and `ulong` ranges beyond 2^23 and a `double` for the small ones, the wrong way round; `int` ranges beyond
+  2^23 had the same gaps, and a range wider than the type's positive half overflowed. 64-bit ranges use no `double` any more. Ranges up to 2^23 give the numbers they gave before. Test `Algorithms_RandomRanges`.
+- `ComputeRadixSortPairsTempStorageSize` is right for more than 268 million pairs (an `int` overflowed), and the sizes of working memory for nothing are answered instead of refused.
+- **Views with a stride in the algorithms.** `Initialize`, `Sequence`, `Transform`, `Reduce`, the scans, the radix sorts and `CreatePermutation` took the length of the memory behind a view with a stride for its number of elements: with every third element in the view
+  they read and wrote two thirds past its end, and a scan refused a dense target that was long enough. A radix sort of such a view failed with "Cannot bind to the target method" when it was created. Test `Algorithms_ViewsWithAStride`.
+- **One shared value: `ref var x = ref SharedMemory.Allocate<T>();`** made an invalid shader on WebGPU. It is an array of length 1 for every backend now. Test `GroupModel_OneSharedValue`.
+- **Sparse matrices:** `CreateSparseMatrixShapeConverter` gave a longest row of 0 or never ended when the number of rows was no multiple of the group size, because the threads without a row left before a barrier.
+  Test `Algorithms_SparseMatrix`.
+- **Random numbers in warps of more than 128 threads** (OpenCL on processors, where a whole group is one warp): a third of the threads had the state of another thread, and gave the same numbers. Smaller warps give the numbers they gave
+  before. Test `Algorithms_RandomNumbers`.
+- **`ConcurrentStreamProcessor`** uses as many streams as it is told to: it took one per processor instead when that was more, and with one processor (as in a browser) it had none and threw. Test `Algorithms_ConcurrentStreams`.
+- **`AllocatePageLocked1D/2D/3D` and `CreatePageLockFromPinned` work in browsers**, as ordinary memory: a browser has no page locks. Test `Memory_PageLockedArrays_ToTheDevice`.
+- **The particle swarm optimizer (`PSO`) runs in browsers and on OpenCL.** It finds the best result of a group with shared memory and two barriers now, without operations of a warp. On WebGPU those made an invalid shader, and OpenCL has none for
+  a comparison of one's own. Test `Algorithms_Optimizer`.
+- **`WarpExtensions.Reduce`, `AllReduce` and the scans on WebGPU use shuffles between the threads of a subgroup** instead of shared memory and barriers of the whole group. Each warp can use them by itself now (`if (Warp.WarpIdx == 0)`), as on CUDA,
+  which was an invalid shader before; on Wasm, too, where it waited for ever for the other warps. WebGPU devices without subgroups still need all warps of the group. Test `WarpGroupOperations_SomeWarpsOnly`.
+- **Wasm: warps that take different numbers of steps.** A thread that had ended while another warp of its group went on never came back from its next call, so `RNG.FillUniform` and `CreatePermutation` hung until the
+  dispatcher gave up after two minutes; and a warp with fewer `Warp.Barrier()` steps than the others passed the next `Group.Barrier()` without waiting for them. Test `GroupModel_WarpsWithDifferentSteps`.
+- **Tables of constants in kernels:** `ReadOnlySpan<int> table = [2, 3, 5];`, `"text"u8`, a property `static ReadOnlySpan<byte> Table => [...]`, `stackalloc int[] { 1, 2, 3 }`, and constants for a `params ReadOnlySpan<T>`, for all number types
+  and enumerations. .NET reads them from the memory of the assembly; a kernel gets them as an array of the thread, filled once at its beginning. Spans of an array (`Span<int> s = array`, `array.AsSpan(1, 2)`) and `Fill`, `Clear`, `Reverse`,
+  `IndexOf`, `Contains` and `SequenceEqual` compile, too, and so do `CopyTo` and `TryCopyTo` (also within one array), `LastIndexOf`, `Count`,
+  `StartsWith`, `EndsWith`, `fixed (T* p = span)`, `MemoryMarshal.Cast` and `AsBytes`. New section in `Docs/kernels.md`.
+- **Arrays in structures, on all backends:** inline arrays (`[InlineArray(4)]`), which is also what C# makes of `Span<int> a = [x, y, z]` and of `params ReadOnlySpan<int>`, were structures with one element and wrong. Fixed buffers
+  (`fixed int V[4]`) did not work in WebGPU and WebGL kernels. Both can be variables, arguments, static readonly values and parts of a buffer. In a buffer, WebGPU and WebGL need a constant index, or a copy of the structure: `Docs/kernels.md`.
+- **Fixed: comparisons of addresses.** WebGPU and WebGL kernels compared places within each array: `a == b` was true for two arrays, and `p == null` for the address of a first element. Two pieces of memory that a
+  kernel knows to be different are never equal now, and an address of memory is never null, on all backends (CUDA and OpenCL can count from 0 in local memory, too). If two views are the same buffer is not known in a
+  shader: such a kernel is refused there. `Unsafe.AreSame`, `IsAddressLessThan`, `IsAddressGreaterThan`, `IsNullRef`, `array != null` and `fixed (int* p = array)` compile now. Tests `Pointers_LikeDotNet`, `Pointers_ComparedAcrossBuffers`.
+- **`null` pointers in kernels, on all backends:** `int* best = null; ... if (best == null || *p < *best) best = p;`, `flag ? p : null`, `null` as an argument or in a field, and `Unsafe.NullRef`. WebGPU and WebGL refused them, OpenCL C did not
+  compile, and the frontend failed on `flag ? p : null`. A pointer that can be null has a `bool` beside it now, because the number 0 is a good address of a thread's own memory on CUDA. New in `Docs/kernels.md`. Test `Pointers_Null`.
+- **Fixed (WebGPU): a kernel that uses all of the shared memory by itself did not compile** (32 KB: "workgroup storage exceeded") if a loop or an `if` with a barrier inside depends on a buffer. WGSL wants the decision of such a branch in a
+  shared variable, for which there was no room. It now borrows the first element of one of the kernel's shared arrays for that moment and puts it back. Test `SharedMemory_AllOfIt`.
+- **Pointers in fields of a structure can be moved** (`cursor.At++`): they were read as a number without a type. And a pointer chosen from two kinds of memory (a buffer or a local variable) has a type for both.
+- **Building a library with embedded shaders opens no graphics driver.** The precompiler initialized CUDA and OpenCL for every shader, although it only writes text: a build on a machine whose driver hung waited for ever. Test
+  `PrecompileWorkFolderTests.Context_OpensNoDriver`.
+- **Fixed: the prefix `unaligned.` in the code of a kernel** (C# writes it in front of the copy for `stackalloc int[] { 1, 2, 3 }`, .NET in `Unsafe.ReadUnaligned`): its alignment was read as an instruction, a 4 as "load argument 2". Such a kernel
+  did not compile, or loaded a value too many. An error of the original ILGPU, too.
+- **WebGPU, fixed: functions with shared memory of their own** (reductions, scans, your own helpers) took a field of one of their parameters for a field of the kernel's parameter with the same number: a shader the browser refuses
+  (`Optimizer`), or a wrong value. And an early `return` out of nested loops in such a function ran the code behind the loops. They are inlined like all other functions now, with one array for all calls as before.
+- **OpenCL, fixed: memory written as one type and read as another one** (`view.Cast<int, short>()`, pointers, `MemoryMarshal.Cast`) could give the old value: C compilers assume that two types never share memory. All pointers of a kernel say now
+  that they may. An error of the original ILGPU, too. Tests `Pointers_PartsOfABuffer`, `Spans_Casts`.
+- **OpenCL, fixed: dynamic shared memory of structures.** A kernel that read its length did not compile (`CL_BUILD_PROGRAM_FAILURE`), also in the original ILGPU. Test `Algorithms_Optimizer`.
+- **OpenCL, fixed: wrong values from kernels with dynamic shared memory, or with shared memory in a function that is not inlined, on CPU devices.** The pointer to that memory was one variable for all groups, so groups that ran at the
+  same time could use each other's memory (Intel's driver: 23 of 120 launches wrong). And `SharedMemory.Allocate<T>()` without a length did not compile in such a function.
+- **WebGPU:** the message about a shader the browser refuses shows the lines around the error.
+- **Velocity: `Warp.Barrier()` waits for the threads of its warp only.** It waited for the whole group, so warps that take different numbers of steps passed each other's barriers, and a `Group.Barrier()` behind them let threads
+  read shared memory too early. It costs nothing now, which makes random numbers (`RNGView.Next`) faster. Test `GroupModel_WarpsWithDifferentSteps`.
+- **Wasm:** `LongIndex2D` and `LongIndex3D` as kernel arguments. Test `GroupModel_ExplicitLaunch_FirstArgumentOfAnyType`.
+- **OpenCL without sub-groups (NVIDIA's driver): kernels that use `Warp` compile.** They ended in `CL_BUILD_PROGRAM_FAILURE` ("Unresolved extern function 'get_sub_group_size'"), and with them all of `RNG`, `CreatePermutation` and random fills.
+  On such a device a warp is one thread now: `Warp.WarpSize` and `Accelerator.WarpSize` are 1, and shuffles, broadcasts, reductions and scans of a warp give the thread its own value. The `AppContext` switch `ILGPU.OpenCL.NoSubGroups`
+  (`CLAccelerator.NoSubGroupsSwitch`) makes any OpenCL device such a one, for tests. Found by `Algorithms_RandomNumbers` and `Algorithms_Permutation` on an RTX 4070.
+- **WebGL: `float.MaxValue` and `float.MinValue` as constants of a kernel arrived as plus and minus infinity.** Nine decimal digits of the largest float are a little more than it (3.40282347E+38), and ANGLE makes infinity of a number above it. "Start with
+  `float.MinValue` and take the larger" gave infinity where there was nothing to take. Found by Tuvok with ONNX's pooling. Test `FloatLiterals_BitForBit`.
+- **CUDA: `InclusiveScanWithBoundaries` and `ExclusiveScanWithBoundaries` gave the sum of the first warp as the left boundary**, not the value of the group's first thread as on the CPU, WebGPU and Wasm (a fault of the original ILGPU). After an exclusive
+  scan OpenCL gave the neutral element there. It is the first thread's value on all backends now. Tests `WarpGroupOperations_GroupsOfManySizes` and `_GroupsOfOneAndTwoThreads`, which had not run on CUDA before.
+- **CUDA: a function that is not inlined and chooses between a view of shared memory and one of global memory read a wrong address.** The compiler left such a parameter "shared" inside of a view whose type said "generic", so the chosen
+  view was read with a generic access at the bare shared address: wrong values or an invalid address, without a message. A function that returns either of the two did not compile, and Debug builds of ILGPU stopped at every function that takes a view of
+  shared memory. The parameter is converted now, and stays shared where nothing else is mixed in: of 1,470 test kernels the PTX of all others is the same as before. In every version since March 2026. Found by compiling all test kernels for CUDA
+  without a GPU, which the workflow `shader-screen.yml` does from now on (`Screen --ptx`). Tests: `SharedViews_InAFunction_ChangePlaces`, `SharedViews_InAFunction_SharedOrGlobal`, `SharedViews_OneFunctionForSharedAndGlobal`.
+- **Fixed: a Debug build of ILGPU stopped at `if (CudaAsm.IsSupported)`** on CUDA and OpenCL with an internal compiler error. The packages are Release builds and were right.
+- **WebGPU: the same view for several parameters.** `multiply(n, target, source, source)` and kernels that work in place, `scale(n, data, data)`, were refused ("Storage buffer aliasing detected"), because WebGPU does not
+  take one buffer for two bindings that may be written. Such a launch gets a variant of the shader in which the two are one binding. Overlapping parts of a buffer are fine, too, when the kernel only reads them. Only a
+  write to one of two different parts that overlap is still refused. Tests `AliasedViews_*`.
+- **WebGPU: launches in a stream from `CreateStream()`.** Only the default stream's launches were submitted before a buffer was disposed or read by the host. With another stream the submit failed ("... is not held - it was disposed
+  while a dispatch still referenced it") or the host read a buffer before its launch. Test `Streams_WorkOfAnotherStreamIsSubmittedInTime`.
+- **WebGPU: working memory of a group taken as bytes and cast to one type** (`SharedMemory.AllocateDynamic<byte>()`, `Cast<T>()`), as `GroupExtensions.RadixSort` does it, compiles: it is declared as an array of that type. Several
+  types in one memory stay refused. Test `Algorithms_SortInsideAGroup`.
+- **WebGPU: `Atomic.Min`, `Max` and `Exchange` of `long`, `ulong` and `double`, and `Add` of `double`, lost updates on Apple's GPUs** when several threads worked on one element. WebGPU has no 64-bit atomics, so they work under a lock, and WGSL's
+  atomics order nothing between different memory cells: a thread with the lock could load the halves from before the last one's stores. They now go through functions that see the memory's latest number, and the lock is released when they are done.
+  Elements behind the 64th took a lock outside of the lock buffer, which only browsers that limit an index by themselves turned into one that is there. `Add`, `And`, `Or` and `Xor` of a parameter that has a lock take it, too. Found by the whole WebGPU suite on GitHub's Macs.
+- **WebGPU: kernels with 64-bit atomics under a lock could stop the GPU on Macs** when thousands of threads wanted a few elements (12,000 threads and six elements: 5 ms on one Mac, seconds or a lost device on others). Such a launch goes to the GPU in portions of 4,096
+  threads now, so that no group that holds a lock is put aside for others: 262,144 threads and one element take 61 to 110 ms, a million threads on 4,000 elements 7 ms instead of 16. Threads that the GPU runs in step go for a lock one after the other. And `Min` and `Max` without a used result look first whether they change anything. Tests `Atomic_64Bit_*`, docs `atomic-operations.md`.
+- **`MathF.Pow` of a negative subnormal number** is NaN (or has its sign, with an integer exponent) also on GPUs that compare such numbers as 0.
+- **WebGPU: `WebGPUDispatchPlan.ReplayTimedAsync` runs the plan on devices without timestamps, too.** It said that it cannot measure and launched nothing, so the results were those of the replay before.
+- **WebGL: emulated doubles keep their precision whatever else is in the shader.** A double is a sum of two floats there, and the second one is a rounding error. D3D's shader compiler (WebGL on Windows) may regroup the steps that compute it; then it is 0,
+  and the double has the precision of a float. Which steps it regroups changes with the rest of the shader: 5.4.97 was right in our tests, and a new logarithm in the same shader was enough to make `Acosh` and `Log1P` wrong. Now no step is left to the compiler or
+  the driver, as on Apple GPUs since 5.4.78. One heavy kernel with doubles took 33 s to compile instead of 26 (RTX 2060). Test `MathFunctions_WithoutILBody_Double_MatchHost` counts the right bits now, `F64Arithmetic_RandomOperands_KeepTheLowHalf` is new, and `browser-lanes.yml` runs WebGL's
+  tests with D3D's compiler, too.
+- **Fixed: kernels with scans, reductions and warp functions after `ReleaseCompilerCaches`.** After a release, a kernel with such a function did not compile if the function was new to the program, and the exception said nothing about the reason (a
+  `NullReferenceException`, or an `ArgumentNullException` for `key`). WebGPU, Wasm, OpenCL and Velocity did so, since 5.4.44. In a browser SpawnDev.ILGPU.ML releases the caches after the first run of a model, and SpawnDev.Codecs after loading its
+  kernels, so a second model or another kernel could fail there. The release forgets a backend's own compiled functions now, too: they refer to types that it drops. And an error in one of these functions is the error that a kernel's load throws.
+  Tests `Context_ClearCacheDefault_GroupAndWarpFunctionsCompileAfter` and `_SpecializedKernelWithGroupFunctions`.
+- **Shader schema version 14** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
+- Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
+- Depends on SpawnDev.SpawnJS 3.0.22 (was 3.0.14). The demo runs on ASP.NET Core 10.0.16 and SpawnDev.WebTorrent 4.2.27, which have security fixes.
+
+Known fault, in all versions so far: on Macs a constant of type `double` in a WebGPU kernel can be garbage in rare launches (1 in about 4,000 to 400,000) while something else draws. Fixed in the source of 5.4.100, which follows soon.
+
+Gates (passed / failed / skipped): development machine (RTX 4070), all lanes, 14259 / 0 / 1614. RTX 2060 without libdevice (Lore): CUDA 1307 / 0 / 139; WebGL 1094 / 1 / 349, where one test went over its time limit while the driver built
+its shaders for the first time (alone it takes 2.5 s; it is split in 5.4.100). On GitHub's machines, all without a failure: WebGPU on Metal 1302 and in Node on Linux 1305, OpenCL on PoCL 1273 and on Intel's CPU driver 1283, Velocity 1281, Wasm 1391,
+WebGL 1090, and 1090 on Direct3D's software renderer.
+SpawnDev.ILGPU.ML's ONNX operator tests, before the last fixes: WebGL 36 / 0, Intel's OpenCL 43 / 0 (Tuvok).
+
+## 5.4.98 (forks 2.4.54) - not published on its own, part of 5.4.99
+
+- **Velocity: a kernel that its vector code runs much slower than the processor's own code is found out inside its first wide launch, not after it.** Velocity measures both ways for wide
+  launches and keeps the faster one, but each measured launch ran to its end on one way: a step of the LZ4 compressor of SpawnDev.Codecs (256 threads of very different length in one loop) took 15.3 s
+  that way and 0.1 s the other. Now each launch while the choice is open begins with a trial: both ways run two of its first four blocks of threads. When Velocity is
+  slower by half, the rest of the launch goes the other way; when it is four times slower, all later launches do. The trials also overrule the measurements when a kernel works in rounds and one way got the full
+  rounds and the other the empty ones. One-dimensional launches only. `VelocityKernel.Trials` and `ChosenByTrial` show what happened. Tests `AdaptiveHostLaunch_*`. (Found and measured by Geordi)
+- **`Accelerator.GetLiveChildObjects()`**: the buffers, streams and kernels that still exist, for finding out what a program keeps or keeps creating. `NumberChildObjects` counts
+  the ones that are gone, too, until its list is cleaned up. Test `LiveChildObjects_AreThoseThatExist`. (Asked for by Tuvok)
+- **`AcceleratorStream.Flush()` and `Accelerator.Flush()` work on CUDA and OpenCL.** They did nothing there, because launches were taken to start as they are made. The drivers may collect
+  them, and Windows resets a device when one submission takes longer than two seconds, which a slow chip reaches with many launches in a row. Flush has them submitted without waiting: `clFlush`,
+  and on CUDA a query of the stream (nothing while a graph is captured, which a query would spoil). Tests `*_Flush_StartsTheWork`, `CudaGraph_FlushDuringACapture_LeavesTheGraphValid`.
+  (Asked for by Tuvok, measured by Worf)
+- **The shaders that a library carries in its DLL stay packed until one is needed.** They were stored as plain JSON, and the first use of any kernel of the library read all of them into strings,
+  those for other devices, too, which were kept for good. SpawnDev.Codecs 1.1.20 has 82 of them: 22 MB in its DLL, and 40 MB more as strings. Now each is packed by itself, 2.5 MB in all,
+  and unpacked when its kernel is compiled. Measured with those 82 in .NET WebAssembly (interpreted): the first use of a kernel reads 0.4 MB in 35 ms instead of 40 MB in 315 ms. A library gets this by building with this version; the JSON of older ones is still read. The resource's name is `SpawnDev.ILGPU.PrecompiledShaders.bin`
+  now. Tests `PrecompiledShaders_BundleFormat_RoundTrips`, `PrecompiledShaders_EmbeddedLibrary_UnpacksOnlyWhatIsUsed`. (Found by Lore)
+- **Shader schema version 11** (`CapabilityProfile.CurrentSchemaVersion`): shaders that an older version built into a library, or that a browser kept from an earlier visit, count as stale, because some of
+  them compute what is fixed below. Their kernels compile when they are first used until the library is built with this version.
+- **Pointers in kernels count as they do in C#.** `*(p + i)`, `p[-1]`, `p++`, `(byte*)p + 1`, `q - p`, pointers to structures, and `Unsafe.Add`, `Subtract`, `AddByteOffset`, `SubtractByteOffset` and `ByteOffset`.
+  C# compiles them to additions of bytes, and ILGPU divided the bytes by the size of the target: `((byte*)p)[1]` of an int pointer read byte 0, a structure whose size is no power of two was read at the wrong place,
+  and `q - p` did not compile. In the browser (WebGPU and WebGL have no pointers) indices, fields and shifts take their place, also for the bytes of a number, a float read as an int, and a pointer chosen at run time or moved in a
+  loop; what cannot be done there (writing a part of a number into a buffer) is refused with a clear message, where WebGL gave wrong numbers. Tests `Pointers_LikeDotNet`, `CudaAsm_GlobalAddress_FromAsPointer`.
+- **`stackalloc` in kernels**: an array like `new T[n]`, with a constant length.
+- **A wrong sub-view, index or stride on the host throws an exception.** These checks were `Trace.Assert` calls, and .NET ends the whole process when one fails, in release builds, too: `view.SubView(9)` of 8 elements
+  closed the program without a chance to catch it. Now they throw (`ArgumentOutOfRangeException`, `IndexOutOfRangeException`, `OverflowException` for the range of an int, `InvalidOperationException`). In a kernel they
+  stay debug assertions. `HostCheck` is public for your own code that runs in both places. `view.SubView(view.Length)`, the empty rest, is allowed, as with a span. Test `HostChecks_ThrowInsteadOfEndingTheProgram`.
+- **A launch with a negative size, or one over the range of an int, is refused by every backend.** In the browser it was not: `kernel(-5000000)` on WebGPU became a launch of thousands of millions of threads, and one over 2^32 + 16
+  threads ran the first 16. `new KernelConfig(new Index2D(-2, -3), ..)` was taken as 6 groups. Test `ImpossibleLaunch_Throws`.
+- **NEW: `System.Numerics` in kernels.** `Vector2`, `Vector3`, `Vector4`, `Quaternion`, `Plane`, `Matrix3x2` and `Matrix4x4`: about 350 constructors, operators and functions, from `new Vector3(x, y, z)` to `Matrix4x4.Invert` and `Quaternion.Slerp`, with the results of .NET. .NET computes them with vector instructions of the processor, which a kernel compiler cannot follow. Tests `Numerics_*`.
+- **NEW: record structures and value tuples can be compared in kernels.** `a == b`, `a != b`, `Equals` and `GetHashCode` of a `record struct`, `Equals` and `CompareTo` of a tuple, and `EqualityComparer<T>.Default` / `Comparer<T>.Default` written directly give the values of .NET (NaN equals NaN in `Equals`). C# compares the fields through these comparers, objects with virtual methods, so every `==` of a record was refused. A field whose type does not implement `IEquatable<T>` is refused with its name.
+- **NEW: type tests in generic kernels.** `typeof(T) == typeof(int)`, `value is int i`, a `switch` over types, `(float)(object)value`, `typeof(T).IsEnum` and `flags.HasFlag(x)`. The compiler knows the answers and removes the branches for other types before it looks at what they contain, so
+  .NET's own generic code works, too: the generic numbers (`T.CreateChecked(x)`, `T.Max(a, b)`, `T.PopCount(x)` with `INumber<T>` and `IBinaryInteger<T>`), `Nullable<T>.Value`, `Convert.ToInt32(x)`, and indexing and `foreach` of a `Span<T>` over `stackalloc`. Such a kernel ended in an internal error. Tests `Boxing_*`; [Generic Code](Docs/kernels.md#generic-code-5498).
+- **NEW: a `throw` in a kernel ends its method**, which returns the default value of its type, and its caller goes on. Before, a kernel was refused when it, or anything it called, contained a `throw`, reached or not. The code that creates the exception and its text is removed. With
+  `Context.Builder.Assertions()` it is an assertion that fails, and the CPU backend, which runs .NET code, throws. Test `Boxing_ThrowEndsTheMethod`; [Exceptions in Kernels](Docs/kernels.md#exceptions-in-kernels-5498).
+- **NEW: local functions that use variables of the method around them**, and `DateTime`, `TimeSpan` and other structures with an automatic layout, whose fields are where .NET really places them. Test `Records_AutomaticLayouts_LikeDotNet`.
+- **FIX (every backend): a wrong value after a call on a class without fields**, such as `EqualityComparer<T>.Default.Equals(a, b)` or `x.GetHashCode()` of a number, when another value waited on the evaluation stack across a branch, as in `f(x, x.GetHashCode(), a ? 1 : 2)`. ILGPU counted one value too few and
+  took the wrong one, or ended with a `NullReferenceException`. It checks the count at the end of every block now and refuses to go on when it is wrong. Tests `Records_*`. (An old fault of ILGPU itself)
+- **FIX: array literals in kernels.** `bool[] b = { true, false, true };` held wrong values on every backend: an element was true when it or one of the three values behind it was (an old fault of ILGPU itself). `new[] { 3, 1, 4 }` did not compile on WebGPU and WebGL ("unhandled IR value
+  type 'ArrayToViewCast'"), nor did `int[,] a = { { 1, 2 }, { 3, 4 } };`. Test `LocalArray_Literals_MatchDotNet`.
+- **FIX (WebGPU): `Asin`, `Acos` and `Atan` are accurate on every device.** They were WGSL's own functions, for which WGSL allows an error of up to 4096 ulp (`atan`) or 6.8e-5 (`asin`, `acos`): `MathF.Asin(0.5f)` was 0.52339 instead of 0.52360 on
+  Mesa's software driver. They are ILGPU's own functions now, like `Exp`, `Tanh`, `Pow` and `Atan2` since 5.4.75; `MathMode.Fast` keeps WGSL's. Tests `MathFunctions_*`.
+- **FIX (WebGPU): `Math.Min`, `Math.Max` and `Math.Clamp` of two `ulong` in a helper that is not inlined compared them as signed numbers**: `Math.Min(5UL, ulong.MaxValue)` was `ulong.MaxValue`. And the exclusive or of two bools (`a ^ b`) in such
+  a helper was written as WGSL's `^`, which knows no bools, so that the shader did not compile. In the kernel's own code both were right: ILGPU wrote arithmetic and comparisons in two places, which had to be mended separately. Both use the same code now.
+  **WebGL**: `/` and `%` of 64-bit integers, and `(Half)` of a `double`, in such a helper did not compile ("no matching overloaded function found").
+  Tests `Expressions_*_InFunctions_LikeDotNet`, the expressions of `Expressions_*` once more in functions of their own, and `RandomNested_*`, 64 random kernels with values that wait on the evaluation stack (`Scripts/ExpressionTests`).
+- **FIX (OpenCL): kernels that Intel's compiler refused.** The address of a structure inside a structure had the type of its first field ("incompatible pointer types"), and a comparison of two `Half` that is
+  true for NaN called `isunordered` with a `half` and a `float` ("ambiguous"). NVIDIA's compiler and PoCL take both. Found by running the tests with Intel's OpenCL driver for processors, which
+  `console-tests.yml` now does as well.
+- **FIX (Velocity): `true` in memory was the byte 255, not 1**, seen through a pointer to a local `bool` (`*(byte*)&flag`). Test `Pointers_LikeDotNet`.
+- **FIX: `ReconstructFromElementIndex` of the general strides.** It ignored the stride in 1D, divided the wrong coordinate in 2D and multiplied the strides in 3D. Test `Strides_General_ElementBackToIndex`.
+- **FIX: a buffer made from an array without elements (`Allocate1D(new T[0])`, and the ones for two and three dimensions) is a buffer like any other.** It had no memory at all: disposing of it threw a
+  `NullReferenceException`, and clearing the view of any empty buffer an `ArgumentNullException`. These are old faults of ILGPU. Such buffers of two and three
+  dimensions also keep their extents now (0 x 5 was 0 x 0), and extents with a 0 can be allocated: `Allocate2DDenseX<T>(new LongIndex2D(0, 5))` failed with "yStride out of range".
+  Tests `EmptyArray_*`. (Found by Tuvok)
+- **FIX (OpenCL on Linux): a null access or an integer division by zero stays an exception after Intel's driver for processors is loaded.** .NET makes these exceptions from signals. That driver installs
+  crash handlers of its own for the whole process when an accelerator is created and leaves them there: from then on such an exception ended the program, anywhere in it, even when it was caught.
+  ILGPU now puts .NET's handlers back after the calls that load or start a driver's compiler. PoCL does not do this. Test `OpenCL_NullAccessAndDivisionByZero_StayExceptions`. (Suspected by Tuvok, measured here)
+- **FIX (WebGL): the first argument of a grouped kernel can be of any type.** Unless it was an `Index1D`, `Index2D` or `Index3D` it was declared as an `int`: a `LongIndex1D`, `long`, `double`, `float` or structure in
+  that place did not compile. An old fault, found by the shader screen. Test `GroupModel_ExplicitLaunch_FirstArgumentOfAnyType`.
+
 ## 5.4.97 (forks 2.4.53) - 2026-12-25
 
 - **WebGPU: captured plans that stop on the device and go on where they stopped** (`WebGPUAccelerator.EnableStoppablePlansAsync`,

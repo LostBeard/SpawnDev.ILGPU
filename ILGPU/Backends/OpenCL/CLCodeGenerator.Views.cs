@@ -101,7 +101,7 @@ namespace ILGPU.Backends.OpenCL
                     statement.AppendCommand("(" + HalfPointerCast(ptrType));
                     statement.Append(source);
                     statement.AppendCommand(" + ");
-                    statement.Append(elementIndex);
+                    statement.AppendIndex(elementIndex);
                     statement.AppendCommand(")");
                 }
                 Bind(value, target);
@@ -164,7 +164,7 @@ namespace ILGPU.Backends.OpenCL
                     statement.AppendCommand(CLInstructions.AddressOfOperation);
                     statement.Append(source);
                     statement.AppendCommand("[(");
-                    statement.Append(elementIndex);
+                    statement.AppendIndex(elementIndex);
                     statement.AppendCommand(") >> 1]");
                 }
                 Bind(value, targetFp4);
@@ -189,7 +189,7 @@ namespace ILGPU.Backends.OpenCL
                     statement.AppendCommand(CLInstructions.AddressOfOperation);
                     statement.Append(source);
                     statement.AppendCommand("[(");
-                    statement.Append(elementIndex);
+                    statement.AppendIndex(elementIndex);
                     statement.AppendCommand(") >> 1]");
                 }
                 Bind(value, targetInt4);

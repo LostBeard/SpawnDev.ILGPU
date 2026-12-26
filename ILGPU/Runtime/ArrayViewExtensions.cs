@@ -15,7 +15,6 @@ using ILGPU.Resources;
 using ILGPU.Runtime.CPU;
 using ILGPU.Util;
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -60,7 +59,7 @@ namespace ILGPU.Runtime
         /// <param name="alignmentInBytes">The alignment in bytes.</param>
         private static void VerifyAlignmentInBytes<T>(int alignmentInBytes)
             where T : unmanaged =>
-            Trace.Assert(
+            HostCheck.Assert(
                 alignmentInBytes > 0 &
                 (alignmentInBytes % 2 == 0 | alignmentInBytes == 1),
                 "Invalid alignment in bytes");
@@ -638,7 +637,8 @@ namespace ILGPU.Runtime
             byte value)
             where TView : IContiguousArrayView
         {
-            if (!view.IsValid)
+            // Not IsValid: it is false for every view without elements
+            if (view.Buffer is null)
                 throw new ArgumentNullException(nameof(view));
             if (view.HasNoData())
                 return;
@@ -2398,18 +2398,12 @@ namespace ILGPU.Runtime
             if (data is null)
                 throw new ArgumentNullException(nameof(data));
 
-            if (data.Length < 1)
-            {
-                return new MemoryBuffer1D<T, Stride1D.Dense>(
-                    accelerator,
-                    ArrayView1D<T, Stride1D.Dense>.Empty);
-            }
-
             // Allocate the raw buffer
             var buffer = accelerator.Allocate1D<T>(data.Length);
 
             // Copy the data
-            buffer.View.CopyFromCPU(stream, data);
+            if (data.Length > 0)
+                buffer.View.CopyFromCPU(stream, data);
 
             return buffer;
         }
@@ -2528,7 +2522,7 @@ namespace ILGPU.Runtime
             where TOtherStride : struct, IStride2D
         {
             long size = stride.ComputeBufferLength(extent);
-            Trace.Assert(size <= Length, "Extent out of range");
+            HostCheck.Assert(size <= Length, "Extent out of range");
             var baseView = BaseView.SubView(0, size);
             return new ArrayView2D<T, TOtherStride>(
                 baseView,
@@ -2622,7 +2616,7 @@ namespace ILGPU.Runtime
             where TOtherStride : struct, IStride3D
         {
             long size = stride.ComputeBufferLength(extent);
-            Trace.Assert(size <= Length, "Extent out of range");
+            HostCheck.Assert(size <= Length, "Extent out of range");
             var baseView = BaseView.SubView(0, size);
             return new ArrayView3D<T, TOtherStride>(
                 baseView,
@@ -2741,7 +2735,7 @@ namespace ILGPU.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ArrayView2D<T, Stride2D.DenseX> AsDenseX()
         {
-            Trace.Assert(Stride.XStride == 1, "Incompatible dense stride");
+            HostCheck.AssertOperation(Stride.XStride == 1, "Incompatible dense stride");
             return new ArrayView2D<T, Stride2D.DenseX>(
                 BaseView,
                 Extent,
@@ -2755,7 +2749,7 @@ namespace ILGPU.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ArrayView2D<T, Stride2D.DenseY> AsDenseY()
         {
-            Trace.Assert(Stride.YStride == 1, "Incompatible dense stride");
+            HostCheck.AssertOperation(Stride.YStride == 1, "Incompatible dense stride");
             return new ArrayView2D<T, Stride2D.DenseY>(
                 BaseView,
                 Extent,
@@ -2827,7 +2821,7 @@ namespace ILGPU.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ArrayView3D<T, Stride3D.DenseXY> AsDenseXY()
         {
-            Trace.Assert(Stride.XStride == 1, "Incompatible dense stride");
+            HostCheck.AssertOperation(Stride.XStride == 1, "Incompatible dense stride");
             return new ArrayView3D<T, Stride3D.DenseXY>(
                 BaseView,
                 Extent,
@@ -2841,7 +2835,7 @@ namespace ILGPU.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ArrayView3D<T, Stride3D.DenseZY> AsDenseZY()
         {
-            Trace.Assert(Stride.ZStride == 1, "Incompatible dense stride");
+            HostCheck.AssertOperation(Stride.ZStride == 1, "Incompatible dense stride");
             return new ArrayView3D<T, Stride3D.DenseZY>(
                 BaseView,
                 Extent,

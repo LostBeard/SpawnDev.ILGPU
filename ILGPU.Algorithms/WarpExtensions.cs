@@ -105,7 +105,7 @@ namespace ILGPU.Algorithms
                 var key0 = key == 0 ? 1 : 0;
                 var key1 = 1 - key0;
 
-                for (int offset = 1; offset < Warp.WarpSize - 1; offset <<= 1)
+                for (int offset = 1; offset < Warp.WarpSize; offset <<= 1)
                 {
                     var partialKey0 = Warp.ShuffleUp(key0, offset);
                     var partialKey1 = Warp.ShuffleUp(key1, offset);
@@ -149,9 +149,9 @@ namespace ILGPU.Algorithms
             where T : unmanaged
             where TRandomProvider : unmanaged, IRandomProvider<TRandomProvider>
         {
-            int lane = (rngView.Next() & 0x7fffffc0) + Warp.LaneIdx;
+            int lane = (rngView.Next() & 0x7fffff80) + Warp.LaneIdx;
             lane = WarpExtensions.RadixSort<int, AscendingInt32>(lane);
-            var newLane = lane & 0x0000003F;
+            var newLane = lane & 0x0000007f;
             T newElement = default;
             for (int i = 0; i < Warp.WarpSize; i++)
             {

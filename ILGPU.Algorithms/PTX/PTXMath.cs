@@ -540,25 +540,46 @@ namespace ILGPU.Algorithms.PTX
 
         #region Round
 
-        /// <summary cref="XMath.RoundToEven(double)"/>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static double RoundToEven(double value) =>
-            XMath.RoundingModes.RoundToEven(value);
-
-        /// <summary cref="XMath.RoundToEven(float)"/>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float RoundToEven(float value) =>
-            XMath.RoundingModes.RoundToEven(value);
+        /// <summary>
+        /// Generates the rounding instruction for <see cref="XMath.RoundToEven(float)"/>
+        /// and <see cref="XMath.RoundToEven(double)"/>.
+        /// </summary>
+        public static void GenerateRoundToEven(
+            PTXBackend backend,
+            PTXCodeGenerator codeGenerator,
+            Value value)
+        {
+            var call = value.AsNotNullCast<MethodCall>();
+            var argument = codeGenerator.LoadPrimitive(call[0]);
+            var target = codeGenerator.AllocateHardware(value);
+            using var command = codeGenerator.BeginCommand(
+                call[0].BasicValueType == BasicValueType.Float64
+                ? "cvt.rni.f64.f64"
+                : "cvt.rni.f32.f32");
+            command.AppendArgument(target);
+            command.AppendArgument(argument);
+        }
 
         /// <summary cref="XMath.RoundAwayFromZero(double)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static double RoundAwayFromZero(double value) =>
-            XMath.RoundingModes.RoundAwayFromZero(value);
+        public static double RoundAwayFromZero(double value)
+        {
+            // value - truncated is exact
+            double truncated = XMath.Truncate(value);
+            return XMath.Abs(value - truncated) >= 0.5
+                ? truncated + Utilities.Select(value < 0.0, -1.0, 1.0)
+                : truncated;
+        }
 
         /// <summary cref="XMath.RoundAwayFromZero(float)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float RoundAwayFromZero(float value) =>
-            XMath.RoundingModes.RoundAwayFromZero(value);
+        public static float RoundAwayFromZero(float value)
+        {
+            float truncated = XMath.Truncate(value);
+            return XMath.Abs(value - truncated) >= 0.5f
+                ? truncated + Utilities.Select(value < 0.0f, -1.0f, 1.0f)
+                : truncated;
+        }
 
         #endregion
     }

@@ -71,10 +71,12 @@ namespace ILGPU.Runtime
         /// Submits all queued operations to the device WITHOUT waiting for them to finish.
         /// </summary>
         /// <remarks>
-        /// The "start the work, do not wait" counterpart to <see cref="Synchronize"/>. Desktop
-        /// streams (CPU, CUDA, OpenCL) submit work as it is enqueued, so the default is a no-op.
-        /// Browser streams (WebGPU, WebGL, Wasm) batch dispatches and override this to submit the
-        /// pending batch. All current streams submit synchronously.
+        /// The "start the work, do not wait" counterpart to <see cref="Synchronize"/>. A stream that
+        /// starts work as it is enqueued does nothing here. WebGPU collects dispatches in a command
+        /// encoder, and the drivers of CUDA (on Windows) and OpenCL may collect launches before they
+        /// hand them to the device: this has them submitted. It also bounds how much work one
+        /// submission holds, and Windows resets a device whose submission takes longer than two
+        /// seconds. All current streams submit synchronously.
         /// </remarks>
         public virtual void Flush() { }
 

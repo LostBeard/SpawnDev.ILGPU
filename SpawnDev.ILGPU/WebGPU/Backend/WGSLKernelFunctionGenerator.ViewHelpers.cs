@@ -201,12 +201,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         private bool TryEmitMonomorphizedHelperCall(MethodCall methodCall)
         {
             var callee = methodCall.Target;
-            // Inline-flagged helpers that allocate shared memory stay calls on purpose and are inlined at emission
-            // (InlineAddressParameterCalls); any other surviving call to a view / reference helper was kept by that
-            // pass as a function (a non-Inline helper, or an Inliner budget survivor)
-            if (!callee.HasImplementation || !WGSLFunctionGenerator.IsMonomorphizedViewHelper(callee)
-                || (_generatorArgs.HelperMethods.ContainsKey(callee)
-                    && global::ILGPU.IR.Transformations.InlineAddressParameterCalls.AllocatesShared(callee)))
+            // InlineAddressParameterCalls kept this call to a view / reference helper as a function (a non-Inline helper,
+            // or an Inliner budget survivor)
+            if (!callee.HasImplementation || !WGSLFunctionGenerator.IsMonomorphizedViewHelper(callee))
                 return false;
 
             var parameters = callee.Parameters;
@@ -289,8 +286,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var savedLets = new HashSet<string>(_emittedLetBindings);
             var savedLoops = _loops;
             var savedReturnMerge = _returnMerge;
-            var savedHeaderExit = _currentLoopHeaderExitTarget;
-            var savedLoopExits = _loopExitStack.ToArray();
             var savedHoisted = _hoistedPrimitives;
             var savedCrossBlockPointers = _crossBlockPointers;
             var savedCrossBlockPointerExprs = _crossBlockPointerExprs;
@@ -307,9 +302,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             declaredVariables.Clear();
             _emittedLetBindings.Clear();
             // varCounter keeps counting (never reset): names stay unique across the module, nested helpers included
-            _inlineCounter++;
-            _loopExitStack.Clear();
-            _currentLoopHeaderExitTarget = null;
             _returnMerge = null;
             _hoistedPrimitives = new HashSet<Value>();
             _crossBlockPointers = new HashSet<Value>();
@@ -463,10 +455,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             _emittedLetBindings.UnionWith(savedLets);
             _loops = savedLoops;
             _returnMerge = savedReturnMerge;
-            _currentLoopHeaderExitTarget = savedHeaderExit;
-            _loopExitStack.Clear();
-            for (int i = savedLoopExits.Length - 1; i >= 0; i--)
-                _loopExitStack.Push(savedLoopExits[i]);
             _hoistedPrimitives = savedHoisted;
             _crossBlockPointers = savedCrossBlockPointers;
             _crossBlockPointerExprs = savedCrossBlockPointerExprs;

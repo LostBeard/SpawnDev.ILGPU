@@ -12,7 +12,6 @@
 using ILGPU.Algorithms.Random.Operations;
 using ILGPU.Runtime;
 using System;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
@@ -191,7 +190,7 @@ namespace ILGPU.Algorithms.Random
             int providerIndex = groupOffset + warpIndex;
 
             // Access the underlying provider
-            Trace.Assert(
+            HostCheck.AssertOperation(
                 providerIndex < randomProviders.Length,
                 "Current warp does not have a valid RNG provider");
             return ref randomProviders[providerIndex];
@@ -408,7 +407,7 @@ namespace ILGPU.Algorithms.Random
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public RNGView<TRandomProvider> GetView(int numWarps)
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 numWarps > 0 && numWarps <= randomProvidersPerWarp.Length,
                 "Invalid number of warps");
             var subView = randomProvidersPerWarp.View.SubView(0, numWarps);

@@ -66,6 +66,14 @@ namespace PlaywrightMultiTest
                 args.Add("--enable-unsafe-swiftshader");
                 LogStatus("[PMT_SOFTWARE_GL] browser without GPU: --disable-gpu, WebGL on SwiftShader");
             }
+            // PMT_SOFTWARE_GL=d3d11: WebGL through ANGLE's Direct3D 11 path as on every Windows PC, on Windows' software
+            // renderer (WARP). SwiftShader never meets D3D's shader compiler (FXC), so what FXC makes of a shader showed only
+            // on a PC with a graphics card (a double lost its low half beside the logarithm helpers, gate of 5.4.99, 2026-12-25).
+            else if (Environment.GetEnvironmentVariable("PMT_SOFTWARE_GL") == "d3d11")
+            {
+                args.Add("--use-angle=d3d11-warp");
+                LogStatus("[PMT_SOFTWARE_GL] WebGL through Direct3D 11 on WARP: --use-angle=d3d11-warp");
+            }
             // Expose a TCP CDP endpoint so a run can be inspected WHILE it executes (live JS eval:
             // interop slot-table census, heap stats, console capture, screenshots).
             //
@@ -150,8 +158,15 @@ namespace PlaywrightMultiTest
 
             // Use event-based async reads to avoid pipe buffer deadlocks; every line resets the idle clock.
             long lastOutputTicks = Environment.TickCount64;
-            p.OutputDataReceived += (_, e) => { if (e.Data != null) Interlocked.Exchange(ref lastOutputTicks, Environment.TickCount64); };
-            p.ErrorDataReceived += (_, e) => { if (e.Data != null) Interlocked.Exchange(ref lastOutputTicks, Environment.TickCount64); };
+            var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            void OnLine(string? text)
+            {
+                if (text == null) return;
+                Interlocked.Exchange(ref lastOutputTicks, Environment.TickCount64);
+                if (text.Contains("error", StringComparison.OrdinalIgnoreCase) && !text.Contains(" 0 Error") && errors.Count < 20 && !errors.Contains(text.Trim())) errors.Enqueue(text.Trim());
+            }
+            p.OutputDataReceived += (_, e) => OnLine(e.Data);
+            p.ErrorDataReceived += (_, e) => OnLine(e.Data);
 
             var exitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             p.Exited += (_, _) => exitTcs.TrySetResult(true);
@@ -182,6 +197,9 @@ namespace PlaywrightMultiTest
                 // redirected stream handles. Use a short timed wait instead.
                 p.WaitForExit(5000);
                 LogStatus($"RunDotnetAsync: done PID={p.Id} exit={p.ExitCode}");
+                // Without them a failed publish was only "exit=1"
+                if (p.ExitCode != 0)
+                    foreach (var error in errors) LogStatus($"  {error}");
                 return p.ExitCode;
             }
             else
@@ -199,7 +217,7 @@ namespace PlaywrightMultiTest
         // Status file for diagnosing startup hangs
         private static readonly string StatusFile = Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "init_status.log");
-        private static void LogStatus(string msg)
+        internal static void LogStatus(string msg)
         {
             var tid = Environment.CurrentManagedThreadId;
             var isPool = Thread.CurrentThread.IsThreadPoolThread;
@@ -249,6 +267,11 @@ namespace PlaywrightMultiTest
             // add tests to _tests list based on the projects found. You can use the ProjectDetails to determine what kind of project it is and how to get the tests from it. For example, if it's a Blazor WASM project, you might want to start a Playwright instance and navigate to the app to get the tests. If it's a console app, you might want to run the exe with a specific argument to get the tests.
             foreach (var project in projects)
             {
+                if (IsLeftOut(laneFilter, project.AppProjectType))
+                {
+                    LogStatus($"{project.Name} is left out: PMT_LANES names none of its lanes.");
+                    continue;
+                }
                 if (project.AppProjectType == ProjectType.BlazorWasm)
                 {
                     var testableProject = new TestableBlazorWasm
@@ -1338,10 +1361,16 @@ namespace PlaywrightMultiTest
         /// with "free device memory fell to 0 MiB", and the same test passed 3 of 3 alone. They run in Phase C: last, alone, after the browser has closed.
         /// Tests named <c>*_DeviceExclusive</c> run there too (MaxBufferLength_AtTheLimitAllocatesAndBinds_DeviceExclusive: one
         /// buffer of the backend's whole per-buffer limit, up to 2 GiB on WebGPU, which concurrent lanes on the card must not race).
+        /// Tests that measure (<c>*_Report</c>, <c>*Benchmark*</c>) as well: beside another lane on the same card their times mean nothing.
         /// </summary>
         private static bool IsDeviceExclusive(ProjectTest t) =>
             (t.TestMethodName ?? t.Name).StartsWith("Tests_MemoryPressure_", StringComparison.Ordinal)
-            || (t.TestMethodName ?? t.Name).EndsWith("_DeviceExclusive", StringComparison.Ordinal);
+            || (t.TestMethodName ?? t.Name).EndsWith("_DeviceExclusive", StringComparison.Ordinal)
+            || IsMeasurement(t);
+
+        private static bool IsMeasurement(ProjectTest t) =>
+            (t.TestMethodName ?? t.Name).EndsWith("_Report", StringComparison.Ordinal)
+            || (t.TestMethodName ?? t.Name).Contains("Benchmark", StringComparison.Ordinal);
 
         /// <summary>
         /// The radix sorts on the two-lane Velocity accelerator: 17 tests, 28 % of the CPU lane's process time in the 5.4.79 gate
@@ -1377,6 +1406,18 @@ namespace PlaywrightMultiTest
             var env = Environment.GetEnvironmentVariable("PMT_LANES");
             if (string.IsNullOrWhiteSpace(env)) return null;
             return env.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        // The starts of the lane names that only one of the two test programs has. A run for lanes of one of them does not publish and start the other one:
+        // that takes minutes, and the desktop program opens every graphics driver of the PC.
+        private static readonly string[] BrowserLaneNames = { "WebGPU", "WebGL", "Wasm" };
+        private static readonly string[] DesktopLaneNames = { "Cuda", "CuRand", "NvJpeg", "OpenCL", "CPU", "Velocity", "Autolykos" };
+
+        /// <summary>True if PMT_LANES names lanes of the other test program only.</summary>
+        private static bool IsLeftOut(string[]? lanes, ProjectType type)
+        {
+            var others = type switch { ProjectType.BlazorWasm => DesktopLaneNames, ProjectType.Exe => BrowserLaneNames, _ => null };
+            return lanes is { Length: > 0 } && others != null && lanes.All(lane => others.Any(name => lane.StartsWith(name, StringComparison.OrdinalIgnoreCase)));
         }
 
         private static bool MatchesLane(string[]? lanes, string? testTypeName)
@@ -1474,8 +1515,8 @@ namespace PlaywrightMultiTest
             else if (blazor?.Page != null)
             {
                 var nonWasm = blazor.Tests.Where(t => t.TestTypeName != null && !IsWasm(t) && !IsDeviceExclusive(t)).ToList();
-                LogStatus($"Phase A browser non-Wasm lane: {nonWasm.Count} tests (sequential on shared page)");
-                phaseA.Add(RunLaneSequentialAsync(nonWasm, blazor));
+                LogStatus($"Phase A browser non-Wasm lanes: {nonWasm.Count} tests (sequential, each test class on a page of its own)");
+                phaseA.Add(RunBrowserLanesAsync(nonWasm, blazor));
             }
 
             await Task.WhenAll(phaseA).ConfigureAwait(false);
@@ -1495,8 +1536,8 @@ namespace PlaywrightMultiTest
                 // run: 671 Wasm tests all failed with that exact message once the crash hit).
                 // A fresh page for the isolated, memory-heavy Wasm phase gives it a clean heap.
                 //
-                // ONLY recycle here, at this one natural quiescent point (all of Phase A's work
-                // is fully drained) - NOT periodically mid-lane. A first attempt recycled every
+                // ONLY recycle here and between two test classes (RunBrowserLanesAsync), where all of the
+                // page's work is drained - NOT periodically mid-lane. A first attempt recycled every
                 // 500 tests DURING Phase A and that made things categorically worse: recycling
                 // while WebGPU resources from the immediately-preceding dispatches are still
                 // live crashed the browser CONTEXT itself (not just the page), and because that
@@ -1510,7 +1551,7 @@ namespace PlaywrightMultiTest
                 await RunLaneSequentialAsync(wasm, blazor).ConfigureAwait(false);
             }
 
-            // ── Phase C: tests that fill the GPU's memory, LAST and alone (see IsDeviceExclusive) ──
+            // ── Phase C: tests that fill the GPU's memory or measure times, LAST and alone (see IsDeviceExclusive) ──
             // Not between A and B: the browser's GPU process still held and released memory there, and the 5.4.64 gate failed
             // Tests_MemoryPressure_ReclaimsIdleMemoryBeforeAllocating in that slot too ("free device memory fell to 148 MiB"; 3 of 3 alone).
             // So any browser one runs while the page is up, then the browser CLOSES (Shutdown tolerates that), then the desktop ones run
@@ -1577,6 +1618,22 @@ namespace PlaywrightMultiTest
             }
         }
 
+        /// <summary>
+        /// Runs the browser tests class by class, each on a fresh page. A page's .NET heap never shrinks and ends at 2 GB: WebGPUTests, WebGPUNoSubgroupsTests
+        /// and WebGLTests shared one, the first two left it at 2 GB, and six large WebGL tests failed with OutOfMemoryException (gate of 5.4.99,
+        /// 2026-12-25). WebGLTests alone needs 775 MB.
+        /// </summary>
+        private async Task RunBrowserLanesAsync(List<ProjectTest> tests, TestableBlazorWasm blazor)
+        {
+            bool first = true;
+            foreach (var lane in tests.GroupBy(t => t.TestTypeName))
+            {
+                if (!first) await RecyclePageAsync(blazor).ConfigureAwait(false);
+                first = false;
+                await RunLaneSequentialAsync(lane.ToList(), blazor).ConfigureAwait(false);
+            }
+        }
+
         private async Task RunLaneSequentialAsync(List<ProjectTest> tests, TestableBlazorWasm blazor)
         {
             // Hard cap per browser test. A page whose JS thread is wedged never answers a Playwright evaluate (no timeout of
@@ -1584,9 +1641,10 @@ namespace PlaywrightMultiTest
             // IsBlazorErrorVisible after a Mono assertion). Above the 10-minute wait for the Run button so slow tests still finish.
             var hardTimeout = TimeSpan.FromSeconds(int.TryParse(Environment.GetEnvironmentVariable("PMT_BROWSER_TEST_TIMEOUT_SEC"), out var sec) && sec > 0 ? sec : 720);
             int done = 0;
+            double heap = 0;
             foreach (var t in tests)
             {
-                if (done++ % 200 == 0) await LogPageMemoryAsync(blazor, $"before test {done} of {tests.Count}, {t.Name}").ConfigureAwait(false);
+                if (done++ % 200 == 0) heap = await LogPageMemoryAsync(blazor, $"before test {done} of {tests.Count}, {t.Name}").ConfigureAwait(false);
                 // flat, not raised for a test that declares more of its own (TJ's rule, see ProjectTest.DeclaredTimeoutMs)
                 var testTimeout = hardTimeout;
                 var run = ExecuteAndCaptureAsync(t, blazor.Page);
@@ -1601,25 +1659,53 @@ namespace PlaywrightMultiTest
                 {
                     LogStatus($"{t.Name} left no result (page runtime dead) - recycling the page");
                     await RecyclePageAsync(blazor).ConfigureAwait(false);
+                    heap = 0;
                 }
+                else heap = await LogPageGrowthAsync(blazor, t.Name, heap).ConfigureAwait(false);
             }
         }
+
+        const string PageHeapScript = "() => globalThis.getDotnetRuntime?.(0)?.localHeapViewU8?.().byteLength ?? 0";
+
+        /// <summary>
+        /// Names the test that made the page's .NET heap grow, with what is still in use after a collection: a heap that grows
+        /// while little is in use is large arrays, one that grows with what is in use is memory somebody keeps. Returns the size.
+        /// </summary>
+        private static async Task<double> LogPageGrowthAsync(TestableBlazorWasm blazor, string test, double before)
+        {
+            try
+            {
+                var bytes = await blazor.Page.EvaluateAsync<double>(PageHeapScript).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                if (bytes <= before) return before;
+                LogStatus($"Page memory: .NET heap {before / (1024 * 1024):0} -> {bytes / (1024 * 1024):0} MB in {test}, in use after a collection {await PageMemoryInUseAsync(blazor).ConfigureAwait(false):0} MB");
+                return bytes;
+            }
+            catch
+            {
+                return before; // the page is gone or busy: the test's own result says so
+            }
+        }
+
+        private static async Task<double> PageMemoryInUseAsync(TestableBlazorWasm blazor) =>
+            await blazor.Page.EvaluateAsync<double>("() => (globalThis.pageMemoryInUse?.() ?? -1) / (1024 * 1024)")
+                .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
         /// <summary>
         /// Logs how large the page's .NET heap has become. All tests of a lane share one page, and the heap only grows (up to
         /// 2 GB): a test that keeps memory makes a later, larger one fail with OutOfMemoryException.
         /// </summary>
-        private static async Task LogPageMemoryAsync(TestableBlazorWasm blazor, string when)
+        private static async Task<double> LogPageMemoryAsync(TestableBlazorWasm blazor, string when)
         {
             try
             {
-                var bytes = await blazor.Page.EvaluateAsync<double>("() => globalThis.getDotnetRuntime?.(0)?.localHeapViewU8?.().byteLength ?? 0")
-                    .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                LogStatus($"Page memory: .NET heap {bytes / (1024 * 1024):0} MB ({when})");
+                var bytes = await blazor.Page.EvaluateAsync<double>(PageHeapScript).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                LogStatus($"Page memory: .NET heap {bytes / (1024 * 1024):0} MB, in use after a collection {await PageMemoryInUseAsync(blazor).ConfigureAwait(false):0} MB ({when})");
+                return bytes;
             }
             catch (Exception ex)
             {
                 LogStatus($"Page memory: not read, {ex.Message.Split('\n')[0]} ({when})");
+                return 0;
             }
         }
 

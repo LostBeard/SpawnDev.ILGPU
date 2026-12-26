@@ -36,33 +36,13 @@ var results = await buffer.CopyToHostAsync<float>();
 >
 > **Never call the synchronous `accelerator.Synchronize()` on a browser backend — it THROWS `NotSupportedException`** (the single Blazor thread cannot block-wait). Use `await SynchronizeAsync()` to wait, or `Flush()` to submit without waiting. (It blocks-until-done only on the desktop backends: CPU/CUDA/OpenCL.) See [async.md](async.md).
 
-## `throw` Not Supported in Kernels
+## Exceptions in Kernels
 
-The WGSL and GLSL transpilers cannot translate the IL `throw` instruction. If any code in your kernel (or methods it calls) contains a `throw`, compilation will fail.
+A `throw` does not refuse a kernel any more (5.4.98+), but no exception leaves one: **the method with the `throw` ends there, and returns the default value of its type.** What it did before the `throw` has
+happened. See [Writing Kernels](kernels.md#exceptions-in-kernels-5498). `try`, `catch` and `finally` are not supported, nor `using` and `foreach` over an `IDisposable` enumerator, which C# compiles to them.
 
-### Common Offenders
-
-Many `System.Math` methods contain implicit argument validation with `throw`. All browser backends (WebGPU, WebGL, Wasm) include **throw-free redirects** that handle the most common cases automatically:
-
-| Method | Contains `throw`? | Auto-redirected? | Notes |
-|--------|-------------------|:----------------:|-------|
-| `Math.Clamp(val, min, max)` | ✅ Yes | ✅ Yes | Remapped at the IL frontend to `IntrinsicMath.Clamp` (= `Max(Min(val, max), min)`) before inlining. Verified on all 6 backends. |
-| `Math.Round(x)` | ✅ Yes | ✅ Yes | Redirected to throw-free wrapper |
-| `Math.Truncate(x)` | ✅ Yes | ✅ Yes | Redirected to throw-free wrapper |
-| `Math.Sign(x)` | ✅ Yes | ✅ Yes | Redirected to throw-free wrapper |
-| `MathF.FusedMultiplyAdd` | ✅ Yes | ✅ Yes | Redirected to throw-free wrapper |
-| `XMath.Rsqrt(x)` | ✅ Yes | ✅ Yes | Redirected to throw-free wrapper |
-| `XMath.Rcp(x)` | ✅ Yes | ✅ Yes | Redirected to throw-free wrapper |
-| `MathF.Sin(x)` | ❌ No | — | Safe to use directly |
-| `MathF.Sqrt(x)` | ❌ No | — | Safe to use directly |
-| `Math.Min(a, b)` | ❌ No | — | Safe to use directly |
-| `Math.Max(a, b)` | ❌ No | — | Safe to use directly |
-
-> **Auto-redirects**: Two layers handle problematic .NET methods. (1) `Math.Clamp` (and `Math.Min`/`Max`/`Abs`) are remapped at the IL frontend by `RemappedIntrinsics` to their throw-free `IntrinsicMath` equivalents **before** the body is inlined — this is the robust path and works on all 6 backends (a backend-only redirect fires too late, after the frontend already tries to lower the `throw`). (2) `RegisterMathIntrinsics()` in each browser backend redirects the remaining cases (`Math.Round`, `Math.Truncate`, `Math.Sign`, `MathF.FusedMultiplyAdd`, `XMath.Rsqrt`/`Rcp`) at codegen time. You can use `Math.Clamp`, `Math.Round`, `Math.Truncate`, and `Math.Sign` directly in kernels.
-
-### General Rule
-
-Avoid calling any helper method that might throw exceptions. If you're not sure, check the .NET source for the method — if it contains `throw new ArgumentException(...)` or similar, it won't work unless a redirect is registered for it.
+The checks inside the functions of .NET follow the same rule: a function that throws for a wrong argument returns zero for it. The functions of `Math`, `MathF` and `XMath` are not affected: they are replaced by ILGPU's own versions on
+every backend, and `Math.Clamp(x, 5, 1)` is `Max(Min(x, 1), 5)`. Older versions refuse a kernel with a `throw`, also in a function it calls.
 
 ## No Reference Types in Kernels
 
@@ -235,7 +215,7 @@ Not all ILGPU features work on all backends:
 | i64 emulation | ✅ | ✅ | N/A (native) | N/A (native) | N/A (native) | N/A (native) |
 | ILGPU Algorithms | ✅⁴ | ⚠️³ | ✅⁵ | ✅ | ✅ | ✅ |
 
-¹ Requires device subgroup support. OpenCL shuffle needs `cl_intel_subgroups` (Intel) or `cl_khr_subgroup_shuffle` + `cl_khr_subgroup_shuffle_relative` (NVIDIA/AMD). Dynamically detected.  
+¹ Requires device subgroup support. OpenCL shuffle needs `cl_intel_subgroups` (Intel) or `cl_khr_subgroup_shuffle` + `cl_khr_subgroup_shuffle_relative` (NVIDIA/AMD). Dynamically detected. An OpenCL device without sub-groups (NVIDIA's driver) has warps of one thread: `Warp.WarpSize` is 1, and a shuffle gives the thread its own value.  
 ² Requires the adapter's `subgroups` feature  
 ³ Host-level only: `CreateRadixSort` / `CreateRadixSortPairs` (all key types), `CreateScan` and `CreateReduction` / `Reduce` run as shared-memory-free multi-pass dispatches. In-kernel group/warp algorithms and Histogram need shared memory or atomics and throw `UnsupportedKernelFeatureException`  
 ⁴ WebGPU: RadixSort, Scan, Reduce, Histogram fully supported and tested  

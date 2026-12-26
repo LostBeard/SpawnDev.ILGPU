@@ -202,6 +202,26 @@ namespace ILGPU.Algorithms.PTX
         }
 
         /// <summary>
+        /// Registers the rounding instruction (cvt.rni) for
+        /// <see cref="XMath.RoundToEven(float)"/> or its double version.
+        /// </summary>
+        private static void RegisterRoundToEven(
+            IntrinsicImplementationManager manager,
+            Type type) =>
+            manager.RegisterMethod(
+                AlgorithmContext.XMathType.GetMethod(
+                    nameof(XMath.RoundToEven),
+                    AlgorithmContext.IntrinsicBindingFlags,
+                    null,
+                    new[] { type },
+                    null)
+                    .ThrowIfNull(),
+                new PTXIntrinsic(
+                    PTXMathType,
+                    nameof(PTXMath.GenerateRoundToEven),
+                    IntrinsicImplementationMode.GenerateCode));
+
+        /// <summary>
         /// Registers an XMath replacement mapping using a redirect.
         /// </summary>
         /// <param name="manager">The current manager.</param>

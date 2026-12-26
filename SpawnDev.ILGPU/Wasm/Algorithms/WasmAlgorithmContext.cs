@@ -141,6 +141,11 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
                 manager,
                 GroupExtensionsType,
                 WasmGroupExtensionsType,
+                "ExclusiveScanWithTotal");
+            RegisterIntrinsicMapping(
+                manager,
+                GroupExtensionsType,
+                WasmGroupExtensionsType,
                 "ExclusiveScanNextIteration");
             RegisterIntrinsicMapping(
                 manager,

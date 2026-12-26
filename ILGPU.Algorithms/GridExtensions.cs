@@ -11,7 +11,6 @@
 
 using ILGPU.Runtime;
 using System;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU.Algorithms
@@ -189,8 +188,9 @@ namespace ILGPU.Algorithms
             var numParallelGroups = XMath.DivRoundUp(numDataElements, groupDim);
             var dimension = XMath.Min(gridDim, numParallelGroups);
 
-            numIterationsPerGroup =
-                XMath.DivRoundUp(numDataElements, dimension * groupDim);
+            numIterationsPerGroup = dimension > 0
+                ? XMath.DivRoundUp(numDataElements, dimension * groupDim)
+                : 0;
 
             return (dimension, groupDim);
         }
@@ -206,7 +206,7 @@ namespace ILGPU.Algorithms
             TBody body)
             where TBody : struct, IGridStrideKernelBody
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 paddedNumDataElements % Warp.WarpSize == 0L,
                 "Invalidly padded number of elements");
 

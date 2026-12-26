@@ -16,7 +16,7 @@
     assembly. Packaging:
       Content  (default) - wwwroot/_shaders/{manifest.json + per-kernel sidecars}, fetched at runtime with
                            SpawnDev.ILGPU.ShaderArtifactManifestLoader (Configure + TryWarmAsync / WarmAllAsync).
-      Embedded           - for LIBRARIES: one resource in the built DLL itself (SpawnDev.ILGPU.PrecompiledShaders.json).
+      Embedded           - for LIBRARIES: one resource in the built DLL itself (SpawnDev.ILGPU.PrecompiledShaders.bin).
                            SpawnDev.ILGPU registers it by itself the first time one of the DLL's kernels is looked up,
                            so consumers configure nothing (no fetch, works in workers). Added to both the output and the
                            intermediate (obj) assembly, so pack, ProjectReference consumers and incremental builds see it.

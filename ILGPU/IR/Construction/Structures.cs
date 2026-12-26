@@ -83,6 +83,25 @@ namespace ILGPU.IR.Construction
                     : CreateNull(location, type);
             }
             var instanceBuilder = CreateStructure(location, structureType);
+            if (typeInfo.NumElements > 1)
+            {
+                for (int i = 0; i < typeInfo.NumElements; ++i)
+                {
+                    Value element = CreateObjectValue(
+                        location,
+                        typeInfo.GetElement(instance, i));
+                    if (element.Type is StructureType elementType)
+                    {
+                        foreach (var (_, access) in elementType)
+                            instanceBuilder.Add(CreateGetField(location, element, access));
+                    }
+                    else
+                    {
+                        instanceBuilder.Add(element);
+                    }
+                }
+                return instanceBuilder.Seal();
+            }
             for (int i = 0, e = typeInfo.NumFields; i < e; ++i)
             {
                 AddUnusedFields(ref instanceBuilder, location);
@@ -655,10 +674,7 @@ namespace ILGPU.IR.Construction
         /// <param name="array">The array instance.</param>
         /// <returns>A reference representing the total 32-bit array length.</returns>
         public ValueReference CreateGetArrayLength(Location location, Value array) =>
-            Append(new GetArrayLength(
-                GetInitializer(location),
-                array,
-                CreateUndefined()));
+            CreateGetArrayLength(location, array, CreateUndefined());
 
         /// <summary>
         /// Creates a value to determine the length of an array with respect to a
@@ -671,11 +687,36 @@ namespace ILGPU.IR.Construction
         public ValueReference CreateGetArrayLength(
             Location location,
             Value array,
-            Value dimension) =>
-            Append(new GetArrayLength(
+            Value dimension)
+        {
+            // The lengths of an array are known where it is created. Conditions like that of
+            // `fixed (int* p = array)`, which checks for an empty array, are decided then.
+            if (array.Resolve() is NewArray newArray)
+            {
+                if (dimension.Resolve() is UndefinedValue)
+                {
+                    Value length = CreateConvertToInt32(location, newArray[0]);
+                    for (int i = 1, e = newArray.Nodes.Length; i < e; ++i)
+                    {
+                        length = CreateArithmetic(
+                            location,
+                            length,
+                            CreateConvertToInt32(location, newArray[i]),
+                            BinaryArithmeticKind.Mul);
+                    }
+                    return length;
+                }
+                if (dimension.Resolve() is PrimitiveValue index &&
+                    index.Int32Value >= 0 && index.Int32Value < newArray.Nodes.Length)
+                {
+                    return CreateConvertToInt32(location, newArray[index.Int32Value]);
+                }
+            }
+            return Append(new GetArrayLength(
                 GetInitializer(location),
                 array,
                 dimension));
+        }
 
         /// <summary>
         /// Creates a builder to compute an array element address.

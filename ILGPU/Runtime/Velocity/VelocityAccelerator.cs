@@ -20,6 +20,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -110,6 +111,11 @@ namespace ILGPU.Runtime.Velocity
             public int ChunkSize { get; set; }
 
             /// <summary>
+            /// Gets or sets the first thread: the start of chunk 0.
+            /// </summary>
+            public int FirstThread { get; set; }
+
+            /// <summary>
             /// Returns the dynamic shared memory length in bytes.
             /// </summary>
             public int DynamicSharedMemoryLengthInBytes { get; set; }
@@ -144,7 +150,7 @@ namespace ILGPU.Runtime.Velocity
                 intermediateState.SetupThreadGrid(DynamicSharedMemoryLengthInBytes);
 
                 // Invoke the actual kernel
-                int startIndex = index * ChunkSize;
+                int startIndex = FirstThread + index * ChunkSize;
                 int endIndex = Math.Min(startIndex + ChunkSize, UserSize);
                 EntryPointHandler.AsNotNull().Invoke(
                     intermediateState,
@@ -262,7 +268,8 @@ namespace ILGPU.Runtime.Velocity
         /// code; 0 disables it. Velocity runs each IR operation as a call into a warp-type helper with lane masks: right
         /// for wide launches, ~60x slower for a few threads that each run a long serial loop (measured 2026-11-09:
         /// 402.6 vs 6.7 ns per iteration of a one-thread bool-decoder loop; SpawnDev.Codecs' VP9 parse 1,105 vs 3.4 ms
-        /// per frame). Results are the same: both execute the kernel's semantics on the same host memory.
+        /// per frame). Results are the same: both execute the kernel's semantics on the same host memory. A kernel with a
+        /// <c>throw</c> always runs as vector code, since .NET would throw the exception.
         /// </summary>
         public int HostLaunchMaxThreads { get; set; } = 64;
 
@@ -384,14 +391,18 @@ namespace ILGPU.Runtime.Velocity
         /// <param name="velocityParameters">
         /// The current velocity kernel parameters.
         /// </param>
+        /// <param name="usesGroupSynchronization">True if the kernel contains barriers.</param>
+        /// <param name="kernel">The kernel (its trial of both paths, see <see cref="VelocityKernel.Trial"/>).</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void Run(
             KernelConfig userKernelConfig,
             RuntimeKernelConfig runtimeKernelConfig,
             VelocityEntryPointHandler entryPointHandler,
             VelocityParameters velocityParameters,
-            bool usesGroupSynchronization)
+            bool usesGroupSynchronization,
+            VelocityKernel kernel)
         {
+            var trial = kernel.TakeTrial();
             if (runtimeKernelConfig.IsEmpty)
                 return;
 
@@ -465,6 +476,22 @@ namespace ILGPU.Runtime.Velocity
 
                 // Compute num threads to launch
                 int totalSize = gridSize * groupSize;
+                executionEngine.FirstThread = 0;
+
+                // A trial: the host has run the first block and the fourth. Velocity runs the two between them,
+                // and when it is much slower, or the launch measures the host, the rest of the launch goes to the host, too
+                if (trial != null)
+                {
+                    RunTrialBlock(trial);
+                    if (kernel.HostWinsTrial(trial, userSize))
+                    {
+                        kernel.LaunchRestOnHost(trial, userSize);
+                        return;
+                    }
+                    executionEngine.FirstThread = VelocityKernel.TrialBlocks * trial.Block;
+                    executionEngine.ChunkSize = paddedChunkSize;
+                    totalSize -= VelocityKernel.TrialBlocks * trial.Block;
+                }
                 int numChunks = IntrinsicMath.DivRoundUp(totalSize, paddedChunkSize);
 
                 // Propagate changes to other threads
@@ -479,6 +506,26 @@ namespace ILGPU.Runtime.Velocity
                 // Free the current task sema
                 taskConcurrencyLimit.Release();
             }
+        }
+
+        /// <summary>
+        /// Runs and times Velocity's two blocks of a trial on one worker thread (its own method: the closure would cost every
+        /// launch an allocation in <see cref="Run"/>).
+        /// </summary>
+        private void RunTrialBlock(VelocityKernel.Trial trial)
+        {
+            executionEngine.FirstThread = trial.Block;
+            executionEngine.ChunkSize = 2 * trial.Block;
+            Thread.MemoryBarrier();
+            chunkRunner.Run(1, 1, (chunk, context) =>
+            {
+                // (compiling the kernel does not count)
+                long compiling = JitInfo.GetCompilationTime(currentThread: true).Ticks;
+                long start = Stopwatch.GetTimestamp();
+                executionEngine.Process(chunk, null, context);
+                trial.VelocitySeconds = Stopwatch.GetElapsedTime(start).TotalSeconds -
+                    (JitInfo.GetCompilationTime(currentThread: true).Ticks - compiling) / (double)TimeSpan.TicksPerSecond;
+            });
         }
 
         /// <summary>
@@ -610,6 +657,9 @@ namespace ILGPU.Runtime.Velocity
 
             // Tell the run method whether the kernel contains barriers
             emitter.EmitConstant(kernel.UsesGroupSynchronization ? 1 : 0);
+
+            // The kernel, for a trial of both paths
+            emitter.Emit(LocalOperation.Load, velocityKernel);
 
             // Launch kernel execution
             emitter.EmitCall(RunMethodInfo);

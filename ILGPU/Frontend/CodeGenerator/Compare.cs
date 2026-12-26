@@ -10,7 +10,10 @@
 // ---------------------------------------------------------------------------------------
 
 using ILGPU.IR;
+using ILGPU.IR.Types;
 using ILGPU.IR.Values;
+using ILGPU.Resources;
+using System;
 
 namespace ILGPU.Frontend
 {
@@ -51,8 +54,15 @@ namespace ILGPU.Frontend
         /// <param name="flags">The comparison flags.</param>
         private Value CreateCompare(CompareKind compareKind, CompareFlags flags)
         {
-            var right = Block.PopCompareValue(Location, ConvertFlags.None);
-            var left = Block.PopCompareValue(Location, ConvertFlags.None);
+            bool isArray = Block.PeekType(Location) is ArrayType;
+            var right = PopConditionValue();
+            if (isArray && Block.PeekType(Location) is ArrayType)
+            {
+                throw Location.GetNotSupportedException(
+                    ErrorMessages.NotSupportedCompareOrArithmeticValue,
+                    nameof(Array));
+            }
+            var left = PopConditionValue();
             return CreateCompare(
                 left,
                 right,
@@ -87,6 +97,13 @@ namespace ILGPU.Frontend
                 CompareFlags.UnsignedOrUnordered)
             {
                 convertFlags = ConvertFlags.SourceUnsigned;
+            }
+
+            // Addresses and native integers are compared as numbers
+            if (left.Type.IsPointerType || right.Type.IsPointerType)
+            {
+                left = PointerArithmetic.ToInt64(Builder, Location, left);
+                right = PointerArithmetic.ToInt64(Builder, Location, right);
             }
 
             // In IL a bool is the integer 0 or 1. It stays a bool here if the other

@@ -177,7 +177,7 @@ namespace ILGPU.Algorithms
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public readonly void Execute(LongIndex1D linearIndex)
             {
-                if (linearIndex >= Source.Length)
+                if (linearIndex >= Source.Extent.X)
                     return;
 
                 Target[linearIndex] = Transformer.Transform(Source[linearIndex]);
@@ -313,13 +313,9 @@ namespace ILGPU.Algorithms
                 TTransformer>();
             return (stream, source, target, transformer) =>
             {
-                if (!source.IsValid)
-                    throw new ArgumentNullException(nameof(source));
-                if (source.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(source));
-                if (!target.IsValid)
-                    throw new ArgumentNullException(nameof(source));
-                if (target.Length < source.Length)
+                bool isEmpty = source.IsEmpty(nameof(source));
+                target.IsEmpty(nameof(target));
+                if (target.Extent.X < source.Extent.X)
                 {
                     throw new ArgumentOutOfRangeException(
                         nameof(target),
@@ -328,9 +324,11 @@ namespace ILGPU.Algorithms
                             nameof(source),
                             nameof(target)));
                 }
+                if (isEmpty)
+                    return;
                 rawTransformer(
                     stream,
-                    source.Length,
+                    source.Extent,
                     new TransformImplementation<
                         TSource,
                         TSourceStride,

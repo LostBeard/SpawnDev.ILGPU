@@ -232,6 +232,24 @@ namespace ILGPU.Resources {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to {0} thrown in {1}.
+        /// </summary>
+        internal static string ThrowInKernel {
+            get {
+                return ResourceManager.GetString("ThrowInKernel", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The evaluation stack of &apos;{0}&apos; holds {1} values at the end of a block, but {2} are expected: please report this error.
+        /// </summary>
+        internal static string InvalidStackHeight {
+            get {
+                return ResourceManager.GetString("InvalidStackHeight", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Invalid IL Code.
         /// </summary>
         internal static string InvalidILCode {
@@ -660,6 +678,24 @@ namespace ILGPU.Resources {
         internal static string NotSupportedRecursiveProgram {
             get {
                 return ResourceManager.GetString("NotSupportedRecursiveProgram", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to A value of type &apos;{0}&apos; cannot be converted to an object in a kernel.
+        /// </summary>
+        internal static string NotSupportedBoxing {
+            get {
+                return ResourceManager.GetString("NotSupportedBoxing", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The type &apos;{0}&apos; does not implement {1}&lt;{0}&gt;: its values cannot be compared in a kernel.
+        /// </summary>
+        internal static string NotSupportedComparer {
+            get {
+                return ResourceManager.GetString("NotSupportedComparer", resourceCulture);
             }
         }
         

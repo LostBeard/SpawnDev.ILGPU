@@ -93,7 +93,7 @@ namespace ILGPU.Runtime
     /// <summary>
     /// A null/no-op page lock scope.
     /// </summary>
-    internal sealed class NullPageLockScope<T> : PageLockScope<T>
+    public sealed class NullPageLockScope<T> : PageLockScope<T>
         where T : unmanaged
     {
         /// <summary>

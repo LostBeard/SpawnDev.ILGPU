@@ -32,7 +32,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\SpawnDev.ILGPU\SpawnDev.ILGPU.csproj" />
-		<PackageReference Include="SpawnDev.WebTorrent" Version="4.2.8" />
+		<PackageReference Include="SpawnDev.WebTorrent" Version="4.2.27" />
 	</ItemGroup>
 
 </Project>

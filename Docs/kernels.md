@@ -94,7 +94,7 @@ kernel(length, aView, bView, prdView, new DelegateSpecialization<Func<float, flo
 
 - **Target method must be `static`.** Instance methods cannot be specialized.
 - **No captured locals.** A lambda that captures variables (`(x) => x + capturedScalar`) won't work — `DelegateSpecialization` resolves the target method by reflection and bakes that method's body in. There's no closure to carry the captured value. If you need a captured scalar, pass it as an explicit kernel parameter alongside the delegate.
-- **Target body follows kernel rules.** No `throw`, no `ref`/`out` on the delegate's signature itself, value types only. Helper methods called from the target body still follow `[MethodImpl(NoInlining)]` rules described above.
+- **Target body follows kernel rules.** No `try`, no `ref`/`out` on the delegate's signature itself, value types only. Helper methods called from the target body still follow `[MethodImpl(NoInlining)]` rules described above.
 
 ## Kernel Rules
 
@@ -105,8 +105,8 @@ These rules apply to all kernel code — they come from ILGPU's design and the c
 | Must be `static` (or a lambda) | Instance methods are not supported (except capturing lambdas) |
 | Must return `void` | Kernels don't return values — use output buffers |
 | First parameter is the index | `Index1D`, `Index2D`, or `Index3D` |
-| Value types only | No classes, no `string`, no reference types |
-| No `throw` | No backend supports exception handling in kernels |
+| Value types only | No classes, no `string`, no reference types. `System.Numerics` vectors and matrices are fine (5.4.98+) |
+| No `try`, `catch`, `finally` | No backend supports exception handling in kernels. A `throw` ends the method: [see below](#exceptions-in-kernels-5498) |
 | No recursion | GPU hardware doesn't support call stacks |
 | No heap allocation | No `new` of classes or strings inside kernels. Structs are fine, and so is a device-local array with a compile-time-constant length (`var acc = new float[16];`, `new float[3, 5]`), indexed by constants or runtime values, on all 6 backends (4.16.0+; several dimensions, `Length` and arrays created in a loop: 5.4.96+). It starts at zero every time it is created |
 
@@ -390,6 +390,39 @@ static void PhysicsKernel(Index1D index, ArrayView<float> positions, SimParams p
 }
 ```
 
+#### Record structs and tuples (5.4.98+)
+
+A `record struct` and a tuple are structs like any other, and kernels compare them as the host does:
+
+```csharp
+public readonly record struct Cell(int X, int Y, CellKind Kind);
+
+static void FindKernel(Index1D i, ArrayView<Cell> cells, ArrayView<int> found, Cell wanted)
+{
+    found[i] = cells[i] == wanted ? 1 : 0;
+}
+```
+
+`==`, `!=`, `with`, `Equals` and `GetHashCode` of records work, `Equals` and `CompareTo` of tuples, and `EqualityComparer<T>.Default` and `Comparer<T>.Default` in generic code. As in .NET, `Equals` (and so `==` of a record) takes NaN for equal to NaN, `==` of two floats does not. The type of every field has to implement `IEquatable<T>`: a field with a plain struct is refused with its name; make that struct a record, too.
+
+### Vectors, Quaternions and Matrices of `System.Numerics` (5.4.98+)
+
+`Vector2`, `Vector3`, `Vector4`, `Quaternion`, `Plane`, `Matrix3x2` and `Matrix4x4` work in kernels as they do on the host, on all backends:
+
+```csharp
+static void MoveKernel(Index1D i, ArrayView<Vector3> positions, ArrayView<Vector3> velocities, Matrix4x4 world, float step)
+{
+    positions[i] += velocities[i] * step;
+    if (positions[i].Length() > 8)
+        positions[i] = Vector3.Normalize(positions[i]) * 8;
+    positions[i] = Vector3.Transform(positions[i], world);
+}
+```
+
+The code is the one you know: a matrix is applied from the right (`v * M`), and nothing has to be transposed. Included are the constructors, operators, properties, `Dot`, `Cross`, `Length`, `Distance`, `Normalize`, `Lerp`, `Reflect`, `Clamp`, `Min`, `Max`, the functions per component (`Abs`, `Sin`, `Exp`, ...), `Transform`, `Slerp`, `Invert`, `Transpose` and the usual ways to create a matrix or quaternion. Not included are the projection, billboard, shadow and viewport matrices and `Matrix4x4.Decompose`: create those on the host and pass them as a parameter.
+
+Results differ from .NET in the last digits only, and `Min` and `Max` treat NaN as `MathF.Min` and `MathF.Max` do on the device. A `Vector3` takes 12 bytes in a buffer, as on the host.
+
 ### GpuMatrix4x4 — GPU-Friendly 4×4 Matrix
 
 SpawnDev.ILGPU includes `GpuMatrix4x4`, a GPU-friendly 4×4 matrix struct that auto-transposes from .NET's row-major `System.Numerics.Matrix4x4` to GPU column-major order. Use it for 3D transformations inside kernels:
@@ -436,7 +469,7 @@ static void TransformKernel(
 | `GpuMatrix4x4.TransformPoint(m, x, y, z, out rx, ry, rz)` | Applies rotation + translation |
 | `GpuMatrix4x4.TransformDirection(m, x, y, z, out rx, ry, rz)` | Applies rotation only (no translation) |
 
-> **Why not `System.Numerics.Matrix4x4`?** .NET uses row-major layout with `v * M` convention, while GPUs use column-major with `M * v`. `GpuMatrix4x4` handles this transpose automatically so your transforms work correctly on all backends.
+> **Or `System.Numerics.Matrix4x4`?** Before 5.4.98 its functions did not work in kernels. Now both do. .NET uses row-major layout with `v * M`; `GpuMatrix4x4` is for code written the way of shaders, column-major with `M * v`.
 
 ### ArrayView Parameters
 
@@ -511,6 +544,10 @@ to the log helpers (https://github.com/LostBeard/webgl-d3d11-tf-miscompile, NVID
 softmax cross-entropy returned NaN). pow and atan2 are GLSL helpers that follow .NET's special cases (atan2 1 ulp);
 exp / tanh / sinh / cosh / asin / acos / atan are GLSL's own, which on D3D are poor (asin(0) = 6.8e-5) until accurate
 GLSL versions replace them.
+
+**OpenCL** uses the driver's own functions, whose error differs from device to device: `MathF.Pow` was up to 2.3 ulp off on an RTX 2060, where CUDA and
+WebGPU, with ILGPU's own function, stay below 0.8 (5.4.99+). The OpenCL specification allows 16 ulp for `pow`
+and 5 for `tanh`, where Intel's CPU driver was 4 ulp off on one processor (AMD EPYC 7763) and within 3 on others.
 
 **`Min`, `Max` and `Clamp` with NaN.** On CUDA, OpenCL, WebGPU and WebGL they are the device's own instructions, and these leave a NaN out: `Math.Max(float.NaN, 1f)`
 is 1 on CUDA and OpenCL, and either on WebGPU and WebGL. .NET, and with it the CPU backend, Velocity and Wasm, returns NaN. Which of `0f` and `-0f` is the larger one
@@ -618,6 +655,131 @@ static void DynamicSharedKernel(ArrayView<int> data)
 var config = SharedMemoryConfig.RequestDynamic<int>(groupSize);
 kernel((gridDim, groupDim, config), data.View);
 ```
+
+## Pointers and `stackalloc` (5.4.98+)
+
+An `unsafe` kernel can use pointers as in C#, and `System.Runtime.CompilerServices.Unsafe` without them:
+
+```csharp
+static unsafe void PointerKernel(Index1D i, ArrayView<int> data, ArrayView<int> output)
+{
+    fixed (int* p = &data[0])
+    {
+        int sum = 0;
+        for (int* q = p; q < p + 4; q++) sum += *q;     // moved in a loop
+        byte second = ((byte*)(p + i))[1];              // a part of a number
+        output[i] = sum + second;
+    }
+    int* a = stackalloc int[8];                         // the same as new int[8], with a constant length
+}
+```
+
+`p + i`, `p[-1]`, `q - p`, pointers to structures and their fields, `Unsafe.Add`, `Subtract`, `AddByteOffset`, `SubtractByteOffset` and `ByteOffset` count as they do in .NET.
+
+WebGPU and WebGL have no pointers. ILGPU turns each address into the index of the view (or array, or local variable) it goes back to, so there:
+
+- a pointer chosen at run time must point into ONE view in all cases, or be `null` (5.4.99+);
+- a part of a number can be read everywhere, but written in local variables only: in a buffer, another thread could write the rest of the same number at the same time;
+- two addresses can be compared if they lie in one buffer or array, or if one of them lies in an array or variable of the kernel. Whether two views are the same buffer is not known there;
+- a position within a structure in a buffer must be known when the kernel is compiled: a field is, `data[i].V[3]` is (a fixed buffer or an inline array), `data[i].V[k]` with a variable `k` is not. Copy the structure into a variable first (see below).
+
+What is not possible is refused when the kernel is compiled (`UnsupportedKernelFeatureException`).
+
+`null` works on all backends since 5.4.99, for pointers and for references (`Unsafe.NullRef`, `Unsafe.IsNullRef`), also as a field of a structure or an argument:
+
+```csharp
+int* best = null;
+for (int* p = start; p < end; p++)
+    if (best == null || *p < *best) best = p;
+output[i] = best != null ? *best : -1;
+```
+
+A test for `null` reads a `bool` that ILGPU keeps beside such a pointer. Do not test it as a number (`(long)p == 0`): the first element of a buffer has the number 0 in a shader.
+
+## Spans and Tables of Constants (5.4.99+)
+
+`Span<T>` and `ReadOnlySpan<T>` work in kernels on all backends, over arrays of the kernel, `stackalloc`, and constants:
+
+```csharp
+static ReadOnlySpan<int> Primes => [2, 3, 5, 7, 11, 13];
+
+static void SpanKernel(Index1D i, ArrayView<int> output)
+{
+    ReadOnlySpan<byte> text = "table"u8;                // constants: an array of the thread, filled once
+    Span<int> work = stackalloc int[8];
+    work.Clear();
+    Primes[1..4].CopyTo(work[2..]);
+    work[..5].CopyTo(work[1..]);                        // places that overlap, as in .NET
+    Span<byte> bytes = MemoryMarshal.AsBytes(work);     // the same memory as bytes
+    bytes[12] += text[i % text.Length];
+    output[i] = work[3] + work.IndexOf(5) + Primes[i % Primes.Length];
+}
+```
+
+- Indices, ranges, `foreach`, `Slice`, `Length` and `fixed (T* p = span)`;
+- `CopyTo`, `TryCopyTo`, `Fill`, `Clear`, `Reverse`, `IndexOf`, `LastIndexOf`, `Contains`, `Count`, `SequenceEqual`, `StartsWith`, `EndsWith`, `AsSpan`;
+- `MemoryMarshal.Cast`, `AsBytes`, `CreateSpan`, `CreateReadOnlySpan`, `GetReference`.
+
+Every thread has its own copy of a table. A large one that many threads read belongs into a buffer. As everywhere in kernels there is no check of indices, and `CopyTo` into a span that is too short copies nothing and
+[ends the method](#exceptions-in-kernels-5498) instead of throwing.
+
+## Arrays in Structures (5.4.99+)
+
+Fixed buffers (`fixed int V[4]`) and inline arrays (`[InlineArray(4)]`) work on all backends: as variables, arguments, static readonly values and elements of a buffer, also inside other structures. C# makes inline arrays of collection expressions, so
+these work, too:
+
+```csharp
+[InlineArray(4)] public struct Four { int element; }
+public unsafe struct Block { public fixed int V[4]; public Four W; }
+
+static unsafe void Kernel(Index1D i, ArrayView<Block> data, ArrayView<int> output)
+{
+    var block = data[i];                    // a copy: with an index that is not a constant, WebGPU and WebGL need one
+    block.V[i % 4]++;
+    foreach (ref int w in block.W[1..3]) w = 0;
+    data[i] = block;
+    Span<int> sums = [block.V[0], i, 7];    // an inline array of three
+    output[i] = sums[i % 3] + data[i].W[2]; // a constant index needs no copy
+}
+```
+
+An inline array cannot have views as its elements.
+
+## Generic Code (5.4.98+)
+
+A kernel or helper can ask for its type, as on the host. The compiler knows the answer and removes the branches for other types, whatever they contain:
+
+```csharp
+static float Load<T>(T value) where T : unmanaged
+{
+    if (typeof(T) == typeof(Half)) return (float)(Half)(object)value;
+    if (value is int i) return i * (1f / 65536);
+    return value is float f ? f : throw new NotSupportedException($"{typeof(T)}");
+}
+```
+
+`typeof(T) == typeof(X)`, `value is X x`, `switch` over types, `(X)(object)value`, `typeof(T).IsEnum` / `IsValueType` / `IsPrimitive`, `flags.HasFlag(x)` and the type tests inside .NET's own generic code work, as in `T.CreateChecked(x)` of the generic
+numbers. An object that is kept, passed to a method or stored is refused: kernels have no objects.
+
+## Exceptions in Kernels (5.4.98+)
+
+No exception leaves a kernel. **A method that throws ends there and returns the default value of its type**; its caller goes on:
+
+```csharp
+static int Checked(int v)
+{
+    if (v < 0) throw new ArgumentOutOfRangeException(nameof(v), $"{v} is negative");   // returns 0 in a kernel
+    return v * 2;
+}
+```
+
+So code shared with the host keeps its checks, and has to handle such a value where it can occur in a kernel. `ArgumentOutOfRangeException.ThrowIfNegative(v)` and the other `ThrowIf...` methods do nothing in a kernel. The CPU backend (`AcceleratorType.CPU`)
+is the exception: it runs a kernel as .NET code, and the exception arrives where you launch it or wait for it, which helps while debugging. While you look for a fault, create the context
+with `Context.Builder.Assertions()`: a `throw` is then a failed assertion with the name of the exception and the method, on the backends that have assertions.
+
+## Checks That Run on the Host and in Kernels
+
+`Trace.Assert` in code shared by both ends the whole process when it fails on the host, in release builds, too: .NET does that. `HostCheck.Assert(condition, message)` (5.4.98+) throws an exception there instead; in a kernel it is the same debug assertion, checked with `Context.Builder.Assertions()`.
 
 ## Control Flow
 

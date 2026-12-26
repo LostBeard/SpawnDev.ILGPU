@@ -46,22 +46,28 @@ public class UnsupportedKernelFeatureException : NotSupportedException
     internal static UnsupportedKernelFeatureException AlignTo(AcceleratorType backend) =>
         new("AlignTo in a kernel", backend, "Cut the view on the host (view.AlignTo) and pass both parts to the kernel.");
 
-    /// <summary>The exception for a pointer to a value that is read as one of another structure, as a fixed buffer is.</summary>
+    /// <summary>The exception for a pointer to a value that is read as one of another structure.</summary>
     internal static UnsupportedKernelFeatureException PointerCast(AcceleratorType backend, string from, string to) =>
-        new($"a pointer to {from} used as a pointer to {to} (a fixed buffer, for example)", backend,
-            "Use separate fields, or an array created in the kernel, instead of a fixed buffer.");
+        new($"a pointer to {from} used as a pointer to {to}", backend,
+            "Read the value with its own type and convert it.");
+
+    /// <summary>The exception for an address as a number, or a comparison of two addresses, whose memory is not known.</summary>
+    internal static UnsupportedKernelFeatureException PointerAsNumber(AcceleratorType backend) =>
+        new("the address of memory that is not known when the kernel is compiled, as a number or compared with an address in another buffer", backend,
+            "Buffers have no addresses here, only places within one buffer or array can be compared. Pass what the kernel has to know (whether two views are the same one, for example) as an argument.");
 
     /// <summary>
-    /// Throws for an element address behind a FIELD of a structure (<c>x.Buffer[i]</c> of a fixed buffer): the elements are
-    /// separate fields in WGSL and GLSL, and no pointer leads from one to the next.
+    /// Throws for the address of an element that is counted from another address, not from a view or an array: what LowerPointerArithmetic could not turn into an index. Shader languages have no such
+    /// addresses, and the code written for one did not compile.
     /// </summary>
-    internal static void ThrowIfFieldIsUsedAsArray(global::ILGPU.IR.Values.LoadElementAddress address, AcceleratorType backend)
+    internal static void ThrowIfMovedPointer(AcceleratorType backend, global::ILGPU.IR.Values.LoadElementAddress address)
     {
         global::ILGPU.IR.Value source = address.Source.Resolve();
-        while (source is global::ILGPU.IR.Values.AddressSpaceCast cast) source = cast.Value.Resolve();
-        if (source is global::ILGPU.IR.Values.LoadFieldAddress field)
-            throw new UnsupportedKernelFeatureException($"a field of {field.StructureType} used as an array (a fixed buffer)", backend,
-                "Use separate fields, or an array created in the kernel, instead of a fixed buffer.");
+        while (source is global::ILGPU.IR.Values.AddressSpaceCast cast)
+            source = cast.Value.Resolve();
+        if (source.Type is global::ILGPU.IR.Types.PointerType pointer && !(source is global::ILGPU.IR.Values.Alloca { IsSimpleAllocation: false }))
+            throw new UnsupportedKernelFeatureException($"a pointer to {pointer.ElementType} moved to a place that is not known when the kernel is compiled (an array inside of a structure in a buffer, for example)", backend,
+                "Point into a view or an array created in the kernel. For an array inside of a structure in a buffer: copy the structure into a variable first, and use the array there.");
     }
 
     /// <summary>The <see cref="Feature"/> of an inline PTX block (<c>CudaAsm.Emit</c>) on a backend other than CUDA.</summary>

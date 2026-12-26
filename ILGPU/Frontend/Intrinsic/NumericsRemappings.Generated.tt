@@ -1,0 +1,340 @@
+﻿// ---------------------------------------------------------------------------------------
+//                                        ILGPU
+//                           Copyright (c) 2026 ILGPU Project
+//                                    www.ilgpu.net
+//
+// File: NumericsRemappings.Generated.tt/NumericsRemappings.Generated.cs
+//
+// This file is part of ILGPU and is distributed under the University of Illinois Open
+// Source License. See LICENSE.txt for details.
+// ---------------------------------------------------------------------------------------
+
+<#@ template debug="false" hostspecific="false" language="C#" #>
+<#@ assembly name="System.Core" #>
+<#@ import namespace="System.Linq" #>
+<#@ import namespace="System.Collections.Generic" #>
+<#@ output extension=".cs" #>
+<#
+string[] names = { "X", "Y", "Z", "W" };
+// Functions of one vector that work on each component
+var unary = new (string Name, string Code)[]
+{
+    ("Abs", "MathF.Abs({0})"),
+    ("SquareRoot", "MathF.Sqrt({0})"),
+    ("Sin", "MathF.Sin({0})"),
+    ("Cos", "MathF.Cos({0})"),
+    ("Exp", "MathF.Exp({0})"),
+    ("Log", "MathF.Log({0})"),
+    ("Log2", "MathF.Log2({0})"),
+    ("Round", "MathF.Round({0})"),
+    ("Truncate", "MathF.Truncate({0})"),
+    ("DegreesToRadians", "{0} * (MathF.PI / 180.0f)"),
+    ("RadiansToDegrees", "{0} * (180.0f / MathF.PI)"),
+    ("Negate", "-{0}"),
+    ("op_UnaryNegation", "-{0}"),
+};
+// Functions of two vectors that work on each component
+var binary = new (string Name, string Code)[]
+{
+    ("Add", "{0} + {1}"),
+    ("op_Addition", "{0} + {1}"),
+    ("Subtract", "{0} - {1}"),
+    ("op_Subtraction", "{0} - {1}"),
+    ("Multiply", "{0} * {1}"),
+    ("op_Multiply", "{0} * {1}"),
+    ("Divide", "{0} / {1}"),
+    ("op_Division", "{0} / {1}"),
+    ("Min", "MathF.Min({0}, {1})"),
+    ("Max", "MathF.Max({0}, {1})"),
+    ("MinNative", "{0} < {1} ? {0} : {1}"),
+    ("MaxNative", "{0} > {1} ? {0} : {1}"),
+    ("CopySign", "MathF.CopySign({0}, {1})"),
+};
+var ternary = new (string Name, string Code)[]
+{
+    ("Clamp", "MathF.Min(MathF.Max({0}, {1}), {2})"),
+    ("FusedMultiplyAdd", "MathF.FusedMultiplyAdd({0}, {1}, {2})"),
+    ("MultiplyAddEstimate", "float.MultiplyAddEstimate({0}, {1}, {2})"),
+    ("Lerp", "{0} * (1.0f - {2}) + {1} * {2}"),
+};
+var constants = new (string Name, string Code)[]
+{
+    ("Zero", "0.0f"),
+    ("One", "1.0f"),
+    ("E", "MathF.E"),
+    ("Pi", "MathF.PI"),
+    ("Tau", "MathF.Tau"),
+    ("Epsilon", "float.Epsilon"),
+    ("NaN", "float.NaN"),
+    ("NegativeZero", "-0.0f"),
+    ("NegativeInfinity", "float.NegativeInfinity"),
+    ("PositiveInfinity", "float.PositiveInfinity"),
+};
+string Join(int size, string separator, string code) =>
+    string.Join(separator, names.Take(size).Select(n => code.Replace("#", n)));
+string Args(int size, string separator, string code, params string[] values) =>
+    Join(size, separator, string.Format(code, values));
+string Break(int indent) => "\n" + new string(' ', indent);
+#>
+using System;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+
+namespace ILGPU.Frontend.Intrinsic
+{
+    // Generated from NumericsRemappings.Generated.tt, see NumericsRemappings.cs
+    static partial class NumericsRemappings
+    {
+<# for (int size = 2; size <= 4; ++size) { #>
+<#   var type = $"Vector{size}"; #>
+<#   var comma = "," + Break(16); #>
+<#   var and = " &" + Break(16); #>
+<#   var plus = " +" + Break(16); #>
+        /// <summary>What kernels run for the members of <see cref="<#= type #>"/>.</summary>
+        internal static partial class Of<#= type #>
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> Create(<#= Join(size, ", ", "float #").ToLower() #>)
+            {
+                <#= type #> result = default;
+<#   for (int i = 0; i < size; ++i) { #>
+                result.<#= names[i] #> = <#= names[i].ToLower() #>;
+<#   } #>
+                return result;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> Create(float value) =>
+                Create(<#= Join(size, ", ", "value") #>);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Construct(
+                ref <#= type #> self,
+                <#= Join(size, comma, "float #").ToLower() #>)
+            {
+<#   for (int i = 0; i < size; ++i) { #>
+                self.<#= names[i] #> = <#= names[i].ToLower() #>;
+<#   } #>
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Construct(ref <#= type #> self, float value) =>
+                Construct(ref self, <#= Join(size, ", ", "value") #>);
+
+<#   foreach (var (name, code) in constants) { #>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> get_<#= name #>() => Create(<#= code #>);
+
+<#   } #>
+<#   for (int i = 0; i < size; ++i) { #>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> get_Unit<#= names[i] #>() =>
+                Create(<#= string.Join(", ", names.Take(size).Select(n => n == names[i] ? "1.0f" : "0.0f")) #>);
+
+<#   } #>
+<#   foreach (var (name, code) in unary) { #>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> <#= name #>(<#= type #> value) =>
+                Create(
+                    <#= Args(size, "," + Break(20), code, "value.#") #>);
+
+<#   } #>
+<#   foreach (var (name, code) in binary) { #>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> <#= name #>(<#= type #> left, <#= type #> right) =>
+                Create(
+                    <#= Args(size, "," + Break(20), code, "left.#", "right.#") #>);
+
+<#   } #>
+<#   foreach (var (name, code) in binary.Where(b => b.Name.EndsWith("Multiply") || b.Name.StartsWith("Divi") || b.Name.EndsWith("Division"))) { #>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> <#= name #>(<#= type #> left, float right) =>
+                Create(
+                    <#= Args(size, "," + Break(20), code, "left.#", "right") #>);
+
+<#   } #>
+<#   foreach (var (name, code) in binary.Where(b => b.Name.EndsWith("Multiply"))) { #>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> <#= name #>(float left, <#= type #> right) =>
+                Create(
+                    <#= Args(size, "," + Break(20), code, "left", "right.#") #>);
+
+<#   } #>
+<#   foreach (var (name, code) in ternary) { #>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> <#= name #>(
+                <#= type #> first,
+                <#= type #> second,
+                <#= type #> third) =>
+                Create(
+                    <#= Args(size, "," + Break(20), code, "first.#", "second.#", "third.#") #>);
+
+<#   } #>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> Lerp(<#= type #> first, <#= type #> second, float amount) =>
+                Create(
+                    <#= Args(size, "," + Break(20), ternary[3].Code, "first.#", "second.#", "amount") #>);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static (<#= type #> Sin, <#= type #> Cos) SinCos(<#= type #> value) =>
+                (Sin(value), Cos(value));
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float Dot(<#= type #> left, <#= type #> right) =>
+                <#= Join(size, plus, "left.# * right.#") #>;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float LengthSquared(ref <#= type #> self) => Dot(self, self);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float Length(ref <#= type #> self) => MathF.Sqrt(Dot(self, self));
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float DistanceSquared(<#= type #> left, <#= type #> right)
+            {
+                var difference = op_Subtraction(left, right);
+                return Dot(difference, difference);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float Distance(<#= type #> left, <#= type #> right) =>
+                MathF.Sqrt(DistanceSquared(left, right));
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> Normalize(<#= type #> value) =>
+                op_Division(value, MathF.Sqrt(Dot(value, value)));
+
+<#   if (size < 4) { #>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> Reflect(<#= type #> vector, <#= type #> normal) =>
+                op_Subtraction(
+                    vector,
+                    op_Multiply(normal, 2.0f * Dot(vector, normal)));
+
+<#   } #>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool op_Equality(<#= type #> left, <#= type #> right) =>
+                <#= Join(size, and, "left.# == right.#") #>;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool op_Inequality(<#= type #> left, <#= type #> right) =>
+                !op_Equality(left, right);
+
+            /// <summary>Unlike the operator it takes two NaN for equal.</summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool Equals(ref <#= type #> self, <#= type #> other) =>
+                <#= Join(size, and, "AreEqual(self.#, other.#)") #>;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static float get_Item(ref <#= type #> self, int index) =>
+                <#= string.Concat(names.Take(size - 1).Select((n, i) => $"index == {i} ? self.{n} : ")) #>self.<#= names[size - 1] #>;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void set_Item(ref <#= type #> self, int index, float value)
+            {
+<#   for (int i = 0; i < size; ++i) { #>
+                self.<#= names[i] #> = index == <#= i #> ? value : self.<#= names[i] #>;
+<#   } #>
+            }
+        }
+
+<# } #>
+<# foreach (var (rows, columns) in new[] { (3, 2), (4, 4) }) { #>
+<#   var type = $"Matrix{rows}x{columns}"; #>
+<#   var cells = Enumerable.Range(1, rows).SelectMany(r => Enumerable.Range(1, columns).Select(c => (Row: r, Column: c))).ToArray(); #>
+<#   string All(string separator, Func<(int Row, int Column), string> code) => string.Join(separator, cells.Select(code)); #>
+<#   string Identity((int Row, int Column) c) => c.Row == c.Column ? "1.0f" : "0.0f"; #>
+        /// <summary>What kernels run for the members of <see cref="<#= type #>"/>.</summary>
+        internal static partial class Of<#= type #>
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Construct(
+                ref <#= type #> self,
+                <#= All("," + Break(16), c => $"float m{c.Row}{c.Column}") #>)
+            {
+<#   foreach (var c in cells) { #>
+                self.M<#= c.Row #><#= c.Column #> = m<#= c.Row #><#= c.Column #>;
+<#   } #>
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static <#= type #> get_Identity()
+            {
+                <#= type #> result = default;
+<#   for (int i = 1; i <= columns; ++i) { #>
+                result.M<#= i #><#= i #> = 1.0f;
+<#   } #>
+                return result;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool get_IsIdentity(ref <#= type #> self) =>
+                op_Equality(self, get_Identity());
+
+<#   foreach (var (name, code) in new[] { ("Negate", "-value.{0}"), ("op_UnaryNegation", "-value.{0}") }) { #>
+            public static <#= type #> <#= name #>(<#= type #> value)
+            {
+                <#= type #> result = default;
+<#     foreach (var c in cells) { #>
+                result.M<#= c.Row #><#= c.Column #> = <#= string.Format(code, $"M{c.Row}{c.Column}") #>;
+<#     } #>
+                return result;
+            }
+
+<#   } #>
+<#   foreach (var (name, code) in new[] { ("Add", "+"), ("op_Addition", "+"), ("Subtract", "-"), ("op_Subtraction", "-") }) { #>
+            public static <#= type #> <#= name #>(<#= type #> left, <#= type #> right)
+            {
+                <#= type #> result = default;
+<#     foreach (var c in cells) { #>
+                result.M<#= c.Row #><#= c.Column #> = left.M<#= c.Row #><#= c.Column #> <#= code #> right.M<#= c.Row #><#= c.Column #>;
+<#     } #>
+                return result;
+            }
+
+<#   } #>
+            public static <#= type #> Multiply(<#= type #> left, float right)
+            {
+                <#= type #> result = default;
+<#   foreach (var c in cells) { #>
+                result.M<#= c.Row #><#= c.Column #> = left.M<#= c.Row #><#= c.Column #> * right;
+<#   } #>
+                return result;
+            }
+
+            public static <#= type #> op_Multiply(<#= type #> left, float right) =>
+                Multiply(left, right);
+
+            public static <#= type #> Multiply(<#= type #> left, <#= type #> right)
+            {
+                <#= type #> result = default;
+<#   foreach (var c in cells) { #>
+                result.M<#= c.Row #><#= c.Column #> =
+                    <#= string.Join(" +" + Break(20), Enumerable.Range(1, columns).Select(k => $"left.M{c.Row}{k} * right.M{k}{c.Column}").Concat(c.Row > columns ? new[] { $"right.M{c.Row}{c.Column}" } : new string[0])) #>;
+<#   } #>
+                return result;
+            }
+
+            public static <#= type #> op_Multiply(<#= type #> left, <#= type #> right) =>
+                Multiply(left, right);
+
+            public static <#= type #> Lerp(<#= type #> first, <#= type #> second, float amount)
+            {
+                <#= type #> result = default;
+<#   foreach (var c in cells) { #>
+                result.M<#= c.Row #><#= c.Column #> =
+                    first.M<#= c.Row #><#= c.Column #> * (1.0f - amount) + second.M<#= c.Row #><#= c.Column #> * amount;
+<#   } #>
+                return result;
+            }
+
+            public static bool op_Equality(<#= type #> left, <#= type #> right) =>
+                <#= All(" &" + Break(16), c => $"left.M{c.Row}{c.Column} == right.M{c.Row}{c.Column}") #>;
+
+            public static bool op_Inequality(<#= type #> left, <#= type #> right) =>
+                !op_Equality(left, right);
+        }
+
+<# } #>
+    }
+}

@@ -174,38 +174,6 @@ namespace ILGPU.Algorithms.Optimization
             public override string ToString() => $"({Result}, {ParticleIndex})";
         }
 
-        /// <summary>
-        /// An internal result reduction provider.
-        /// </summary>
-        private readonly struct TempResultReduction : IScanReduceOperation<TempResult>
-        {
-            /// <summary>
-            /// OpenCL is not supported by this reduction provider.
-            /// </summary>
-            public string CLCommand => throw new NotSupportedException();
-
-            /// <summary>
-            /// Returns an invalid temp result.
-            /// </summary>
-            public TempResult Identity => TempResult.Invalid;
-
-            /// <summary>
-            /// Uses the custom <see cref="TempResult.IsBetterThan(TempResult)"/>
-            /// function to determine whether the first or the second result is best.
-            /// </summary>
-            public TempResult Apply(TempResult first, TempResult second)
-            {
-                bool firstIsBetter = first.IsBetterThan(second);
-                return Utilities.Select(firstIsBetter, first, second);
-            }
-
-            /// <summary>
-            /// Not supported operation.
-            /// </summary>
-            public void AtomicApply(ref TempResult target, TempResult value) =>
-                throw new NotSupportedException();
-        }
-
         #endregion
 
         #region Kernels
@@ -291,6 +259,51 @@ namespace ILGPU.Algorithms.Optimization
         }
 
         /// <summary>
+        /// Finds the best result of all threads in the group. It needs shared memory and
+        /// two barriers only, and no operations of a warp, which not all devices have.
+        /// </summary>
+        /// <param name="results">Shared memory with a place for each thread.</param>
+        /// <param name="localBestResult">The best result of this thread.</param>
+        /// <returns>
+        /// The best result in the first thread; other threads get another one.
+        /// </returns>
+        private static TempResult ReduceInGroup(
+            ArrayView<TempResult> results,
+            TempResult localBestResult)
+        {
+            // Every 32nd thread takes the results of its 32 threads, the first thread
+            // theirs
+            const int NumThreadsPerPart = 32;
+            int threadIndex = Group.LinearIndex;
+            int numThreads = Group.Dimension.Size;
+            results[threadIndex] = localBestResult;
+            Group.Barrier();
+
+            var best = localBestResult;
+            if (threadIndex % NumThreadsPerPart == 0)
+            {
+                int end = IntrinsicMath.Min(threadIndex + NumThreadsPerPart, numThreads);
+                for (int i = threadIndex + 1; i < end; ++i)
+                {
+                    var result = results[i];
+                    best = Utilities.Select(result.IsBetterThan(best), result, best);
+                }
+                results[threadIndex] = best;
+            }
+            Group.Barrier();
+
+            if (Group.IsFirstThread)
+            {
+                for (int i = NumThreadsPerPart; i < numThreads; i += NumThreadsPerPart)
+                {
+                    var result = results[i];
+                    best = Utilities.Select(result.IsBetterThan(best), result, best);
+                }
+            }
+            return best;
+        }
+
+        /// <summary>
         /// The first pass of the aggregation kernel.
         /// </summary>
         internal static void AggregateEvaluations1Kernel(
@@ -301,13 +314,8 @@ namespace ILGPU.Algorithms.Optimization
         {
             var sharedBestResult = SharedMemory.GetDynamic<TempResult>();
             Debug.Assert(
-                sharedBestResult.IntLength % Warp.WarpSize == 0,
+                sharedBestResult.IntLength >= Group.Dimension.Size,
                 "Shared memory size not sufficient for reduction");
-
-            // Initialize shared memory
-            for (int i = Group.IdxX; i < sharedBestResult.IntLength; i += Group.DimX)
-                sharedBestResult[i] = TempResult.Invalid;
-            Group.Barrier();
 
             // Iterate over all results and aggregate them
             var localBestResult = TempResult.Invalid;
@@ -323,43 +331,12 @@ namespace ILGPU.Algorithms.Optimization
                     localBestResult);
             }
 
-            // Reduce in each warp
-            var warpBestResult = WarpExtensions.Reduce<
-                TempResult,
-                TempResultReduction>(localBestResult);
-            if (Warp.IsFirstLane)
-                sharedBestResult[Warp.WarpIdx] = warpBestResult;
-            Group.Barrier();
-
-            // Keep the first warp active
-            if (Warp.WarpIdx > 0)
-                return;
-
-            // Iterate over all results
-            var globalBestResult = TempResult.Invalid;
-            for (int i = Warp.LaneIdx;
-                i < sharedBestResult.IntLength;
-                i += Warp.WarpSize)
+            // Write the best result of the group
+            var groupBestResult = ReduceInGroup(sharedBestResult, localBestResult);
+            if (Group.IsFirstThread)
             {
-                var bestResult = sharedBestResult[i];
-                var currentWarpBestResult = WarpExtensions.Reduce<
-                    TempResult,
-                    TempResultReduction>(bestResult);
-                if (!Warp.IsFirstLane)
-                    continue;
-
-                bool currentIsBetter =
-                    currentWarpBestResult.IsBetterThan(globalBestResult);
-                globalBestResult = Utilities.Select(currentIsBetter,
-                    currentWarpBestResult, globalBestResult);
-            }
-            Warp.Barrier();
-
-            // Write the result in the first lane
-            if (Warp.IsFirstLane)
-            {
-                intermediateResultsView[Grid.IdxX] = globalBestResult.Result;
-                intermediateIndicesView[Grid.IdxX] = globalBestResult.ParticleIndex;
+                intermediateResultsView[Grid.IdxX] = groupBestResult.Result;
+                intermediateIndicesView[Grid.IdxX] = groupBestResult.ParticleIndex;
             }
         }
 
@@ -376,17 +353,12 @@ namespace ILGPU.Algorithms.Optimization
             // Load initial shared best result
             var sharedBestResult = SharedMemory.GetDynamic<TempResult>();
             Debug.Assert(
-                sharedBestResult.IntLength % Warp.WarpSize == 0,
+                sharedBestResult.IntLength >= Group.Dimension.Size,
                 "Shared memory size not sufficient for reduction");
 
-            // Initialize shared memory
-            var bestKnownResult = new TempResult(evalView.Value, LongIndex1D.One);
-            for (int i = Group.IdxX; i < sharedBestResult.IntLength; i += Group.DimX)
-                sharedBestResult[i] = bestKnownResult;
-            Group.Barrier();
-
             // Iterate over all results and aggregate them
-            var localBestResult = sharedBestResult[0];
+            var bestKnownResult = new TempResult(evalView.Value, LongIndex1D.One);
+            var localBestResult = bestKnownResult;
             for (Index1D i = Group.IdxX;
                 i < intermediateResultsView.IntLength;
                 i += Group.DimX)
@@ -400,40 +372,10 @@ namespace ILGPU.Algorithms.Optimization
                     localBestResult);
             }
 
-            // Reduce in each warp
-            var warpBestResult = WarpExtensions.Reduce<
-                TempResult,
-                TempResultReduction>(localBestResult);
-            if (Warp.IsFirstLane)
-                sharedBestResult[Warp.WarpIdx] = warpBestResult;
-            Group.Barrier();
-
-            // Reduce in the first warp
-            if (Warp.WarpIdx == 0)
-            {
-                // Iterate over all results
-                var globalBestResult = TempResult.Invalid;
-                for (int i = Warp.LaneIdx;
-                    i < sharedBestResult.IntLength;
-                    i += Warp.WarpSize)
-                {
-                    var bestResult = sharedBestResult[i];
-                    var currentWarpBestResult = WarpExtensions.Reduce<
-                        TempResult,
-                        TempResultReduction>(bestResult);
-                    if (!Warp.IsFirstLane)
-                        continue;
-
-                    bool currentIsBetter =
-                        currentWarpBestResult.IsBetterThan(globalBestResult);
-                    globalBestResult = Utilities.Select(currentIsBetter,
-                        currentWarpBestResult, globalBestResult);
-                }
-                Warp.Barrier();
-
-                if (Warp.IsFirstLane)
-                    sharedBestResult[0] = globalBestResult;
-            }
+            // All threads need the best result of the group
+            var groupBestResult = ReduceInGroup(sharedBestResult, localBestResult);
+            if (Group.IsFirstThread)
+                sharedBestResult[0] = groupBestResult;
 
             // Wait for all results
             Group.Barrier();
@@ -519,7 +461,9 @@ namespace ILGPU.Algorithms.Optimization
             : base(accelerator, stream, maxNumParticles, random)
         {
             // Determine group size
-            GroupSize = accelerator.MaxNumThreadsPerMultiprocessor / 2;
+            GroupSize = Math.Min(
+                accelerator.MaxNumThreadsPerMultiprocessor / 2,
+                accelerator.MaxNumThreadsPerGroup);
             MaxGroupSize = accelerator.MaxNumThreadsPerGroup;
 
             // Allocate buffers

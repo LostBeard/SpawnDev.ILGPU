@@ -11,8 +11,15 @@ public class OpenCLTests : BackendTestBase
     public OpenCLTests(IPortableCrypto crypto, SpawnDev.WebTorrent.WebTorrentClient webTorrentClient) : base(crypto, webTorrentClient) { }
     protected override string BackendName => "OpenCL";
 
+    // Tanh is the driver's own function, and OpenCL allows it 5 ulp (plus 1 for the reference): Intel's CPU driver is 4 ulp off on
+    // an EPYC 7763 and stayed within 3 on processors with AVX-512. The other functions keep the stricter common limits.
+    protected override int AccuracyFloatLimit(int f) => f == 8 ? 6 : base.AccuracyFloatLimit(f);
+
     protected override Task<(Context context, Accelerator accelerator)> CreateAcceleratorAsync()
     {
+        // what NVIDIA's driver is like, on a driver that has sub-groups (console-tests.yml)
+        if (Environment.GetEnvironmentVariable("ILGPU_TEST_NO_SUBGROUPS") == "1")
+            AppContext.SetSwitch(CLAccelerator.NoSubGroupsSwitch, true);
         var context = Context.Create(builder => builder.AllAccelerators().EnableAlgorithms());
         var clDevices = context.GetCLDevices();
         if (clDevices.Count == 0)
@@ -50,6 +57,43 @@ public class OpenCLTests : BackendTestBase
             }
         }
     }
+
+    static string? nothing;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static int LengthOf(string? text) => text!.Length;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static int Quotient(int a, int b) => a / b;
+
+    static void TimesSpecializedKernel(Index1D i, ArrayView<int> o, SpecializedValue<int> factor) => o[i] = i * factor;
+
+    /// <summary>
+    /// .NET's own exceptions still work once an OpenCL driver is loaded. Intel's driver for processors replaced .NET's signal handlers on Linux when
+    /// an accelerator was created: a null access or a division by zero then ended the process, caught or not (so this test has no result at all when it fails).
+    /// </summary>
+    [TestMethod]
+    public async Task OpenCL_NullAccessAndDivisionByZero_StayExceptions() => await RunTest(async accelerator =>
+    {
+        void Faults(string when)
+        {
+            int caught = 0;
+            try { Quotient(5, nothing == null ? 0 : 1); } catch (DivideByZeroException) { caught++; }
+            try { LengthOf(nothing); } catch (NullReferenceException) { caught++; }
+            if (caught != 2) throw new Exception($"{when}: {caught} of 2 exceptions");
+        }
+        Faults("after creating the accelerator");
+        using var o = accelerator.Allocate1D<int>(1000);
+        var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, SpecializedValue<int>>(TimesSpecializedKernel);
+        for (int factor = 3; factor < 6; factor++)     // three programs
+        {
+            kernel(1000, o.View, SpecializedValue.New(factor));
+            Faults($"after launching program {factor - 2}");
+            var got = await o.CopyToHostAsync<int>();
+            if (got[999] != 999 * factor) throw new Exception($"program {factor - 2}: {got[999]}, expected {999 * factor}");
+            Faults($"after program {factor - 2}");
+        }
+    });
 
     static void MarkFirstAndLastGroupKernel(ArrayView<int> marks)
     {
@@ -175,6 +219,10 @@ public class OpenCLTests : BackendTestBase
             ExpectPageLockValues(target, round, $"round {round}");
         }
     }
+
+    [TestMethod]
+    public async Task OpenCL_Flush_StartsTheWork() => await RunTest(async accelerator =>
+        Console.WriteLine($"[report] OpenCL {accelerator.Name}: {await FlushCheck.Run(accelerator)}"));
 
     static void TimesThreePlusOneKernel(Index1D i, ArrayView<int> from, ArrayView<int> to) => to[i] = from[i] * 3 + 1;
 
@@ -322,7 +370,8 @@ public class OpenCLTests : BackendTestBase
         }
         else if (featureName == "subgroup_shuffle")
         {
-            if (!clAccel.Capabilities.SubGroupShuffle)
+            // without sub-groups a warp is one thread, which has nobody to exchange with
+            if (clAccel.Capabilities is { SubGroups: true, SubGroupShuffle: false })
                 throw new UnsupportedTestException(reason ?? "Subgroup shuffle (Warp.Shuffle) requires cl_intel_subgroups or cl_khr_subgroup_shuffle on this OpenCL device");
         }
     }

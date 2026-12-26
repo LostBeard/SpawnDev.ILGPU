@@ -22,7 +22,6 @@
 
 
 using ILGPU.Util;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU
@@ -123,7 +122,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public Index1D ReconstructFromElementIndex(int elementIndex)
             {
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     false,
                     "Reconstruction of general strides is not supported");
                 return Index1D.Invalid;
@@ -137,7 +136,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public LongIndex1D ReconstructFromElementIndex(long elementIndex)
             {
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     false,
                     "Reconstruction of general strides is not supported");
                 return LongIndex1D.Invalid;
@@ -325,7 +324,7 @@ namespace ILGPU
             /// <param name="stride">The underlying stride information.</param>
             public General(Index1D stride)
             {
-                Trace.Assert(
+                HostCheck.Assert(
                     stride.X >= 0,
                     "stride out of range");
                 StrideExtent = stride;
@@ -404,7 +403,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public Index1D ReconstructFromElementIndex(int elementIndex)
             {
-                return new Index1D(elementIndex);
+                return new Index1D(elementIndex / XStride);
             }
 
             /// <summary>
@@ -415,7 +414,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public LongIndex1D ReconstructFromElementIndex(long elementIndex)
             {
-                return new LongIndex1D(elementIndex);
+                return new LongIndex1D(elementIndex / XStride);
             }
 
             /// <summary>
@@ -504,7 +503,7 @@ namespace ILGPU
             Index1D extent)
             where TStride : struct, IStride1D
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.Or(
                     // Default bound checks
                     Bitwise.And(
@@ -531,7 +530,7 @@ namespace ILGPU
             LongIndex1D extent)
             where TStride : struct, IStride1D
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.X >= 0,
                     index.X < extent.X),
@@ -681,7 +680,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public Index2D ReconstructFromElementIndex(int elementIndex)
             {
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     false,
                     "Reconstruction of general strides is not supported");
                 return Index2D.Invalid;
@@ -695,7 +694,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public LongIndex2D ReconstructFromElementIndex(long elementIndex)
             {
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     false,
                     "Reconstruction of general strides is not supported");
                 return LongIndex2D.Invalid;
@@ -770,10 +769,10 @@ namespace ILGPU
             /// <param name="stride">The underlying stride information.</param>
             public General(Index2D stride)
             {
-                Trace.Assert(
+                HostCheck.Assert(
                     stride.X >= 0,
                     "stride out of range");
-                Trace.Assert(
+                HostCheck.Assert(
                     stride.Y >= 0,
                     "stride out of range");
                 StrideExtent = stride;
@@ -858,19 +857,14 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public Index2D ReconstructFromElementIndex(int elementIndex)
             {
-                bool prefer1st =
-                    XStride >
-                    YStride;
-                var index = prefer1st
-                    ? new DenseY(XStride)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseX(YStride)
-                        .ReconstructFromElementIndex(elementIndex);
-                int minDimension = Utilities.Select(
-                    prefer1st,
-                    YStride,
-                    XStride);
-                return new Index2D(index.X, index.Y / minDimension);
+                // The larger stride first, the rest belongs to the other dimension
+                return XStride > YStride
+                    ? new Index2D(
+                        elementIndex / XStride,
+                        elementIndex % XStride / YStride)
+                    : new Index2D(
+                        elementIndex % YStride / XStride,
+                        elementIndex / YStride);
             }
 
             /// <summary>
@@ -881,19 +875,14 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public LongIndex2D ReconstructFromElementIndex(long elementIndex)
             {
-                bool prefer1st =
-                    XStride >
-                    YStride;
-                var index = prefer1st
-                    ? new DenseY(XStride)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseX(YStride)
-                        .ReconstructFromElementIndex(elementIndex);
-                int minDimension = Utilities.Select(
-                    prefer1st,
-                    YStride,
-                    XStride);
-                return new LongIndex2D(index.X, index.Y / minDimension);
+                // The larger stride first, the rest belongs to the other dimension
+                return XStride > YStride
+                    ? new LongIndex2D(
+                        elementIndex / XStride,
+                        elementIndex % XStride / YStride)
+                    : new LongIndex2D(
+                        elementIndex % YStride / XStride,
+                        elementIndex / YStride);
             }
 
             /// <summary>
@@ -984,7 +973,7 @@ namespace ILGPU
             Index2D extent)
             where TStride : struct, IStride2D
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.Or(
                     // Default bound checks
                     Bitwise.And(
@@ -993,7 +982,7 @@ namespace ILGPU
                     // Zero length views
                     Bitwise.And(index.X == 0, extent.X == 0)),
                 "X index out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.Or(
                     // Default bound checks
                     Bitwise.And(
@@ -1020,12 +1009,12 @@ namespace ILGPU
             LongIndex2D extent)
             where TStride : struct, IStride2D
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.X >= 0,
                     index.X < extent.X),
                 "X index out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.Y >= 0,
                     index.Y < extent.Y),
@@ -1189,7 +1178,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public Index3D ReconstructFromElementIndex(int elementIndex)
             {
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     false,
                     "Reconstruction of general strides is not supported");
                 return Index3D.Invalid;
@@ -1203,7 +1192,7 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public LongIndex3D ReconstructFromElementIndex(long elementIndex)
             {
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     false,
                     "Reconstruction of general strides is not supported");
                 return LongIndex3D.Invalid;
@@ -1278,13 +1267,13 @@ namespace ILGPU
             /// <param name="stride">The underlying stride information.</param>
             public General(Index3D stride)
             {
-                Trace.Assert(
+                HostCheck.Assert(
                     stride.X >= 0,
                     "stride out of range");
-                Trace.Assert(
+                HostCheck.Assert(
                     stride.Y >= 0,
                     "stride out of range");
-                Trace.Assert(
+                HostCheck.Assert(
                     stride.Z >= 0,
                     "stride out of range");
                 StrideExtent = stride;
@@ -1375,31 +1364,27 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public Index3D ReconstructFromElementIndex(int elementIndex)
             {
+                // The largest stride first, the rest belongs to the other dimensions
                 bool prefer1st =
                     XStride >
                     ZStride;
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     !prefer1st &
-                    ZStride >
-                    YStride |
+                    ZStride >= YStride &
+                    YStride >= XStride |
                     prefer1st &
-                    YStride >
-                    ZStride,
-                    "Reconstruction of general 3D strides is not supported");
-                int mainDim = Utilities.Select(
-                    prefer1st,
-                    ZStride,
-                    XStride);
-                var index = prefer1st
-                    ? new DenseZY(
-                        XStride * mainDim,
-                        YStride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseXY(
-                        YStride * mainDim,
-                        ZStride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex);
-                return index;
+                    XStride >= YStride &
+                    YStride >= ZStride,
+                    "The strides of Y have to be between those of X and Z");
+                return prefer1st
+                    ? new Index3D(
+                        elementIndex / XStride,
+                        elementIndex % XStride / YStride,
+                        elementIndex % XStride % YStride / ZStride)
+                    : new Index3D(
+                        elementIndex % ZStride % YStride / XStride,
+                        elementIndex % ZStride / YStride,
+                        elementIndex / ZStride);
             }
 
             /// <summary>
@@ -1410,31 +1395,27 @@ namespace ILGPU
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public LongIndex3D ReconstructFromElementIndex(long elementIndex)
             {
+                // The largest stride first, the rest belongs to the other dimensions
                 bool prefer1st =
                     XStride >
                     ZStride;
-                Trace.Assert(
+                HostCheck.AssertOperation(
                     !prefer1st &
-                    ZStride >
-                    YStride |
+                    ZStride >= YStride &
+                    YStride >= XStride |
                     prefer1st &
-                    YStride >
-                    ZStride,
-                    "Reconstruction of general 3D strides is not supported");
-                int mainDim = Utilities.Select(
-                    prefer1st,
-                    ZStride,
-                    XStride);
-                var index = prefer1st
-                    ? new DenseZY(
-                        XStride * mainDim,
-                        YStride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex)
-                    : new DenseXY(
-                        YStride * mainDim,
-                        ZStride * mainDim)
-                        .ReconstructFromElementIndex(elementIndex);
-                return index;
+                    XStride >= YStride &
+                    YStride >= ZStride,
+                    "The strides of Y have to be between those of X and Z");
+                return prefer1st
+                    ? new LongIndex3D(
+                        elementIndex / XStride,
+                        elementIndex % XStride / YStride,
+                        elementIndex % XStride % YStride / ZStride)
+                    : new LongIndex3D(
+                        elementIndex % ZStride % YStride / XStride,
+                        elementIndex % ZStride / YStride,
+                        elementIndex / ZStride);
             }
 
             /// <summary>
@@ -1527,7 +1508,7 @@ namespace ILGPU
             Index3D extent)
             where TStride : struct, IStride3D
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.Or(
                     // Default bound checks
                     Bitwise.And(
@@ -1536,7 +1517,7 @@ namespace ILGPU
                     // Zero length views
                     Bitwise.And(index.X == 0, extent.X == 0)),
                 "X index out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.Or(
                     // Default bound checks
                     Bitwise.And(
@@ -1545,7 +1526,7 @@ namespace ILGPU
                     // Zero length views
                     Bitwise.And(index.Y == 0, extent.Y == 0)),
                 "Y index out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.Or(
                     // Default bound checks
                     Bitwise.And(
@@ -1572,17 +1553,17 @@ namespace ILGPU
             LongIndex3D extent)
             where TStride : struct, IStride3D
         {
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.X >= 0,
                     index.X < extent.X),
                 "X index out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.Y >= 0,
                     index.Y < extent.Y),
                 "Y index out of bounds");
-            Trace.Assert(
+            HostCheck.AssertIndex(
                 Bitwise.And(
                     index.Z >= 0,
                     index.Z < extent.Z),

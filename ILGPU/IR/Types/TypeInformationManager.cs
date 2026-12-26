@@ -17,6 +17,7 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -62,7 +63,8 @@ namespace ILGPU.IR.Types
                 bool isBlittable,
                 bool isValidKernelParameter,
                 ImmutableArray<int> byteOffsets = default,
-                bool holdsTuple = false)
+                bool holdsTuple = false,
+                int numElements = 1)
             {
                 Debug.Assert(parent != null, "Invalid parent");
                 Debug.Assert(type != null, "Invalid type");
@@ -78,6 +80,7 @@ namespace ILGPU.IR.Types
                 NumFlattendedFields = numFlattenedFields;
                 ByteOffsets = byteOffsets;
                 HoldsTuple = holdsTuple;
+                NumElements = numElements;
             }
 
             #endregion
@@ -143,7 +146,14 @@ namespace ILGPU.IR.Types
             internal ImmutableArray<int> ByteOffsets { get; }
 
             /// <summary>
-            /// Returns true if this type is a tuple or holds one.
+            /// The number of times the only field is there: the length of a fixed buffer
+            /// (<c>fixed int V[4]</c>) or of an inline array, 1 for all other types.
+            /// </summary>
+            public int NumElements { get; }
+
+            /// <summary>
+            /// Returns true if this type is a tuple or an inline array, or holds one: there
+            /// is no marshalled layout of it.
             /// </summary>
             internal bool HoldsTuple { get; }
 
@@ -158,6 +168,17 @@ namespace ILGPU.IR.Types
             /// <returns>The resulting type information.</returns>
             public TypeInformation GetFieldTypeInfo(int index) =>
                 Parent.GetTypeInfo(FieldTypes[index]);
+
+            /// <summary>
+            /// Gets an element of a fixed buffer or an inline array.
+            /// </summary>
+            /// <param name="instance">The fixed buffer or inline array.</param>
+            /// <param name="index">The index of the element.</param>
+            /// <returns>The value of the element.</returns>
+            public object GetElement(object instance, int index) =>
+                index < 0 || index >= NumElements
+                ? throw new ArgumentOutOfRangeException(nameof(index))
+                : FieldPlacement.GetElement(instance, FieldTypes[0], index);
 
             /// <summary>
             /// Tries to resolve the field of the given field.
@@ -405,12 +426,23 @@ namespace ILGPU.IR.Types
             Array.Sort(fieldArray, (left, right) =>
                 left.MetadataToken.CompareTo(right.MetadataToken));
 
+            int numElements = GetNumElements(type, fieldArray, out bool isInlineArray);
             int size = 0;
             int[]? byteOffsets = null;
-            bool holdsTuple = type.IsValueTuple();
+            // The runtime places the fields of tuples where it likes, and those of all other
+            // structures with an automatic layout: DateTime, and the variables that a local
+            // function shares with the method around it
+            bool isAuto = type.IsValueType &&
+                type.StructLayoutAttribute?.Value == LayoutKind.Auto;
+            bool holdsTuple = isAuto || type.IsValueTuple();
             foreach (var field in fieldArray)
                 holdsTuple |= GetTypeInfoInternal(field.FieldType).HoldsTuple;
-            if (type.IsValueType && type.StructLayoutAttribute != null)
+            if (isInlineArray)
+            {
+                // One element behind the other. It cannot be marshalled, as a tuple.
+                holdsTuple = true;
+            }
+            else if (type.IsValueType && type.StructLayoutAttribute != null)
             {
                 // NB: In C# 8, System.ValueTuple is considered 'unmanaged' if all of its
                 // fields are unmanaged types.
@@ -433,12 +465,12 @@ namespace ILGPU.IR.Types
                 }
                 else
                 {
-                    size = type.StructLayoutAttribute.Value == LayoutKind.Sequential
-                        ? type.StructLayoutAttribute.Size
-                        : throw new NotSupportedException(
+                    size = type.StructLayoutAttribute.Value == LayoutKind.Explicit
+                        ? throw new NotSupportedException(
                             string.Format(
                                 ErrorMessages.NotSupportedStructureLayout,
-                                type));
+                                type))
+                        : type.StructLayoutAttribute.Size;
 
                     // A structure that holds a tuple is placed like one, whatever its
                     // layout attribute says.
@@ -474,6 +506,7 @@ namespace ILGPU.IR.Types
                     ? nestedTypeInfo.NumFlattendedFields
                     : 1;
             }
+            flattenedFields *= numElements;
 
             return new TypeInformation(
                 this,
@@ -486,7 +519,60 @@ namespace ILGPU.IR.Types
                 isBlittable,
                 isValidKernelParameter,
                 byteOffsets == null ? default : ImmutableArray.Create(byteOffsets),
-                holdsTuple);
+                holdsTuple,
+                numElements);
+        }
+
+        /// <summary>
+        /// Returns the length of a fixed buffer or an inline array, 1 for other types.
+        /// </summary>
+        /// <param name="type">The type.</param>
+        /// <param name="fields">All fields of the type.</param>
+        /// <param name="isInlineArray">True for an inline array.</param>
+        private static int GetNumElements(
+            Type type,
+            FieldInfo[] fields,
+            out bool isInlineArray)
+        {
+            isInlineArray = false;
+            if (!type.IsValueType || fields.Length != 1)
+                return 1;
+            var fieldType = fields[0].FieldType;
+            if (type.GetCustomAttribute<InlineArrayAttribute>() is { } attribute)
+            {
+                if (HoldsView(fieldType))
+                {
+                    throw new NotSupportedException(
+                        $"{type} is an inline array of views. Use separate views, or one " +
+                        "view and the start of each part.");
+                }
+                isInlineArray = true;
+                return attribute.Length;
+            }
+            return fields[0].Name == FixedBufferFieldName && fieldType.IsPrimitive &&
+                type.StructLayoutAttribute is { Size: > 0 } layout
+                ? layout.Size / Interop.SizeOf(fieldType)
+                : 1;
+        }
+
+        /// <summary>The field C# puts into the type of a fixed buffer.</summary>
+        private const string FixedBufferFieldName = "FixedElementField";
+
+        [UnconditionalSuppressMessage("Trimming", "IL2070",
+            Justification = TrimmingAnnotations.StructureLayout)]
+        private static bool HoldsView(Type type)
+        {
+            if (type.IsArrayViewType(out _))
+                return true;
+            if (!type.IsValueType || type.IsPrimitive || type.IsEnum)
+                return false;
+            foreach (var field in type.GetFields(
+                BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (HoldsView(field.FieldType))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>

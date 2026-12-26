@@ -1259,7 +1259,7 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             if (data.HasBarriers)
             {
                 bool enableYieldEscape = Options.EnableYieldEscape ?? false;
-                GeneratePhaseDispatcher(moduleBuilder, funcIdx, notifyFuncIdx, enableYieldEscape, paramTypes, definedFuncIndex, data.DynamicSharedElementSize);
+                GeneratePhaseDispatcher(moduleBuilder, funcIdx, notifyFuncIdx, enableYieldEscape, paramTypes, definedFuncIndex, data.DynamicSharedElementSize, data.WaitsForWarpAndGroup);
                 definedFuncIndex++;
             }
 
@@ -1384,7 +1384,8 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             bool enableYieldEscape,
             byte[] kernelParamTypes,
             int definedFuncIndex,
-            int dynamicSharedElementSize)
+            int dynamicSharedElementSize,
+            bool waitsForWarpAndGroup)
         {
             // Dispatcher params: 11 system + N user (same user params as kernel)
             // Kernel params: 10 system (globalIdx..phase) + N user
@@ -1422,10 +1423,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             moduleBuilder.ExportFunction("dispatcher", dispFuncIdx);
 
             // Locals: g, phase, tid, anyYielded, r, zeroIdx, savedGen, arrived, spinCount, resumed,
-            //         groupResume, verifyAddr, verifyVal, trueGen (14 i32)
+            //         groupResume, verifyAddr, verifyVal, trueGen, hold (15 i32)
             var locals = new List<WasmLocal>
             {
-                new WasmLocal { Type = WasmOpCodes.I32, Count = 14 }
+                new WasmLocal { Type = WasmOpCodes.I32, Count = 15 }
             };
             uint pG = (uint)dispParamTypes.Count;         // local index for g
             uint pPhase = pG + 1;
@@ -1441,6 +1442,10 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             uint pVerifyAddr = pG + 11;   // verified-store scratch (FIFO drain of yield-buffer writes)
             uint pVerifyVal = pG + 12;
             uint pTrueGen = pG + 13;      // the generation a waiting worker left a barrier with
+            // Kernels that wait for warps and for groups: HoldGroup when a thread waited for its warp in the phase before, else 0. Those at a
+            // barrier of the group then stay there for one more phase, all of them, so that the lanes of a warp stay together. A phase
+            // by itself was the barrier of both until 2026-12-25: a warp with fewer steps went past the barrier of the group alone.
+            uint pHold = pG + 14;
 
 
             // Verified store of the LAST yield-buffer write before returning to JS: a
@@ -1611,6 +1616,13 @@ namespace SpawnDev.ILGPU.Wasm.Backend
                 WasmModuleBuilder.EmitLocalSet(code, pPhase);
             }
 
+            if (waitsForWarpAndGroup)
+            {
+                // a resumed phase sets it again when it reads the exit flag
+                WasmModuleBuilder.EmitI32Const(code, 0);
+                WasmModuleBuilder.EmitLocalSet(code, pHold);
+            }
+
             // block $exit_phase
             code.Add(WasmOpCodes.Block);
             code.Add(WasmOpCodes.Void);
@@ -1683,6 +1695,11 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             WasmModuleBuilder.EmitLocalGet(code, 10);
             // phase
             WasmModuleBuilder.EmitLocalGet(code, pPhase);
+            if (waitsForWarpAndGroup)
+            {
+                WasmModuleBuilder.EmitLocalGet(code, pHold);
+                code.Add(WasmOpCodes.I32Or);
+            }
             // realGroupDimX / realGroupDimY (dispatcher params 16/17) — per-dim group sizes
             WasmModuleBuilder.EmitLocalGet(code, 16);
             WasmModuleBuilder.EmitLocalGet(code, 17);
@@ -1695,15 +1712,26 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             WasmModuleBuilder.EmitU32Leb128(code, (uint)kernelFuncIdx);
             WasmModuleBuilder.EmitLocalSet(code, pR);
 
-            // if (r === 1) anyYielded = 1
-            WasmModuleBuilder.EmitLocalGet(code, pR);
-            WasmModuleBuilder.EmitI32Const(code, 1);
-            code.Add(WasmOpCodes.I32Eq);
-            code.Add(WasmOpCodes.If);
-            code.Add(WasmOpCodes.Void);
-            WasmModuleBuilder.EmitI32Const(code, 1);
-            WasmModuleBuilder.EmitLocalSet(code, pAnyYielded);
-            code.Add(WasmOpCodes.End); // end if
+            if (waitsForWarpAndGroup)
+            {
+                // anyYielded |= r (GroupWait = 1, WarpWait = 2)
+                WasmModuleBuilder.EmitLocalGet(code, pAnyYielded);
+                WasmModuleBuilder.EmitLocalGet(code, pR);
+                code.Add(WasmOpCodes.I32Or);
+                WasmModuleBuilder.EmitLocalSet(code, pAnyYielded);
+            }
+            else
+            {
+                // if (r === 1) anyYielded = 1
+                WasmModuleBuilder.EmitLocalGet(code, pR);
+                WasmModuleBuilder.EmitI32Const(code, 1);
+                code.Add(WasmOpCodes.I32Eq);
+                code.Add(WasmOpCodes.If);
+                code.Add(WasmOpCodes.Void);
+                WasmModuleBuilder.EmitI32Const(code, 1);
+                WasmModuleBuilder.EmitLocalSet(code, pAnyYielded);
+                code.Add(WasmOpCodes.End); // end if
+            }
 
             // tid++
             WasmModuleBuilder.EmitLocalGet(code, pTid);
@@ -1728,6 +1756,18 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             // Add this worker's yield count to global yield counter (atomic)
             WasmModuleBuilder.EmitLocalGet(code, 13); // fenceBase param
             WasmModuleBuilder.EmitLocalGet(code, pAnyYielded);
+            if (waitsForWarpAndGroup)
+            {
+                // two counts in one word: workers with waits for the group below, workers with waits for a warp from bit 16 on
+                WasmModuleBuilder.EmitI32Const(code, 1);
+                code.Add(WasmOpCodes.I32And);
+                WasmModuleBuilder.EmitLocalGet(code, pAnyYielded);
+                WasmModuleBuilder.EmitI32Const(code, 2);
+                code.Add(WasmOpCodes.I32And);
+                WasmModuleBuilder.EmitI32Const(code, 15);
+                code.Add(WasmOpCodes.I32Shl);
+                code.Add(WasmOpCodes.I32Or);
+            }
             code.Add(WasmOpCodes.AtomicPrefix);
             WasmModuleBuilder.EmitU32Leb128(code, WasmOpCodes.I32AtomicRmwAdd);
             code.Add(0x02); code.Add(0x08); // align=2, offset=8 (global yield counter)
@@ -1795,7 +1835,21 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             code.Add(WasmOpCodes.AtomicPrefix);
             WasmModuleBuilder.EmitU32Leb128(code, WasmOpCodes.I32AtomicRmwAdd);
             code.Add(0x02); code.Add(0x08); // offset=8 (global yield count)
-            code.Add(WasmOpCodes.I32Eqz);
+            if (waitsForWarpAndGroup)
+            {
+                // exit flag: 1 if no yields, HoldGroup if a thread waits for its warp, else 0
+                WasmModuleBuilder.EmitLocalSet(code, pAnyYielded);
+                WasmModuleBuilder.EmitLocalGet(code, pAnyYielded);
+                WasmModuleBuilder.EmitI32Const(code, 0xFFFF);
+                code.Add(WasmOpCodes.I32GtU);
+                WasmModuleBuilder.EmitI32Const(code, 30);
+                code.Add(WasmOpCodes.I32Shl);
+                WasmModuleBuilder.EmitLocalGet(code, pAnyYielded);
+                code.Add(WasmOpCodes.I32Eqz);
+                code.Add(WasmOpCodes.I32Or);
+            }
+            else
+                code.Add(WasmOpCodes.I32Eqz);
             // Store exit flag: 1 if no yields, 0 if yields remain
             WasmModuleBuilder.EmitLocalSet(code, pAnyYielded); // reuse as temp
             WasmModuleBuilder.EmitLocalGet(code, 13); // fenceBase
@@ -2035,6 +2089,12 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             code.Add(WasmOpCodes.AtomicPrefix);
             WasmModuleBuilder.EmitU32Leb128(code, WasmOpCodes.I32AtomicRmwAdd);
             code.Add(0x02); code.Add(0x0C); // offset=12 (exit flag)
+            if (waitsForWarpAndGroup)
+            {
+                WasmModuleBuilder.EmitLocalTee(code, pHold);
+                WasmModuleBuilder.EmitI32Const(code, 1);
+                code.Add(WasmOpCodes.I32Eq);
+            }
             code.Add(WasmOpCodes.BrIf);
             WasmModuleBuilder.EmitU32Leb128(code, 1); // break to $exit_phase if exit=1
 

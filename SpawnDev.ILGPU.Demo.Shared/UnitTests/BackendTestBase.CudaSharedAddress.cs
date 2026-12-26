@@ -38,6 +38,41 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             o[lane] = r0;
         }
 
+        // cp.async (sm_80): 16 bytes from a buffer to shared memory; both addresses from Unsafe.AsPointer, the source in global memory with a 64-bit index
+        static unsafe void CudaGlobalAddressKernel(ArrayView<uint> v, ArrayView<uint> o, SpecializedValue<int> asyncCopy)
+        {
+            var sh = SharedMemory.Allocate<uint>(4 * 64);
+            int t = Group.IdxX; long row = 4L * (Grid.IdxX * 64 + t);
+            ulong source = (ulong)Unsafe.AsPointer(ref v[row]);
+            CudaAsm.Emit("ld.global.u32 %0, [%1];", out uint direct, source + 4);
+            if (asyncCopy.Value != 0)
+            {
+                CudaAsm.Emit("cp.async.cg.shared.global [%0], [%1], 16;", (ulong)Unsafe.AsPointer(ref sh[4 * t]), source);
+                CudaAsm.Emit("cp.async.commit_group;"); CudaAsm.Emit("cp.async.wait_group 0;");
+            }
+            else for (int i = 0; i < 4; i++) sh[4 * t + i] = v[row + i];
+            Group.Barrier();
+            int other = (t + 5) & 63; o[Grid.IdxX * 64 + t] = direct + 3 * sh[4 * other + 2] + 5 * sh[4 * other + 3];
+        }
+
+        [TestMethod]
+        public async Task CudaAsm_GlobalAddress_FromAsPointer() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not CudaAccelerator cuda)
+                throw new UnsupportedTestException($"{accelerator.AcceleratorType}: inline PTX is CUDA-only");
+            var values = new uint[4 * 128 + 4]; for (int i = 0; i < values.Length; i++) values[i] = (uint)(i * 11 + 1);
+            using var vb = accelerator.Allocate1D(values); using var ob = accelerator.Allocate1D<uint>(128);
+            bool copies = cuda.Architecture is { } arch && arch.Major * 10 + arch.Minor >= 80;
+            accelerator.LoadStreamKernel<ArrayView<uint>, ArrayView<uint>, SpecializedValue<int>>(CudaGlobalAddressKernel)(new KernelConfig(2, 64), vb.View.BaseView.SubView(4), ob.View, SpecializedValue.New(copies ? 1 : 0));
+            var got = await ob.CopyToHostAsync();
+            for (int i = 0; i < 128; i++)
+            {
+                int other = i / 64 * 64 + ((i + 5) & 63); uint want = values[4 + 4 * i + 1] + 3 * values[4 + 4 * other + 2] + 5 * values[4 + 4 * other + 3];
+                if (got[i] != want) throw new Exception($"global address through Unsafe.AsPointer (cp.async: {copies}): thread {i} has {got[i]}, expected {want}");
+            }
+            Console.WriteLine($"[CudaAsm] ld.global{(copies ? " and cp.async" : "")} through Unsafe.AsPointer right in 2 groups");
+        });
+
         [TestMethod]
         public async Task CudaAsm_SharedAddress_FromAsPointer() => await RunTest(async accelerator =>
         {

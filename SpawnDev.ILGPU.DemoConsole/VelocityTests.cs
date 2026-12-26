@@ -303,6 +303,176 @@ public class VelocityTests : BackendTestBase
         finally { velocity.AdaptiveTeamCount = true; }
     });
 
+    // One thread in eight is long (with a warp of eight a trial's blocks are alike, with one of four every second block is empty), and every step of it is one of twelve cases, as in a parser: Velocity runs all twelve for the whole warp, the host one for one thread
+    static void OneLaneInEightKernel(Index1D i, ArrayView<int> runs, ArrayView<int> output, int iterations)
+    {
+        runs[i] += 1;
+        output[i] = OneLaneInEightExpected(i, iterations);
+    }
+
+    static int OneLaneInEightExpected(int i, int iterations)
+    {
+        int x = i + 1, y = i;
+        for (int n = (i & 7) == 1 ? iterations : 1; n > 0; n--)
+        {
+            switch ((x & 0x7FFFFFF) % 12)
+            {
+                case 0: x = (x >> 1) ^ n; y += x; break;
+                case 1: x = x * 3 + 1; break;
+                case 2: x ^= 0x5A5A5A; y -= n; break;
+                case 3: x += y * 7; break;
+                case 4: y ^= x << 3; x += 11; break;
+                case 5: x = x * 5 - y; break;
+                case 6: x = (x << 2) ^ n; y++; break;
+                case 7: x -= 0x1234567; break;
+                case 8: y = y * 3 + x; x ^= y; break;
+                case 9: x = ~x + n; break;
+                case 10: x = x * 9 ^ y; break;
+                default: x += 0x7654321; y ^= n; break;
+            }
+        }
+        return x ^ y;
+    }
+
+    // Every launch on Velocity while the choice is open starts with a trial of both paths (VelocityKernel's Trial). A kernel whose
+    // threads differ much in length is far slower on Velocity; its first launch has to find that out and go on on the host, not run
+    // to its end (SpawnDev.Codecs' LZ4 StepKernel: 15 s instead of 0.1).
+    [TestMethod]
+    public async Task AdaptiveHostLaunch_TrialMovesASlowKernelToTheHostInItsFirstLaunch() => await RunTest(async accelerator =>
+    {
+        const int threads = 2048, iterations = 600_000;
+        if (accelerator.WarpSize < 8) throw new UnsupportedTestException("With fewer than eight lanes Velocity is not clearly slower on this kernel");
+        using var runs = accelerator.Allocate1D<int>(threads);
+        using var output = accelerator.Allocate1D<int>(threads);
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
+        var velocityKernel = (VelocityKernel)((Delegate)kernel).Target!;
+        for (int launch = 1; launch <= 2; launch++)
+        {
+            runs.MemSetToZero();
+            kernel(accelerator.DefaultStream, threads, runs.View, output.View, iterations);
+            await accelerator.SynchronizeAsync();
+            var ran = await runs.CopyToHostAsync<int>();
+            var got = await output.CopyToHostAsync<int>();
+            for (int i = 0; i < threads; i++)
+            {
+                if (ran[i] != 1) throw new Exception($"launch {launch}: thread {i} ran {ran[i]} times");
+                if (got[i] != OneLaneInEightExpected(i, iterations)) throw new Exception($"launch {launch}: [{i}] = {got[i]}");
+            }
+            if (velocityKernel.WideLaunchesOnHost != true || !velocityKernel.ChosenByTrial)
+                throw new Exception($"launch {launch}: on the host {velocityKernel.WideLaunchesOnHost?.ToString() ?? "undecided"}, by a trial {velocityKernel.ChosenByTrial}; trials {velocityKernel.Trials}");
+        }
+    });
+
+    // What a trial decides, with times given: nothing measured, so nothing to flicker
+    [TestMethod]
+    public async Task AdaptiveHostLaunch_TrialDecidesByItsMargins() => await RunTest(async accelerator =>
+    {
+        await Task.CompletedTask;
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
+        var velocityKernel = (VelocityKernel)((Delegate)kernel).Target!;
+        const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var decide = typeof(VelocityKernel).GetMethod("HostWinsTrial", Any)!;
+        var type = decide.GetParameters()[0].ParameterType;
+        void Check(string what, double host, double velocity, int threads, bool restOnHost, bool? chosen)
+        {
+            var trial = Activator.CreateInstance(type, true)!;
+            type.GetField("Block", Any)!.SetValue(trial, 8);
+            type.GetField("HostSeconds", Any)!.SetValue(trial, 2 * host);      // each way has two blocks
+            type.GetField("VelocitySeconds", Any)!.SetValue(trial, 2 * velocity);
+            bool got = (bool)decide.Invoke(velocityKernel, new object[] { trial, threads })!;
+            if (got != restOnHost) throw new Exception($"{what}: the rest on the host {got}, expected {restOnHost}");
+            if (velocityKernel.WideLaunchesOnHost != chosen) throw new Exception($"{what}: chosen {velocityKernel.WideLaunchesOnHost?.ToString() ?? "nothing"}, expected {chosen?.ToString() ?? "nothing"}");
+        }
+        const int Many = 1 << 20;
+        Check("Velocity faster", 0.010, 0.005, Many, false, null);
+        Check("a little slower", 0.010, 0.013, Many, false, null);
+        Check("far slower, but too short to say", 0.0001, 0.0015, Many, false, null);
+        Check("far slower, but nothing left to run", 0.001, 0.010, 32, false, null);
+        Check("twice as slow", 0.010, 0.020, Many, true, null);
+        Check("ten times slower", 0.010, 0.100, Many, true, true);
+        if (!velocityKernel.ChosenByTrial) throw new Exception("not marked as chosen by a trial");
+    });
+
+    // A kernel that works in rounds: every second launch has nearly nothing to do. Launches measured in turn then compare empty ones on
+    // Velocity with full ones on the host, and Velocity seems to win (SpawnDev.Codecs' LZ4 MiddleKernel had it the other way
+    // round, 2026-12-24). The trials have both paths in the same launch.
+    [TestMethod]
+    public async Task AdaptiveHostLaunch_RoundsWithDifferentWorkDoNotMislead() => await RunTest(async accelerator =>
+    {
+        const int threads = 2048, full = 600_000;
+        using var runs = accelerator.Allocate1D<int>(threads);
+        using var output = accelerator.Allocate1D<int>(threads);
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
+        var velocityKernel = (VelocityKernel)((Delegate)kernel).Target!;
+        for (int launch = 0; launch < 8; launch++)
+        {
+            int iterations = (launch & 1) == 0 ? 1 : full;      // Velocity measures the even ones
+            runs.MemSetToZero();
+            kernel(accelerator.DefaultStream, threads, runs.View, output.View, iterations);
+            await accelerator.SynchronizeAsync();
+            var ran = await runs.CopyToHostAsync<int>();
+            var got = await output.CopyToHostAsync<int>();
+            for (int i = 0; i < threads; i++)
+            {
+                if (ran[i] != 1) throw new Exception($"launch {launch}: thread {i} ran {ran[i]} times");
+                if (got[i] != OneLaneInEightExpected(i, iterations)) throw new Exception($"launch {launch}: [{i}] = {got[i]}");
+            }
+        }
+        if (velocityKernel.WideLaunchesOnHost != true)
+            throw new Exception($"on the host: {velocityKernel.WideLaunchesOnHost?.ToString() ?? "undecided"}; the host is far faster for this kernel; trials {velocityKernel.Trials}");
+    });
+
+    // A launch divided between the paths runs every thread exactly once, whatever the number of threads and the group size, in every
+    // one of the measuring launches; launches of two dimensions are not divided.
+    [TestMethod]
+    public async Task AdaptiveHostLaunch_DividedLaunchesRunEveryThreadOnce() => await RunTest(async accelerator =>
+    {
+        int warp = accelerator.WarpSize;
+        foreach (int threads in new[] { 65, 8 * warp - 1, 8 * warp, 8 * warp + 1, 1003, 4096 })
+        {
+            if (threads <= ((VelocityAccelerator)accelerator).HostLaunchMaxThreads) continue;
+            using var runs = accelerator.Allocate1D<int>(threads);
+            using var output = accelerator.Allocate1D<int>(threads);
+            async Task Check(string what)
+            {
+                await accelerator.SynchronizeAsync();
+                var ran = await runs.CopyToHostAsync<int>();
+                for (int i = 0; i < threads; i++)
+                    if (ran[i] != 1) throw new Exception($"{what}, {threads} threads: thread {i} ran {ran[i]} times");
+                runs.MemSetToZero();
+            }
+            runs.MemSetToZero();
+            var automatic = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
+            var custom = accelerator.LoadImplicitlyGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel, 5);
+            for (int launch = 0; launch < 10; launch++)
+            {
+                automatic(accelerator.DefaultStream, threads, runs.View, output.View, 20);
+                await Check($"automatic groups, launch {launch}");
+                custom(accelerator.DefaultStream, threads, runs.View, output.View, 20);
+                await Check($"groups of 5, launch {launch}");
+            }
+            // without a trial nothing was divided, and the above says nothing about it
+            foreach (var (kernel, group, name) in new[] { ((Delegate)automatic, 1, "automatic groups"), (custom, 5, "groups of 5") })
+            {
+                int block = (warp + group - 1) / group * group, trials = ((VelocityKernel)kernel.Target!).Trials.Count;
+                if (trials > 0 != threads >= 8 * block) throw new Exception($"{name}, {threads} threads, blocks of {block}: {trials} trials");
+            }
+        }
+        using var plane = accelerator.Allocate1D<int>(37 * 41);
+        plane.MemSetToZero();
+        var twoD = accelerator.LoadAutoGroupedKernel<Index2D, ArrayView<int>>(CountPlaneKernel);
+        for (int launch = 1; launch <= 10; launch++)
+        {
+            twoD(accelerator.DefaultStream, new Index2D(37, 41), plane.View);
+            await accelerator.SynchronizeAsync();
+            var ran = await plane.CopyToHostAsync<int>();
+            for (int i = 0; i < ran.Length; i++)
+                if (ran[i] != launch) throw new Exception($"two dimensions: after {launch} launches thread {i} ran {ran[i]} times");
+        }
+    });
+
+    static void CountPlaneKernel(Index2D i, ArrayView<int> runs) => runs[i.Y * 37 + i.X] += 1;
+
     // Wide launches of a barrier-free kernel run on whichever path measures faster for that kernel
     // (VelocityAccelerator.AdaptiveHostLaunches; SpawnDev.Codecs' VP9 reconstruction 51.2 -> 9.6 ms per frame on
     // Vector256, 2026-11-10). Which path wins depends on the kernel and the machine, so this checks the mechanics, not the

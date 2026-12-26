@@ -75,6 +75,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             Builder.AppendLine("uvec2 u64_mul(uvec2 a, uvec2 b);");
             Builder.AppendLine("uvec2 u64_mul_u32(uint a, uint b);");
             Builder.AppendLine("uvec2 i64_mul_i32(int a, int b);");
+            foreach (var division in new[] { "u64_div", "u64_rem", "i64_div", "i64_rem" })
+                Builder.AppendLine($"uvec2 {division}(uvec2 n, uvec2 d);");
             Builder.AppendLine("uvec2 i64_neg(uvec2 a);");
             Builder.AppendLine("uvec2 i64_abs(uvec2 a);");
             Builder.AppendLine("uvec2 i64_and(uvec2 a, uvec2 b);");
@@ -115,6 +117,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // f64 arithmetic a helper body can call (both families define all of these).
             Builder.AppendLine($"{f64t} f64_from_f32(float v);");
             Builder.AppendLine($"float f64_to_f32({f64t} v);");
+            Builder.AppendLine($"float f64_to_f32_rto({f64t} v);");     // a double that becomes a Half or a smaller float
             Builder.AppendLine($"{f64t} f64_new(float hi, float lo);");
             Builder.AppendLine($"{f64t} f64_fma({f64t} a, {f64t} b, {f64t} c);");
             if (Backend.UseIeeeF64Emulation)

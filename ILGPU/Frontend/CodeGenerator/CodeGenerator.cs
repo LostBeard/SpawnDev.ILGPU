@@ -20,6 +20,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Diagnostics.CodeAnalysis;
 
 namespace ILGPU.Frontend
@@ -96,6 +97,7 @@ namespace ILGPU.Frontend
                 Method.IsNotCapturingLambda() ? 1 : 0;
 
             // Check for SSA variables
+            var usedLocals = new HashSet<int>();
             for (int i = 0, e = DisassembledMethod.Count; i < e; ++i)
             {
                 var instruction = DisassembledMethod[i];
@@ -110,6 +112,11 @@ namespace ILGPU.Frontend
                         variables.Add(new VariableRef(
                             instruction.GetArgumentAs<int>(),
                             VariableRefType.Local));
+                        usedLocals.Add(instruction.GetArgumentAs<int>());
+                        break;
+                    case ILInstructionType.Ldloc:
+                    case ILInstructionType.Stloc:
+                        usedLocals.Add(instruction.GetArgumentAs<int>());
                         break;
                 }
             }
@@ -178,8 +185,17 @@ namespace ILGPU.Frontend
             var localVariables = Method.GetMethodBody().AsNotNull().LocalVariables;
             for (int i = 0, e = localVariables.Count; i < e; ++i)
             {
+                // A variable of code that never runs (see DeadCode) can have any type
+                if (!usedLocals.Contains(i))
+                    continue;
                 var variable = localVariables[i];
                 var variableType = builder.CreateType(variable.LocalType);
+                if (variable.LocalType.IsPointer &&
+                    variable.LocalType.GetElementType() is { } elementType &&
+                    elementType != typeof(void))
+                {
+                    pointerVariables[i] = elementType;
+                }
                 var localRef = new VariableRef(i, VariableRefType.Local);
                 Value initValue = builder.CreateNull(
                     Location,
@@ -365,6 +381,8 @@ namespace ILGPU.Frontend
             {
                 var instruction = DisassembledMethod[i];
 
+                instructionIndex = i;
+
                 // Setup debug information
                 Location = instruction.Location;
 
@@ -405,6 +423,21 @@ namespace ILGPU.Frontend
                     builderTerminator.Targets[0]);
             }
 
+            // The successors take the values on the evaluation stack by their positions: a
+            // wrong height means a wrong value
+            foreach (var successor in Block.BasicBlock.CurrentSuccessors)
+            {
+                if (cfgBuilder[successor].InitialStackCounter != Block.StackCounter)
+                {
+                    throw CompilationStackLocation.Append(Location)
+                        .GetInvalidOperationException(string.Format(
+                            ErrorMessages.InvalidStackHeight,
+                            Method.Name,
+                            Block.StackCounter,
+                            cfgBuilder[successor].InitialStackCounter));
+                }
+            }
+
             // Try to seal successor back edges
             SSABuilder.TrySealSuccessors(Block.BasicBlock);
         }
@@ -432,6 +465,9 @@ namespace ILGPU.Frontend
             {
                 return;
             }
+            // The functions of spans and arrays: see Intrinsics
+            if (method.DeclaringType == typeof(MemoryMarshal))
+                return;
             if (NotInsideKernelAttribute.IsDefined(method) ||
                 @namespace.StartsWith(
                 "System.Runtime",

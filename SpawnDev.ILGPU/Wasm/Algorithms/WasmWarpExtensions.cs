@@ -17,7 +17,7 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
 {
     /// <summary>
     /// Custom Wasm-specific warp-level implementations.
-    /// Implemented using shared memory fallbacks — no warp shuffle required.
+    /// They use shared memory, where each warp has its own part, and barriers of the warp: a warp may use them alone.
     /// </summary>
     static class WasmWarpExtensions
     {
@@ -48,7 +48,7 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
             var sharedMemory = SharedMemory.Allocate<T>(1024);
             int warpOffset = Warp.WarpIdx * Warp.WarpSize;
             sharedMemory[warpOffset + Warp.LaneIdx] = value;
-            Group.Barrier();
+            Warp.Barrier();
 
             if (Warp.IsFirstLane)
             {
@@ -62,7 +62,7 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
                 for (int i = warpOffset; i < warpEnd; ++i)
                     sharedMemory[i] = result;
             }
-            Group.Barrier();
+            Warp.Barrier();
 
             return sharedMemory[warpOffset + Warp.LaneIdx];
         }
@@ -80,7 +80,7 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
             var sharedMemory = SharedMemory.Allocate<T>(1024);
             int warpOffset = Warp.WarpIdx * Warp.WarpSize;
             sharedMemory[warpOffset + Warp.LaneIdx] = value;
-            Group.Barrier();
+            Warp.Barrier();
 
             // First lane performs the scan of the warp. Every lane reads its own place: in a loop
             // the lane before could already have written its value of the next round to its place.
@@ -97,7 +97,7 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
                     sum = next;
                 }
             }
-            Group.Barrier();
+            Warp.Barrier();
 
             return sharedMemory[warpOffset + Warp.LaneIdx];
         }
@@ -111,7 +111,7 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
             var sharedMemory = SharedMemory.Allocate<T>(1024);
             int warpOffset = Warp.WarpIdx * Warp.WarpSize;
             sharedMemory[warpOffset + Warp.LaneIdx] = value;
-            Group.Barrier();
+            Warp.Barrier();
 
             // First lane performs sequential inclusive scan within the warp
             if (Warp.IsFirstLane)
@@ -125,7 +125,7 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
                         sharedMemory[i]);
                 }
             }
-            Group.Barrier();
+            Warp.Barrier();
 
             return sharedMemory[warpOffset + Warp.LaneIdx];
         }

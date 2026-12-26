@@ -281,8 +281,7 @@ public abstract partial class BackendTestBase
     /// <summary>
     /// Scalar-only helper (no address parameters, so it is NOT force-inlined at IR level) with the early-return
     /// shape: from inside nested loops it returns past a later loop. Large enough, at 8 call sites, that the
-    /// Inliner budget leaves later calls as calls - which the WGSL generator inlines at EMISSION time through
-    /// its own structurizer (InlineStructuredBlock).
+    /// Inliner budget leaves later calls as calls (the WGSL generator once inlined them itself, with wrong early returns).
     /// </summary>
     static int ScalarEarlyExit(int seed, int rows, int cols, int bar)
     {

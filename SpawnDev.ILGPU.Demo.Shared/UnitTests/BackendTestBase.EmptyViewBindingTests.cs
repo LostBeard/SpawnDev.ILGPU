@@ -286,5 +286,92 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 }
             }
         });
+
+        static void EmptyArray_1DKernel<T>(Index1D i, ArrayView<T> v, ArrayView<int> o) where T : unmanaged => o[i] = i + 1 + (int)v.Length * 1000;
+
+        static void EmptyArray_2DKernel<TStride>(Index1D i, ArrayView2D<int, TStride> v, ArrayView<int> o) where TStride : struct, IStride2D =>
+            o[i] = i + 1 + (int)v.Length * 1000 + v.IntExtent.X * 10000 + v.IntExtent.Y * 100000;
+
+        static void EmptyArray_3DKernel<TStride>(Index1D i, ArrayView3D<int, TStride> v, ArrayView<int> o) where TStride : struct, IStride3D =>
+            o[i] = i + 1 + (int)v.Length * 1000 + v.IntExtent.X * 10000 + v.IntExtent.Y * 100000 + v.IntExtent.Z * 1000000;
+
+        /// <summary>
+        /// A buffer made from an array without elements is a buffer like any other. It had no memory at all: its Dispose threw a NullReferenceException.
+        /// Clearing the view of any empty buffer threw an ArgumentNullException.
+        /// </summary>
+        [TestMethod]
+        public async Task EmptyArray_BecomesABufferLikeAnyOther() => await RunTest(async accelerator =>
+        {
+            const int N = 8;
+            using var o = accelerator.Allocate1D<int>(N);
+            async Task Check<T>() where T : unmanaged
+            {
+                string what = $"new {typeof(T).Name}[0] on {BackendName}";
+                var buffer = accelerator.Allocate1D(new T[0]);
+                if (buffer.Length != 0 || buffer.View.Length != 0 || buffer.Buffer == null) throw new Exception($"{what}: length {buffer.Length}, view of {buffer.View.Length}, no memory: {buffer.Buffer == null}");
+                buffer.MemSetToZero();
+                buffer.View.MemSetToZero();
+                buffer.View.CopyFromCPU(new T[0]);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<T>, ArrayView<int>>(EmptyArray_1DKernel)(N, buffer.View, o.View);
+                var got = await o.CopyToHostAsync<int>();
+                for (int i = 0; i < N; i++) if (got[i] != i + 1) throw new Exception($"{what}: o[{i}] = {got[i]}, expected {i + 1}");
+                int back = (await buffer.CopyToHostAsync<T>()).Length;
+                if (back != 0) throw new Exception($"{what}: {back} elements came back");
+                buffer.Dispose();
+                if (!buffer.IsDisposed) throw new Exception($"{what}: not disposed");
+            }
+            await Check<float>();
+            await Check<byte>();
+            await Check<AsAlignedF4>();
+        });
+
+        /// <summary>Arrays and extents of two and three dimensions of which one or more are 0. The arrays lost their extents, the extents could not be allocated.</summary>
+        [TestMethod]
+        public async Task EmptyArray_OfMoreDimensions_KeepsItsExtents() => await RunTest(async accelerator =>
+        {
+            const int N = 8;
+            using var o = accelerator.Allocate1D<int>(N);
+            async Task Compare<TView>(string what, MemoryBuffer<TView> buffer, int extents, Action launch) where TView : struct, IArrayView
+            {
+                if (buffer.Length != 0) throw new Exception($"{what} on {BackendName}: length {buffer.Length}");
+                buffer.MemSetToZero();
+                launch();
+                var got = await o.CopyToHostAsync<int>();
+                for (int i = 0; i < N; i++) if (got[i] != i + 1 + extents) throw new Exception($"{what} on {BackendName}: o[{i}] = {got[i]}, expected {i + 1 + extents}");
+                buffer.Dispose();
+            }
+
+            var denseX = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView2D<int, Stride2D.DenseX>, ArrayView<int>>(EmptyArray_2DKernel);
+            var denseY = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView2D<int, Stride2D.DenseY>, ArrayView<int>>(EmptyArray_2DKernel);
+            foreach (var (x, y) in new[] { (0, 5), (5, 0), (0, 0) })
+            {
+                int extents = x * 10000 + y * 100000;
+                string what = $"{x} x {y}";
+                var ax = accelerator.Allocate2DDenseX(new int[x, y]);
+                await Compare($"DenseX, an array of {what}", ax, extents, () => denseX(N, ax.View, o.View));
+                var ay = accelerator.Allocate2DDenseY(new int[x, y]);
+                await Compare($"DenseY, an array of {what}", ay, extents, () => denseY(N, ay.View, o.View));
+                var px = accelerator.Allocate2DPitchedX<int>(new LongIndex2D(x, y), 64);
+                await Compare($"PitchedX, {what}", px, extents, () => denseX(N, px.View, o.View));
+                var py = accelerator.Allocate2DPitchedY<int>(new LongIndex2D(x, y), 64);
+                await Compare($"PitchedY, {what}", py, extents, () => denseY(N, py.View, o.View));
+            }
+
+            var denseXY = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView3D<int, Stride3D.DenseXY>, ArrayView<int>>(EmptyArray_3DKernel);
+            var denseZY = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView3D<int, Stride3D.DenseZY>, ArrayView<int>>(EmptyArray_3DKernel);
+            foreach (var (x, y, z) in new[] { (0, 3, 4), (3, 0, 4), (3, 4, 0), (0, 0, 0) })
+            {
+                int extents = x * 10000 + y * 100000 + z * 1000000;
+                string what = $"{x} x {y} x {z}";
+                var axy = accelerator.Allocate3DDenseXY(new int[x, y, z]);
+                await Compare($"DenseXY, an array of {what}", axy, extents, () => denseXY(N, axy.View, o.View));
+                var azy = accelerator.Allocate3DDenseZY(new int[x, y, z]);
+                await Compare($"DenseZY, an array of {what}", azy, extents, () => denseZY(N, azy.View, o.View));
+                var pxy = accelerator.Allocate3DPitchedXY<int>(new LongIndex3D(x, y, z), 64);
+                await Compare($"PitchedXY, {what}", pxy, extents, () => denseXY(N, pxy.View, o.View));
+                var pzy = accelerator.Allocate3DPitchedZY<int>(new LongIndex3D(x, y, z), 64);
+                await Compare($"PitchedZY, {what}", pzy, extents, () => denseZY(N, pzy.View, o.View));
+            }
+        });
     }
 }

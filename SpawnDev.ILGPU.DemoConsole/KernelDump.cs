@@ -10,6 +10,8 @@ using SpawnDev.ILGPU.Wasm;
 // Offline shader dump for ANY static kernel method on BackendTestBase (public or private): writes
 // the WGSL, GLSL and Wasm that the browser backends would compile, with no device or browser.
 //   dotnet run -c Release --project SpawnDev.ILGPU.DemoConsole -- kernel-dump <MethodName> [outDir] [--ozaki] [--simd] [--verbose] [--no-narrow]
+// --ptx writes the PTX for CUDA (an RTX 40, without libdevice) and nothing else. No driver is opened. To count instructions with NVIDIA's toolkit:
+//   ptxas --arch sm_89 -o k.cubin <Method>.ptx && cuobjdump -sass k.cubin
 // --ozaki switches the WGSL/GLSL f64 emulation from the default Dekker (vec2) to Ozaki (vec4).
 // --verbose turns on the Wasm backend's codegen log (unhandled intrinsics, mappings).
 // --simd forces the Wasm SIMD128 kernel_simd variant (the browser default; desktop reports no SIMD).
@@ -29,6 +31,8 @@ public static class KernelDump
             return Task.FromResult(DumpAllWasm(args.Length > 2 ? args[2] : Path.Combine(Path.GetTempPath(), "kernel_dump_all")));
         if (args[1] == "--wasm-runtime" && args.Length > 2)
             return CompileThroughWasmAccelerator(args[2]);
+        bool ptx = Array.IndexOf(args, "--ptx") >= 0;
+        args = Array.FindAll(args, a => a != "--ptx");
         bool ozaki = Array.IndexOf(args, "--ozaki") >= 0;
         // --state-machine: WasmBackend.StructuredControlFlow = false (the A/B of WasmStructuredControlFlow.cs)
         if (Array.IndexOf(args, "--state-machine") >= 0)
@@ -46,6 +50,11 @@ public static class KernelDump
             ?? throw new Exception($"static method '{name}' not found on BackendTestBase");
         string dir = args.Length > 2 ? args[2] : Path.Combine(Path.GetTempPath(), "kernel_dump");
         Directory.CreateDirectory(dir);
+        if (ptx)
+        {
+            DumpPtx(method, dir);
+            return Task.FromResult(0);
+        }
         var spec = new KernelSpecialization(64, null);
 
         foreach (var (tag, baseProfile) in new[] { ("wgsl", CapabilityProfiles.WebGPUFull), ("baseline.wgsl", CapabilityProfiles.WebGPUBaseline), ("glsl", CapabilityProfiles.WebGL2Baseline) })
@@ -63,6 +72,22 @@ public static class KernelDump
         File.WriteAllBytes(wasmPath, w.Binary!);
         Console.WriteLine($"wasm: {w.Binary!.Length} bytes -> {wasmPath}");
         return Task.FromResult(0);
+    }
+
+    static void DumpPtx(MethodInfo method, string dir)
+    {
+        using var context = Context.Create(builder => builder.EnableAlgorithms());
+        using var backend = new global::ILGPU.Backends.PTX.PTXBackend(
+            context, global::ILGPU.Runtime.Cuda.CudaArchitecture.SM_89, global::ILGPU.Runtime.Cuda.CudaInstructionSet.ISA_78, null!);
+        var parameters = method.GetParameters();
+        bool grouped = parameters.Length == 0 || !typeof(IIndex).IsAssignableFrom(parameters[0].ParameterType);
+        var entry = grouped
+            ? global::ILGPU.Backends.EntryPoints.EntryPointDescription.FromExplicitlyGroupedKernel(method)
+            : global::ILGPU.Backends.EntryPoints.EntryPointDescription.FromImplicitlyGroupedKernel(method);
+        var kernel = (global::ILGPU.Backends.PTX.PTXCompiledKernel)backend.Compile(entry, KernelSpecialization.Empty);
+        var path = Path.Combine(dir, method.Name + ".ptx");
+        File.WriteAllText(path, kernel.PTXAssembly);
+        Console.WriteLine($"ptx: {kernel.PTXAssembly.Length} chars -> {path}");
     }
 
     // kernel-dump --all-wasm [outDir]: every static void method of the test assembly whose parameters are all value

@@ -188,7 +188,7 @@ namespace ILGPU.Algorithms
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public readonly void Execute(LongIndex1D linearIndex)
             {
-                if (linearIndex >= View.Length)
+                if (linearIndex >= View.Extent.X)
                     return;
 
                 long sequenceIndex = (linearIndex / SequenceBatchLength)
@@ -250,15 +250,13 @@ namespace ILGPU.Algorithms
                 TSequencer>();
             return (stream, view, sequencer) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
+                if (view.IsEmpty(nameof(view)))
+                    return;
                 rawSequencer(
                     stream,
-                    view.Length,
+                    view.Extent.X,
                     new SequenceImplementation<T, TStride, TSequencer>(
-                        view.Length,
+                        view.Extent.X,
                         1L,
                         view,
                         sequencer));
@@ -286,17 +284,15 @@ namespace ILGPU.Algorithms
             var rawSequencer = accelerator.CreateRawSequencer<T, TStride, TSequencer>();
             return (stream, view, sequenceBatchLength, sequencer) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
                 if (sequenceBatchLength < 1)
                     throw new ArgumentOutOfRangeException(nameof(sequenceBatchLength));
+                if (view.IsEmpty(nameof(view)))
+                    return;
                 rawSequencer(
                     stream,
-                    view.Length,
+                    view.Extent.X,
                     new SequenceImplementation<T, TStride, TSequencer>(
-                        view.Length,
+                        view.Extent.X,
                         sequenceBatchLength,
                         view,
                         sequencer));
@@ -324,15 +320,13 @@ namespace ILGPU.Algorithms
             var rawSequencer = accelerator.CreateRawSequencer<T, TStride, TSequencer>();
             return (stream, view, sequenceLength, sequencer) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
                 if (sequenceLength < 1)
                     throw new ArgumentOutOfRangeException(nameof(sequenceLength));
+                if (view.IsEmpty(nameof(view)))
+                    return;
                 rawSequencer(
                     stream,
-                    view.Length,
+                    view.Extent.X,
                     new SequenceImplementation<T, TStride, TSequencer>(
                         sequenceLength,
                         1L,
@@ -360,17 +354,15 @@ namespace ILGPU.Algorithms
             var rawSequencer = accelerator.CreateRawSequencer<T, TStride, TSequencer>();
             return (stream, view, sequenceLength, sequenceBatchLength, sequencer) =>
             {
-                if (!view.IsValid)
-                    throw new ArgumentNullException(nameof(view));
-                if (view.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(view));
                 if (sequenceLength < 1)
                     throw new ArgumentOutOfRangeException(nameof(sequenceLength));
                 if (sequenceBatchLength < 1)
                     throw new ArgumentOutOfRangeException(nameof(sequenceBatchLength));
+                if (view.IsEmpty(nameof(view)))
+                    return;
                 rawSequencer(
                     stream,
-                    view.Length,
+                    view.Extent.X,
                     new SequenceImplementation<T, TStride, TSequencer>(
                         sequenceLength,
                         sequenceBatchLength,

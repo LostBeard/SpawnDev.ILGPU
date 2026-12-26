@@ -926,18 +926,6 @@ namespace SpawnDev.ILGPU.Wasm
         /// </summary>
         public static int _dispatchCount = 0;
 
-        private static bool IsEmptyLaunch(object dimension) => dimension switch
-        {
-            Index1D i => i.X == 0,
-            Index2D i => i.X == 0 || i.Y == 0,
-            Index3D i => i.X == 0 || i.Y == 0 || i.Z == 0,
-            LongIndex1D i => i.X == 0,
-            LongIndex2D i => i.X == 0 || i.Y == 0,
-            LongIndex3D i => i.X == 0 || i.Y == 0 || i.Z == 0,
-            KernelConfig c => c.GridDim.X == 0 || c.GridDim.Y == 0 || c.GridDim.Z == 0,
-            _ => false
-        };
-
         /// <summary>
         /// Executes a Wasm kernel. Called by the dynamic launcher. The dispatch is queued on the
         /// accelerator's pending work and runs asynchronously on the Web Worker pool; use
@@ -958,7 +946,7 @@ namespace SpawnDev.ILGPU.Wasm
             // silently hanging on a worker pool that was already torn down.
             if (wasmAccel._disposed)
                 throw new ObjectDisposedException(nameof(WasmAccelerator), "Cannot dispatch kernels on a disposed WasmAccelerator.");
-            if (IsEmptyLaunch(dimension))
+            if (LaunchExtent.IsEmpty(dimension))
                 return;
             long profLaunch = WasmDispatchProfile.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
@@ -1495,10 +1483,6 @@ namespace SpawnDev.ILGPU.Wasm
                         if (arg is LongIndex1D li1) arg = li1.X;
                         // an explicit kernel's Index1D argument: its IR type is the int X
                         else if (arg is Index1D i1) arg = i1.X;
-                        else if (arg is LongIndex2D)
-                            throw new NotSupportedException("LongIndex2D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
-                        else if (arg is LongIndex3D)
-                            throw new NotSupportedException("LongIndex3D kernel parameters are not yet supported on the Wasm backend. Use LongIndex1D or restructure the kernel.");
                         // a struct with one number is that number in the IR
                         else arg = SpawnDev.ILGPU.CodeGen.KernelArgumentFields.UnwrapNumber(arg);
                         wasmArgs.Add((false, null, 0, 0, 0, arg, null));
@@ -3461,7 +3445,15 @@ namespace SpawnDev.ILGPU.Wasm
                 if (arg is null || arg is IArrayView || arg is Index1D || arg is Index2D || arg is Index3D || arg is KernelConfig) continue;
                 var type = arg.GetType();
                 if (type.IsPrimitive || type.IsEnum) hash.Add(arg);
-                else if (type.IsValueType && !ContainsView(type)) hash.Add(arg);
+                else if (!type.IsValueType || ContainsView(type)) continue;
+                else if (!SpawnDev.ILGPU.CodeGen.KernelArgumentFields.HoldsArrays(type)) hash.Add(arg);
+                else
+                {
+                    // .NET has no hash of an inline array
+                    var values = new List<object?>();
+                    SpawnDev.ILGPU.CodeGen.KernelArgumentFields.AddValues(arg, values);
+                    foreach (var value in values) hash.Add(value);
+                }
             }
             var key = (GetKernelCacheEntry(compiledKernel.WasmBinary).KernelId, hash.ToHashCode());
             if (!_costKeys.TryGetValue(key, out int id))
@@ -4601,14 +4593,12 @@ namespace SpawnDev.ILGPU.Wasm
         protected override AcceleratorStream CreateStreamInternal() =>
             new WasmStream(this);
 
-        /// <summary>Always throws; page locking is not supported on Wasm.</summary>
+        /// <summary>Pinned memory as it is: a browser has no page locks, and a copy to the device has read the memory when it returns.</summary>
         /// <typeparam name="T">The element type.</typeparam>
         /// <param name="ptr">The pinned host pointer.</param>
         /// <param name="numElements">The number of elements.</param>
-        /// <returns>Never returns.</returns>
-        /// <exception cref="NotSupportedException">Always.</exception>
-        protected override PageLockScope<T> CreatePageLockFromPinnedInternal<T>(IntPtr ptr, long numElements) =>
-            throw new NotSupportedException("Page locking is not supported in Wasm backend.");
+        /// <returns>A scope that locks nothing.</returns>
+        protected override PageLockScope<T> CreatePageLockFromPinnedInternal<T>(IntPtr ptr, long numElements) => new NullPageLockScope<T>(this, ptr, numElements);
 
         /// <summary>No-op; binding to the current thread needs no work on Wasm.</summary>
         protected override void OnBind() { }

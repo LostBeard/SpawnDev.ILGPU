@@ -212,36 +212,21 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
 
         /// <summary>
-        /// WebGPU should detect and reject overlapping buffer bindings.
-        /// Other backends may allow aliasing (CUDA/CPU don't have this restriction).
-        /// This test verifies the aliasing detection works correctly on WebGPU.
+        /// One buffer for two parameters of a kernel, one read and one written. WebGPU refuses to bind a buffer twice when one of the two
+        /// bindings is written: the backend binds it once then (WebGPUBindingAliases). It threw before 5.4.99.
         /// </summary>
         [TestMethod]
-        public async Task BufferAliasing_SameBufferTwoParams_WebGPUDetectsTest() => await RunTest(async accelerator =>
+        public async Task BufferAliasing_SameBufferTwoParams_Works() => await RunTest(async accelerator =>
         {
-            if (accelerator.AcceleratorType != AcceleratorType.WebGPU)
-                throw new UnsupportedTestException("Buffer aliasing detection is WebGPU-specific");
-
-            int length = 256;
-            using var buf = accelerator.Allocate1D<float>(length);
-
+            var data = new float[256];
+            for (int i = 0; i < data.Length; i++) data[i] = i * 0.5f - 7;
+            using var buf = accelerator.Allocate1D(data);
             var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>>(AliasingKernel);
-
-            // Pass the SAME buffer as both input and output — should throw on WebGPU
-            bool threw = false;
-            try
-            {
-                kernel((Index1D)length, buf.View, buf.View);
-                await accelerator.SynchronizeAsync();
-            }
-            catch (InvalidOperationException ex) when (ex.Message.Contains("aliasing") || ex.Message.Contains("Aliasing") || ex.Message.Contains("same buffer"))
-            {
-                threw = true;
-                Console.WriteLine($"[Aliasing] Correctly detected: {ex.Message}");
-            }
-
-            if (!threw)
-                throw new Exception("WebGPU should detect and reject same-buffer aliasing for read_write bindings");
+            kernel(data.Length, buf.View, buf.View);
+            await accelerator.SynchronizeAsync();
+            var got = await buf.CopyToHostAsync<float>();
+            for (int i = 0; i < data.Length; i++)
+                if (got[i] != data[i] * 2) throw new Exception($"[{i}] is {got[i]}, expected {data[i] * 2}");
         });
 
         /// <summary>

@@ -983,7 +983,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 case global::ILGPU.IR.Values.ConvertValue v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.Load v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.Store v: GenerateCode(v); break;
-                case global::ILGPU.IR.Values.LoadElementAddress v: SpawnDev.ILGPU.UnsupportedKernelFeatureException.ThrowIfFieldIsUsedAsArray(v, global::ILGPU.Runtime.AcceleratorType.WebGL); GenerateCode(v); break;
+                case global::ILGPU.IR.Values.LoadElementAddress v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.LoadArrayElementAddress v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.NewArray v: GenerateCode(v); break;
                 case global::ILGPU.IR.Values.GetArrayLength v: GenerateCode(v); break;
@@ -2156,6 +2156,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(LoadElementAddress value)
         {
+            SpawnDev.ILGPU.UnsupportedKernelFeatureException.ThrowIfMovedPointer(global::ILGPU.Runtime.AcceleratorType.WebGL, value);
             var target = Load(value);
             var source = Load(value.Source);
             var offset = Load(value.Offset);
@@ -2441,7 +2442,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             {
                 // Decode on the HOST (exactly as the shader would) and emit raw bits. Do NOT emit
                 // f64_from_ieee754_bits(<const>u, <const>u): with constant arguments ANGLE/FXC folds the decode and
-                // reassociates its error term `l - (s * u_one - c.x)` into `(l + c.x) - s * u_one`, which rounds the
+                // reassociated its error term `l - (s - c.x)` into `(l + c.x) - s`, which rounds the
                 // low half to exactly 0 - a branch-assigned 1e-14 became float(1e-14), so 1.0 / x = 100000001754833
                 // (WebGL only; test BackendTestBase.F64_BranchAssignedConstant_KeepsLowHalf).
                 if (Backend.UseIeeeF64Emulation)
@@ -2517,6 +2518,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // -0: "-0.0" (the negation of 0.0) and even uintBitsToFloat(0x80000000u) came out +0 (folded by ANGLE / D3D;
             // Tuvok 2026-11-09) - OR in a value the compiler cannot prove zero, as OpaqueFloat does
             if (value == 0f && float.IsNegative(value)) return "uintBitsToFloat(0x80000000u | uint(gl_VertexID >> 31))";
+            // Nine digits of the largest float are more than it (3.40282347E+38), and ANGLE makes infinity of a literal above it
+            if (value is float.MaxValue or float.MinValue) return $"uintBitsToFloat(0x{BitConverter.SingleToUInt32Bits(value):X8}u)";
             var str = value.ToString("G9", System.Globalization.CultureInfo.InvariantCulture);
             if (!str.Contains('.') && !str.Contains('e') && !str.Contains('E'))
                 str += ".0";
@@ -3064,26 +3067,20 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             AppendLine($"{target} = {source}; // intAsPtr");
         }
 
-        /// <summary>Emits a constructor cast of the pointer value to the target integer type.</summary>
+        /// <summary>Refuses the kernel: an address is a number here only where LowerPointerArithmetic knows the buffer or array it belongs to.</summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(PointerAsIntCast value)
-        {
-            var target = Load(value); var source = Load(value.Value);
-            Declare(target);
-            AppendLine($"{target} = {target.Type}({source}); // ptrAsInt");
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(PointerAsIntCast value) =>
+            throw SpawnDev.ILGPU.UnsupportedKernelFeatureException.PointerAsNumber(global::ILGPU.Runtime.AcceleratorType.WebGL);
 
-        /// <summary>Emits a plain copy; GLSL pointers are integer indices. A structure cannot be read through one.</summary>
+        /// <summary>
+        /// Refuses the kernel: GLSL has no pointers. What pointers can do here has become an index, a field or a shift before (LowerPointerArithmetic); a copy of
+        /// the address, as emitted until 5.4.97, gave wrong numbers without a word.
+        /// </summary>
         /// <param name="value">The IR value.</param>
-        /// <exception cref="SpawnDev.ILGPU.UnsupportedKernelFeatureException">The target is a pointer to a structure.</exception>
-        public virtual void GenerateCode(PointerCast value)
-        {
-            if (value.TargetElementType is StructureType)
-                throw SpawnDev.ILGPU.UnsupportedKernelFeatureException.PointerCast(global::ILGPU.Runtime.AcceleratorType.WebGL, $"{value.SourceElementType}", $"{value.TargetElementType}");
-            var target = Load(value); var source = Load(value.Value);
-            Declare(target);
-            AppendLine($"{target} = {source}; // ptrCast");
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(PointerCast value) =>
+            throw SpawnDev.ILGPU.UnsupportedKernelFeatureException.PointerCast(global::ILGPU.Runtime.AcceleratorType.WebGL, $"{value.SourceElementType}", $"{value.TargetElementType}");
 
         /// <summary>Emits a plain copy; GLSL has no address spaces.</summary>
         /// <param name="value">The IR value.</param>

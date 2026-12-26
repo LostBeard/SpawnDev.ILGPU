@@ -9,8 +9,11 @@
 // Source License. See LICENSE.txt for details.
 // ---------------------------------------------------------------------------------------
 
+using ILGPU.IR;
 using ILGPU.IR.Values;
+using ILGPU.Resources;
 using ILGPU.Util;
+using System;
 
 namespace ILGPU.Frontend
 {
@@ -39,6 +42,42 @@ namespace ILGPU.Frontend
                             ? ConvertFlags.TargetUnsigned
                             : ConvertFlags.None));
             }
+        }
+
+        /// <summary>
+        /// Realizes a throw instruction.
+        /// </summary>
+        /// <param name="instruction">The throw instruction.</param>
+        /// <remarks>
+        /// No exception can leave a kernel. The method ends here, and its result is the
+        /// default value of its type. With assertions the throw is one that fails.
+        /// </remarks>
+        private void MakeThrow(ILInstruction instruction)
+        {
+            MakeFailedAssertion(
+                (instruction.Argument as Type)?.Name ?? nameof(Exception));
+            var returnType = MethodBuilder.Method.ReturnType;
+            if (returnType.IsVoidType)
+                Builder.CreateReturn(Location);
+            else
+                Builder.CreateReturn(Location, Builder.CreateNull(Location, returnType));
+        }
+
+        /// <summary>
+        /// Creates an assertion that fails where .NET would throw an exception.
+        /// </summary>
+        /// <param name="what">What is thrown.</param>
+        private void MakeFailedAssertion(string what)
+        {
+            MethodBuilder.Method.AddFlags(MethodFlags.MayThrow);
+            if (!Context.Properties.EnableAssertions)
+                return;
+            Builder.CreateDebugAssert(
+                Location,
+                Builder.CreatePrimitiveValue(Location, false),
+                Builder.CreatePrimitiveValue(
+                    Location,
+                    string.Format(ErrorMessages.ThrowInKernel, what, Method.Name)));
         }
 
         /// <summary>
@@ -77,7 +116,7 @@ namespace ILGPU.Frontend
         {
             var targets = Block.GetBuilderTerminator(2);
 
-            var comparisonValue = Block.PopCompareValue(Location, ConvertFlags.None);
+            var comparisonValue = PopConditionValue();
             var rightValue = Builder.CreatePrimitiveValue(
                 Location,
                 comparisonValue.BasicValueType,

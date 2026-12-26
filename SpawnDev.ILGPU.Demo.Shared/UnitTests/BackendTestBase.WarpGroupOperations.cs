@@ -184,7 +184,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                             }
                     }
                 }
-                catch (Exception e) { wrong.Add($"{op} {what}: {e.GetType().Name}: {e.Message.Split('\n')[0]}"); }
+                catch (Exception e) { wrong.Add($"{op} {what}: {e.GetType().Name}: {e.Message.Split('\n')[0]}{(e.InnerException is { } inner ? $" <- {inner.GetType().Name}: {inner.Message.Split('\n')[0]}" : "")}"); }
             }
         }
 
@@ -282,8 +282,6 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         static async Task WgRoundsCase(Accelerator accelerator, string name, int op, bool chosen)
         {
-            if (accelerator is global::ILGPU.Runtime.OpenCL.CLAccelerator { Capabilities.SubGroups: false } && (chosen || op >= 4))
-                throw new UnsupportedTestException("the OpenCL device has no sub-groups");
             const int groups = 4; string wrong = "";
             int limit = accelerator.AcceleratorType switch { AcceleratorType.CPU or AcceleratorType.Wasm => 32, AcceleratorType.Velocity => 256, _ => accelerator.MaxNumThreadsPerGroup };
             foreach (int size in new[] { 32, 100, 256, 1024 })
@@ -300,6 +298,46 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (wrong != "") throw new Exception(wrong);
         }
 
+        // Each warp has another number of rounds, and every third warp none: the operations of a warp are its own business.
+        static void WgSomeWarpsKernel(ArrayView<int> wrong)
+        {
+            int g = Grid.IdxX * Group.Dimension.Size + Group.LinearIndex, lane = Warp.LaneIdx, bad = 0;
+            wrong[g] = -1;
+            if (Warp.WarpIdx % 3 == 1) return;
+            int lanes = WarpExtensions.AllReduce<int, AddInt32>(1);
+            for (int round = 0; round <= Warp.WarpIdx; round++)
+            {
+                if (WarpExtensions.AllReduce<int, AddInt32>(lane + round) != lanes * (lanes - 1) / 2 + lanes * round) bad += 1;
+                if (WarpExtensions.InclusiveScan<int, AddInt32>(lane + round) != lane * (lane + 1) / 2 + (lane + 1) * round) bad += 100;
+                if (WarpExtensions.ExclusiveScan<int, AddInt32>(lane + round) != lane * (lane - 1) / 2 + lane * round) bad += 10000;
+                int most = WarpExtensions.Reduce<int, MaxInt32>(lane * 3 + round);
+                if (lane == 0 && most != (lanes - 1) * 3 + round) bad += 1000000;
+            }
+            wrong[g] = bad;
+        }
+
+        /// <summary>Reductions and scans of a warp while other warps of the group do something else.</summary>
+        [TestMethod]
+        public async Task WarpGroupOperations_SomeWarpsOnly() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            if (accelerator is SpawnDev.ILGPU.WebGPU.WebGPUAccelerator { Backend.HasSubgroups: false }) throw new UnsupportedTestException("WebGPU without subgroups has barriers of the whole group only");
+            const int groups = 3; string wrong = "";
+            int limit = accelerator.AcceleratorType switch { AcceleratorType.CPU or AcceleratorType.Wasm => 32, _ => 256 };
+            foreach (int size in new[] { 32, 100, 256 })
+            {
+                if (size > limit || size > accelerator.MaxGroupSize.X) continue;
+                using var bad = accelerator.Allocate1D<int>(groups * size);
+                accelerator.LoadStreamKernel<ArrayView<int>>(WgSomeWarpsKernel)(new KernelConfig(groups, size), bad.View);
+                await accelerator.SynchronizeAsync();
+                var b = await bad.CopyToHostAsync<int>();
+                int at = System.Array.FindIndex(b, x => x > 0), idle = b.Count(x => x < 0);
+                if (at >= 0) wrong += $" group of {size}: thread {at} has {b[at]} (AllReduce + 100 InclusiveScan + 10000 ExclusiveScan + 1000000 Reduce);";
+                if (idle == b.Length || (idle == 0 && size > accelerator.WarpSize)) wrong += $" group of {size}: {idle} of {b.Length} threads were idle;";
+            }
+            if (wrong != "") throw new Exception(wrong);
+        });
+
         async Task WgRoundsTest(string name, int op) => await RunTest(async accelerator =>
         {
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
@@ -312,6 +350,70 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
             string[] names = { "AllReduce", "Broadcast", "InclusiveScan", "ExclusiveScan", "AllReduce of a warp", "InclusiveScan of a warp", "ExclusiveScan of a warp" };
             for (int op = 0; op < names.Length; op++) await WgRoundsCase(accelerator, names[op], op, true);
+        });
+
+        static int WgSizeValue(int group, int thread) => (group * 5 + thread * 7) % 11 - 3;
+
+        const int WgSizeResults = 14;
+
+        static void WgSizesKernel(ArrayView<int> o)
+        {
+            int t = Group.IdxX, at = Grid.GlobalIndex.X * WgSizeResults, v = WgSizeValue(Grid.IdxX, t);
+            o[at] = GroupExtensions.InclusiveScanWithBoundaries<int, AddInt32>(v, out var inclusive);
+            o[at + 1] = inclusive.LeftBoundary; o[at + 2] = inclusive.RightBoundary;
+            o[at + 3] = GroupExtensions.ExclusiveScanWithBoundaries<int, AddInt32>(v, out var exclusive);
+            o[at + 4] = GroupExtensions.ExclusiveScanNextIteration<int, AddInt32>(100, exclusive.RightBoundary, v);
+            o[at + 5] = GroupExtensions.AllReduce<int, AddInt32>(v);
+            o[at + 6] = GroupExtensions.AllReduce<int, MinInt32>(v);
+            o[at + 7] = GroupExtensions.InclusiveScan<int, MaxInt32>(v);
+            o[at + 8] = GroupExtensions.ExclusiveScanWithTotal<int, MaxInt32>(v, out int largest);
+            o[at + 9] = largest;
+            // Rounds that carry the total: each thread's value is another one in each round
+            int left = 1000, last = 0;
+            for (int round = 0; round < 3; round++)
+            {
+                last = left + GroupExtensions.ExclusiveScanWithTotal<int, AddInt32>(v * (round + 1) + round, out int total);
+                left += total;
+            }
+            o[at + 10] = last; o[at + 11] = left;
+            o[at + 12] = (int)(GroupExtensions.ExclusiveScanWithTotal<long, AddInt64>(v * 0x1_0000_0001L, out long wide) >> 32) + (int)(wide >> 32) * 1000;
+            o[at + 13] = exclusive.LeftBoundary;
+        }
+
+        // Groups smaller than a warp or a block of the shared memory algorithms, and with a last one that is not full
+        [TestMethod]
+        public async Task WarpGroupOperations_GroupsOfManySizes() => await WgSizesTest(3, 15, 16, 17, 31, 33, 47, 48, 100);
+
+        // PoCL cannot run it: its compiler leaves out a function of its own for such groups
+        [TestMethod]
+        public async Task WarpGroupOperations_GroupsOfOneAndTwoThreads() => await WgSizesTest(1, 2);
+
+        async Task WgSizesTest(params int[] sizes) => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            const int groups = 3;
+            int limit = accelerator.AcceleratorType is AcceleratorType.CPU or AcceleratorType.Wasm ? 32 : 256;
+            foreach (int size in sizes)
+            {
+                if (size > limit || size > accelerator.MaxNumThreadsPerGroup) continue;
+                using var o = accelerator.Allocate1D<int>(groups * size * WgSizeResults);
+                var kernel = accelerator.LoadStreamKernel<ArrayView<int>>(WgSizesKernel);
+                kernel(new KernelConfig(groups, size), o.View); await accelerator.SynchronizeAsync();
+                var got = await o.CopyToHostAsync<int>();
+                for (int g = 0; g < groups; g++)
+                {
+                    var v = Enumerable.Range(0, size).Select(t => WgSizeValue(g, t)).ToArray(); int sum = v.Sum();
+                    for (int t = 0; t < size; t++)
+                    {
+                        int before = v.Take(t).Sum();
+                        long wide = before * 0x1_0000_0001L, all = sum * 0x1_0000_0001L;
+                        var want = new[] { before + v[t], v[0], sum, before, 100 + sum, sum, v.Min(), v.Take(t + 1).Max(), t == 0 ? int.MinValue : v.Take(t).Max(), v.Max(),
+                            1000 + sum * 3 + size + before * 3 + t * 2, 1000 + sum * 6 + size * 3, (int)(wide >> 32) + (int)(all >> 32) * 1000, v[0] };
+                        for (int k = 0; k < WgSizeResults; k++)
+                            if (got[(g * size + t) * WgSizeResults + k] != want[k]) throw new Exception($"group {g} of {size} threads, thread {t}, value {k}: {got[(g * size + t) * WgSizeResults + k]}, expected {want[k]}");
+                    }
+                }
+            }
         });
 
         [TestMethod]

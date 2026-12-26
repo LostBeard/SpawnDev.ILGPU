@@ -1,10 +1,28 @@
 using System.Diagnostics;
+using ILGPU.Runtime;
+using SpawnDev.ILGPU;
 using SpawnDev.ILGPU.Precompiler;
 using SpawnDev.UnitTesting;
 
-/// <summary>The precompiler tool's temp folders: a run deletes those of ended runs and leaves every other folder alone.</summary>
+/// <summary>The precompiler tool: its temp folders (a run deletes those of ended runs and leaves every other folder alone), and its context.</summary>
 public class PrecompileWorkFolderTests
 {
+    /// <summary>A build must not open the graphics drivers to write the text of a shader.</summary>
+    [TestMethod]
+    public Task Context_OpensNoDriver()
+    {
+        foreach (var (backend, profile) in new[]
+        {
+            (AcceleratorType.WebGPU, CapabilityProfiles.WebGPUBaseline), (AcceleratorType.WebGL, CapabilityProfiles.WebGL2Baseline), (AcceleratorType.Wasm, CapabilityProfiles.WebGPUBaseline),
+        })
+        {
+            using var context = ShaderCompiler.RuntimeEquivalentContext(backend, profile);
+            foreach (var device in context.Devices)
+                if (device.AcceleratorType != AcceleratorType.CPU) throw new Exception($"{backend}: the context has the device {device.Name} ({device.AcceleratorType})");
+        }
+        return Task.CompletedTask;
+    }
+
     [TestMethod]
     public Task Create_DeletesOnlyTheFoldersOfEndedRuns()
     {

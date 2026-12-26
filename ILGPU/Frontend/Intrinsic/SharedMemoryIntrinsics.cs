@@ -63,10 +63,19 @@ namespace ILGPU.Frontend.Intrinsic
             switch (attribute.IntrinsicKind)
             {
                 case SharedMemoryIntrinsicKind.AllocateElement:
-                    return builder.CreateAlloca(
+                    // The first element of an array of length 1, as Allocate<T>(1)[0]
+                    var one = builder.CreatePrimitiveValue(location, 1);
+                    return builder.CreateLoadElementAddress(
                         location,
-                        allocationType,
-                        MemoryAddressSpace.Shared);
+                        builder.CreateNewView(
+                            location,
+                            builder.CreateStaticAllocaArray(
+                                location,
+                                one,
+                                allocationType,
+                                MemoryAddressSpace.Shared),
+                            one),
+                        builder.CreatePrimitiveValue(location, 0));
                 case SharedMemoryIntrinsicKind.Allocate:
                     return builder.CreateNewView(
                         location,

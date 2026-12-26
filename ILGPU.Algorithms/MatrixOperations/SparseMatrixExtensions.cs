@@ -161,21 +161,22 @@ namespace ILGPU.Algorithms.MatrixOperations
                 sharedMax = 0;
             Group.Barrier();
 
-            // Get the actual row index and reject out-of-bounds reads
+            // Get the actual row index and reject out-of-bounds reads. A thread without a
+            // row still has to take part in the barrier below.
             int rowIndex = Grid.GlobalLinearIndex;
-            if (rowIndex >= matrixExtent.X)
-                return;
-
-            int numRowEntries = 0;
-            for (int i = 0, numColumns = (int)matrixExtent.Y; i < numColumns; ++i)
+            if (rowIndex < matrixExtent.X)
             {
-                if (predicate.Apply(new Index2D(rowIndex, i)))
-                    ++numRowEntries;
-            }
+                int numRowEntries = 0;
+                for (int i = 0, numColumns = (int)matrixExtent.Y; i < numColumns; ++i)
+                {
+                    if (predicate.Apply(new Index2D(rowIndex, i)))
+                        ++numRowEntries;
+                }
 
-            // Store number of neighbors per row and adjust shared max row counter
-            target.OutputNumNeighbors(rowIndex, numRowEntries);
-            Atomic.Max(ref sharedMax, numRowEntries);
+                // Store number of neighbors per row and adjust shared max row counter
+                target.OutputNumNeighbors(rowIndex, numRowEntries);
+                Atomic.Max(ref sharedMax, numRowEntries);
+            }
 
             // Wait for all threads and adjust global max-non-zero counter
             Group.Barrier();

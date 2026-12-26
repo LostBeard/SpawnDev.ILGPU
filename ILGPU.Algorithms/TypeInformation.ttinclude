@@ -144,6 +144,7 @@ public static readonly string[] GroupFunctions =
 
         "ExclusiveScanWithBoundaries",
         "InclusiveScanWithBoundaries",
+        "ExclusiveScanWithTotal",
 
         "ExclusiveScanNextIteration",
         "InclusiveScanNextIteration",

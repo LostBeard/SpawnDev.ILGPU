@@ -110,6 +110,13 @@ namespace ILGPU.IR.Values
         public bool IsDynamicAllocation =>
             ArrayLength.ResolveAs<DynamicMemoryLengthValue>() != null;
 
+        /// <summary>
+        /// The number of the shared array of a function that this allocation is a copy of,
+        /// or 0. Copies with the same number can use the same memory (see
+        /// <see cref="Transformations.InlineAddressParameterCalls"/>).
+        /// </summary>
+        internal long SharedArrayNumber { get; set; }
+
         #endregion
 
         #region Methods
@@ -132,12 +139,17 @@ namespace ILGPU.IR.Values
         /// <summary cref="Value.Rebuild(IRBuilder, IRRebuilder)"/>
         protected internal override Value Rebuild(
             IRBuilder builder,
-            IRRebuilder rebuilder) =>
-            builder.CreateAlloca(
+            IRRebuilder rebuilder)
+        {
+            Value copy = builder.CreateAlloca(
                 Location,
                 AllocaType,
                 AddressSpace,
                 rebuilder.Rebuild(ArrayLength));
+            if (copy is Alloca alloca)
+                alloca.SharedArrayNumber = SharedArrayNumber;
+            return copy;
+        }
 
         /// <summary cref="Value.Write{T}(T)"/>
         protected internal override void Write<T>(T writer) =>

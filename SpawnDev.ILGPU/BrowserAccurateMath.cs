@@ -10,7 +10,8 @@ namespace SpawnDev.ILGPU
     /// WebGPU's math functions where WGSL's own are not accurate enough (measured by BackendTestBase.MathAccuracy on
     /// Chrome / D3D, 2026-12-13): IR redirects to <see cref="IntrinsicMath.Accurate"/>, registered before the intrinsic
     /// provider is built, unless MathMode.Fast. tanh was 114 ulp off, exp 53 ulp near the overflow and flushed results the
-    /// subnormals hold, pow 13 ulp, atan2 wrong for subnormal arguments; on Apple Metal also sinh / cosh (sinh(1e-7) = 1.19e-7,
+    /// subnormals hold, pow 13 ulp, atan2 wrong for subnormal arguments; asin / acos / atan are the device's own in Chrome, and
+    /// WGSL (15.7.4.1) allows them an error of 6.8e-5 or 4096 ulp; on Apple Metal also sinh / cosh (sinh(1e-7) = 1.19e-7,
     /// cosh(88.7) 53 ulp; BrowserStack 2026-12-15). The emulated f64 versions evaluate in f32, the
     /// documented contract of F64EmulationMode. Not WebGL: NVIDIA's D3D11 driver miscompiles these next to the log helpers
     /// (WebGLBackend), so WebGL has GLSL helpers for pow / atan2 and GLSL's own for the rest.
@@ -44,6 +45,18 @@ namespace SpawnDev.ILGPU
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static float Atan2(float y, float x) => IntrinsicMath.Accurate.Atan2(y, x);
 
+        /// <summary>asin, as a function (WGSL's own: 3528 ulp at 0.5 on Mesa's lavapipe, 2026-12-25).</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static float Asin(float x) => IntrinsicMath.Accurate.Asin(x);
+
+        /// <summary>acos, as a function (WGSL's own: 525 ulp at 0.5 on Mesa's lavapipe).</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static float Acos(float x) => IntrinsicMath.Accurate.Acos(x);
+
+        /// <summary>atan, as a function.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static float Atan(float x) => IntrinsicMath.Accurate.Atan(x);
+
         /// <summary>exp of an emulated double, in f32.</summary>
         public static double Exp(double x) => Exp((float)x);
 
@@ -55,6 +68,15 @@ namespace SpawnDev.ILGPU
 
         /// <summary>cosh of an emulated double, in f32.</summary>
         public static double Cosh(double x) => Cosh((float)x);
+
+        /// <summary>asin of an emulated double, in f32.</summary>
+        public static double Asin(double x) => Asin((float)x);
+
+        /// <summary>acos of an emulated double, in f32.</summary>
+        public static double Acos(double x) => Acos((float)x);
+
+        /// <summary>atan of an emulated double, in f32.</summary>
+        public static double Atan(double x) => Atan((float)x);
 
         /// <summary>pow of emulated doubles, in f32.</summary>
         public static double Pow(double x, double y) => Pow((float)x, (float)y);
@@ -84,6 +106,9 @@ namespace SpawnDev.ILGPU
             Unary(UnaryArithmeticKind.TanhF, Tanh, Tanh);
             Unary(UnaryArithmeticKind.SinhF, Sinh, Sinh);
             Unary(UnaryArithmeticKind.CoshF, Cosh, Cosh);
+            Unary(UnaryArithmeticKind.AsinF, Asin, Asin);
+            Unary(UnaryArithmeticKind.AcosF, Acos, Acos);
+            Unary(UnaryArithmeticKind.AtanF, Atan, Atan);
             Binary(BinaryArithmeticKind.PowF, Pow, Pow);
             Binary(BinaryArithmeticKind.Atan2F, Atan2, Atan2);
         }

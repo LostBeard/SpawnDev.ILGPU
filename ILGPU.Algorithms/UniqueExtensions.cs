@@ -11,6 +11,7 @@
 
 using ILGPU.Algorithms.ComparisonOperations;
 using ILGPU.Algorithms.Resources;
+using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.Runtime;
 using System;
 using System.Threading.Tasks;
@@ -44,77 +45,99 @@ namespace ILGPU.Algorithms
         #region Implementation
 
         /// <summary>
-        /// The actual unique kernel implementation.
+        /// The first pass: each group finds the elements to keep in its part of the input and
+        /// writes them, one after the other, to the same part of the working memory.
         /// </summary>
         /// <typeparam name="T">The element type.</typeparam>
         /// <typeparam name="TComparisonOperation">The comparison operation.</typeparam>
         /// <param name="input">The input view.</param>
-        /// <param name="output">The output view to store the new length.</param>
-        /// <param name="sequentialGroupExecutor">
-        /// The sequential group executor to use.
-        /// </param>
-        /// <param name="tileSize">The tile size.</param>
+        /// <param name="kept">Receives the elements to keep.</param>
+        /// <param name="counters">Receives the number of kept elements per group.</param>
         /// <param name="numIterationsPerGroup">
         /// The number of iterations per group.
         /// </param>
-        internal static void UniqueKernel<T, TComparisonOperation>(
+        internal static void UniqueKernel1<T, TComparisonOperation>(
             ArrayView<T> input,
-            ArrayView<long> output,
-            SequentialGroupExecutor sequentialGroupExecutor,
-            SpecializedValue<int> tileSize,
+            ArrayView<T> kept,
+            ArrayView<int> counters,
             Index1D numIterationsPerGroup)
             where T : unmanaged
             where TComparisonOperation : struct, IComparisonOperation<T>
         {
             TComparisonOperation comparison = default;
-            var isFirstGrid = Grid.IdxX == 0;
             var tileInfo = new TileInfo(input.IntLength, numIterationsPerGroup);
-
-            // Sync groups and wait for the current one to become active
-            sequentialGroupExecutor.Wait();
-
-            var temp = SharedMemory.Allocate<bool>(tileSize);
-            var startIdx = Grid.ComputeGlobalIndex(Grid.IdxX * numIterationsPerGroup, 0);
-
+            int start = Grid.IdxX * tileInfo.TileSize;
+            int target = start;
             for (
-                int i = tileInfo.StartIndex;
-                i < tileInfo.MaxLength;
-                i += Group.DimX)
+                int row = start;
+                row < tileInfo.MaxLength;
+                row += Group.DimX * ScanExtensions.ElementsPerThread)
             {
-                if (Group.IsFirstThread && i == tileInfo.StartIndex && isFirstGrid)
+                // One bit for each of the consecutive elements of this thread
+                int first = row + Group.IdxX * ScanExtensions.ElementsPerThread;
+                int end = XMath.Min(
+                    first + ScanExtensions.ElementsPerThread,
+                    tileInfo.MaxLength);
+                int keep = 0;
+                T previous = default;
+                if (first > 0 && first < end)
+                    previous = input[first - 1];
+                for (int i = first; i < end; ++i)
                 {
-                    temp[0] = true;
+                    T current = input[i];
+                    if (i < 1 || comparison.Compare(current, previous) != 0)
+                        keep |= 1 << (i - first);
+                    previous = current;
                 }
-                else
-                {
-                    var currIdx = i;
-                    var prevIdx = Group.IsFirstThread && i == tileInfo.StartIndex
-                        ? output[0] - 1
-                        : currIdx - 1;
 
-                    temp[currIdx - startIdx] =
-                        comparison.Compare(input[currIdx], input[prevIdx]) != 0;
+                int position = target +
+                    GroupExtensions.ExclusiveScanWithTotal<int, AddInt32>(
+                        XMath.PopCount(keep),
+                        out int numKept);
+                for (int i = first; i < end; ++i)
+                {
+                    if ((keep >> (i - first) & 1) != 0)
+                        kept[position++] = input[i];
                 }
+                target += numKept;
             }
-            Group.Barrier();
 
             if (Group.IsFirstThread)
-            {
-                var offset = isFirstGrid ? 0 : output[0];
-                var maxLength =
-                    XMath.Min(startIdx + temp.IntLength, tileInfo.MaxLength) - startIdx;
+                counters[Grid.IdxX] = target - start;
+        }
 
-                for (var i = 0; i < maxLength; i++)
-                {
-                    if (temp[i])
-                        input[offset++] = input[startIdx + i];
-                }
-                output[0] = offset;
-            }
+        /// <summary>
+        /// The second pass: each group moves its elements behind those of the groups before.
+        /// </summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <param name="kept">The kept elements of all groups.</param>
+        /// <param name="counters">The number of kept elements per group.</param>
+        /// <param name="input">The input view, which receives the elements.</param>
+        /// <param name="output">The output view to store the new length.</param>
+        /// <param name="numIterationsPerGroup">
+        /// The number of iterations per group.
+        /// </param>
+        internal static void UniqueKernel2<T>(
+            ArrayView<T> kept,
+            ArrayView<int> counters,
+            ArrayView<T> input,
+            ArrayView<long> output,
+            Index1D numIterationsPerGroup)
+            where T : unmanaged
+        {
+            // There are not more groups than threads in a group
+            int counter = Group.IdxX < counters.IntLength ? counters[Group.IdxX] : 0;
+            int before = GroupExtensions.ExclusiveScanWithTotal<int, AddInt32>(
+                counter,
+                out int total);
+            int target = Group.Broadcast(before, Grid.IdxX);
+            int numKept = Group.Broadcast(counter, Grid.IdxX);
+            if (Grid.IdxX < 1 & Group.IsFirstThread)
+                output[0] = total;
 
-            MemoryFence.DeviceLevel();
-            Group.Barrier();
-            sequentialGroupExecutor.Release();
+            int start = Grid.IdxX * Group.DimX * numIterationsPerGroup;
+            for (int i = Group.IdxX; i < numKept; i += Group.DimX)
+                input[target + i] = kept[start + i];
         }
 
         /// <summary>
@@ -131,16 +154,13 @@ namespace ILGPU.Algorithms
             LongIndex1D dataLength)
             where T : unmanaged
         {
-            // 1 int for the SequentialGroupExecutor, but TempViewManager rounds every
-            // allocation UP to the next 256-byte (64-int) boundary so sub-view offsets satisfy
-            // WebGPU's minStorageBufferOffsetAlignment. CreateUnique's launcher then does
-            // `temp.SubView(0, viewManager.NumInts)` with that padded count, so callers must
-            // allocate the PADDED size or the sub-view overruns ("Sub view out of range" —
-            // a Release-active Trace.Assert). Returning the unpadded 1 made every Unique call
-            // under-allocate temp on all backends (latent because no Unique test existed).
-            const long alignmentInInts = 256 / sizeof(int); // 64
-            // ceil(1 / 64) * 64 == 64 for the single executor int.
-            return (1 + alignmentInInts - 1) / alignmentInInts * alignmentInInts;
+            // Every element can be one to keep. Each of the two allocations of the
+            // TempViewManager is rounded up to 256 bytes.
+            const long padding = 256 / sizeof(int);
+            long numElements = Interop.ComputeRelativeSizeOf<int, T>(
+                Math.Max(dataLength.X, 1L));
+            return (numElements + padding - 1) / padding * padding +
+                (ScanExtensions.MaxThreadsPerGroup + padding - 1) / padding * padding;
         }
 
         /// <summary>
@@ -155,23 +175,30 @@ namespace ILGPU.Algorithms
             where T : unmanaged
             where TComparisonOperation : struct, IComparisonOperation<T>
         {
-            var initializer = accelerator.CreateInitializer<int, Stride1D.Dense>();
-            var spec = accelerator.AcceleratorType == AcceleratorType.WebGPU
-                ? new KernelSpecialization(accelerator.MaxNumThreadsPerGroup, null)
-                : KernelSpecialization.Empty;
-            var kernel = accelerator.LoadKernel<
+            // Backends with workgroup sizes known at compile time (WebGPU) need the size here
+            int groupDim = Math.Min(
+                accelerator.MaxNumThreadsPerGroup,
+                ScanExtensions.MaxThreadsPerGroup);
+            var spec = new KernelSpecialization(groupDim, null);
+            var kernel1 = accelerator.LoadKernel<
+                ArrayView<T>,
+                ArrayView<T>,
+                ArrayView<int>,
+                Index1D>(
+                UniqueKernel1<T, TComparisonOperation>,
+                spec);
+            var kernel2 = accelerator.LoadKernel<
+                ArrayView<T>,
+                ArrayView<int>,
                 ArrayView<T>,
                 ArrayView<long>,
-                SequentialGroupExecutor,
-                SpecializedValue<int>,
                 Index1D>(
-                UniqueKernel<T, TComparisonOperation>,
+                UniqueKernel2<T>,
                 spec);
 
             return (stream, input, output, temp) =>
             {
-                if (!input.IsValid)
-                    throw new ArgumentNullException(nameof(input));
+                bool isEmpty = input.IsEmpty(nameof(input));
                 if (!output.IsValid)
                     throw new ArgumentNullException(nameof(output));
                 if (!temp.IsValid)
@@ -189,20 +216,35 @@ namespace ILGPU.Algorithms
                         ErrorMessages.NotSupportedArrayView64);
                 }
 
-                var viewManager = new TempViewManager(temp, nameof(temp));
-                var executorView = viewManager.Allocate<int>();
-                initializer(stream, temp.SubView(0, viewManager.NumInts), default);
+                if (isEmpty)
+                {
+                    output.SubView(0, 1).MemSetToZero(stream);
+                    return;
+                }
 
-                var (gridDim, groupDim) = accelerator.ComputeGridStrideLoopExtent(
-                       input.IntLength,
-                       out int numIterationsPerGroup);
-                kernel(
+                // The second pass adds up the counters of all groups in each group
+                int gridDim = ScanExtensions.GetNumTiles(
+                    input.IntLength,
+                    groupDim,
+                    Math.Min(accelerator.MaxNumThreads / groupDim, groupDim),
+                    out int numIterationsPerGroup);
+                var viewManager = new TempViewManager(temp, nameof(temp));
+                var kept = viewManager.Allocate<T>(input.Length);
+                var counters = viewManager.Allocate<int>(gridDim);
+                kernel1(
                     stream,
                     (gridDim, groupDim),
                     input,
+                    kept,
+                    counters,
+                    numIterationsPerGroup);
+                kernel2(
+                    stream,
+                    (gridDim, groupDim),
+                    kept,
+                    counters,
+                    input,
                     output,
-                    new SequentialGroupExecutor(executorView),
-                    new SpecializedValue<int>(groupDim * numIterationsPerGroup),
                     numIterationsPerGroup);
             };
         }
@@ -227,6 +269,8 @@ namespace ILGPU.Algorithms
             // throws on WebGPU/WebGL. Fail loud there and direct callers to UniqueAsync
             // instead of silently returning a wrong length.
             accelerator.EnsureSyncReadbackSupported("UniqueAsync");
+            if (input.Length < 1)
+                return 0L;
             using var output = accelerator.Allocate1D<long>(1);
             using var temp = accelerator.Allocate1D<int>(
                 accelerator.ComputeUniqueTempStorageSize<T>(input.Length));
@@ -261,6 +305,8 @@ namespace ILGPU.Algorithms
             where T : unmanaged
             where TComparisonOperation : struct, IComparisonOperation<T>
         {
+            if (input.Length < 1)
+                return 0L;
             using var output = accelerator.Allocate1D<long>(1);
             using var temp = accelerator.Allocate1D<int>(
                 accelerator.ComputeUniqueTempStorageSize<T>(input.Length));

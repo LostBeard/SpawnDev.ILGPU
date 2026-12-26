@@ -55,9 +55,9 @@ fn _f32_neg_zero() -> f32 { return bitcast<f32>(0x80000000u | _ilgpu_runtime_zer
         /// Correctly rounded fp32 division and square root, as .NET computes them. WGSL allows 2.5 ulp for f32 `/`
         /// and inherits sqrt's accuracy from inverseSqrt, and D3D uses that: on an RTX 4070 4,529 of 16,384 quotients
         /// and 3,060 roots differed from .NET (3 / 1920 one ulp high; FloatDivision_AndSqrt_CorrectlyRounded_MatchHost,
-        /// 2026-11-14). Both work on the bit patterns with exact u32 arithmetic: the division is a long division of the
-        /// normalized significands in 8-bit chunks (u32 `/` and `%` are exact), the square root a restoring integer
-        /// square root; then round to nearest even with a round and a sticky bit, subnormal results included.
+        /// 2026-11-14). Both take the device's own result for the significands as an estimate and correct it by its exact
+        /// remainder, which 32 bits hold as long as the estimate is less than 16 units off. (Until 5.4.98 a long
+        /// division in integers and a loop over the 25 bits of the root.) Subnormal results are rounded once, too.
         /// Needs <see cref="F32SpecialValueFunctions"/> (the runtime zero). MathMode.Fast keeps `/` and sqrt().
         /// </summary>
         public const string F32CorrectlyRoundedPlaceholder = "/*__WGSL_F32_CORRECTLY_ROUNDED_PLACEHOLDER__*/";
@@ -71,7 +71,7 @@ fn _f32_neg_zero() -> f32 { return bitcast<f32>(0x80000000u | _ilgpu_runtime_zer
             if (!wgsl.Contains(F32CorrectlyRoundedPlaceholder))
                 return wgsl;
             bool log = wgsl.Contains("_f32_log(") || wgsl.Contains("_f32_log2(") || wgsl.Contains("_f32_log10(");
-            bool used = log || wgsl.Contains("_f32_div_rn(") || wgsl.Contains("_f32_sqrt_rn(");
+            bool used = wgsl.Contains("_f32_div_rn(") || wgsl.Contains("_f32_sqrt_rn(");
             bool trig = wgsl.Contains("_f32_sin(") || wgsl.Contains("_f32_cos(") || wgsl.Contains("_f32_tan(");
             // _f32_cwq keeps the Cody-Waite steps apart on a compiler that reassociates (WebGPUBackend.GuardF64ErrorTerms, the
             // same probe): an XOR with the zero slot the code generator reserved when it emitted the trig call
@@ -90,41 +90,31 @@ fn _f32_neg_zero() -> f32 { return bitcast<f32>(0x80000000u | _ilgpu_runtime_zer
         /// ulp, and Log10 was log(x) / 2.302585093 on top (Data 2026-11-18, MathFunctions_WithoutILBody_*). FreeBSD msun
         /// e_logf.c / e_log2f.c / e_log10f.c (Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at
         /// SunPro, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is
-        /// freely granted, provided that this notice is preserved.): x = 2^k (1 + f), log(1 + f) by the k_log1pf
-        /// polynomial, log2 / log10 with a hi / lo split of f. Measured in C# on every non-negative float: at most 1 ulp
-        /// from the correctly rounded result. A flushed subnormal (D3D) is a zero: -Inf. Uses _f32_div_rn. Emitted when
+        /// freely granted, provided that this notice is preserved.): x = 2^k (1 + f), log2 / log10 with a hi / lo split of f. Measured in C# on every non-negative float: at most 1 ulp
+        /// from the correctly rounded result. log(1 + f) is a polynomial (msun's has a division). Emitted when
         /// called (see the correctly rounded placeholder); MathMode.Fast keeps the native ones.
         /// </summary>
         public const string F32LogFunctions = @"
 // log / log2 / log10: see WGSLEmulationLibrary.F32LogFunctions
 fn _f32_klog1p(f: f32) -> f32 {
-    let s = _f32_div_rn(f, 2.0 + f);
-    let z = s * s;
-    let w = z * z;
-    let t1 = w * (0.40000972151756287 + w * 0.24279078841209412);
-    let t2 = z * (0.6666666269302368 + w * 0.2849878668785095);
-    let hfsq = 0.5 * f * f;
-    return s * (hfsq + (t2 + t1));
+    // log(1 + f) - f + f^2 / 2 = f^3 q
+    let q = 0.14220361411571503 + f * (-0.12406203895807266 + f * (0.11883486807346344 + f * (-0.11670244485139847 + f * 0.06749583780765533)));
+    return f * f * f * (0.3333331346511841 + f * (-0.25000008940696716 + f * (0.2000207155942917 + f * (-0.16667990386486053 + f * q))));
 }
 // (f, k, 1) with x = 2^k (1 + f), 1 + f in [sqrt(2)/2, sqrt(2)); (result, 0, 0) for zero, negative, Inf and NaN
-fn _f32_log_reduce(x0: f32) -> vec3<f32> {
-    var x = x0;
+fn _f32_log_reduce(x: f32) -> vec3<f32> {
     var hx = bitcast<u32>(x);
-    var k = 0;
-    if (hx < 0x00800000u || (hx >> 31u) != 0u) {
+    var k = -127.0;
+    if (hx - 0x00800000u >= 0x7f000000u) {
         if ((hx & 0x7fffffffu) == 0u) { return vec3<f32>(_f32_neg_inf(), 0.0, 0.0); }
-        if ((hx >> 31u) != 0u) { return vec3<f32>(_f32_qnan(), 0.0, 0.0); }
-        k = -25;
-        x = x * 33554432.0;
-        hx = bitcast<u32>(x);
-        if (hx < 0x00800000u) { return vec3<f32>(_f32_neg_inf(), 0.0, 0.0); }
+        if (hx > 0x80000000u && hx <= 0xff800000u) { return vec3<f32>(_f32_qnan(), 0.0, 0.0); }
+        if (hx >= 0x7f800000u) { return vec3<f32>(x + x, 0.0, 0.0); }
+        // subnormal: hx units of 2^-149
+        hx = bitcast<u32>(f32(hx));
+        k = -276.0;
     }
-    if (hx >= 0x7f800000u) { return vec3<f32>(x + x, 0.0, 0.0); }
-    k = k + i32(hx >> 23u) - 127;
-    hx = hx & 0x007fffffu;
-    let i = (hx + 0x4afb0du) & 0x800000u;
-    k = k + i32(i >> 23u);
-    return vec3<f32>(bitcast<f32>(hx | (i ^ 0x3f800000u)) - 1.0, f32(k), 1.0);
+    hx = hx + 0x004afb0du;
+    return vec3<f32>(bitcast<f32>((hx & 0x007fffffu) + 0x3f3504f3u) - 1.0, k + f32(hx >> 23u), 1.0);
 }
 fn _f32_log(x: f32) -> f32 {
     let r = _f32_log_reduce(x);
@@ -284,88 +274,76 @@ fn _f32_tan(x: f32) -> f32 { let sc = _f32_sincos(x); return sc.x / sc.y; }
 
         /// <summary>The functions behind <see cref="F32CorrectlyRoundedPlaceholder"/> (see the remarks above).</summary>
         public const string F32CorrectlyRoundedFunctions = @"
-fn _f32_round_pack(sign: u32, exp: i32, q: u32, sticky: bool) -> f32 {
-    // q: 25 bits, the leading 1 at bit 24 (value q * 2^(exp - 151)), plus a sticky bit below it
-    if (exp >= 1) {
-        var m = q >> 1u;
-        let r = (q & 1u) != 0u;
-        if (r && (sticky || (m & 1u) != 0u)) { m = m + 1u; }
-        var e = exp;
-        if (m == 0x1000000u) { m = m >> 1u; e = e + 1; }
-        if (e >= 255) { return bitcast<f32>(sign | 0x7F800000u | _ilgpu_runtime_zero); }
-        return bitcast<f32>(sign | (u32(e) << 23u) | (m & 0x7FFFFFu));
-    }
-    // subnormal: the field is q * 2^(exp - 2)
-    let s = u32(2 - exp);
-    if (s > 26u) { return bitcast<f32>(sign | _ilgpu_runtime_zero); }
-    var m = q >> s;
-    let r = ((q >> (s - 1u)) & 1u) != 0u;
-    let st = sticky || (q & ((1u << (s - 1u)) - 1u)) != 0u;
-    if (r && (st || (m & 1u) != 0u)) { m = m + 1u; }
-    return bitcast<f32>(sign | m);
-}
-
 fn _f32_div_rn(a: f32, b: f32) -> f32 {
     let ua = bitcast<u32>(a);
     let ub = bitcast<u32>(b);
-    let sign = (ua ^ ub) & 0x80000000u;
-    var ea = i32((ua >> 23u) & 0xFFu);
-    var eb = i32((ub >> 23u) & 0xFFu);
+    let sgn = (ua ^ ub) & 0x80000000u;
+    var ea = ua & 0x7F800000u;
+    var eb = ub & 0x7F800000u;
     var ma = ua & 0x7FFFFFu;
     var mb = ub & 0x7FFFFFu;
-    let aNan = ea == 255 && ma != 0u;
-    let bNan = eb == 255 && mb != 0u;
-    if (aNan) { return bitcast<f32>(ua | 0x400000u | _ilgpu_runtime_zero); }
-    if (bNan) { return bitcast<f32>(ub | 0x400000u | _ilgpu_runtime_zero); }
-    let aInf = ea == 255;
-    let bInf = eb == 255;
-    let aZero = ea == 0 && ma == 0u;
-    let bZero = eb == 0 && mb == 0u;
-    if ((aInf && bInf) || (aZero && bZero)) { return bitcast<f32>(0xFFC00000u | _ilgpu_runtime_zero); }
-    if (aInf || bZero) { return bitcast<f32>(sign | 0x7F800000u | _ilgpu_runtime_zero); }
-    if (bInf || aZero) { return bitcast<f32>(sign | _ilgpu_runtime_zero); }
-    // normalize: significands in [2^23, 2^24)
-    if (ea == 0) { let z = countLeadingZeros(ma) - 8u; ma = ma << z; ea = 1 - i32(z); } else { ma = ma | 0x800000u; }
-    if (eb == 0) { let z = countLeadingZeros(mb) - 8u; mb = mb << z; eb = 1 - i32(z); } else { mb = mb | 0x800000u; }
-    var exp = ea - eb + 127;
-    if (ma < mb) { ma = ma << 1u; exp = exp - 1; }
-    // ma / mb in [1, 2): integer bit 1, then 24 fraction bits in three 8-bit steps
-    var r = ma - mb;
-    var frac = 0u;
-    r = r << 8u; var d = r / mb; r = r - d * mb; frac = d;
-    r = r << 8u; d = r / mb; r = r - d * mb; frac = (frac << 8u) | d;
-    r = r << 8u; d = r / mb; r = r - d * mb; frac = (frac << 8u) | d;
-    return _f32_round_pack(sign, exp, 0x1000000u | frac, r != 0u);
+    if (ea - 0x800000u > 0x7E800000u || eb - 0x800000u > 0x7E800000u) {
+        let na = ua & 0x7FFFFFFFu;
+        let nb = ub & 0x7FFFFFFFu;
+        if (na == 0u || nb == 0u || na >= 0x7F800000u || nb >= 0x7F800000u) {
+            if (na > 0x7F800000u) { return bitcast<f32>(ua | 0x400000u | _ilgpu_runtime_zero); }
+            if (nb > 0x7F800000u) { return bitcast<f32>(ub | 0x400000u | _ilgpu_runtime_zero); }
+            if (na == nb) { return bitcast<f32>(0xFFC00000u | _ilgpu_runtime_zero); } // 0 / 0, inf / inf
+            return bitcast<f32>(sgn | select(0u, 0x7F800000u, na > nb) | _ilgpu_runtime_zero);
+        }
+        // subnormal: shift the leading 1 to bit 23, the exponent may be below 0
+        if (ea == 0u) { let z = countLeadingZeros(ma) - 8u; ma = (ma << z) & 0x7FFFFFu; ea = 0x800000u - (z << 23u); }
+        if (eb == 0u) { let z = countLeadingZeros(mb) - 8u; mb = (mb << z) & 0x7FFFFFu; eb = 0x800000u - (z << 23u); }
+    }
+    // the quotient of the significands in [1, 2) as the device divides, a few units of 2^-23 off
+    let less = select(0u, 1u, ma < mb);
+    let fb = mb | 0x3F800000u;
+    let r = 1.0 / bitcast<f32>(fb);
+    let q = bitcast<f32>((ma | 0x3F800000u) + (less << 23u)) * r;
+    // n: that in units, less 16, so the rest is above 0; it is small, so 32 bits hold it exactly
+    let n = bitcast<u32>(q) - 0x3F000010u;
+    mb = mb | 0x800000u;
+    let rest = (ma << (23u + less)) - n * mb;
+    // d: rest / mb rounded, sometimes 1 too small, never too large. A tie is not possible
+    let d = bitcast<u32>(f32(rest) * (r * 1.19209170341e-7) + 8388608.0) - 0x4B000000u;
+    let last = bitcast<i32>(rest - d * mb);
+    let m = n + d + select(0u, 1u, 2 * last > i32(mb));
+    let e = ea - eb + 0x3F000000u - (less << 23u);
+    if (e <= 0x7E800000u) { return bitcast<f32>(sgn | (e + m)); }
+    let exp = (bitcast<i32>(ea) >> 23u) - (bitcast<i32>(eb) >> 23u) + 127 - i32(less);
+    if (exp > 0) { return bitcast<f32>(sgn | 0x7F800000u | _ilgpu_runtime_zero); }
+    // subnormal: m with one more bit for the side the quotient is on, then round to nearest even
+    let s = u32(2 - exp);
+    if (s > 26u) { return bitcast<f32>(sgn | _ilgpu_runtime_zero); }
+    let side = last - i32(m - n - d) * i32(mb);
+    let t = 2u * m + select(0u, 1u, side > 0) - select(0u, 1u, side < 0);
+    return bitcast<f32>(sgn | ((t + (1u << (s - 1u)) - 1u + ((t >> s) & 1u)) >> s));
 }
 
 fn _f32_sqrt_rn(x: f32) -> f32 {
-    let ux = bitcast<u32>(x);
-    var e = i32((ux >> 23u) & 0xFFu);
-    var m = ux & 0x7FFFFFu;
-    if (e == 255 && m != 0u) { return bitcast<f32>(ux | 0x400000u | _ilgpu_runtime_zero); }
-    if ((ux & 0x7FFFFFFFu) == 0u) { return x; }
-    if ((ux & 0x80000000u) != 0u) { return bitcast<f32>(0xFFC00000u | _ilgpu_runtime_zero); }
-    if (e == 255) { return x; }
-    if (e == 0) { let z = countLeadingZeros(m) - 8u; m = m << z; e = 1 - i32(z); } else { m = m | 0x800000u; }
-    // x = m * 2^k, k = e - 150; make k odd so that sqrt(m << 25) carries the whole exponent
-    var k = e - 150;
-    if ((k & 1) == 0) { m = m << 1u; k = k - 1; }
-    // restoring square root of M = m << 25 (50 bits: hi = m >> 7, lo = m << 25): 25 root bits
-    let hi = m >> 7u;
-    let lo = m << 25u;
-    var rem = 0u;
-    var root = 0u;
-    for (var i = 24; i >= 0; i = i - 1) {
-        let bit = u32(2 * i);
-        var pair = 0u;
-        if (bit >= 32u) { pair = (hi >> (bit - 32u)) & 3u; } else { pair = (lo >> bit) & 3u; }
-        rem = (rem << 2u) | pair;
-        let trial = (root << 2u) | 1u;
-        root = root << 1u;
-        if (rem >= trial) { rem = rem - trial; root = root | 1u; }
+    var ux = bitcast<u32>(x);
+    var half = 0u;
+    if (ux - 0x800000u >= 0x7F000000u) {
+        let nx = ux & 0x7FFFFFFFu;
+        if (nx > 0x7F800000u) { return bitcast<f32>(ux | 0x400000u | _ilgpu_runtime_zero); }
+        if (nx == 0u || ux == 0x7F800000u) { return x; }
+        if (ux != nx) { return bitcast<f32>(0xFFC00000u | _ilgpu_runtime_zero); }
+        // subnormal: the root of 2^24 x, less 12 in the exponent
+        let z = countLeadingZeros(ux) - 8u;
+        ux = ((ux << z) & 0x7FFFFFu) + ((25u - z) << 23u);
+        half = 0x6000000u;
     }
-    // value = root * 2^((k - 25) / 2), root in [2^24, 2^25): biased exponent 127 + 24 + (k - 25) / 2
-    return _f32_round_pack(0u, 151 + (k - 25) / 2, root, rem != 0u);
+    // x = f times an even power of 2, 1 <= f < 4; its root as the device computes it, a few units of 2^-23 off
+    let f = bitcast<f32>(((ux & 0xFFFFFFu) ^ 0x800000u) + 0x3F800000u);
+    let y = inverseSqrt(f);
+    // n: that in units, less 16, so the rest is above 0; it is small, so 32 bits hold it exactly
+    let n = bitcast<u32>(f * y) - 0x3F000010u;
+    let rest = (ux << (24u - ((ux >> 23u) & 1u))) - n * n;
+    // d: rest / 2n rounded, sometimes 1 too small, never too large. A tie is not possible
+    let d = bitcast<u32>(f32(rest) * (y * 5.9604406e-8) + 8388608.0) - 0x4B000000u;
+    let last = bitcast<i32>(rest - d * (2u * n + d));
+    let m = n + d;
+    return bitcast<f32>((((ux + 0x3F800000u) >> 1u) & 0x7F800000u) - 0x800000u - half + m + select(0u, 1u, last > i32(m)));
 }
 ";
 

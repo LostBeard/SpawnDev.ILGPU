@@ -9,8 +9,8 @@ using ILGPU.Runtime;
 using SpawnDev.ILGPU;
 
 /// <summary>
-/// Offline WGSL dump of RadixSortKernel1 + RadixSortKernel2 for QInt4 (the WebGPU-only mis-sort)
-/// vs Float4E2M1 (the working 1-byte packed sibling) and bf16 (working 2-byte). No device.
+/// Offline WGSL dump of the two radix sort kernels for QInt4 (once a WebGPU-only mis-sort), Float4E2M1
+/// (its 1-byte packed sibling), int and pairs. No device.
 /// Run: dotnet run --project SpawnDev.ILGPU.DemoConsole -- qint4-radix-wgsl
 /// </summary>
 internal static class QInt4RadixWgslDump
@@ -19,9 +19,8 @@ internal static class QInt4RadixWgslDump
     {
         var algAsm = typeof(AscendingQInt4).Assembly;
         var ext = algAsm.GetType("ILGPU.Algorithms.RadixSortExtensions")!;
-        var k1 = ext.GetMethod("RadixSortKernel1", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var k2 = ext.GetMethod("RadixSortKernel2", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var spec4 = algAsm.GetTypes().First(t => t.Name == "Specialization4");
+        var k1 = ext.GetMethod("RadixSortCountKernel", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var k2 = ext.GetMethod("RadixSortScatterKernel", BindingFlags.NonPublic | BindingFlags.Static)!;
 
         var dense = typeof(Stride1D.Dense);
 
@@ -35,17 +34,19 @@ internal static class QInt4RadixWgslDump
         {
             ("QInt4", typeof(QInt4), typeof(AscendingQInt4)),
             ("FP4",   typeof(Float4E2M1), typeof(AscendingFloat4E2M1)),
+            ("Int",   typeof(int), typeof(AscendingInt32)),
+            ("Double", typeof(double), typeof(DescendingDouble)),
         };
 
         foreach (var (label, t, op) in cases)
         {
-            // Kernel1<T, TStride, TOperation, TSpecialization>
-            var m1 = k1.MakeGenericMethod(t, dense, op, spec4);
-            // Kernel2<T, TInputStride, TOutputStride, TOperation, TSpecialization>
-            var m2 = k2.MakeGenericMethod(t, dense, dense, op, spec4);
+            // <T, TStride, TOperation>
+            var m1 = k1.MakeGenericMethod(t, dense, op);
+            // <T, TInputStride, TOutputStride, TOperation>
+            var m2 = k2.MakeGenericMethod(t, dense, dense, op);
 
-            DumpOne($"{label}_Kernel1", m1, profile, outDir);
-            DumpOne($"{label}_Kernel2", m2, profile, outDir);
+            DumpOne($"{label}_Count", m1, profile, outDir);
+            DumpOne($"{label}_Scatter", m2, profile, outDir);
         }
         Console.WriteLine("[qint4-radix-wgsl] done.");
         return Task.FromResult(0);
@@ -64,7 +65,7 @@ internal static class QInt4RadixWgslDump
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"  [{name}] EXCEPTION: {ex.GetType().Name}: {ex.Message.Split('\n')[0]}");
+            Console.WriteLine($"  [{name}] EXCEPTION: {ex.GetType().Name}: {ex.GetBaseException().Message.Split('\n')[0]}");
         }
     }
 }

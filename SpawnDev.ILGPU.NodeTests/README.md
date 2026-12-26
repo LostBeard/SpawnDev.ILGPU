@@ -12,7 +12,7 @@ npm install
 dotnet build -c Release
 node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs                  # all tests
 node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs RadixSort        # tests whose name contains RadixSort (or several names: A,B)
-node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs --skip=A,B       # leave out tests whose name contains A or B
+node bin/Release/net10.0/browser-wasm/AppBundle/main.mjs --skip=A,B       # leave out tests whose name contains A or B (as does the filter "!A,!B")
 ```
 
 Output lines: `HOST:` (Node version and the adapter Dawn found), `READY: <n> tests`, one `TEST: name|result|ms|detail` per

@@ -450,6 +450,45 @@ namespace ILGPU.Runtime.CPU
         private static long laneLoopLaunchCount;
 
         /// <summary>
+        /// Set while the current thread launches only a part of a kernel's threads: those with a linear index in this
+        /// range (see <see cref="VelocityKernel"/>'s trials). Only for launches of one dimension of a kernel for which
+        /// <see cref="CanLaunchPart"/> is true.
+        /// </summary>
+        [ThreadStatic]
+        internal static (int First, int End)? LaunchPart;
+
+        /// <summary>
+        /// True if a launch of the kernel can be divided (see <see cref="LaunchPart"/>).
+        /// </summary>
+        internal bool CanLaunchPart(Kernel kernel) =>
+            kernel is CPUKernel { LaneIndependent: true } && UsesSequentialExecution && !IsWasm && !DisableLaneLoop;
+
+        /// <summary>
+        /// Launches the part of a lane-independent task that <see cref="LaunchPart"/> names.
+        /// </summary>
+        private void LaunchPartOf(CPUAcceleratorTask task, int first, int end)
+        {
+            int groupSize = task.GroupDim.Size;
+            int gridStart = first / groupSize;
+            int gridEnd = Math.Min(task.GridDim.Size, IntrinsicMath.DivRoundUp(end, groupSize));
+            int numGroups = gridEnd - gridStart;
+            if (numGroups <= 0)
+                return;
+            int numProcessors = multiprocessors.Length;
+            if (numProcessors == 1 || numGroups == 1 || (long)numGroups * groupSize <= LaneLoopInlineMaxWorkItems)
+            {
+                multiprocessors[0].ExecuteLaneLoop(task, gridStart, gridEnd, first, end);
+                return;
+            }
+            int chunk = IntrinsicMath.DivRoundUp(numGroups, numProcessors);
+            Parallel.For(0, numProcessors, i =>
+            {
+                int start = gridStart + i * chunk;
+                multiprocessors[i].ExecuteLaneLoop(task, start, Math.Min(gridEnd, start + chunk), first, end);
+            });
+        }
+
+        /// <summary>
         /// Launches a task, choosing the execution path from the kernel's lane independence.
         /// </summary>
         /// <param name="task">The task to launch.</param>
@@ -475,6 +514,11 @@ namespace ILGPU.Runtime.CPU
             taskConcurrencyLimit.Wait();
             try
             {
+                if (LaunchPart is { } part)
+                {
+                    LaunchPartOf(task, part.First, part.End);
+                    return;
+                }
                 Interlocked.Increment(ref laneLoopLaunchCount);
                 int linearGridDim = task.GridDim.Size;
                 long workItems = (long)linearGridDim * task.GroupDim.Size;

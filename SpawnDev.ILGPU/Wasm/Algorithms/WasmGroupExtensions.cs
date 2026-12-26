@@ -131,6 +131,22 @@ namespace SpawnDev.ILGPU.Wasm.Algorithms
         }
 
         /// <summary>
+        /// Group-wide exclusive scan and the combined values of all threads.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            // The right boundary of this backend's exclusive scan is the total
+            T result = ExclusiveScanWithBoundaries<T, TScanOperation>(value, out var boundaries);
+            total = boundaries.RightBoundary;
+            return result;
+        }
+
+        /// <summary>
         /// Performs a group-wide inclusive scan using shared memory.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

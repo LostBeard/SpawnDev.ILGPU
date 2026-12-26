@@ -213,6 +213,8 @@ namespace ILGPU.Frontend
                 }
             }
 
+            DeadCode.Remove(instructions);
+
             return new DisassembledMethod(
                 MethodBase,
                 instructions.ToImmutable(),
@@ -232,7 +234,10 @@ namespace ILGPU.Frontend
             int pushCount = 0;
             if (methodInfo != null)
             {
-                popCount += method.GetParameterOffset();
+                // The instance is always on the stack. GetParameterOffset is 0 for the
+                // methods of every class without fields (object, Enum), not only for
+                // lambdas: the height of the stack was wrong behind such a call
+                popCount += method.IsStatic ? 0 : 1;
                 if (methodInfo.ReturnType != typeof(void))
                     pushCount = 1;
             }

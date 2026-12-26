@@ -85,7 +85,9 @@ namespace ILGPU.Frontend.Intrinsic
                 { typeof(Activator), HandleActivator },
                 { typeof(Debug), HandleDebugAndTrace },
                 { typeof(Trace), HandleDebugAndTrace },
+                { typeof(HostCheck), HandleDebugAndTrace },
                 { typeof(RuntimeHelpers), HandleRuntimeHelper },
+                { typeof(MemoryMarshal), HandleMemoryMarshal },
                 { typeof(Unsafe), HandleUnsafe }
             };
 
@@ -240,7 +242,9 @@ namespace ILGPU.Frontend.Intrinsic
                         location,
                         context[0],
                         builder.CreatePrimitiveValue(location, "Assert failed")),
-                nameof(Debug.Assert) when context.NumArguments == 2 =>
+                nameof(Debug.Assert) or nameof(HostCheck.AssertIndex) or
+                nameof(HostCheck.AssertRange) or nameof(HostCheck.AssertOperation)
+                    when context.NumArguments == 2 =>
                     builder.CreateDebugAssert(location, context[0], context[1]),
                 nameof(Debug.Fail) when context.NumArguments == 1 =>
                     builder.CreateDebugAssert(
@@ -265,6 +269,13 @@ namespace ILGPU.Frontend.Intrinsic
                 case nameof(RuntimeHelpers.InitializeArray):
                     InitializeArray(ref context);
                     return context.Builder.CreateUndefined();
+                case nameof(RuntimeHelpers.CreateSpan):
+                    return context.CodeGenerator.CreateConstantSpan(
+                        context[0]
+                            .ResolveAs<HandleValue>()
+                            .AsNotNull()
+                            .GetHandle<FieldInfo>(),
+                        context.Method.GetReturnType());
             }
             throw context.Location.GetNotSupportedException(
                 ErrorMessages.NotSupportedIntrinsic, context.Method.Name);
@@ -274,47 +285,95 @@ namespace ILGPU.Frontend.Intrinsic
         /// Initializes arrays.
         /// </summary>
         /// <param name="context">The current invocation context.</param>
-        private static unsafe void InitializeArray(ref InvocationContext context)
+        private static void InitializeArray(ref InvocationContext context)
         {
             var builder = context.Builder;
             var location = context.Location;
 
             // Resolve the array data
             var handle = context[1].ResolveAs<HandleValue>().AsNotNull();
-            var value = handle.GetHandle<FieldInfo>().GetValue(null).AsNotNull();
-            int valueSize = Marshal.SizeOf(value);
-
-            // Load the associated array data
-            byte* data = stackalloc byte[valueSize];
-            Marshal.StructureToPtr(value, new IntPtr(data), true);
+            var data = ConstantData.Read(handle.GetHandle<FieldInfo>());
 
             // Convert unsafe data into target chunks and emit
             // appropriate store instructions
-            Value target = builder.CreateArrayToViewCast(location, context[0]);
-            var arrayType = target.Type.As<ViewType>(location);
+            Value array = context[0];
+            var arrayType = array.Type.As<ArrayType>(location);
             var elementType = arrayType.ElementType.LoadManagedType();
+            // The elements of an array with several dimensions follow each other: the last
+            // index is the one that changes first
+            var lengths = new int[arrayType.NumDimensions];
+            for (int d = 1; d < lengths.Length; ++d)
+            {
+                lengths[d] =
+                    array is NewArray newArray &&
+                    newArray[d].Resolve() is PrimitiveValue length
+                    ? length.Int32Value
+                    : throw location.GetNotSupportedException(
+                        ErrorMessages.NotSupportedIntrinsic,
+                        nameof(RuntimeHelpers.InitializeArray));
+            }
 
             // Convert values to IR values
-            int elementSize = Interop.SizeOf(elementType);
-            for (int i = 0, e = valueSize / elementSize; i < e; ++i)
+            int elementSize = ConstantData.GetElementSize(location, elementType);
+            for (int i = 0, e = data.Length / elementSize; i < e; ++i)
             {
-                byte* address = data + elementSize * i;
-                var instance =
-                    Marshal.PtrToStructure(new IntPtr(address), elementType).AsNotNull();
-
                 // Convert element to IR value
-                var irValue = builder.CreateValue(location, instance, elementType);
-                var targetIndex = builder.CreatePrimitiveValue(location, i);
+                var irValue = ConstantData.CreateElement(
+                    builder,
+                    location,
+                    data,
+                    i,
+                    elementType);
 
                 // Store element
-                builder.CreateStore(
-                    location,
-                    builder.CreateLoadElementAddress(
-                        location,
-                        target,
-                        targetIndex),
-                    irValue);
+                var indices = new int[lengths.Length];
+                int position = i;
+                for (int d = lengths.Length - 1; d > 0; --d)
+                {
+                    indices[d] = position % lengths[d];
+                    position /= lengths[d];
+                }
+                indices[0] = position;
+                var addressBuilder =
+                    builder.CreateLoadArrayElementAddress(location, array);
+                foreach (int index in indices)
+                    addressBuilder.Add(builder.CreatePrimitiveValue(location, index));
+                builder.CreateStore(location, addressBuilder.Seal(), irValue);
             }
+        }
+
+        /// <summary>
+        /// Handles the functions that create spans and take them apart.
+        /// </summary>
+        /// <param name="context">The current invocation context.</param>
+        /// <returns>The resulting value.</returns>
+        private static Value HandleMemoryMarshal(ref InvocationContext context)
+        {
+            switch (context.Method.Name)
+            {
+                case nameof(MemoryMarshal.CreateSpan):
+                case nameof(MemoryMarshal.CreateReadOnlySpan):
+                    return context.CodeGenerator.CreateSpan(
+                        context.Method.GetReturnType(),
+                        context[0],
+                        context[1]);
+                case nameof(MemoryMarshal.GetReference):
+                    return context.Builder.CreateGetField(
+                        context.Location,
+                        context[0],
+                        new FieldSpan(0, 1));
+                case nameof(MemoryMarshal.GetArrayDataReference)
+                    when context.Method.IsGenericMethod:
+                    var address = context.Builder.CreateLoadArrayElementAddress(
+                        context.Location,
+                        context[0]);
+                    address.Add(context.Builder.CreatePrimitiveValue(
+                        context.Location,
+                        0));
+                    return address.Seal();
+            }
+            throw context.Location.GetNotSupportedException(
+                ErrorMessages.NotSupportedIntrinsic, context.Method.Name);
         }
 
         /// <summary>
@@ -338,10 +397,84 @@ namespace ILGPU.Frontend.Intrinsic
                     return ConvertUnsafeAsPointer(ref context);
                 case nameof(Unsafe.BitCast):
                     return ConvertUnsafeBitCast(ref context);
+                case nameof(Unsafe.Add):
+                    return ConvertUnsafeAdd(ref context, false);
+                case nameof(Unsafe.Subtract):
+                    return ConvertUnsafeAdd(ref context, true);
+                case nameof(Unsafe.AddByteOffset):
+                    return PointerArithmetic.Move(
+                        context.Builder,
+                        context.Location,
+                        context[0],
+                        context[1],
+                        false);
+                case nameof(Unsafe.SubtractByteOffset):
+                    return PointerArithmetic.Move(
+                        context.Builder,
+                        context.Location,
+                        context[0],
+                        context[1],
+                        true);
+                case nameof(Unsafe.ByteOffset):
+                    return PointerArithmetic.TryCreate(
+                        context.Builder,
+                        context.Location,
+                        context[1],
+                        context[0],
+                        BinaryArithmeticKind.Sub,
+                        ArithmeticFlags.None)!;
+                case nameof(Unsafe.AreSame):
+                    return CompareAddresses(ref context, CompareKind.Equal);
+                case nameof(Unsafe.IsAddressLessThan):
+                    return CompareAddresses(ref context, CompareKind.LessThan);
+                case nameof(Unsafe.IsAddressLessThanOrEqualTo):
+                    return CompareAddresses(ref context, CompareKind.LessEqual);
+                case nameof(Unsafe.IsAddressGreaterThan):
+                    return CompareAddresses(ref context, CompareKind.GreaterThan);
+                case nameof(Unsafe.IsAddressGreaterThanOrEqualTo):
+                    return CompareAddresses(ref context, CompareKind.GreaterEqual);
+                case nameof(Unsafe.NullRef):
+                    return context.Builder.CreateNull(
+                        context.Location,
+                        context.Builder.CreatePointerType(
+                            context.Builder.CreateType(
+                                context.Method.GetGenericArguments()[0]),
+                            MemoryAddressSpace.Generic));
+                case nameof(Unsafe.IsNullRef):
+                    return context.Builder.CreateCompare(
+                        context.Location,
+                        PointerArithmetic.ToInt64(
+                            context.Builder,
+                            context.Location,
+                            context[0]),
+                        context.Builder.CreatePrimitiveValue(context.Location, 0L),
+                        CompareKind.Equal);
             }
             throw context.Location.GetNotSupportedException(
                 ErrorMessages.NotSupportedIntrinsic, context.Method.Name);
         }
+
+        /// <summary>
+        /// Compares the addresses of two references.
+        /// </summary>
+        /// <param name="context">The current invocation context.</param>
+        /// <param name="kind">The comparison.</param>
+        /// <returns>The resulting value.</returns>
+        private static Value CompareAddresses(
+            ref InvocationContext context,
+            CompareKind kind) =>
+            context.Builder.CreateCompare(
+                context.Location,
+                PointerArithmetic.ToInt64(
+                    context.Builder,
+                    context.Location,
+                    context[0]),
+                PointerArithmetic.ToInt64(
+                    context.Builder,
+                    context.Location,
+                    context[1]),
+                kind,
+                CompareFlags.UnsignedOrUnordered);
 
         /// <summary>
         /// <c>Unsafe.AsPointer(ref T)</c>: the address the reference holds, as a 64-bit integer (a <see cref="PointerAsIntCast"/>). Use it as
@@ -383,6 +516,33 @@ namespace ILGPU.Frontend.Intrinsic
             }
             throw location.GetNotSupportedException(
                 ErrorMessages.NotSupportedIntrinsic, context.Method.ToString()!);
+        }
+
+        /// <summary>
+        /// Converts <c>Unsafe.Add</c> and <c>Unsafe.Subtract</c>, which move a reference (or
+        /// a <c>void*</c>) by elements.
+        /// </summary>
+        /// <param name="context">The current invocation context.</param>
+        /// <param name="backwards">True, to move backwards.</param>
+        private static Value ConvertUnsafeAdd(
+            ref InvocationContext context,
+            bool backwards)
+        {
+            var builder = context.Builder;
+            var location = context.Location;
+            Value source = context[0];
+            var elementType = builder.CreateType(
+                context.Method.GetGenericArguments()[0]);
+            var moved = PointerArithmetic.MoveByElements(
+                builder,
+                location,
+                builder.CreatePointerCast(location, source, elementType),
+                context[1],
+                backwards);
+            return builder.CreatePointerCast(
+                location,
+                moved,
+                source.Type.As<PointerType>(location).ElementType);
         }
 
         /// <summary>

@@ -125,6 +125,11 @@ namespace ILGPU.Algorithms.CL
                 manager,
                 AlgorithmContext.GroupExtensionsType,
                 CLGroupExtensionsType,
+                "ExclusiveScanWithTotal");
+            RegisterIntrinsicMapping(
+                manager,
+                AlgorithmContext.GroupExtensionsType,
+                CLGroupExtensionsType,
                 "ExclusiveScanNextIteration");
             RegisterIntrinsicMapping(
                 manager,

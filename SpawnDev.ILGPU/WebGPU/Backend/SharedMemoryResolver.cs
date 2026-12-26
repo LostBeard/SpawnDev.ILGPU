@@ -291,6 +291,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 return true;
             }
 
+            // The entries are the arrays of a fixed size. A dynamic one got the name of one of them when it was the first to be loaded:
+            // "redeclaration of 'shared_0'" (a kernel with SharedMemory.GetDynamic and a scan of the group, 5.4.99)
+            if (alloca.IsDynamicAllocation)
+                return false;
+
             // Two-pass matching for object identity mismatches
             string allocaElemStr = alloca.AllocaType.ToString();
             long allocaSize = alloca.ArrayLength.Resolve() is PrimitiveValue pv
@@ -407,38 +412,6 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                         $"[SharedMemoryResolver] Matched kernel alloca (hash={alloca.Alloca.GetHashCode()}, " +
                         $"size={allocaArraySize}) to '{kvp.Value.Name}' by type+size");
                     break;
-                }
-            }
-        }
-
-        /// <summary>
-        /// Registers a helper function's shared memory allocas before inlining.
-        /// Tries direct lookup only — relies on Load()'s TryResolve fallback for mismatches.
-        /// </summary>
-        /// <param name="helperSharedAllocations">The helper method's shared allocations.</param>
-        /// <param name="typeGenerator">Type generator for WGSL type names.</param>
-        /// <param name="registerVariable">
-        /// Callback to register (Alloca Value, variable name, WGSL type) in valueVariables.
-        /// </param>
-        public void RegisterHelperAllocas(
-            AllocaKindInformation helperSharedAllocations,
-            WGSLTypeGenerator typeGenerator,
-            Action<Value, string, string> registerVariable)
-        {
-            foreach (var sharedAlloca in helperSharedAllocations)
-            {
-                if (_entries.TryGetValue(sharedAlloca.Alloca, out var preAssigned))
-                {
-                    var wgslType = typeGenerator[sharedAlloca.Alloca.Type];
-                    registerVariable(sharedAlloca.Alloca, preAssigned.Name, wgslType);
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log(
-                        $"[SharedMemoryResolver] Registered helper alloca -> {preAssigned.Name}");
-                }
-                else
-                {
-                    if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log(
-                        $"[SharedMemoryResolver] WARNING: helper alloca not found " +
-                        $"(hash={sharedAlloca.Alloca.GetHashCode()})");
                 }
             }
         }

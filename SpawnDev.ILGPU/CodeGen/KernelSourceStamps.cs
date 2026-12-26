@@ -191,6 +191,11 @@ internal static class KernelSourceStamps
         }
         if (type.IsPrimitive) { AppendText(hash, ((IFormattable)(value is bool b ? (b ? 1 : 0) : value)).ToString(null, CultureInfo.InvariantCulture)); return true; }
         if (!type.IsValueType || type.IsPointer) return false;
+        if (SpawnDev.ILGPU.CodeGen.KernelArgumentFields.NumElementsOf(type) is > 1 and int length)
+        {
+            for (int i = 0; i < length; i++) if (!AppendValue(hash, SpawnDev.ILGPU.CodeGen.KernelArgumentFields.GetElement(value, i))) return false;
+            return true;
+        }
         var fields = type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         Array.Sort(fields, static (x, y) => string.CompareOrdinal(x.Name, y.Name));
         foreach (var field in fields)

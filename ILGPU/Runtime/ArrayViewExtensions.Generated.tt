@@ -409,13 +409,6 @@ namespace ILGPU.Runtime
                 throw new ArgumentNullException(nameof(accelerator));
             if (data is null)
                 throw new ArgumentNullException(nameof(data));
-            if (data.Length < 1)
-            {
-                return new MemoryBuffer<#= dimension #>D
-                    <T, <#= strideTypeName #>.<#= strideName #>>(
-                    accelerator,
-                    <#= typeName #><T, <#= strideTypeName #>.<#= strideName #>>.Empty);
-            }
 
             // Allocate the raw buffer
             var extent = new LongIndex<#= dimension #>D(
@@ -427,7 +420,8 @@ namespace ILGPU.Runtime
                 .Allocate<#= dimension #>D<#= strideName #><T>(extent);
 
             // Copy the data
-            buffer.View.CopyFromCPU(stream, data);
+            if (data.Length > 0)
+                buffer.View.CopyFromCPU(stream, data);
 
             return buffer;
         }

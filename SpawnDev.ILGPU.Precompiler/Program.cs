@@ -150,7 +150,7 @@ static string? EmbedBundle(string path, byte[] bundle)
         if ((module.Attributes & ModuleAttributes.StrongNameSigned) != 0)
             return "it is strong-name signed, and adding a resource after the build would invalidate the signature. Use Content packaging, or embed before signing.";
         for (int i = module.Resources.Count - 1; i >= 0; i--)
-            if (module.Resources[i].Name == EmbeddedShaderBundles.ResourceName) module.Resources.RemoveAt(i);
+            if (module.Resources[i].Name is EmbeddedShaderBundles.ResourceName or "SpawnDev.ILGPU.PrecompiledShaders.json") module.Resources.RemoveAt(i);   // .json: written before 5.4.98
         module.Resources.Add(new EmbeddedResource(EmbeddedShaderBundles.ResourceName, Mono.Cecil.ManifestResourceAttributes.Public, bundle));
         try
         {

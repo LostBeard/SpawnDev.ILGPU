@@ -1266,7 +1266,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     GenerateCode(v);
                     break;
                 case global::ILGPU.IR.Values.LoadElementAddress v:
-                    SpawnDev.ILGPU.UnsupportedKernelFeatureException.ThrowIfFieldIsUsedAsArray(v, global::ILGPU.Runtime.AcceleratorType.WebGPU); GenerateCode(v);
+                    GenerateCode(v);
                     break;
                 case global::ILGPU.IR.Values.LoadFieldAddress v:
                     GenerateCode(v);
@@ -1466,44 +1466,50 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var target = Load(value);
             var left = Load(value.Left);
             var right = Load(value.Right);
-
-            string op = value.Kind switch
-            {
-                BinaryArithmeticKind.Add => "+",
-                BinaryArithmeticKind.Sub => "-",
-                BinaryArithmeticKind.Mul => "*",
-                BinaryArithmeticKind.Div => "/",
-                BinaryArithmeticKind.And => "&",
-                BinaryArithmeticKind.Or => "|",
-                BinaryArithmeticKind.Xor => "^",
-                BinaryArithmeticKind.Shl => "<<",
-                BinaryArithmeticKind.Shr => ">>",
-                BinaryArithmeticKind.Min => "min",
-                BinaryArithmeticKind.Max => "max",
-                BinaryArithmeticKind.Rem when TypeGenerator[value.Left.Type].StartsWith("f") => "frem",
-                BinaryArithmeticKind.Rem => "%",
-                BinaryArithmeticKind.PowF => "pow_func",
-                BinaryArithmeticKind.Atan2F => "atan2_func",
-                BinaryArithmeticKind.BinaryLogF => "binarylog_func",
-                BinaryArithmeticKind.CopySignF => "copysign_func",
-                _ => "+"
-            };
-
             Declare(target);
 
-            if (op == "frem")
+            // Handle pointer arithmetic (e.g., &(*ptr)[offset])
+            if (value.Kind == BinaryArithmeticKind.Add && value.Left.Type.IsPointerType)
+                AppendLine($"{target} = &(*{left})[{right}];");
+            else if (value.Kind == BinaryArithmeticKind.Add && value.Right.Type.IsPointerType)
+                AppendLine($"{target} = &(*{right})[{left}];");
+            else
+                AppendLine($"{target} = {BuildArithmeticExpression(value, left.ToString(), right.ToString())};");
+        }
+
+        /// <summary>
+        /// The WGSL expression of a binary operation. The kernel generator and the one for functions write the same: they
+        /// had a copy each, and what was mended in one stayed wrong in the other (64-bit `/`, unsigned `>>`, Min and Max of
+        /// ulong, `^` of two bools).
+        /// </summary>
+        protected string BuildArithmeticExpression(BinaryArithmeticValue value, string left, string right)
+        {
+            // Check if this is an emulated 64-bit operation
+            var leftType = TypeGenerator[value.Left.Type];
+            var rightType = TypeGenerator[value.Right.Type];
+            bool isEmulatedF64 = Backend.EnableF64Emulation && (leftType == "emu_f64" || rightType == "emu_f64");
+            bool isEmulatedI64 = Backend.EnableI64Emulation && (leftType == "emu_i64" || leftType == "emu_u64" || rightType == "emu_i64" || rightType == "emu_u64");
+            
+            // Fallback: check BasicValueType when emulation options are enabled.
+            // TypeGenerator may not return "emu_i64" for IR intermediate values (e.g., reduce accumulators).
+            if (!isEmulatedF64 && !isEmulatedI64)
             {
-                AppendLine($"{target} = {left} - {right} * trunc({left} / {right});");
-                return;
+                if (Backend.EnableI64Emulation && value.BasicValueType == BasicValueType.Int64)
+                {
+                    isEmulatedI64 = true;
+                    leftType = value.IsUnsigned ? "emu_u64" : "emu_i64";
+                }
+                else if (Backend.EnableF64Emulation && value.BasicValueType == BasicValueType.Float64)
+                {
+                    isEmulatedF64 = true;
+                    leftType = "emu_f64";
+                }
             }
 
-            // emu_f64 dispatch - the base path serves [NoInlining] helper functions, where
-            // `double + double` otherwise came out as a component-wise vec2/vec4 add (the kernel
-            // generator has its own copy of this table).
-            if (Backend.EnableF64Emulation
-                && (TypeGenerator[value.Left.Type] == "emu_f64" || TypeGenerator[value.Right.Type] == "emu_f64"))
+            if (isEmulatedF64)
             {
-                string? emulF64Func = value.Kind switch
+                // Use emu_f64 emulation functions
+                string? emulFunc = value.Kind switch
                 {
                     BinaryArithmeticKind.Add => "f64_add",
                     BinaryArithmeticKind.Sub => "f64_sub",
@@ -1517,208 +1523,209 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     BinaryArithmeticKind.CopySignF => "f64_copysign",
                     _ => null
                 };
-                if (emulF64Func != null)
+
+                if (emulFunc != null)
                 {
-                    AppendLine($"{target} = {emulF64Func}({left}, {right});");
-                    return;
+                    return $"{emulFunc}({left}, {right})";
                 }
+                // Fall through to standard ops for unsupported kinds
             }
 
-            // emu_i64 / emu_u64 dispatch — base path is shared with helpers
-            // (WGSLFunctionGenerator inherits this). Without this dispatch, a
-            // helper that does `long a + long b` would emit `vec2<u32> + vec2<u32>`
-            // which is component-wise (no carry propagation) and produces wrong
-            // results. Mirrors WGSLKernelFunctionGenerator.GenerateCode at line 5397+
-            // for: Add, Sub, Mul, And, Or, Xor — Shl/Shr handled in their own branch
-            // below; Min/Max handled in their own branch above.
-            // (Bug D follow-up, 2026-05-05.)
-            if (Backend.EnableI64Emulation
-                && (TypeGenerator[value.Left.Type] == "emu_i64" || TypeGenerator[value.Left.Type] == "emu_u64"
-                    || TypeGenerator[value.Right.Type] == "emu_i64" || TypeGenerator[value.Right.Type] == "emu_u64"
-                    || value.BasicValueType == BasicValueType.Int64))
+            if (isEmulatedI64)
             {
-                bool isUnsignedI64 = TypeGenerator[value.Left.Type] == "emu_u64"
-                    || TypeGenerator[value.Right.Type] == "emu_u64"
-                    || value.IsUnsigned;
-                string? emulI64Func = value.Kind switch
+                // both operands widened from 32 bits: a 32 x 32 -> 64 multiply (TryWideningMultiplyExpr)
+                if (TryWideningMultiplyExpr(value) is string wideningMultiply)
+                {
+                    return wideningMultiply;
+                }
+                // Use emu_i64 emulation functions
+                // NOTE: TypeGenerator returns "emu_i64" for BOTH long AND ulong, because ILGPU's
+                // BasicValueType enum has no UInt64 member (only Int64). Signedness is tracked
+                // by the arithmetic type, so we must also check value.IsUnsigned.
+                bool isUnsigned = leftType == "emu_u64" || rightType == "emu_u64" || value.IsUnsigned;
+                string? emulFunc = value.Kind switch
                 {
                     BinaryArithmeticKind.Add => "i64_add",
                     BinaryArithmeticKind.Sub => "i64_sub",
-                    BinaryArithmeticKind.Mul => isUnsignedI64 ? "u64_mul" : "i64_mul",
+                    BinaryArithmeticKind.Mul => isUnsigned ? "u64_mul" : "i64_mul",
                     // `/` and `%` on the vec2<u32> divided the two words independently
-                    BinaryArithmeticKind.Div => isUnsignedI64 ? "u64_div" : "i64_div",
-                    BinaryArithmeticKind.Rem => isUnsignedI64 ? "u64_rem" : "i64_rem",
+                    BinaryArithmeticKind.Div => isUnsigned ? "u64_div" : "i64_div",
+                    BinaryArithmeticKind.Rem => isUnsigned ? "u64_rem" : "i64_rem",
                     BinaryArithmeticKind.And => "i64_and",
                     BinaryArithmeticKind.Or => "i64_or",
                     BinaryArithmeticKind.Xor => "i64_xor",
+                    BinaryArithmeticKind.Shl => "i64_shl",
+                    BinaryArithmeticKind.Shr => isUnsigned ? "u64_shr" : "i64_shr",
+                    BinaryArithmeticKind.Min => isUnsigned ? "u64_min" : "i64_min",
+                    BinaryArithmeticKind.Max => isUnsigned ? "u64_max" : "i64_max",
                     _ => null
                 };
-                if (TryWideningMultiplyExpr(value) is string wideningMultiply)
-                {
-                    AppendLine($"{target} = {wideningMultiply};");
-                    return;
-                }
-                if (emulI64Func != null)
-                {
-                    AppendLine($"{target} = {emulI64Func}({left}, {right});");
-                    return;
-                }
-                // Other kinds (Shl/Shr/Min/Max) fall through to their
-                // dedicated branches below, which already handle emu_i64 LHS.
-            }
 
-            // Handle pointer arithmetic (e.g., &(*ptr)[offset])
-            if (value.Kind == BinaryArithmeticKind.Add)
-            {
-                if (value.Left.Type.IsPointerType)
+                if (emulFunc != null)
                 {
-                    AppendLine($"{target} = &(*{left})[{right}];");
-                    return;
-                }
-                else if (value.Right.Type.IsPointerType)
-                {
-                    AppendLine($"{target} = &(*{right})[{left}];");
-                    return;
-                }
-            }
-
-            if (value.Kind == BinaryArithmeticKind.Min || value.Kind == BinaryArithmeticKind.Max)
-            {
-                // Check for emulated 64-bit types first.
-                // WGSL's min()/max() are component-wise on vec2, which is WRONG for 64-bit values.
-                // Use the emulation functions (i64_max, u64_max, f64_max, etc.) instead.
-                //
-                // Two detection paths:
-                // 1. TypeGenerator lookup → "emu_i64" / "emu_u64" / "emu_f64"
-                // 2. BasicValueType fallback → Int64/Float64 when emulation is enabled
-                //    This catches cases where IR intermediate values may not map correctly via TypeGenerator.
-                var leftType = TypeGenerator[value.Left.Type];
-                bool isEmu64 = leftType == "emu_i64" || leftType == "emu_u64" || leftType == "emu_f64";
-                
-                // Fallback: check BasicValueType when emulation options are enabled
-                if (!isEmu64 && Backend.EnableI64Emulation && 
-                    (value.BasicValueType == BasicValueType.Int64))
-                {
-                    isEmu64 = true;
-                    leftType = value.IsUnsigned ? "emu_u64" : "emu_i64";
-                }
-                else if (!isEmu64 && Backend.EnableF64Emulation && 
-                    value.BasicValueType == BasicValueType.Float64)
-                {
-                    isEmu64 = true;
-                    leftType = "emu_f64";
-                }
-                
-                if (isEmu64)
-                {
-                    string prefix = leftType switch
+                    if (value.Kind == BinaryArithmeticKind.Shl || value.Kind == BinaryArithmeticKind.Shr)
                     {
-                        "emu_f64" => "f64",
-                        "emu_u64" => "u64",
-                        "emu_i64" => "i64",
-                        _ => "i64"
-                    };
-                    string emuOp = value.Kind == BinaryArithmeticKind.Max ? "max" : "min";
-                    AppendLine($"{target} = {prefix}_{emuOp}({left}, {right});");
+                        // Shift amount should be u32
+                        return ConstantEmulatedShiftOrCall(emulFunc, left, value.Right, right);
+                    }
+                    else
+                    {
+                        return $"{emulFunc}({left}, {right})";
+                    }
                 }
+                // Fall through to standard ops for unsupported kinds
+            }
+
+            // Standard (non-emulated) path
+            if (value.Kind == BinaryArithmeticKind.PowF)
+            {
+                // WGSL pow(x, y) is undefined for x < 0 and returns NaN.
+                // Runtime-safe guard: always use pow(abs(x), y), then apply sign
+                // correction for odd integer exponents. Uses abs(y) % 2.0 instead of
+                // y % 2.0 because WGSL % is IEEE remainder (can be negative for neg y)
+                // while we need the "is odd" test to work for negative exponents too.
+                // Matches the WebGL GLSLCodeGenerator fix (rc.21, mod(y,2.0)>=1 path).
+                return $"pow(abs({left}), {right}) * select(1.0, -1.0, ({left} < 0.0) && ((abs({right}) % 2.0) >= 1.0))";
+            }
+            if (value.Kind == BinaryArithmeticKind.Min || value.Kind == BinaryArithmeticKind.Max || value.Kind == BinaryArithmeticKind.Atan2F)
+            {
+                string func = value.Kind switch
+                {
+                    BinaryArithmeticKind.Min => "min",
+                    BinaryArithmeticKind.Max => "max",
+                    BinaryArithmeticKind.Atan2F => "atan2",
+                    _ => "min"
+                };
                 // For unsigned integer min/max, WGSL's min()/max() are type-overloaded:
                 // min(i32, i32) is signed, min(u32, u32) is unsigned.
                 // When ILGPU flags the operation as unsigned, bitcast operands to u32
                 // and the result back to i32.
-                else if (value.IsUnsigned && value.BasicValueType == BasicValueType.Int32)
+                if (value.IsUnsigned && value.BasicValueType == BasicValueType.Int32
+                    && (value.Kind == BinaryArithmeticKind.Min || value.Kind == BinaryArithmeticKind.Max))
                 {
-                    AppendLine($"{target} = bitcast<i32>({op}(bitcast<u32>({left}), bitcast<u32>({right})));");
+                    return $"bitcast<i32>({func}(bitcast<u32>({left}), bitcast<u32>({right})))";
                 }
                 else
                 {
-                    AppendLine($"{target} = {op}({left}, {right});");
+                    return $"{func}({left}, {right})";
                 }
             }
-            else if (op == "pow_func")
+
+            // BinaryLogF: log(left) / log(right)
+            if (value.Kind == BinaryArithmeticKind.BinaryLogF)
             {
-                // WGSL pow(x,y) is undefined for x<0; same negative-base guard as
-                // WGSLKernelFunctionGenerator and GLSLCodeGenerator (rc.21 fix).
-                AppendLine($"{target} = pow(abs({left}), {right}) * select(1.0, -1.0, ({left} < 0.0) && ((abs({right}) % 2.0) >= 1.0));");
+                return BinaryLogExpression(value, left, right);
             }
-            else if (op == "atan2_func")
+
+            // CopySign: WGSL has no copysign built-in.
+            if (value.Kind == BinaryArithmeticKind.CopySignF)
             {
-                AppendLine($"{target} = atan2({left}, {right});");
+                return CopySignExpression(left, right);
             }
-            else if (op == "binarylog_func")
+
+            // When AND/OR/XOR operates on bool (Int1) operands, WGSL returns bool.
+            // If the IR result type is Int32, we must convert: select(0, 1, bool_expr)
+            if ((value.Kind == BinaryArithmeticKind.And ||
+                 value.Kind == BinaryArithmeticKind.Or ||
+                 value.Kind == BinaryArithmeticKind.Xor) &&
+                value.Left.BasicValueType == BasicValueType.Int1 &&
+                value.Right.BasicValueType == BasicValueType.Int1 &&
+                value.BasicValueType != BasicValueType.Int1)
             {
-                AppendLine($"{target} = {BinaryLogExpression(value, left.ToString(), right.ToString())};");
+                // WGSL has no `^` on bool: XOR of two bools is `!=`
+                var boolOp = value.Kind == BinaryArithmeticKind.Xor ? "!=" : GetArithmeticOp(value.Kind);
+                return $"select(0, 1, {left} {boolOp} {right})";
             }
-            else if (op == "copysign_func")
+
+            // WGSL has no `^` on bool: XOR of two bools is `!=` (naga: "ExclusiveOr can't work with Bool"; SpawnDev.Codecs'
+            // VP9 ParseBlock emitted as a function, 2026-11-09)
+            var op = value.Kind == BinaryArithmeticKind.Xor
+                && value.Left.BasicValueType == BasicValueType.Int1 && value.Right.BasicValueType == BasicValueType.Int1
+                ? "!="
+                : GetArithmeticOp(value.Kind);
+
+            if (value.Kind == BinaryArithmeticKind.Shl || value.Kind == BinaryArithmeticKind.Shr)
             {
-                // WGSL has no copysign builtin. Test the SIGN BIT of right: sign(right) * abs(left)
-                // zeroed the result for right == 0 and dropped the sign of -0.0.
-                AppendLine($"{target} = {CopySignExpression(left.ToString(), right.ToString())};");
-            }
-            else if (value.Kind == BinaryArithmeticKind.Shl || value.Kind == BinaryArithmeticKind.Shr)
-            {
-                // WGSL shift operators require the right operand to be u32 -
-                // `i32 << i32` fails to compile with "no matching overload".
-                // Wrap in u32(...). Mirrors the kernel-side handler at
-                // WGSLKernelFunctionGenerator line 4778-4779; needed here for
-                // the helper fn-def emission path (which uses this base
-                // handler unmodified). Triggered by `i * 2` (Tuvok's iDCT
-                // 16x16 helper has dozens of shifts in the butterfly).
+                // WGSL `i32 >> u32` is arithmetic (sign-extending) shift; `i32 << u32`
+                // pushing into the sign bit can also trigger validator UB. ILGPU stores
+                // uint as i32 (BasicValueType has no UInt32). For unsigned shift right,
+                // we MUST bitcast through u32 to get logical (zero-fill) shift; otherwise
+                // a high-bit-set uint like 0x80000000 shifts to 0xFFFF0000 instead of
+                // 0x00010000 — silently wrong.
                 //
-                // For emu_i64/emu_u64 LHS, WGSL has no `vec2<u32> >> u32` overload —
-                // WGSL only supports `T >> u32` where T is i32/u32, or `vecN<T> >> vecN<u32>`.
-                // Use the i64/u64 emulation library helpers instead.
-                // Surfaced 2026-05-05 by Tuvok's AV1 walker on local.7: helper
-                // `cdfBase >> 1` (where cdfBase is `long`) emitted
-                // `vec2<u32> >> u32(...)` which Tint rejected. (Bug D follow-up.)
-                string leftShType = TypeGenerator[value.Left.Type];
-                if (Backend.EnableI64Emulation && (leftShType == "emu_i64" || leftShType == "emu_u64"))
+                // Tuvok's OpusRangeDecoderGpu_DecodeBitLogP_LogP15Mixed surfaced this on
+                // 2026-05-04: post-Init Normalize, libopus state.Rng = 0x80000000, then
+                // `s = r >> 15` returned 0xFFFF0000, flipping the first-bit decode result.
+                //
+                // For Shl, always cast through u32 to avoid signed-shift UB on high bits.
+                bool isInt32 = value.Left.BasicValueType == BasicValueType.Int32;
+                if (isInt32 && (value.IsUnsigned || value.Kind == BinaryArithmeticKind.Shl))
                 {
-                    string shHelper = value.Kind == BinaryArithmeticKind.Shl
-                        ? "i64_shl"
-                        : (leftShType == "emu_u64" || value.IsUnsigned ? "u64_shr" : "i64_shr");
-                    AppendLine($"{target} = {ConstantEmulatedShiftOrCall(shHelper, left.ToString(), value.Right, right.ToString())};");
-                }
-                else if (value.Left.BasicValueType == BasicValueType.Int32
-                    && (value.IsUnsigned || value.Kind == BinaryArithmeticKind.Shl))
-                {
-                    // uint lives in an i32 (BasicValueType has no UInt32) and WGSL `i32 >> u32`
-                    // is ARITHMETIC - an unsigned >> must go through u32 to zero-fill, or a
-                    // high-bit-set uint shifts in ones (0x80000000 >> 12 = 0xFFF80000). Shl goes
-                    // through u32 too, avoiding signed-shift UB into the sign bit. Same as the
-                    // WGSLKernelFunctionGenerator handler; this base one serves [NoInlining]
-                    // helper functions, which silently used the arithmetic shift.
-                    AppendLine($"{target} = bitcast<i32>(bitcast<u32>({left}) {op} u32({right}));");
+                    return $"bitcast<i32>(bitcast<u32>({left}) {op} u32({right}))";
                 }
                 else
                 {
-                    AppendLine($"{target} = {left} {op} u32({right});");
+                    return $"{left} {op} u32({right})";
                 }
             }
             else if ((value.Kind == BinaryArithmeticKind.Div || value.Kind == BinaryArithmeticKind.Rem)
                 && value.IsUnsigned
                 && value.Left.BasicValueType == BasicValueType.Int32
-                && !TypeGenerator[value.Left.Type].StartsWith("vec") && !TypeGenerator[value.Right.Type].StartsWith("vec"))
+                && !leftType.StartsWith("vec") && !rightType.StartsWith("vec"))
             {
-                // WGSL `i32 / i32` and `i32 % i32` are SIGNED; a high-bit-set uint operand gives
-                // the wrong quotient/remainder. Same bitcast as the kernel handler.
-                AppendLine($"{target} = bitcast<i32>(bitcast<u32>({left}) {op} bitcast<u32>({right}));");
+                // Same bitcast pattern as Shr. WGSL `i32 / i32` and `i32 % i32` are
+                // SIGNED div/rem; for high-bit-set i32-as-uint operands they produce
+                // the wrong result. Tuvok's `OpusRangeDecoderGpu_DecodeUint_*` on
+                // WebGPU 2026-05-04: post-Init `state.Rng = 0x80000000` divided by
+                // `ft = 6u` should give `0x15555555` (unsigned), not `0xEAAAAAAB`
+                // (signed two's complement). Bitcast through u32 fixes both Div and
+                // Rem for any high-bit-set uint operand.
+                return $"bitcast<i32>(bitcast<u32>({left}) {op} bitcast<u32>({right}))";
             }
-            else if (value.Kind == BinaryArithmeticKind.Div && CorrectlyRoundedF32
-                && TypeGenerator[value.Left.Type] == "f32" && TypeGenerator[value.Right.Type] == "f32")
+            else if (value.Kind == BinaryArithmeticKind.Div && leftType == "f32" && rightType == "f32" && CorrectlyRoundedF32)
             {
                 // correctly rounded, as .NET (WGSL allows 2.5 ulp; WGSLEmulationLibrary.F32CorrectlyRoundedFunctions)
-                AppendLine($"{target} = _f32_div_rn({left}, {right});");
+                return $"_f32_div_rn({left}, {right})";
             }
-            else if (value.Kind == BinaryArithmeticKind.Div && CorrectlyRoundedF32
-                && TypeGenerator[value.Left.Type] == "f16" && TypeGenerator[value.Right.Type] == "f16")
+            else if (value.Kind == BinaryArithmeticKind.Div && leftType == "f16" && rightType == "f16" && CorrectlyRoundedF32)
             {
                 // native f16 division is not correctly rounded (1,160 of 4,096 quotients 1 ulp off .NET); .NET divides in
                 // float and rounds, which equals the correctly rounded f16 quotient (24 >= 2 * 11 + 2 bits)
-                AppendLine($"{target} = f16(_f32_div_rn(f32({left}), f32({right})));");
+                return $"f16(_f32_div_rn(f32({left}), f32({right})))";
             }
             else
+                return $"{left} {op} {right}";
+        }
+
+        private static string GetArithmeticOp(BinaryArithmeticKind kind)
+        {
+            switch (kind)
             {
-                AppendLine($"{target} = {left} {op} {right};");
+                case BinaryArithmeticKind.Add: return "+";
+                case BinaryArithmeticKind.Sub: return "-";
+                case BinaryArithmeticKind.Mul: return "*";
+                case BinaryArithmeticKind.Div: return "/";
+                case BinaryArithmeticKind.Rem: return "%";
+                case BinaryArithmeticKind.And: return "&";
+                case BinaryArithmeticKind.Or: return "|";
+                case BinaryArithmeticKind.Xor: return "^";
+                case BinaryArithmeticKind.Shl: return "<<";
+                case BinaryArithmeticKind.Shr: return ">>";
+                default: throw new NotSupportedException($"Binary op {kind} not supported.");
+            }
+        }
+
+        private protected static string GetCompareOp(CompareKind kind)
+        {
+            switch (kind)
+            {
+                case CompareKind.Equal: return "==";
+                case CompareKind.NotEqual: return "!=";
+                case CompareKind.LessThan: return "<";
+                case CompareKind.LessEqual: return "<=";
+                case CompareKind.GreaterThan: return ">";
+                case CompareKind.GreaterEqual: return ">=";
+                default: throw new NotSupportedException($"Compare op {kind} not supported.");
             }
         }
 
@@ -1969,47 +1976,22 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var left = Load(value.Left);
             var right = Load(value.Right);
             Declare(target);
+            AppendLine($"{target} = {BuildCompareExpression(value, left.ToString(), right.ToString())};");
+        }
 
-            string op = value.Kind switch
-            {
-                CompareKind.Equal => "==",
-                CompareKind.NotEqual => "!=",
-                CompareKind.LessThan => "<",
-                CompareKind.LessEqual => "<=",
-                CompareKind.GreaterThan => ">",
-                CompareKind.GreaterEqual => ">=",
-                _ => "=="
-            };
+        /// <summary>The WGSL expression of a comparison, for the kernel generator and the one for functions.</summary>
+        protected string BuildCompareExpression(CompareValue value, string left, string right)
+        {
+            var op = GetCompareOp(value.Kind);
 
-            // Check for emulated 64-bit operands
+            // Fix: Handle Vector vs Scalar comparison (e.g. vec2 >= i32)
             string leftType = TypeGenerator[value.Left.Type];
             string rightType = TypeGenerator[value.Right.Type];
-            bool isEmulatedI64 = (leftType == "emu_i64" || leftType == "emu_u64" ||
-                                  rightType == "emu_i64" || rightType == "emu_u64");
 
-            if (isEmulatedI64)
-            {
-                // Use 64-bit emulation comparison functions instead of raw operators
-                // (raw >= on vec2<u32> returns vec2<bool>, not bool)
-                bool isUnsigned = leftType == "emu_u64" || rightType == "emu_u64" || value.IsUnsignedOrUnordered;
-                string? emulFunc = value.Kind switch
-                {
-                    CompareKind.LessThan => isUnsigned ? "u64_lt" : "i64_lt",
-                    CompareKind.LessEqual => isUnsigned ? "u64_le" : "i64_le",
-                    CompareKind.GreaterThan => isUnsigned ? "u64_gt" : "i64_gt",
-                    CompareKind.GreaterEqual => isUnsigned ? "u64_ge" : "i64_ge",
-                    CompareKind.Equal => "i64_eq",
-                    CompareKind.NotEqual => "i64_ne",
-                    _ => null
-                };
-                if (emulFunc != null)
-                {
-                    AppendLine($"{target} = {emulFunc}({left}, {right});");
-                    return;
-                }
-            }
+            // Check for emulated 64-bit compare
+            bool isEmulatedF64 = Backend.EnableF64Emulation && (leftType == "emu_f64" || rightType == "emu_f64");
+            bool isEmulatedI64 = Backend.EnableI64Emulation && (leftType == "emu_i64" || leftType == "emu_u64" || rightType == "emu_i64" || rightType == "emu_u64");
 
-            bool isEmulatedF64 = (leftType == "emu_f64" || rightType == "emu_f64");
             if (isEmulatedF64)
             {
                 string? emulFunc = value.Kind switch
@@ -2022,42 +2004,85 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     CompareKind.NotEqual => "f64_ne",
                     _ => null
                 };
+
                 if (emulFunc != null)
                 {
+                    // IEEE 754 unordered compare: NaN operand forces result TRUE
+                    // (except NotEqual which is already TRUE for NaN under ordered).
+                    // ILGPU's IR negation pass rewrites `clt + brfalse` as
+                    // `cge + brtrue` and toggles UnsignedOrUnordered to keep the
+                    // semantics. Backends that ignore the flag set bits for NaN
+                    // (DoubleNaNComparisonTest 2026-04-29).
                     if (value.IsUnsignedOrUnordered && value.Kind != CompareKind.NotEqual)
                     {
-                        AppendLine(
-                            $"{target} = f64_is_nan({left}) | f64_is_nan({right}) | {emulFunc}({left}, {right});");
+                        return $"f64_is_nan({left}) | f64_is_nan({right}) | {emulFunc}({left}, {right})";
                     }
                     else
                     {
-                        AppendLine($"{target} = {emulFunc}({left}, {right});");
+                        return $"{emulFunc}({left}, {right})";
                     }
-                    return;
                 }
             }
+
+            if (isEmulatedI64)
+            {
+                // NOTE: TypeGenerator returns "emu_i64" for BOTH long AND ulong, because ILGPU's
+                // BasicValueType enum has no UInt64 member. Must also check value.IsUnsignedOrUnordered.
+                bool isUnsigned = leftType == "emu_u64" || rightType == "emu_u64" || value.IsUnsignedOrUnordered;
+                string? emulFunc = value.Kind switch
+                {
+                    CompareKind.LessThan => isUnsigned ? "u64_lt" : "i64_lt",
+                    CompareKind.LessEqual => isUnsigned ? "u64_le" : "i64_le",
+                    CompareKind.GreaterThan => isUnsigned ? "u64_gt" : "i64_gt",
+                    CompareKind.GreaterEqual => isUnsigned ? "u64_ge" : "i64_ge",
+                    CompareKind.Equal => "i64_eq",
+                    CompareKind.NotEqual => "i64_ne",
+                    _ => null
+                };
+
+                if (emulFunc != null)
+                {
+                    return $"{emulFunc}({left}, {right})";
+                }
+            }
+
+            // Standard comparison:
+            bool leftIsVec = leftType.StartsWith("vec");
+            bool rightIsVec = rightType.StartsWith("vec");
 
             // For unsigned integer comparisons, WGSL operators are type-sensitive:
             // i32 < i32 is signed, u32 < u32 is unsigned.
             // When ILGPU flags the comparison as unsigned, bitcast operands to u32.
             bool needsUnsignedCast = value.IsUnsignedOrUnordered
                 && value.Left.BasicValueType == BasicValueType.Int32
+                && !leftIsVec && !rightIsVec
                 && value.Kind != CompareKind.Equal
                 && value.Kind != CompareKind.NotEqual;
 
-            bool isFloatScalar = value.Left.BasicValueType.IsFloat() && !leftType.StartsWith("vec") && !rightType.StartsWith("vec");
+            bool isFloatScalar = value.Left.BasicValueType.IsFloat() && !leftIsVec && !rightIsVec;
 
             if (needsUnsignedCast)
             {
-                AppendLine($"{target} = bitcast<u32>({left}) {op} bitcast<u32>({right});");
+                return $"bitcast<u32>({left}) {op} bitcast<u32>({right})";
             }
-            else if (isFloatScalar && NaNSafeCompare(value, $"{left}", $"{right}", leftType, rightType, op) is string compare)
+            else if (isFloatScalar && NaNSafeCompare(value, left, right, leftType, rightType, op) is string compare)
             {
-                AppendLine($"{target} = {compare};");
+                return compare;
+            }
+            else if (leftIsVec && !rightIsVec)
+            {
+                // vec op scalar -> all(vec op vec(scalar))
+                // Use vector type of the vector operand to splat the scalar
+                return $"all({left} {op} {leftType}({right}))";
+            }
+            else if (!leftIsVec && rightIsVec)
+            {
+                // scalar op vec -> all(vec(scalar) op vec)
+                return $"all({rightType}({left}) {op} {right})";
             }
             else
             {
-                AppendLine($"{target} = {left} {op} {right};");
+                return $"{left} {op} {right}";
             }
         }
 
@@ -2615,6 +2640,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(LoadElementAddress value)
         {
+            SpawnDev.ILGPU.UnsupportedKernelFeatureException.ThrowIfMovedPointer(global::ILGPU.Runtime.AcceleratorType.WebGPU, value);
             var target = Load(value);
             var source = Load(value.Source);
             var offset = Load(value.Offset);
@@ -3299,15 +3325,29 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine($"{target} = {target.Type}(); // null");
         }
 
-        /// <summary>Emits <c>workgroupBarrier(); storageBarrier();</c> for a group-level barrier; other kinds emit nothing.</summary>
+        /// <summary>
+        /// Emits <c>workgroupBarrier();</c>, <c>storageBarrier();</c> or both for a group-level barrier, whatever the memory used around it
+        /// needs (<see cref="WgslBarrierNeeds"/>); other kinds emit nothing.
+        /// </summary>
         /// <param name="value">The IR value.</param>
         public virtual void GenerateCode(global::ILGPU.IR.Values.Barrier value)
         {
             if (value.Kind == global::ILGPU.IR.Values.BarrierKind.GroupLevel)
             {
-                AppendLine("workgroupBarrier();");
-                AppendLine("storageBarrier();");
+                var needs = BarrierNeeds(value);
+                if ((needs & WgslBarrierKinds.Workgroup) != 0) AppendLine("workgroupBarrier();");
+                if ((needs & WgslBarrierKinds.Storage) != 0) AppendLine("storageBarrier();");
             }
+        }
+
+        private Dictionary<Value, WgslBarrierKinds>? _barrierNeeds;
+
+        /// <summary>The kinds of memory a barrier has to order: both in a function, whose callers are not looked at.</summary>
+        private WgslBarrierKinds BarrierNeeds(Value barrier)
+        {
+            if (this is not WGSLKernelFunctionGenerator) return WgslBarrierKinds.All;
+            _barrierNeeds ??= WgslBarrierNeeds.Of(Method);
+            return _barrierNeeds.TryGetValue(barrier, out var needs) ? needs : WgslBarrierKinds.All;
         }
 
         /// <summary>WGSL has no strings; emits the string as a comment when <c>WebGPUBackend.EmitDebugStrings</c> is set.</summary>
@@ -3995,15 +4035,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             AppendLine($"{target} = {source}; // intAsPtr");
         }
 
-        /// <summary>Emits a constructor cast of the pointer value to the target integer type.</summary>
+        /// <summary>Refuses the kernel: an address is a number here only where LowerPointerArithmetic knows the buffer or array it belongs to.</summary>
         /// <param name="value">The IR value.</param>
-        public virtual void GenerateCode(PointerAsIntCast value)
-        {
-            var target = Load(value);
-            var source = Load(value.Value);
-            Declare(target);
-            AppendLine($"{target} = {target.Type}({source}); // ptrAsInt");
-        }
+        /// <exception cref="UnsupportedKernelFeatureException">Always.</exception>
+        public virtual void GenerateCode(PointerAsIntCast value) =>
+            throw SpawnDev.ILGPU.UnsupportedKernelFeatureException.PointerAsNumber(global::ILGPU.Runtime.AcceleratorType.WebGPU);
 
         /// <summary>Refuses the kernel: WGSL has neither pointer casts nor variables that hold a pointer.</summary>
         /// <param name="value">The IR value.</param>
@@ -4519,7 +4555,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Also orders the lanes' STORAGE writes before the barrier, as Group.Barrier() does (workgroupBarrier covers only
             // workgroup memory): plain storage stores (int views, [ExclusiveWordWrites] byte views) made before a
             // Group.BarrierOr / And / PopCount must be visible to the group's other lanes after it (Geordi, 2026-12-07).
-            AppendLine("storageBarrier();");
+            if ((BarrierNeeds(value) & WgslBarrierKinds.Storage) != 0) AppendLine("storageBarrier();");
             AppendLine("if (local_index == 0u) { atomicStore(&_pred_barrier_count, 0u); }");
             AppendLine("workgroupBarrier();");
             AppendLine(value.Kind == PredicateBarrierKind.And

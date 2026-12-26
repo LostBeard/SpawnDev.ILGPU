@@ -156,7 +156,7 @@ namespace ILGPU
             where TFirst : unmanaged
             where TSecond : unmanaged
         {
-            if (numSecondElements < 1)
+            if (numSecondElements < 0)
                 throw new ArgumentOutOfRangeException(nameof(numSecondElements));
 
             var firstSize = SizeOf<TFirst>();

@@ -1,4 +1,6 @@
 using ILGPU;
+using ILGPU.Algorithms;
+using ILGPU.Algorithms.ScanReduceOperations;
 using ILGPU.Runtime;
 using SpawnDev.UnitTesting;
 
@@ -98,6 +100,163 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             await Check("compiled before the release", 0);
             accelerator.ReleaseCompilerCaches();
             await Check("first launched after a second release", 1);
+        });
+
+        // Operations of this test alone, so that no other test has already compiled the group functions for them.
+        public readonly struct CacheReleaseSumInt32 : IScanReduceOperation<int>
+        {
+            public string CLCommand => "add";
+            public int Identity => 0;
+            public int Apply(int first, int second) => first + second;
+            public void AtomicApply(ref int target, int value) => throw new NotSupportedException();
+        }
+        public readonly struct CacheReleaseSumInt64 : IScanReduceOperation<long>
+        {
+            public string CLCommand => "add";
+            public long Identity => 0;
+            public long Apply(long first, long second) => first + second;
+            public void AtomicApply(ref long target, long value) => throw new NotSupportedException();
+        }
+        public readonly struct CacheReleaseSumDouble : IScanReduceOperation<double>
+        {
+            public string CLCommand => "add";
+            public double Identity => 0;
+            public double Apply(double first, double second) => first + second;
+            public void AtomicApply(ref double target, double value) => throw new NotSupportedException();
+        }
+
+        static int CacheRelease_Thread() => Grid.IdxX * Group.DimX + Group.IdxX;
+        static void CacheRelease_InclusiveKernel<T, TOp>(ArrayView<T> x, ArrayView<T> y) where T : unmanaged where TOp : struct, IScanReduceOperation<T>
+        { int g = CacheRelease_Thread(); y[g] = GroupExtensions.InclusiveScan<T, TOp>(x[g]); }
+        static void CacheRelease_ExclusiveKernel<T, TOp>(ArrayView<T> x, ArrayView<T> y) where T : unmanaged where TOp : struct, IScanReduceOperation<T>
+        { int g = CacheRelease_Thread(); y[g] = GroupExtensions.ExclusiveScan<T, TOp>(x[g]); }
+        static void CacheRelease_TotalKernel<T, TOp>(ArrayView<T> x, ArrayView<T> y) where T : unmanaged where TOp : struct, IScanReduceOperation<T>
+        { int g = CacheRelease_Thread(); GroupExtensions.ExclusiveScanWithTotal<T, TOp>(x[g], out var total); y[g] = total; }
+        static void CacheRelease_AllReduceKernel<T, TOp>(ArrayView<T> x, ArrayView<T> y) where T : unmanaged where TOp : struct, IScanReduceOperation<T>
+        { int g = CacheRelease_Thread(); y[g] = GroupExtensions.AllReduce<T, TOp>(x[g]); }
+        static void CacheRelease_ReduceKernel<T, TOp>(ArrayView<T> x, ArrayView<T> y) where T : unmanaged where TOp : struct, IScanReduceOperation<T>
+        { int g = CacheRelease_Thread(); y[g] = GroupExtensions.Reduce<T, TOp>(x[g]); }
+
+        // A backend compiles the group and warp functions in a context of their own, and they share helpers: both scans of a
+        // group are made of the same inclusive one. A release left that context as it was, so the scan loaded after it called a
+        // helper that still had the types from before, and the kernel did not compile (found 2026-12-25 on WebGPU, there since 5.4.44).
+        [TestMethod(Timeout = 180000)]
+        public async Task Context_ClearCacheDefault_GroupAndWarpFunctionsCompileAfter() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            const int groups = 3, size = 32;
+            var wrong = new List<string>();
+            async Task Case<T, TOp>(Func<int, T> value) where T : unmanaged where TOp : struct, IScanReduceOperation<T>
+            {
+                TOp op = default;
+                var data = new T[groups * size];
+                for (int i = 0; i < data.Length; i++) data[i] = value(i);
+                T Fold(int group, int count) { T r = op.Identity; for (int i = 0; i < count; i++) r = op.Apply(r, data[group * size + i]); return r; }
+                using var input = accelerator.Allocate1D(data);
+                using var output = accelerator.Allocate1D<T>(data.Length);
+                (string Name, Action<ArrayView<T>, ArrayView<T>> Kernel, Func<int, int> Count)[] kernels =
+                {
+                    ("InclusiveScan", CacheRelease_InclusiveKernel<T, TOp>, t => t + 1),
+                    ("ExclusiveScan", CacheRelease_ExclusiveKernel<T, TOp>, t => t),
+                    ("ExclusiveScanWithTotal", CacheRelease_TotalKernel<T, TOp>, t => size),
+                    ("AllReduce", CacheRelease_AllReduceKernel<T, TOp>, t => size),
+                    ("Reduce", CacheRelease_ReduceKernel<T, TOp>, t => t == 0 ? size : -1),   // only the first thread's is defined
+                };
+                foreach (var (name, kernel, count) in kernels)
+                {
+                    try
+                    {
+                        output.MemSetToZero();
+                        accelerator.LoadStreamKernel(kernel)(new KernelConfig(groups, size), input.View, output.View);
+                        await accelerator.SynchronizeAsync();
+                        var got = await output.CopyToHostAsync<T>();
+                        for (int i = 0; i < got.Length; i++)
+                        {
+                            if (count(i % size) is not (>= 0 and var c) || got[i].Equals(Fold(i / size, c))) continue;
+                            wrong.Add($"{name}<{typeof(T).Name}>: element {i} is {got[i]}, expected {Fold(i / size, c)}");
+                            break;
+                        }
+                    }
+                    catch (Exception e) { wrong.Add($"{name}<{typeof(T).Name}>: {e.GetType().Name}: {e.Message.Split('\n')[0]} <- {e.InnerException?.GetType().Name}: {e.InnerException?.Message.Split('\n')[0]}"); }
+                    accelerator.ReleaseCompilerCaches();
+                }
+            }
+            await Case<int, CacheReleaseSumInt32>(i => i * 7919 % 1009 - 500);
+            await Case<long, CacheReleaseSumInt64>(i => (i * 7919 % 1009 - 500) * 0x1_2345_6789L);
+            await Case<double, CacheReleaseSumDouble>(i => (i * 7919 % 1009 - 500) * 65537.0 + 0.5);
+
+            if (accelerator.AcceleratorType != AcceleratorType.OpenCL || accelerator.SupportsWarpShuffle())
+            {
+                var ran = new List<string>();
+                foreach (var op in new[] { WgOp.WarpScan, WgOp.WarpReduce, WgOp.WarpBroadcast, WgOp.Shuffle })
+                {
+                    await WgCase<int, CacheReleaseSumInt32>(accelerator, op, i => i * 7919 % 1009 - 500, wrong, ran);
+                    accelerator.ReleaseCompilerCaches();
+                    await WgCase<long, CacheReleaseSumInt64>(accelerator, op, i => (i * 7919 % 1009 - 500) * 0x1_2345_6789L, wrong, ran);
+                    accelerator.ReleaseCompilerCaches();
+                }
+                if (ran.Count == 0) wrong.Add("no warp operation ran");
+            }
+            if (wrong.Count > 0) throw new Exception($"{accelerator.AcceleratorType}: {wrong.Count} wrong:\n" + string.Join("\n", wrong));
+        });
+
+        public struct CacheReleasePair { public int A; public long B; }
+        public readonly struct CacheReleaseSumPair : IScanReduceOperation<CacheReleasePair>
+        {
+            public string CLCommand => "";
+            public CacheReleasePair Identity => default;
+            public CacheReleasePair Apply(CacheReleasePair first, CacheReleasePair second) => new() { A = first.A + second.A, B = first.B + second.B };
+            public void AtomicApply(ref CacheReleasePair target, CacheReleasePair value) => throw new NotSupportedException();
+        }
+
+        static void CacheRelease_SpecializedGroupKernel(ArrayView<int> x, ArrayView<int> y, SpecializedValue<int> op)
+        {
+            int g = CacheRelease_Thread(), v = x[g];
+            if (op.Value == 0) y[g] = GroupExtensions.InclusiveScan<int, CacheReleaseSumInt32>(v);
+            else if (op.Value == 1) { int scan = GroupExtensions.ExclusiveScanWithBoundaries<int, CacheReleaseSumInt32>(v, out var b); y[g] = scan * 3 + b.LeftBoundary; }
+            else if (op.Value == 2) { int scan = GroupExtensions.ExclusiveScanWithTotal<int, CacheReleaseSumInt32>(v, out var total); y[g] = scan * 3 + total; }
+            else { var sum = GroupExtensions.AllReduce<CacheReleasePair, CacheReleaseSumPair>(new CacheReleasePair { A = v, B = v * 5L }); y[g] = sum.A + (int)sum.B; }
+        }
+
+        // The other way round: the kernel's own code is from before the release, the group functions of a new value from after it.
+        [TestMethod(Timeout = 180000)]
+        public async Task Context_ClearCacheDefault_SpecializedKernelWithGroupFunctions() => await RunTest(async accelerator =>
+        {
+            if (accelerator.AcceleratorType == AcceleratorType.WebGL) throw new UnsupportedTestException("WebGL has no communication between threads");
+            const int groups = 3, size = 32;
+            var data = new int[groups * size];
+            for (int i = 0; i < data.Length; i++) data[i] = i * 7919 % 1009 - 500;
+            int Sum(int group, int count) { int s = 0; for (int i = 0; i < count; i++) s += data[group * size + i]; return s; }
+            int Want(int op, int i) => op switch
+            {
+                0 => Sum(i / size, i % size + 1),
+                1 => Sum(i / size, i % size) * 3 + data[i / size * size],
+                2 => Sum(i / size, i % size) * 3 + Sum(i / size, size),
+                _ => Sum(i / size, size) * 6,
+            };
+            using var x = accelerator.Allocate1D(data);
+            using var y = accelerator.Allocate1D<int>(data.Length);
+            var wrong = new List<string>();
+            var kernel = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>, SpecializedValue<int>>(CacheRelease_SpecializedGroupKernel);
+            foreach (int op in new[] { 0, 1, 2, 3, 0 })   // the last launch finds the kernel of the first
+            {
+                if (op == 3 && accelerator.AcceleratorType == AcceleratorType.OpenCL) continue;   // OpenCL reduces with its own operations only
+                try
+                {
+                    kernel(new KernelConfig(groups, size), x.View, y.View, new SpecializedValue<int>(op));
+                    await accelerator.SynchronizeAsync();
+                    var got = await y.CopyToHostAsync<int>();
+                    for (int i = 0; i < got.Length; i++)
+                    {
+                        if (got[i] == Want(op, i)) continue;
+                        wrong.Add($"value {op}: element {i} is {got[i]}, expected {Want(op, i)}");
+                        break;
+                    }
+                }
+                catch (Exception e) { wrong.Add($"value {op}: {e.GetType().Name}: {e.Message.Split('\n')[0]} <- {e.InnerException?.GetType().Name}: {e.InnerException?.Message.Split('\n')[0]}"); }
+                accelerator.ReleaseCompilerCaches();
+            }
+            if (wrong.Count > 0) throw new Exception($"{accelerator.AcceleratorType}: {wrong.Count} wrong:\n" + string.Join("\n", wrong));
         });
 
         // Distinct kernel METHODS (one per salt type), so every load below really compiles: a reload of one method is served

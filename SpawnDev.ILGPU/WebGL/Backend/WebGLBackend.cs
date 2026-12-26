@@ -102,12 +102,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
 
         /// <summary>
         /// Guard the generated GLSL against Apple's Metal shader compiler (Chrome and Safari on Apple devices run WebGL through
-        /// ANGLE's Metal backend): it regroups the double-float library's error terms, so an emulated double lost its low half,
-        /// and it miscompiled a loop of emulated 64-bit accumulators (Apple M4 / M6, 2026-12-15). On: every rounded value of
-        /// the f64 library goes through <c>_f64_keep</c>, and integer vectors carried across a loop back edge through an
-        /// opaque OR. Off elsewhere: the f64 guard roughly doubled D3D's compile time of a heavy double kernel (38 s to 87 s
-        /// cold on an RTX 4070, failing the link under load). <see cref="WebGLAccelerator"/> sets it from the renderer
-        /// string (<see cref="IsAppleRenderer"/>); set it before loading kernels.
+        /// ANGLE's Metal backend): it miscompiled a loop of emulated 64-bit accumulators (Apple M4 / M6, 2026-12-15). On: integer
+        /// vectors carried across a loop back edge go through an opaque OR. <see cref="WebGLAccelerator"/> sets it from the
+        /// renderer string (<see cref="IsAppleRenderer"/>); set it before loading kernels. (The guard of the emulated doubles is
+        /// on for every device, see <see cref="GLSLEmulationLibrary.F64Functions"/>.)
         /// </summary>
         public bool GuardAppleCompiler { get; set; }
 
@@ -207,6 +205,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     // undeclared view value with its field loads left out (StructViewMethod_LeftACall_MatchesHost).
                     new SSAConstruction(),
                     new RedundantPhiElimination(),
+                    // `fixed int V[4]` and inline arrays in a local structure, with an index: they become arrays of the kernel.
+                    new LowerStructureArrays(),
                     new LowerStructures(),
                     // A call inlined above can turn a branch condition into a constant (SSA of a getter on
                     // `default(T)`); fold it before codegen, which refuses warp operations even in a dead branch
@@ -215,6 +215,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                     new SimplifyControlFlow(),
                     // `var t = a; a = b; b = t;` with two arrays of the kernel: they become one, and its part is chosen.
                     new MergeChosenArrays(),
+                    // `*(int*)((byte*)p + 4)`, `p++`: there is no pointer arithmetic; from the bytes follow index and field.
+                    new LowerPointerArithmetic(),
                     // `ref (c ? ref a[i] : ref a[j])`: GLSL has no pointers; the index is chosen instead.
                     new ChooseElementIndices(),
                     // `view[(long)u]` with a uint is indexed with 32 bits, as with an int.
@@ -784,8 +786,6 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // -2147483647 which is semantically equivalent for bounds checks.
             builder.Replace("int(-2147483648)", "int(-2147483647)");
             var glslSource = GLSLEmulationLibrary.ResolveF32CorrectlyRounded(builder.ToString());
-            if (!GuardAppleCompiler)
-                glslSource = GLSLEmulationLibrary.WithoutAppleF64Guard(glslSource);
 
             // Deterministic names (5.4.46): the same kernel compiled again must give byte-identical GLSL, because the text now
             // picks the glWorker program id (WebGLCompiledKernel.ProgramIdFor) and the browser caches compiled shaders by text.

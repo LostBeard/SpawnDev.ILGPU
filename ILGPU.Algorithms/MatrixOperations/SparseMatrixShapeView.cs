@@ -10,7 +10,6 @@
 // ---------------------------------------------------------------------------------------
 
 using ILGPU.Runtime;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace ILGPU.Algorithms.MatrixOperations
@@ -67,12 +66,12 @@ namespace ILGPU.Algorithms.MatrixOperations
             Index1D numRows,
             Index1D numColumns)
         {
-            Trace.Assert(
+            HostCheck.Assert(
                 numRows > 0 &
                 neighbors.Extent.X >= numRows &
                 numNeighbors.IntLength >= numRows,
                 "Invalid number of rows");
-            Trace.Assert(
+            HostCheck.Assert(
                 numColumns >= 0,
                 "Invalid number of columns");
 

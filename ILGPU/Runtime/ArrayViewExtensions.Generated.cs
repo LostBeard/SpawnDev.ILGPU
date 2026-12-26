@@ -672,13 +672,6 @@ namespace ILGPU.Runtime
                 throw new ArgumentNullException(nameof(accelerator));
             if (data is null)
                 throw new ArgumentNullException(nameof(data));
-            if (data.Length < 1)
-            {
-                return new MemoryBuffer2D
-                    <T, Stride2D.DenseX>(
-                    accelerator,
-                    ArrayView2D<T, Stride2D.DenseX>.Empty);
-            }
 
             // Allocate the raw buffer
             var extent = new LongIndex2D(
@@ -687,7 +680,8 @@ namespace ILGPU.Runtime
                 .Allocate2DDenseX<T>(extent);
 
             // Copy the data
-            buffer.View.CopyFromCPU(stream, data);
+            if (data.Length > 0)
+                buffer.View.CopyFromCPU(stream, data);
 
             return buffer;
         }
@@ -739,13 +733,6 @@ namespace ILGPU.Runtime
                 throw new ArgumentNullException(nameof(accelerator));
             if (data is null)
                 throw new ArgumentNullException(nameof(data));
-            if (data.Length < 1)
-            {
-                return new MemoryBuffer2D
-                    <T, Stride2D.DenseY>(
-                    accelerator,
-                    ArrayView2D<T, Stride2D.DenseY>.Empty);
-            }
 
             // Allocate the raw buffer
             var extent = new LongIndex2D(
@@ -754,7 +741,8 @@ namespace ILGPU.Runtime
                 .Allocate2DDenseY<T>(extent);
 
             // Copy the data
-            buffer.View.CopyFromCPU(stream, data);
+            if (data.Length > 0)
+                buffer.View.CopyFromCPU(stream, data);
 
             return buffer;
         }
@@ -808,13 +796,6 @@ namespace ILGPU.Runtime
                 throw new ArgumentNullException(nameof(accelerator));
             if (data is null)
                 throw new ArgumentNullException(nameof(data));
-            if (data.Length < 1)
-            {
-                return new MemoryBuffer3D
-                    <T, Stride3D.DenseXY>(
-                    accelerator,
-                    ArrayView3D<T, Stride3D.DenseXY>.Empty);
-            }
 
             // Allocate the raw buffer
             var extent = new LongIndex3D(
@@ -823,7 +804,8 @@ namespace ILGPU.Runtime
                 .Allocate3DDenseXY<T>(extent);
 
             // Copy the data
-            buffer.View.CopyFromCPU(stream, data);
+            if (data.Length > 0)
+                buffer.View.CopyFromCPU(stream, data);
 
             return buffer;
         }
@@ -875,13 +857,6 @@ namespace ILGPU.Runtime
                 throw new ArgumentNullException(nameof(accelerator));
             if (data is null)
                 throw new ArgumentNullException(nameof(data));
-            if (data.Length < 1)
-            {
-                return new MemoryBuffer3D
-                    <T, Stride3D.DenseZY>(
-                    accelerator,
-                    ArrayView3D<T, Stride3D.DenseZY>.Empty);
-            }
 
             // Allocate the raw buffer
             var extent = new LongIndex3D(
@@ -890,7 +865,8 @@ namespace ILGPU.Runtime
                 .Allocate3DDenseZY<T>(extent);
 
             // Copy the data
-            buffer.View.CopyFromCPU(stream, data);
+            if (data.Length > 0)
+                buffer.View.CopyFromCPU(stream, data);
 
             return buffer;
         }

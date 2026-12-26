@@ -429,7 +429,17 @@ namespace ILGPU.Runtime.CPU
         /// barriers per launch. MEASURED 2026-09-28: a 32-element kernel launch took 0.65 ms on the
         /// cooperative path (CUDA: 0.006 ms), which put a 10,240-step training loop at ~270 s.
         /// </remarks>
-        internal void ExecuteLaneLoop(CPUAcceleratorTask task, int gridStart, int gridEnd)
+        /// <param name="task">The task to run.</param>
+        /// <param name="gridStart">The first group.</param>
+        /// <param name="gridEnd">The end of the groups.</param>
+        /// <param name="firstThread">Threads with a smaller linear index do not run.</param>
+        /// <param name="endThread">Threads with this linear index or a greater one do not run.</param>
+        internal void ExecuteLaneLoop(
+            CPUAcceleratorTask task,
+            int gridStart,
+            int gridEnd,
+            int firstThread = 0,
+            int endThread = int.MaxValue)
         {
             if (gridStart >= gridEnd)
                 return;
@@ -471,7 +481,7 @@ namespace ILGPU.Runtime.CPU
                         // middle of a 2D/3D launch, at the end of each row, so it is skipped, not the end of the loop
                         var lane = laneLoopContexts[t];
                         int globalIndex = task.UserLinearIndex(gridIndex, lane.GroupIndex);
-                        if (globalIndex < 0)
+                        if (globalIndex < firstThread || globalIndex >= endThread)
                             continue;
                         lane.GridIndex = gridIndex;
                         lane.MakeCurrent();

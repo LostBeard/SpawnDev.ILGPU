@@ -14,6 +14,7 @@ using ILGPU.IR.Types;
 using ILGPU.IR.Values;
 using ILGPU.Util;
 using System;
+using System.Collections.Generic;
 
 namespace ILGPU.Frontend
 {
@@ -41,6 +42,63 @@ namespace ILGPU.Frontend
 
             // Push array instance
             Block.Push(array);
+        }
+
+        /// <summary>
+        /// The index of the current instruction.
+        /// </summary>
+        private int instructionIndex;
+
+        /// <summary>
+        /// What the local variables that are pointers point to.
+        /// </summary>
+        private readonly Dictionary<int, Type> pointerVariables = new Dictionary<int, Type>();
+
+        /// <summary>
+        /// Realizes a stackalloc expression: the address of the first element of an array.
+        /// </summary>
+        /// <remarks>
+        /// The instruction knows the number of bytes only. The type of the elements is that
+        /// of the variable or the span the pointer goes to, or the largest integer that fits.
+        /// </remarks>
+        private void MakeLocalAlloc()
+        {
+            var size = Block.Pop();
+            // The length is a native integer in most cases
+            if (size.Type.IsPointerType)
+                size = PointerArithmetic.ToInt64(Builder, Location, size);
+            size = Builder.CreateConvertToInt32(Location, size);
+            if (size is not PrimitiveValue { Int32Value: var numBytes })
+            {
+                throw Location.GetNotSupportedException(
+                    "A stackalloc in a kernel needs a constant length");
+            }
+
+            var managedType = FindPointerElementType();
+            if (managedType is null)
+            {
+                managedType = (numBytes % 8) switch
+                {
+                    0 => typeof(long),
+                    4 => typeof(int),
+                    2 or 6 => typeof(short),
+                    _ => typeof(byte),
+                };
+            }
+
+            var elementType = Builder.CreateType(
+                managedType,
+                MemoryAddressSpace.Generic);
+            int length = (numBytes + elementType.Size - 1) / elementType.Size;
+            var arrayBuilder = Builder.CreateNewArray(
+                Location,
+                Builder.CreateArrayType(elementType, 1));
+            arrayBuilder.Add(Builder.CreatePrimitiveValue(Location, length));
+            var addressBuilder = Builder.CreateLoadArrayElementAddress(
+                Location,
+                arrayBuilder.Seal());
+            addressBuilder.Add(Builder.CreatePrimitiveValue(Location, 0));
+            Block.Push(addressBuilder.Seal());
         }
 
         /// <summary>

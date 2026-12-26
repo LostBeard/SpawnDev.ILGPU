@@ -53,7 +53,6 @@ var binaryMathFunctions = BinaryMathFunctions;
 var xmathUnaryRedirects = new[]
     {
         "RoundAwayFromZero",
-        "RoundToEven",
     };
 var xmathBinaryRedirects = new[]
     {
@@ -164,6 +163,8 @@ namespace ILGPU.Algorithms.PTX
 
             // Register PTX-only explicit vector memory intrinsics.
             RegisterMemoryIntrinsics(manager);
+            RegisterRoundToEven(manager, typeof(float));
+            RegisterRoundToEven(manager, typeof(double));
         }
     }
 }

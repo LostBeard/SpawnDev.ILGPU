@@ -25,7 +25,6 @@ var classes = new (string, string)[]
 #>
 using ILGPU.Runtime;
 using ILGPU.Util;
-using System.Diagnostics;
 
 namespace ILGPU
 {
@@ -65,7 +64,7 @@ namespace ILGPU
             where T : unmanaged
             where TStride : struct, IStride<#= dimension #>D
         {
-            Trace.Assert(
+            HostCheck.Assert(
 <# if (dimension == 1) { #>
                 <#= $"extent.{IndexDimensions[0].PropertyName} >= 0" #>,
 <# } else { #>

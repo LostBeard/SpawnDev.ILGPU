@@ -117,7 +117,7 @@ namespace ILGPU.Algorithms.CL
         {
             var scanned = GroupExtensions.ExclusiveScan<T, TScanOperation>(value);
             boundaries = new ScanBoundaries<T>(
-                Group.Broadcast(scanned, 0),
+                Group.Broadcast(value, 0),
                 Group.Broadcast(scanned, Group.Dimension.Size - 1));
             return scanned;
         }
@@ -135,6 +135,22 @@ namespace ILGPU.Algorithms.CL
             boundaries = new ScanBoundaries<T>(
                 Group.Broadcast(scanned, 0),
                 Group.Broadcast(scanned, Group.Dimension.Size - 1));
+            return scanned;
+        }
+
+        /// <summary cref="GroupExtensions.ExclusiveScanWithTotal{T, TScanOperation}(
+        /// T, out T)"/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            var scanned = GroupExtensions.ExclusiveScan<T, TScanOperation>(value);
+            total = Group.Broadcast(
+                default(TScanOperation).Apply(scanned, value),
+                Group.Dimension.Size - 1);
             return scanned;
         }
 

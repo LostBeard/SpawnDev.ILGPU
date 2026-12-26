@@ -40,6 +40,9 @@ namespace ILGPU.Frontend
                 case ILInstructionType.Break:
                     MakeTrap();
                     return true;
+                case ILInstructionType.Ldnull:
+                    Block.Push(Builder.CreatePrimitiveValue(Location, 0L));
+                    return true;
                 case ILInstructionType.LdToken:
                     MakeLoadToken(instruction.Argument);
                     return true;
@@ -55,6 +58,11 @@ namespace ILGPU.Frontend
                                     index,
                                     VariableRefType.Argument));
                         }
+                        else
+                        {
+                            // The instance of a lambda without captured variables
+                            Block.Push(Builder.CreatePrimitiveValue(Location, 0));
+                        }
                     }
                     return true;
                 case ILInstructionType.Ldarga:
@@ -68,6 +76,10 @@ namespace ILGPU.Frontend
                                     index,
                                     VariableRefType.Argument));
                         }
+                        else
+                        {
+                            Block.Push(Builder.CreatePrimitiveValue(Location, 0));
+                        }
                     }
                     return true;
                 case ILInstructionType.Starg:
@@ -80,6 +92,10 @@ namespace ILGPU.Frontend
                                 new VariableRef(
                                     index,
                                     VariableRefType.Argument));
+                        }
+                        else
+                        {
+                            Block.Pop();
                         }
                     }
                     return true;
@@ -125,6 +141,9 @@ namespace ILGPU.Frontend
                 case ILInstructionType.Pop:
                     MakePop();
                     return true;
+                case ILInstructionType.Throw:
+                    MakeThrow(instruction);
+                    return true;
                 case ILInstructionType.Ret:
                     MakeReturn();
                     return true;
@@ -142,7 +161,7 @@ namespace ILGPU.Frontend
                     return true;
 
                 case ILInstructionType.Box:
-                    MakeBox();
+                    MakeBox(instruction.GetArgumentAs<Type>());
                     return true;
                 case ILInstructionType.Unbox:
                     MakeUnbox(instruction.GetArgumentAs<Type>());
@@ -271,6 +290,15 @@ namespace ILGPU.Frontend
                     MakeStoreObject(instruction.GetArgumentAs<Type>());
                     return true;
 
+                case ILInstructionType.Localloc:
+                    MakeLocalAlloc();
+                    return true;
+                case ILInstructionType.Cpblk:
+                    MakeCopyBlock();
+                    return true;
+                case ILInstructionType.Initblk:
+                    MakeInitBlock();
+                    return true;
                 case ILInstructionType.Newarr:
                     MakeNewArray(instruction.GetArgumentAs<Type>());
                     return true;

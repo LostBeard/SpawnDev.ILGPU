@@ -20,9 +20,19 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
     /// <summary>
     /// Custom WebGPU-specific group-level implementations.
     /// Uses shared memory and barriers — all supported by the WebGPU backend.
+    /// The first thread of each block of threads combines the values of its block, all blocks at the same time, and then the first
+    /// thread of the group the values of the blocks: about 32 steps in a group of 256 threads, not 255. No subgroup operations: WGSL
+    /// leaves open which threads of a group are in one subgroup, and a scan needs their order.
     /// </summary>
     static class WebGPUGroupExtensions
     {
+        /// <summary>The threads of a block. The square root of the size of the group needs the fewest steps: groups have 256 threads, or 1,024.</summary>
+        private static int BlockSize
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Group.Dimension.Size > 512 ? 32 : 16;
+        }
+
         #region Reduce
 
         /// <summary cref="GroupExtensions.Reduce{T, TReduction}(T)"/>
@@ -37,23 +47,29 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             where T : unmanaged
             where TReduction : struct, IScanReduceOperation<T>
         {
-            // Use shared memory approach — no warp shuffle needed.
-            // Every thread writes its value, then first thread reduces. The result has a place of
-            // its own: in a loop some threads still read it while the first one already writes its
-            // value of the next round.
+            // The result has a place of its own: in a loop some threads still read it while others
+            // already write their values of the next round.
+            TReduction reduction = default;
+            int index = Group.LinearIndex, numThreads = Group.Dimension.Size;
             var sharedMemory = SharedMemory.Allocate<T>(SharedMemoryResolver.OnePerThread);
             var reduced = SharedMemory.Allocate<T>(1);
-            sharedMemory[Group.LinearIndex] = value;
+            sharedMemory[index] = value;
             Group.Barrier();
 
-            // First thread performs sequential reduction
-            if (Group.IsFirstThread)
+            if (index % BlockSize == 0)
             {
-                TReduction reduction = default;
-                T result = sharedMemory[0];
-                for (int i = 1; i < Group.Dimension.Size; ++i)
-                    result = reduction.Apply(result, sharedMemory[i]);
-                reduced[0] = result;
+                int end = IntrinsicMath.Min(index + BlockSize, numThreads);
+                for (int i = index + 1; i < end; ++i)
+                    value = reduction.Apply(value, sharedMemory[i]);
+                sharedMemory[index] = value;
+            }
+            Group.Barrier();
+
+            if (index == 0)
+            {
+                for (int i = BlockSize; i < numThreads; i += BlockSize)
+                    value = reduction.Apply(value, sharedMemory[i]);
+                reduced[0] = value;
             }
             Group.Barrier();
 
@@ -95,12 +111,8 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             // 1,024-element chunk whose last element was non-zero (SpawnScene densify, 2026-10-05).
             boundaries = new ScanBoundaries<T>(
                 sharedMemory[0],
-                Group.Dimension.Size > 1
-                    ? sharedMemory[Group.Dimension.Size - 2]
-                    : default(TScanOperation).Identity);
-            T result = Group.IsFirstThread
-                ? default(TScanOperation).Identity
-                : sharedMemory[Group.LinearIndex - 1];
+                GetScanned<T, TScanOperation>(sharedMemory, Group.Dimension.Size - 2));
+            T result = GetScanned<T, TScanOperation>(sharedMemory, Group.LinearIndex - 1);
             // Barrier ensures all threads have finished reading shared memory
             // before a subsequent scan call overwrites it.
             Group.Barrier();
@@ -120,8 +132,8 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
                 value);
             boundaries = new ScanBoundaries<T>(
                 sharedMemory[0],
-                sharedMemory[Group.Dimension.Size - 1]);
-            T result = sharedMemory[Group.LinearIndex];
+                GetScanned<T, TScanOperation>(sharedMemory, Group.Dimension.Size - 1));
+            T result = GetScanned<T, TScanOperation>(sharedMemory, Group.LinearIndex);
             // Barrier ensures all threads have finished reading shared memory
             // before a subsequent scan call overwrites it.
             Group.Barrier();
@@ -129,7 +141,26 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
         }
 
         /// <summary>
-        /// Performs a group-wide inclusive scan using shared memory.
+        /// Group-wide exclusive scan and the combined values of all threads.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T ExclusiveScanWithTotal<T, TScanOperation>(
+            T value,
+            out T total)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            var sharedMemory = InclusiveScanImplementation<T, TScanOperation>(value);
+            total = GetScanned<T, TScanOperation>(sharedMemory, Group.Dimension.Size - 1);
+            T result = GetScanned<T, TScanOperation>(sharedMemory, Group.LinearIndex - 1);
+            // All threads have read before a following scan writes
+            Group.Barrier();
+            return result;
+        }
+
+        /// <summary>
+        /// Performs a group-wide inclusive scan using shared memory: each place gets the scan within its block, the last place of a
+        /// block the scan of all threads up to there. <see cref="GetScanned{T, TScanOperation}(ArrayView{T}, int)"/> combines them.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static ArrayView<T> InclusiveScanImplementation<T, TScanOperation>(
@@ -137,25 +168,53 @@ namespace SpawnDev.ILGPU.WebGPU.Algorithms
             where T : unmanaged
             where TScanOperation : struct, IScanReduceOperation<T>
         {
-            // Load values into shared memory
+            TScanOperation scanOperation = default;
+            int index = Group.LinearIndex, numThreads = Group.Dimension.Size;
             var sharedMemory = SharedMemory.Allocate<T>(SharedMemoryResolver.OnePerThread);
-            sharedMemory[Group.LinearIndex] = value;
+            sharedMemory[index] = value;
             Group.Barrier();
 
-            // First thread performs sequential inclusive scan
-            if (Group.IsFirstThread)
+            if (index % BlockSize == 0)
             {
-                TScanOperation scanOperation = default;
-                for (int i = 1; i < Group.Dimension.Size; ++i)
+                int end = IntrinsicMath.Min(index + BlockSize, numThreads);
+                for (int i = index + 1; i < end; ++i)
                 {
-                    sharedMemory[i] = scanOperation.Apply(
-                        sharedMemory[i - 1],
-                        sharedMemory[i]);
+                    value = scanOperation.Apply(value, sharedMemory[i]);
+                    sharedMemory[i] = value;
+                }
+            }
+            Group.Barrier();
+
+            // The first thread still has the scan of the first block
+            if (index == 0)
+            {
+                for (int i = 2 * BlockSize - 1; i < numThreads; i += BlockSize)
+                {
+                    value = scanOperation.Apply(value, sharedMemory[i]);
+                    sharedMemory[i] = value;
                 }
             }
             Group.Barrier();
 
             return sharedMemory;
+        }
+
+        /// <summary>
+        /// Returns the inclusive scan of all threads up to the given one, and the identity for an index below zero.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static T GetScanned<T, TScanOperation>(ArrayView<T> sharedMemory, int index)
+            where T : unmanaged
+            where TScanOperation : struct, IScanReduceOperation<T>
+        {
+            TScanOperation scanOperation = default;
+            if (index < 0)
+                return scanOperation.Identity;
+            T result = sharedMemory[index];
+            int place = index % BlockSize;
+            if (index >= BlockSize & place != BlockSize - 1)
+                result = scanOperation.Apply(sharedMemory[index - place - 1], result);
+            return result;
         }
 
         /// <summary>

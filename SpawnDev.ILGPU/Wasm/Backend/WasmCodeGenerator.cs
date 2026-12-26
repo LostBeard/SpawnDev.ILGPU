@@ -108,6 +108,12 @@ namespace SpawnDev.ILGPU.Wasm.Backend
             public Dictionary<Method, int> HelperBarrierCounts { get; } = new();
 
             /// <summary>
+            /// Whether the kernel, with what it calls, waits both for its warp and for its group. Warps may then arrive at a barrier of the
+            /// group in different phases, and the dispatcher keeps the threads there until no thread waits for its warp any more.
+            /// </summary>
+            public bool WaitsForWarpAndGroup { get; set; }
+
+            /// <summary>
             /// Estimated scratch size per helper (bytes). Used by kernel to offset
             /// scratch for each helper call so they don't overlap.
             /// </summary>

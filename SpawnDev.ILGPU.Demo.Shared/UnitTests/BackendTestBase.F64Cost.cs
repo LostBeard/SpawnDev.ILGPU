@@ -52,7 +52,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
             double best = double.MaxValue;
             double[] result = Array.Empty<double>();
-            for (int r = 0; r < 4; r++)
+            var all = System.Diagnostics.Stopwatch.StartNew(); bool last = false;
+            for (int r = 0; !last; r++)
             {
                 io.View.CopyFromCPU(input);
                 await accelerator.SynchronizeAsync();
@@ -61,7 +62,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 await accelerator.SynchronizeAsync();
                 sw.Stop();
                 if (r > 0) best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
-                if (r == 3) result = await io.CopyToHostAsync<double>();
+                last = r == 3 || (r > 0 && all.ElapsedMilliseconds > 3000);   // a software renderer needs seconds for one
+                if (last) result = await io.CopyToHostAsync<double>();
             }
             double ns = best * 1e6 / ((double)F64CostThreads * F64CostIterations);
             string F(double v) => v.ToString("F4", System.Globalization.CultureInfo.InvariantCulture);

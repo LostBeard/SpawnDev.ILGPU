@@ -147,11 +147,30 @@ namespace ILGPU.Backends.OpenCL
             public void AppendIndexer(Variable indexer)
             {
                 stringBuilder.Append('[');
-                if (indexer is ConstantVariable constantVariable)
-                    Append(constantVariable);
-                else
-                    stringBuilder.Append(indexer.ToString());
+                AppendIndex(indexer);
                 stringBuilder.Append(']');
+            }
+
+            /// <summary>
+            /// Appends the index of an element. A constant keeps its sign: [4294967293] is
+            /// not the element three before a pointer that has 64 bits.
+            /// </summary>
+            /// <param name="index">The index variable.</param>
+            public void AppendIndex(Variable index)
+            {
+                if (index is ConstantVariable { Value: { } constant } &&
+                    constant.BasicValueType == BasicValueType.Int32)
+                {
+                    stringBuilder.Append(constant.Int32Value);
+                }
+                else if (index is ConstantVariable constantVariable)
+                {
+                    Append(constantVariable);
+                }
+                else
+                {
+                    stringBuilder.Append(index.ToString());
+                }
             }
 
             /// <summary>
