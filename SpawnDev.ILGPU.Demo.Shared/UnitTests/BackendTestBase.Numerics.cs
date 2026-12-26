@@ -77,7 +77,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
         public struct NumericsPair { public Vector3 P, V; }
 
-        // Three kernels: with all 19 operations in one, the test took 54 s on WebGL with an i7-4770 (a cold shader cache), over the limit of 30 s
+        // Four kernels: with all 19 operations in one, the test took 54 s on WebGL with an i7-4770 (a cold shader cache), over the limit of 30 s
         static readonly string[] NumericsNames4 = { "new, + and *", "- and /", "Dot, Length", "Normalize", "Lerp, Min, Max", "conversions", "comparisons, index" };
         static Vector4 Numerics4(int op, Vector4 a, Vector4 b, float t, Quaternion q)
         {
@@ -105,7 +105,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 default: return Vector4.Transform(a, Matrix4x4.CreateLookAt(new Vector3(a.X, a.Y, 9), new Vector3(b.X, b.Y, b.Z), Vector3.UnitY));
             }
         }
-        static readonly string[] NumericsNamesQ = { "quaternion product", "Slerp", "Lerp of quaternions", "Inverse, Divide", "yaw, pitch, roll", "rotation matrix and back", "axis and angle" };
+        static readonly string[] NumericsNamesQ = { "quaternion product", "Slerp", "Lerp of quaternions", "Inverse, Divide" };
+        static readonly string[] NumericsNamesR = { "yaw, pitch, roll", "rotation matrix and back", "axis and angle" };
         static Vector4 NumericsQ(int op, Vector4 a, Vector4 b, float t, Quaternion q)
         {
             var p = Quaternion.Normalize(new Quaternion(b.X, b.Y, b.Z, b.W));
@@ -114,9 +115,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 case 0: return NumericsVector(q * p + p * t - Quaternion.Concatenate(q, p));
                 case 1: return NumericsVector(Quaternion.Slerp(q, p, t));
                 case 2: return NumericsVector(Quaternion.Lerp(q, p, t));
-                case 3: return NumericsVector(Quaternion.Inverse(new Quaternion(a.X, a.Y, a.Z, a.W)) + q / p + Quaternion.Conjugate(q));
-                case 4: return NumericsVector(Quaternion.CreateFromYawPitchRoll(a.X, t, b.Y));
-                case 5: return Vector4.Transform(a, Matrix4x4.CreateFromQuaternion(Quaternion.CreateFromRotationMatrix(Matrix4x4.CreateFromQuaternion(q))));
+                default: return NumericsVector(Quaternion.Inverse(new Quaternion(a.X, a.Y, a.Z, a.W)) + q / p + Quaternion.Conjugate(q));
+            }
+        }
+        static Vector4 NumericsR(int op, Vector4 a, Vector4 b, float t, Quaternion q)
+        {
+            switch (op)
+            {
+                case 0: return NumericsVector(Quaternion.CreateFromYawPitchRoll(a.X, t, b.Y));
+                case 1: return Vector4.Transform(a, Matrix4x4.CreateFromQuaternion(Quaternion.CreateFromRotationMatrix(Matrix4x4.CreateFromQuaternion(q))));
                 default: return NumericsVector(Quaternion.CreateFromAxisAngle(Vector3.UnitY, t)) + Vector4.Transform(a, Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, t) * Matrix4x4.CreateScale(2));
             }
         }
@@ -135,6 +142,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static void NumericsKernel4(Index1D i, ArrayView<Vector4> o) { NumericsArguments(i.X / NumericsNamesMax, out var a, out var b, out float t, out var q); o[i] = Numerics4(i.X % NumericsNamesMax, a, b, t, q); }
         static void NumericsKernelM(Index1D i, ArrayView<Vector4> o) { NumericsArguments(i.X / NumericsNamesMax, out var a, out var b, out float t, out var q); o[i] = NumericsM(i.X % NumericsNamesMax, a, b, t, q); }
         static void NumericsKernelQ(Index1D i, ArrayView<Vector4> o) { NumericsArguments(i.X / NumericsNamesMax, out var a, out var b, out float t, out var q); o[i] = NumericsQ(i.X % NumericsNamesMax, a, b, t, q); }
+        static void NumericsKernelR(Index1D i, ArrayView<Vector4> o) { NumericsArguments(i.X / NumericsNamesMax, out var a, out var b, out float t, out var q); o[i] = NumericsR(i.X % NumericsNamesMax, a, b, t, q); }
         const int NumericsNamesMax = 20;
 
         async Task NumericsCompare(Accelerator accelerator, string[] names, Action<Index1D, ArrayView<Vector4>> kernel, Func<int, Vector4> host)
@@ -178,6 +186,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task Numerics_Quaternion_LikeDotNet() => await RunTest(async accelerator => await NumericsCompare(accelerator, NumericsNamesQ, NumericsKernelQ, i =>
         {
             NumericsArguments(i / NumericsNamesMax, out var a, out var b, out float t, out var q); return NumericsQ(i % NumericsNamesMax, a, b, t, q);
+        }));
+
+        [TestMethod]
+        public async Task Numerics_Rotations_LikeDotNet() => await RunTest(async accelerator => await NumericsCompare(accelerator, NumericsNamesR, NumericsKernelR, i =>
+        {
+            NumericsArguments(i / NumericsNamesMax, out var a, out var b, out float t, out var q); return NumericsR(i % NumericsNamesMax, a, b, t, q);
         }));
 
         static void NumericsViewKernel(Index1D i, ArrayView<Vector3> positions, ArrayView<Vector3> velocities, Matrix4x4 world, float step)
