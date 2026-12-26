@@ -176,9 +176,8 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             // shader that is right; AMD, Intel and WARP are right; https://github.com/LostBeard/webgl-d3d11-tf-miscompile,
             // NVIDIA bug 7244104, https://issues.chromium.org/issues/596544067), and with the accurate exp a softmax
             // cross-entropy's log returned NaN (SoftmaxCrossEntropy_LoopExpThenLog_MatchesHost; SpawnDev.ILGPU.ML training,
-            // Tuvok 2026-12-14). So exp / tanh / sinh / cosh / asin / acos / atan stay GLSL's own on WebGL, as in 5.4.74
-            // (TJ, 2026-12-14: option A); pow and atan2 are GLSL helpers (_f32_pow / _f32_atan2, F32PowAtan2Functions), which
-            // pass next to the log helpers. Accurate GLSL versions of the others: 5.4.76, tested against that softmax shape.
+            // Tuvok 2026-12-14). So exp stays GLSL's own on WebGL, as in 5.4.74 (TJ, 2026-12-14: option A); pow, atan2 and since 5.4.101
+            // asin / acos / atan / sinh / cosh / tanh are GLSL helpers (GLSLEmulationLibrary), which pass next to the log helpers.
             InitIntrinsicProvider();
             RegisterMathIntrinsics();
 

@@ -49,6 +49,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             "float _f32_pow(float x, float y);",
             "float _f32_atan2(float y, float x);",
             "float _f32_atan_core(float z);",
+            "float _f32_asin(float x);",
+            "float _f32_acos(float x);",
+            "float _f32_atan(float x);",
+            "float _f32_sinh(float x);",
+            "float _f32_cosh(float x);",
+            "float _f32_tanh(float x);",
         };
 
         /// <summary>
@@ -69,13 +75,19 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             bool log = Calls("_f32_log") || Calls("_f32_log2") || Calls("_f32_log10");
             bool used = Calls("_f32_div_rn") || Calls("_f32_sqrt_rn");
             bool trig = Calls("_f32_sin") || Calls("_f32_cos") || Calls("_f32_tan");
-            bool powAtan2 = Calls("_f32_pow") || Calls("_f32_atan2");
-            // _f32_pow calls _f32_log2, _f32_atan2 calls _f32_div_rn
-            log |= powAtan2;
-            used |= powAtan2;
-            // GLSL declares before use: pow calls _f32_log2 and atan2 _f32_div_rn, so they come last
+            bool pow = Calls("_f32_pow");
+            bool arcs = Calls("_f32_asin") || Calls("_f32_acos");
+            bool atan = Calls("_f32_atan");
+            bool atan2 = atan || Calls("_f32_atan2");
+            bool hyperbolic = Calls("_f32_sinh") || Calls("_f32_cosh") || Calls("_f32_tanh");
+            // _f32_pow calls _f32_log2, _f32_atan2 and _f32_atan call _f32_div_rn, _f32_asin calls _f32_sqrt_rn
+            log |= pow;
+            used |= pow || atan2 || arcs;
+            // GLSL declares before use: what these functions call comes before them
             return glsl.Replace(F32CorrectlyRoundedPlaceholder,
-                (used ? F32CorrectlyRoundedFunctions : "") + (trig ? F32TrigFunctions : "") + (log ? F32LogFunctions : "") + (powAtan2 ? F32PowAtan2Functions : ""));
+                (used ? F32CorrectlyRoundedFunctions : "") + (trig ? F32TrigFunctions : "") + (log ? F32LogFunctions : "") +
+                (pow ? F32PowFunction : "") + (atan2 ? F32Atan2Functions : "") + (arcs || atan || hyperbolic ? F32KeepFunction : "") +
+                (atan ? F32AtanFunction : "") + (arcs ? F32ArcFunctions : "") + (hyperbolic ? F32HyperbolicFunctions : ""));
         }
 
         /// <summary>
@@ -87,8 +99,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// atan2 of a NaN was pi/4), GLSL's atan was ~3e-5 off and its pow lost every digit for a base near 1 and a huge
         /// exponent (2026-12-14). Emitted when called; MathMode.Fast keeps the bare native calls.
         /// </summary>
-        public const string F32PowAtan2Functions = @"
-// pow / atan2 with .NET's special cases: see GLSLEmulationLibrary.F32PowAtan2Functions
+        public const string F32PowAtan2Functions = F32PowFunction + F32Atan2Functions;
+
+        private const string F32PowFunction = @"
+// pow with .NET's special cases: see GLSLEmulationLibrary.F32PowAtan2Functions
 float _f32_pow(float x, float y) {
     uint ux = floatBitsToUint(x);
     uint uy = floatBitsToUint(y);
@@ -115,6 +129,10 @@ float _f32_pow(float x, float y) {
     float m = exp2(y * _f32_log2(ax));
     return (xNeg && yOdd) ? -m : m;
 }
+";
+
+        private const string F32Atan2Functions = @"
+// atan2 with .NET's special cases: see GLSLEmulationLibrary.F32PowAtan2Functions
 // atan of z >= 0 (musl atanf, divisions correctly rounded): GLSL's one-argument atan was off by ~3e-5 relative on D3D
 // (atan(0.409) 381 ulp, 2026-12-14)
 float _f32_atan_core(float z) {
@@ -164,6 +182,123 @@ float _f32_atan2(float y, float x) {
     const float piLo = -8.7422776573e-08;
     if (!xNeg) { return yNeg ? -z : z; }
     return yNeg ? (z - piLo) - 3.14159274 : 3.14159274 - (z - piLo);
+}
+";
+
+        /// <summary>x, which the shader's compiler cannot see through: it regroups float sums, and an error term is then 0.</summary>
+        private const string F32KeepFunction = @"
+float _f32_keep(float x) { return uintBitsToFloat(floatBitsToUint(x) ^ uint(gl_VertexID >> 31)); }
+";
+
+        /// <summary>
+        /// MathF.Atan on WebGL, with the function behind _f32_atan2. GLSL's own atan was up to 2248 ulp off on Direct3D, and pi / 4 for a NaN.
+        /// </summary>
+        private const string F32AtanFunction = @"
+float _f32_atan(float x) {
+    uint ux = floatBitsToUint(x);
+    uint ix = ux & 0x7FFFFFFFu;
+    if (ix > 0x7F800000u) { return uintBitsToFloat(0x7FC00000u); }
+    if (ix < 0x39800000u) { return x; }
+    float r = _f32_atan_core(uintBitsToFloat(ix));
+    return (ux >> 31u) != 0u ? -r : r;
+}
+";
+
+        /// <summary>
+        /// MathF.Asin and Acos on WebGL: the formulas of IntrinsicMath.Accurate, which the other backends compile from C# (see F32PowAtan2Functions
+        /// for why WebGL does not). GLSL's own are polynomials with an absolute error of up to 7e-5 on Direct3D: asin(0) was 6.8e-5.
+        /// </summary>
+        private const string F32ArcFunctions = @"
+// asin(s) / s - 1 for t = s^2 <= 0.25
+float _f32_asin_tail(float t) {
+    return t * (0.16666659712791443 + t * (0.07500521838665009 + t * (0.04451337456703186 +
+        t * (0.031839095056056976 + t * (0.014314788393676281 + t * 0.037697017192840576)))));
+}
+float _f32_asin(float x) {
+    uint hx = floatBitsToUint(x) & 0x7FFFFFFFu;
+    if (hx < 0x3F000000u) { return x + x * _f32_asin_tail(x * x); }
+    if (hx > 0x3F800000u) { return uintBitsToFloat(0x7FC00000u); }
+    // pi/2 - 2 asin(sqrt((1 - |x|) / 2)), with pi/2 in two parts
+    float t = (1.0 - abs(x)) * 0.5;
+    float s = 2.0 * _f32_sqrt_rn(t);
+    float h = _f32_keep(1.570796251296997 - s);
+    float r = h - ((s * _f32_asin_tail(t) - 7.549789415861596e-08) - (_f32_keep(1.570796251296997 - h) - s));
+    return x < 0.0 ? -r : r;
+}
+float _f32_acos(float x) {
+    uint hx = floatBitsToUint(x) & 0x7FFFFFFFu;
+    if (hx < 0x3F000000u) { return 1.570796251296997 - (x + _f32_keep(x * _f32_asin_tail(x * x) - 7.549789415861596e-08)); }
+    if (hx > 0x3F800000u) { return uintBitsToFloat(0x7FC00000u); }
+    if (hx == 0x3F800000u) { return x < 0.0 ? 3.1415927410125732 : 0.0; }
+    // 2 asin(sqrt((1 - |x|) / 2)), or pi less that
+    float t = (1.0 - abs(x)) * 0.5;
+    float s = _f32_sqrt_rn(t);
+    float w = s * _f32_asin_tail(t);
+    if (x < 0.0) { return 2.0 * (1.570796251296997 - (s + _f32_keep(w - 7.549789415861596e-08))); }
+    // the square root's own error counts here: (t - s^2) / (2 s)
+    float df = uintBitsToFloat(floatBitsToUint(s) & 0xFFFFF000u);
+    return 2.0 * (df + (_f32_keep(t - df * df) / (s + df) + w));
+}
+";
+
+        /// <summary>
+        /// MathF.Sinh, Cosh and Tanh on WebGL: the formulas of IntrinsicMath.Accurate, as above. GLSL's own are written with exp, so near 0
+        /// nothing was left of sinh and tanh (sinh(1e-7) was 1.19e-7), and cosh was up to 61 ulp off.
+        /// </summary>
+        private const string F32HyperbolicFunctions = @"
+// (e^x + sign e^-x) / 2 for 0 <= x < 89.5: a e^r + b e^-r with x = n ln2 + r, a = 2^n / 2 and b = sign 2^-n / 2
+float _f32_hyperbolic(float x, float sgn) {
+    float n = roundEven(x * 1.4426950216293335);
+    float hi = _f32_keep(x - n * 0.693145751953125);
+    float lo = n * 1.428606765330187e-06;
+    float r = hi - lo;
+    float t = r * r;
+    float c = t * (0.5 + t * (0.041666459292173386 + t * 0.0013935421593487263));
+    float s = r * t * (0.1666666716337204 + t * (0.00833317544311285 + t * 0.00019974120368715376)) - lo;
+    int k = int(n);
+    float a = uintBitsToFloat(uint(125 + k) << 23u);
+    float b = uintBitsToFloat(uint(max(125 - k, 0)) << 23u);
+    return _f32_keep(a + (a * hi + (a * (c + s) + sgn * b * (1.0 + (c - s - hi))))) * 2.0;
+}
+float _f32_sinh(float x) {
+    uint hx = floatBitsToUint(x) & 0x7FFFFFFFu;
+    if (hx < 0x3F800000u) {
+        float t = x * x;
+        return x + x * t * (0.1666666716337204 + t * (0.00833331048488617 + t * (0.00019842895562760532 + t * 2.7822131869470468e-06)));
+    }
+    if (hx > 0x7F800000u) { return uintBitsToFloat(0x7FC00000u); }
+    float r = uintBitsToFloat(0x7F800000u);
+    if (hx <= 0x42B2D4FCu) { r = _f32_hyperbolic(abs(x), -1.0); }
+    return x < 0.0 ? -r : r;
+}
+float _f32_cosh(float x) {
+    uint hx = floatBitsToUint(x) & 0x7FFFFFFFu;
+    if (hx > 0x7F800000u) { return uintBitsToFloat(0x7FC00000u); }
+    if (hx > 0x42B2D4FCu) { return uintBitsToFloat(0x7F800000u); }
+    return _f32_hyperbolic(abs(x), 1.0);
+}
+float _f32_tanh(float x) {
+    uint hx = floatBitsToUint(x) & 0x7FFFFFFFu;
+    if (hx < 0x3F200000u) {
+        if (hx < 0x39800000u) { return x; }
+        float t = x * x;
+        return x + x * t * (-0.3333333134651184 + t * (0.13333220779895782 + t * (-0.05394818261265755 +
+            t * (0.021706946194171906 + t * (-0.008190234191715717 + t * 0.002152976579964161)))));
+    }
+    if (hx > 0x7F800000u) { return uintBitsToFloat(0x7FC00000u); }
+    float r = 1.0;
+    if (hx < 0x41200000u) {
+        // 1 - 2 / (1 + e^y), y = 2 |x| = n ln2 + q
+        float y = 2.0 * abs(x);
+        float n = roundEven(y * 1.4426950216293335);
+        float hi = _f32_keep(y - n * 0.693145751953125);
+        float lo = n * 1.428606765330187e-06;
+        float q = hi - lo;
+        float p = 0.4999999403953552 + q * (0.1666652113199234 + q * (0.04166826233267784 + q * (0.008368670009076595 + q * 0.0013820987660437822)));
+        float e = uintBitsToFloat(floatBitsToUint(1.0 + (hi + (q * q * p - lo))) + (uint(int(n)) << 23u));
+        r = 1.0 - 2.0 / (1.0 + e);
+    }
+    return x < 0.0 ? -r : r;
 }
 ";
 

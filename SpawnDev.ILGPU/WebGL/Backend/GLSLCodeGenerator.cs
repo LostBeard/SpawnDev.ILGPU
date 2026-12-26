@@ -1381,10 +1381,10 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// </summary>
         protected bool CorrectlyRoundedF32 => Backend.Context.Properties.MathMode < MathMode.Fast;
 
-        /// <summary>The f32 sin / cos / tan to emit: the accurate one (EmulationLibrary.F32TrigFunctions) unless MathMode.Fast.</summary>
+        /// <summary>The f32 function to emit: the accurate one (GLSLEmulationLibrary, _f32_ and its name) unless MathMode.Fast.</summary>
         protected string TrigFunction(string name) => CorrectlyRoundedF32 ? "_f32_" + name : name;
 
-        /// <summary>sin / cos / tan of a value: accurate for an f32 (not for f16 or a vector) unless MathMode.Fast.</summary>
+        /// <summary>sin / cos / tan, their inverses and the hyperbolic ones: accurate for an f32 (not for f16 or a vector) unless MathMode.Fast.</summary>
         protected string AccurateTrig(UnaryArithmeticValue value, string name, object operand) =>
             TypeGenerator[value.Type] == "f32" || TypeGenerator[value.Type] == "float"
                 ? $"{TrigFunction(name)}({operand})"
@@ -1433,12 +1433,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
             UnaryArithmeticKind.SinF => $"f64_from_f32({TrigFunction("sin")}(f64_to_f32({operand})))",
             UnaryArithmeticKind.CosF => $"f64_from_f32({TrigFunction("cos")}(f64_to_f32({operand})))",
             UnaryArithmeticKind.TanF => $"f64_from_f32({TrigFunction("tan")}(f64_to_f32({operand})))",
-            UnaryArithmeticKind.AsinF => $"f64_from_f32(asin(f64_to_f32({operand})))",
-            UnaryArithmeticKind.AcosF => $"f64_from_f32(acos(f64_to_f32({operand})))",
-            UnaryArithmeticKind.AtanF => $"f64_from_f32(atan(f64_to_f32({operand})))",
-            UnaryArithmeticKind.SinhF => $"f64_from_f32(sinh(f64_to_f32({operand})))",
-            UnaryArithmeticKind.CoshF => $"f64_from_f32(cosh(f64_to_f32({operand})))",
-            UnaryArithmeticKind.TanhF => $"f64_from_f32(tanh(f64_to_f32({operand})))",
+            UnaryArithmeticKind.AsinF => $"f64_from_f32({TrigFunction("asin")}(f64_to_f32({operand})))",
+            UnaryArithmeticKind.AcosF => $"f64_from_f32({TrigFunction("acos")}(f64_to_f32({operand})))",
+            UnaryArithmeticKind.AtanF => $"f64_from_f32({TrigFunction("atan")}(f64_to_f32({operand})))",
+            UnaryArithmeticKind.SinhF => $"f64_from_f32({TrigFunction("sinh")}(f64_to_f32({operand})))",
+            UnaryArithmeticKind.CoshF => $"f64_from_f32({TrigFunction("cosh")}(f64_to_f32({operand})))",
+            UnaryArithmeticKind.TanhF => $"f64_from_f32({TrigFunction("tanh")}(f64_to_f32({operand})))",
             UnaryArithmeticKind.ExpF => $"f64_from_f32(exp(f64_to_f32({operand})))",
             UnaryArithmeticKind.Exp2F => $"f64_from_f32(exp2(f64_to_f32({operand})))",
             UnaryArithmeticKind.LogF => $"f64_from_f32({TrigFunction("log")}(f64_to_f32({operand})))",
@@ -1550,12 +1550,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 UnaryArithmeticKind.SinF => AccurateTrig(value, "sin", operand),
                 UnaryArithmeticKind.CosF => AccurateTrig(value, "cos", operand),
                 UnaryArithmeticKind.TanF => AccurateTrig(value, "tan", operand),
-                UnaryArithmeticKind.AsinF => $"asin({operand})",
-                UnaryArithmeticKind.AcosF => $"acos({operand})",
-                UnaryArithmeticKind.AtanF => $"atan({operand})",
-                UnaryArithmeticKind.SinhF => $"sinh({operand})",
-                UnaryArithmeticKind.CoshF => $"cosh({operand})",
-                UnaryArithmeticKind.TanhF => $"tanh({operand})",
+                UnaryArithmeticKind.AsinF => AccurateTrig(value, "asin", operand),
+                UnaryArithmeticKind.AcosF => AccurateTrig(value, "acos", operand),
+                UnaryArithmeticKind.AtanF => AccurateTrig(value, "atan", operand),
+                UnaryArithmeticKind.SinhF => AccurateTrig(value, "sinh", operand),
+                UnaryArithmeticKind.CoshF => AccurateTrig(value, "cosh", operand),
+                UnaryArithmeticKind.TanhF => AccurateTrig(value, "tanh", operand),
                 UnaryArithmeticKind.ExpF => $"exp({operand})",
                 UnaryArithmeticKind.Exp2F => $"exp2({operand})",
                 UnaryArithmeticKind.LogF => AccurateLog(value, "log", operand),

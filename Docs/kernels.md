@@ -530,7 +530,7 @@ whose own instructions are approximations: CUDA without the toolkit's LibDevice,
 |---------|-------------------------|-------|
 | CUDA, OpenCL, CPU, Velocity, Wasm | 1-3 | LibDevice when loaded, else `IntrinsicMath.Accurate` |
 | WebGPU | 1-5 | accurate functions in WGSL, sin / cos with exact range reduction |
-| WebGL | sin / cos / tan / log* 1-5, atan2 1, pow up to ~150; exp / tanh / sinh / cosh / asin / acos / atan GLSL-native (poor on D3D) | a workaround for an NVIDIA D3D11 driver bug, see below |
+| WebGL | 1-5, but pow up to ~150 and exp up to 58 | a workaround for an NVIDIA D3D11 driver bug, see below |
 
 Where the accurate versions cost too much, choose per call or per context:
 
@@ -542,9 +542,10 @@ Where the accurate versions cost too much, choose per call or per context:
 
 WebGL does not use the shared C# implementations: NVIDIA's Direct3D 11 driver miscompiles shaders that hold them next
 to the log helpers (https://github.com/LostBeard/webgl-d3d11-tf-miscompile, NVIDIA bug 7244104, crbug 596544067; a
-softmax cross-entropy returned NaN). pow and atan2 are GLSL helpers that follow .NET's special cases (atan2 1 ulp);
-exp / tanh / sinh / cosh / asin / acos / atan are GLSL's own, which on D3D are poor (asin(0) = 6.8e-5) until accurate
-GLSL versions replace them.
+softmax cross-entropy returned NaN). They are written as GLSL functions there, with .NET's special cases. exp is GLSL's own,
+whose error grows with `|x|` (58 ulp at the end of the range on Direct3D), and pow, `exp2(y * log2(x))`, has the rounding of that
+product in it. Through 5.4.100 asin / acos / atan / sinh / cosh / tanh were GLSL's own as well, which are poor on Direct3D
+(asin(0) = 6.8e-5).
 
 **OpenCL** uses the driver's own functions, whose error differs from device to device: `MathF.Pow` was up to 2.3 ulp off on an RTX 2060, where CUDA and
 WebGPU, with ILGPU's own function, stay below 0.8 (5.4.99+). The OpenCL specification allows 16 ulp for `pow`
