@@ -1,7 +1,7 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.99 (forks 2.4.55) - unreleased
+## 5.4.99 (forks 2.4.55) - 2026-12-25
 
 - **Radix sort: eight bits per pass instead of two, on all backends but the CPU debug backend and WebGL**, which sort in other ways. 32-bit keys take 4 passes instead of 16. A pass counts the 256 kinds of elements in each group, scans the
   counters, and moves every element once: it is read three times and written once for eight bits, before it was read and written twice for two. The groups sort small numbers in their shared memory, not the elements, so pairs and structures of
@@ -129,6 +129,13 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Shader schema version 14** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because some of the algorithms above compute something else now.
 - Tests for the algorithms that had none: `Algorithms_*` compares fills, sequences, transforms, reorderings, histograms, permutations, random numbers and the providers of scans and sorts with .NET on every backend.
 - Depends on SpawnDev.SpawnJS 3.0.22 (was 3.0.14). The demo runs on ASP.NET Core 10.0.16 and SpawnDev.WebTorrent 4.2.27, which have security fixes.
+
+Known fault, in all versions so far: on Macs a constant of type `double` in a WebGPU kernel can be garbage in rare launches (1 in about 4,000 to 400,000) while something else draws. Fixed in the source of 5.4.100, which follows soon.
+
+Gates (passed / failed / skipped): development machine (RTX 4070), all lanes, 14259 / 0 / 1614. RTX 2060 without libdevice (Lore): CUDA 1307 / 0 / 139; WebGL 1094 / 1 / 349, where one test went over its time limit while the driver built
+its shaders for the first time (alone it takes 2.5 s; it is split in 5.4.100). On GitHub's machines, all without a failure: WebGPU on Metal 1302 and in Node on Linux 1305, OpenCL on PoCL 1273 and on Intel's CPU driver 1283, Velocity 1281, Wasm 1391,
+WebGL 1090, and 1090 on Direct3D's software renderer.
+SpawnDev.ILGPU.ML's ONNX operator tests, before the last fixes: WebGL 36 / 0, Intel's OpenCL 43 / 0 (Tuvok).
 
 ## 5.4.98 (forks 2.4.54) - not published on its own, part of 5.4.99
 
