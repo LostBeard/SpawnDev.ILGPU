@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using ILGPU;
 using ILGPU.Algorithms;
@@ -8,8 +9,8 @@ using SpawnDev.UnitTesting;
 
 namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 {
-    // 2026-12-26: the browser backends registered some of their math functions after a backend had taken its copy of the table, so only the
-    // next accelerator of the same context got them: the first and the second compiled the same kernel differently.
+    // The browser backends registered some of their math functions after a backend had taken its copy of the table (through 5.4.100), so only
+    // the next accelerator of the same context got them. A kernel has to be the same on both.
     public abstract partial class BackendTestBase
     {
         static void SecondAcceleratorFloatKernel(Index1D i, ArrayView<float> x, ArrayView<float> y, ArrayView<float> r)
@@ -63,6 +64,15 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             r[2 * n + i] = GroupExtensions.ExclusiveScan<int, AddInt32>((int)x[i]);
         }
 
+        /// <summary>Another accelerator of the same device and context, with the same options.</summary>
+        static async Task<Accelerator> CreateAnother(Accelerator first) => first switch
+        {
+            WebGPU.WebGPUAccelerator a => await ((WebGPU.WebGPUILGPUDevice)a.Device).CreateAcceleratorAsync(a.Context, a.Backend.Options),
+            WebGL.WebGLAccelerator a => ((WebGL.WebGLILGPUDevice)a.Device).CreateAccelerator(a.Context, a.Backend.Options),
+            Wasm.WasmAccelerator a => await ((Wasm.WasmILGPUDevice)a.Device).CreateAcceleratorAsync(a.Context, a.Backend.Options),
+            _ => await first.Device.CreateAcceleratorAsync(first.Context),
+        };
+
         [TestMethod]
         public async Task SecondAccelerator_ComputesTheSame() => await RunTest(async accelerator =>
         {
@@ -75,19 +85,28 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 ys[i] = (float)(random.NextDouble() * 8 - 4);
             }
 
-            async Task<(float[] F, double[] D, int[] I, float[] G)> Run(Accelerator a)
+            async Task<(float[] F, double[] D, int[] I, float[] G, List<string> Texts)> Run(Accelerator a)
             {
+                var texts = new List<string>();
+                void Keep()
+                {
+                    if (a is WebGPU.WebGPUAccelerator) texts.Add(WebGPU.Backend.WebGPUBackend.LastGeneratedWGSL ?? "");
+                    if (a is WebGL.WebGLAccelerator) texts.Add(WebGL.WebGLAccelerator.LastGeneratedGLSL ?? "");
+                }
                 ShaderArtifactCache.Clear(); // else the second takes the first one's shaders
                 using var x = a.Allocate1D(xs); using var y = a.Allocate1D(ys);
                 using var f = a.Allocate1D<float>(n * SecondAcceleratorParts);
                 a.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(SecondAcceleratorFloatKernel)(n, x.View, y.View, f.View);
+                Keep();
                 using var r = a.Allocate1D<int>(n * 5);
                 a.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<int>>(SecondAcceleratorIntKernel)(n, x.View, y.View, r.View);
+                Keep();
                 var floats = await f.CopyToHostAsync(); var ints = await r.CopyToHostAsync();
 
                 using var dx = a.Allocate1D(Array.ConvertAll(xs, v => (double)v)); using var dy = a.Allocate1D(Array.ConvertAll(ys, v => (double)v));
                 using var d = a.Allocate1D<double>(n * 8);
                 a.LoadAutoGroupedStreamKernel<Index1D, ArrayView<double>, ArrayView<double>, ArrayView<double>>(SecondAcceleratorDoubleKernel)(n, dx.View, dy.View, d.View);
+                Keep();
                 var doubles = await d.CopyToHostAsync();
 
                 var groups = Array.Empty<float>();
@@ -97,26 +116,40 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     while (n % size != 0) size--;
                     using var g = a.Allocate1D<float>(n * 3);
                     a.LoadStreamKernel<ArrayView<float>, ArrayView<float>>(SecondAcceleratorGroupKernel)(new KernelConfig(n / size, size), x.View, g.View);
+                    Keep();
                     groups = await g.CopyToHostAsync();
                 }
-                return (floats, doubles, ints, groups);
+                return (floats, doubles, ints, groups, texts);
             }
 
             var first = await Run(accelerator);
-            using var second = await accelerator.Device.CreateAcceleratorAsync(accelerator.Context);
+            using var second = await CreateAnother(accelerator);
             var other = await Run(second);
-            for (int i = 0; i < first.F.Length; i++)
-                if (BitConverter.SingleToInt32Bits(first.F[i]) != BitConverter.SingleToInt32Bits(other.F[i]))
-                    throw new Exception($"float part {i / n}, x {xs[i % n]:R}, y {ys[i % n]:R}: {first.F[i]:R}, on a second accelerator {other.F[i]:R}");
-            for (int i = 0; i < first.I.Length; i++)
-                if (first.I[i] != other.I[i])
-                    throw new Exception($"int part {i / n}, x {xs[i % n]:R}, y {ys[i % n]:R}: {first.I[i]}, on a second accelerator {other.I[i]}");
-            for (int i = 0; i < first.D.Length; i++)
-                if (BitConverter.DoubleToInt64Bits(first.D[i]) != BitConverter.DoubleToInt64Bits(other.D[i]))
-                    throw new Exception($"double part {i / n}, x {xs[i % n]:R}, y {ys[i % n]:R}: {first.D[i]:R}, on a second accelerator {other.D[i]:R}");
-            for (int i = 0; i < first.G.Length; i++)
-                if (first.G[i] != other.G[i])
-                    throw new Exception($"group part {i / n}, thread {i % n}: {first.G[i]:R}, on a second accelerator {other.G[i]:R}");
+            var different = new List<string>();
+            void Compare<T>(string name, T[] a, T[] b, Func<T, long> bits) where T : IFormattable
+            {
+                int last = -1;
+                for (int i = 0; i < a.Length; i++)
+                    if (bits(a[i]) != bits(b[i]) && i / n != last)
+                    {
+                        last = i / n;
+                        different.Add($"{name} part {last}, x {xs[i % n]:R}, y {ys[i % n]:R}: {a[i]:R}, then {b[i]:R}");
+                    }
+            }
+            Compare("float", first.F, other.F, v => BitConverter.SingleToInt32Bits(v));
+            Compare("int", first.I, other.I, v => v);
+            Compare("double", first.D, other.D, v => BitConverter.DoubleToInt64Bits(v));
+            Compare("group", first.G, other.G, v => BitConverter.SingleToInt32Bits(v));
+            for (int k = 0; k < first.Texts.Count; k++)
+            {
+                string[] a = first.Texts[k].Split('\n'), b = other.Texts[k].Split('\n');
+                int line = 0;
+                while (line < Math.Min(a.Length, b.Length) && a[line] == b[line]) line++;
+                if (first.Texts[k].Length == 0) different.Add($"no text of kernel {k}");
+                else if (first.Texts[k] != other.Texts[k])
+                    different.Add($"text of kernel {k}, line {line}: {(line < a.Length ? a[line].Trim() : "")} | {(line < b.Length ? b[line].Trim() : "")}");
+            }
+            if (different.Count > 0) throw new Exception($"a second accelerator differs: {string.Join("; ", different)}");
         });
     }
 }
