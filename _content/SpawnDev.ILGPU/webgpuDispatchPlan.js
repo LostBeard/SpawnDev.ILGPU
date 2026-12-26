@@ -7,6 +7,7 @@
 //                                                               command buffer right after it: the NVIDIA
 //                                                               large-function-array WORKAROUND,
 //                                                               https://github.com/LostBeard/SpawnDev.ILGPU/issues/10)
+//                                                               z = 0: x groups in portions of y (see launch below)
 //   [1, srcBuffer, srcOffset, dstBuffer, dstOffset, size, 0]  - copyBufferToBuffer
 //   [2, buffer, offset, size, 0, 0, 0]                        - clearBuffer (zero-fill)
 // It is recorded ONCE by WebGPUDispatchPlan during a capture forward (the plan array holding the
@@ -24,6 +25,12 @@
     // groups, but the adaptive depth level cycles through many shapes (55k groups in all) - a single map cleared at a
     // cap kept dropping the hot shape (20% hits); with generations the hot shapes stay.
     const BG_GEN_MAX = 8192;
+    // One launch. z = 0: a kernel with locks (64-bit atomics), x groups in portions of y, each over before the next one starts
+    // (WebGPU orders the dispatches of a pass that write the same buffer): WGSLKernelFunctionGenerator.PortionsPrologue.
+    const launch = (pass, x, y, z) => {
+        if (z !== 0) pass.dispatchWorkgroups(x, y, z);
+        else for (; x > 0; x -= y) pass.dispatchWorkgroups(Math.min(x, y));
+    };
     const TS_CAP = 4096;      // timestamps per query set (2 per timed dispatch); the spec maximum is 4096
     const api = {
         // JS-side timing of the most recent replay() call on this page: encodeMs = the re-encode
@@ -517,7 +524,7 @@
                 if (w.pipeline !== pipeline) { pipeline = w.pipeline; pass.setPipeline(pipeline); }
                 if (w.stop !== null && w.stop !== stop) { stop = w.stop; pass.setBindGroup(1, stop); }
                 pass.setBindGroup(0, w.group);
-                pass.dispatchWorkgroups(w.x, w.y, w.z);
+                launch(pass, w.x, w.y, w.z);
                 if (!single) endPass();
                 if (s.isRouter.has(e)) takeWord();
                 if (++inBatch >= cap || w.submit) { flush(); enc = s.device.createCommandEncoder(); }
@@ -698,18 +705,18 @@
                         const pt = enc.beginComputePass({ timestampWrites: tsNext(pipeline.label || '(unlabeled)') });
                         pt.setPipeline(pipeline);
                         pt.setBindGroup(0, bindGroup);
-                        pt.dispatchWorkgroups(rec[i + 4], rec[i + 5], rec[i + 6]);
+                        launch(pt, rec[i + 4], rec[i + 5], rec[i + 6]);
                         pt.end();
                     } else if (single) {
                         if (pass === null) pass = enc.beginComputePass();
                         if (pipeline !== passPipeline) { pass.setPipeline(pipeline); passPipeline = pipeline; }
                         pass.setBindGroup(0, bindGroup);
-                        pass.dispatchWorkgroups(rec[i + 4], rec[i + 5], rec[i + 6]);
+                        launch(pass, rec[i + 4], rec[i + 5], rec[i + 6]);
                     } else {
                         const p1 = enc.beginComputePass();
                         p1.setPipeline(pipeline);
                         p1.setBindGroup(0, bindGroup);
-                        p1.dispatchWorkgroups(rec[i + 4], rec[i + 5], rec[i + 6]);
+                        launch(p1, rec[i + 4], rec[i + 5], rec[i + 6]);
                         p1.end();
                     }
                     i = j;
@@ -849,7 +856,7 @@
                     if (pass === null) pass = enc.beginComputePass();
                     if (plan[i + 1] !== passPipeline) { passPipeline = plan[i + 1]; pass.setPipeline(passPipeline); }
                     pass.setBindGroup(0, plan[i + 2]);
-                    pass.dispatchWorkgroups(plan[i + 3], plan[i + 4], plan[i + 5]);
+                    launch(pass, plan[i + 3], plan[i + 4], plan[i + 5]);
                     if (!single) endPass();
                     // Close the batch only BETWEEN operations, never inside a pass. A dispatch marked submitAfter
                     // (WORKAROUND, issue #10) must not share its command buffer with anything after it.
@@ -916,7 +923,7 @@
                     const pass = enc.beginComputePass({ timestampWrites: tw });
                     pass.setPipeline(plan[i + 1]);
                     pass.setBindGroup(0, plan[i + 2]);
-                    pass.dispatchWorkgroups(plan[i + 3], plan[i + 4], plan[i + 5]);
+                    launch(pass, plan[i + 3], plan[i + 4], plan[i + 5]);
                     pass.end();
                     k++;
                     // WORKAROUND (issue #10): keep the live path's submit boundary. Query sets are device objects, so
