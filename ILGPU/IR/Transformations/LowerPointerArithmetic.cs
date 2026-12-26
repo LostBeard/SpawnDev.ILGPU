@@ -504,7 +504,9 @@ namespace ILGPU.IR.Transformations
 
             private Value CreatePredicate(Predicate address, Form whenTrue, Form whenFalse)
             {
-                var block = PositionAfter(address);
+                // In front of the address: what replaces it stands right behind it, and
+                // needs this index
+                var block = PositionAt(address);
                 int size = SizeOf(ElementTypeOf(address));
                 return block.CreatePredicate(
                     address.Location,

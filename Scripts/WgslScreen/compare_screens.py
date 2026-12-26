@@ -14,7 +14,7 @@ def rows(folder):
 
 
 def shaders(folder):
-    return {f.name: f.read_bytes().replace(b"\r\n", b"\n") for x in ("*.wgsl", "*.glsl", "*.ptx") for f in folder.glob(x)}
+    return {f.name: f.read_bytes().replace(b"\r\n", b"\n") for x in ("*.wgsl", "*.glsl", "*.ptx", "*.cl") for f in folder.glob(x)}
 
 
 old, new = (pathlib.Path(a) for a in sys.argv[1:3])

@@ -28,8 +28,10 @@ a build with a WebGPU IR pass switched on against the same build with the pass s
   the installed Chrome (up to 1 MB each: larger ones take minutes and all of its memory). A kernel that needs what WebGL does not have (atomics, shared memory) is an EXCEPTION with the reason.
 - **PTX for CUDA.** `--ptx` compiles the kernels for an RTX 40 (`.ptx`), without a driver or a GPU: 1,470 test kernels in a minute and a half. Every EXCEPTION is a kernel that CUDA users could not load. NVIDIA's own compiler does not read
   the text here. Built against a Debug build of ILGPU, the compiler's own checks run, too: they found views whose type said "generic" and whose value was shared (5.4.99).
+- **OpenCL C.** `--opencl` compiles the kernels for a device without the optional parts of OpenCL 3.0 (`.cl`), such as Mesa's driver gives: no generic pointers, no C11 atomics, no work-group functions. No driver is
+  needed, and `python clang_opencl.py <folder>` has Clang read them all (1,352 test kernels in 11 seconds on GitHub's Linux machine). A device with all parts gets other code in the places that need them; that one is not checked here.
 - **This version against the last release, on GitHub.** The workflow `shader-screen.yml` does all of the above for the suite, SpawnDev.ILGPU.ML and
-  SpawnDev.Codecs, with and without `--subgroups`, `--grouped`, `--webgl` and `--ptx`, each on its own machine and without a GPU; `compare_screens.py` lists
+  SpawnDev.Codecs, with and without `--subgroups`, `--grouped`, `--webgl`, `--ptx` and `--opencl`, each on its own machine and without a GPU; `compare_screens.py` lists
   the kernels that lost their shader and the shaders whose text changed. Start it by hand, or push to the branch `data/shader-screen`.
 - **The shaders a library already carries.** `python embedded_shaders.py <library.dll or .nupkg> [folder]` lists the shaders embedded in a DLL with the shader
   version that made them, and writes them into a folder for the checks above. It reads the packed format of 5.4.98 and the JSON before it; other scripts can call `embedded_shaders.read(path)`.
@@ -70,7 +72,8 @@ Screen.exe <assembly.dll> <typeRegex> <methodRegex> <outDir> --refs <snapshotDir
            [--batch N] [--timeout SECONDS]
 ```
 
-`--verify` checks the IR after every pass: every value is defined on all paths to its uses, every phi has one argument for each edge.
+`--verify` checks the IR after every pass: every value is defined on all paths to its uses, every phi has one argument for each edge. An EXCEPTION with "Verifier in" names the pass and
+the value. `shader-screen.yml` does it for every kind of shader.
 `--no-narrow` is shorthand for `--switch-off SpawnDev.ILGPU.WebGPU.Backend.WebGPUBackend.NarrowInt64LowWordArithmetic`.
 `--switch-off` sets any public or non-public static bool property or field of the ILGPU, ILGPU.Algorithms or
 SpawnDev.ILGPU assemblies (from the snapshot) to false before the first kernel is generated. A name that does not
