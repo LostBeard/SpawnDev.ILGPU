@@ -77,7 +77,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }
         public struct NumericsPair { public Vector3 P, V; }
 
-        static readonly string[] NumericsNames4 = { "new, + and *", "- and /", "Dot, Length", "Normalize", "Lerp, Min, Max", "4x4 product", "Invert", "Transpose, determinant", "sums of 4x4", "LookAt", "quaternion product", "Slerp", "Lerp of quaternions", "Inverse, Divide", "yaw, pitch, roll", "rotation matrix and back", "axis and angle", "conversions", "comparisons, index" };
+        // Three kernels: with all 19 operations in one, the test took 54 s on WebGL with an i7-4770 (a cold shader cache), over the limit of 30 s
+        static readonly string[] NumericsNames4 = { "new, + and *", "- and /", "Dot, Length", "Normalize", "Lerp, Min, Max", "conversions", "comparisons, index" };
         static Vector4 Numerics4(int op, Vector4 a, Vector4 b, float t, Quaternion q)
         {
             var p = Quaternion.Normalize(new Quaternion(b.X, b.Y, b.Z, b.W));
@@ -88,20 +89,35 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 case 2: return new Vector4(Vector4.Dot(a, b), a.Length(), Vector4.Distance(a, b), b.LengthSquared());
                 case 3: return Vector4.Normalize(a);
                 case 4: return Vector4.Lerp(a, b, t) + 10 * Vector4.Min(a, b) + 100 * Vector4.Max(a, b);
-                case 5: return Vector4.Transform(a, NumericsMatrix(a, b) * NumericsMatrix(b, a));
-                case 6: { bool possible = Matrix4x4.Invert(NumericsMatrix(a, b), out var inverse); return Vector4.Transform(b, inverse) + new Vector4(possible ? 100 : 0); }
-                case 7: { var m = NumericsMatrix(a, b); return new Vector4(m.GetDeterminant() * 0.01f, 0, 0, 0) + Vector4.Transform(a, Matrix4x4.Transpose(m)); }
-                case 8: return Vector4.Transform(a, NumericsMatrix(a, b) + Matrix4x4.Identity * t - NumericsMatrix(b, a));
-                case 9: return Vector4.Transform(a, Matrix4x4.CreateLookAt(new Vector3(a.X, a.Y, 9), new Vector3(b.X, b.Y, b.Z), Vector3.UnitY));
-                case 10: return NumericsVector(q * p + p * t - Quaternion.Concatenate(q, p));
-                case 11: return NumericsVector(Quaternion.Slerp(q, p, t));
-                case 12: return NumericsVector(Quaternion.Lerp(q, p, t));
-                case 13: return NumericsVector(Quaternion.Inverse(new Quaternion(a.X, a.Y, a.Z, a.W)) + q / p + Quaternion.Conjugate(q));
-                case 14: return NumericsVector(Quaternion.CreateFromYawPitchRoll(a.X, t, b.Y));
-                case 15: return Vector4.Transform(a, Matrix4x4.CreateFromQuaternion(Quaternion.CreateFromRotationMatrix(Matrix4x4.CreateFromQuaternion(q))));
-                case 16: return NumericsVector(Quaternion.CreateFromAxisAngle(Vector3.UnitY, t)) + Vector4.Transform(a, Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, t) * Matrix4x4.CreateScale(2));
-                case 17: return a.AsVector3().AsVector4() + b.AsVector2().AsVector4() * 2 + new Plane(a.AsVector3(), t).AsVector4() + p.AsVector4() + b.AsQuaternion().AsVector4().WithElement(1, a.GetElement(3));
+                case 5: return a.AsVector3().AsVector4() + b.AsVector2().AsVector4() * 2 + new Plane(a.AsVector3(), t).AsVector4() + p.AsVector4() + b.AsQuaternion().AsVector4().WithElement(1, a.GetElement(3));
                 default: { var r = a; r[3] = t; return new Vector4(a == b ? 1 : 0, a != b ? 1 : 0, r[3], a[2]) + (q == Quaternion.Identity ? Vector4.One : Vector4.Zero); }
+            }
+        }
+        static readonly string[] NumericsNamesM = { "4x4 product", "Invert", "Transpose, determinant", "sums of 4x4", "LookAt" };
+        static Vector4 NumericsM(int op, Vector4 a, Vector4 b, float t, Quaternion q)
+        {
+            switch (op)
+            {
+                case 0: return Vector4.Transform(a, NumericsMatrix(a, b) * NumericsMatrix(b, a));
+                case 1: { bool possible = Matrix4x4.Invert(NumericsMatrix(a, b), out var inverse); return Vector4.Transform(b, inverse) + new Vector4(possible ? 100 : 0); }
+                case 2: { var m = NumericsMatrix(a, b); return new Vector4(m.GetDeterminant() * 0.01f, 0, 0, 0) + Vector4.Transform(a, Matrix4x4.Transpose(m)); }
+                case 3: return Vector4.Transform(a, NumericsMatrix(a, b) + Matrix4x4.Identity * t - NumericsMatrix(b, a));
+                default: return Vector4.Transform(a, Matrix4x4.CreateLookAt(new Vector3(a.X, a.Y, 9), new Vector3(b.X, b.Y, b.Z), Vector3.UnitY));
+            }
+        }
+        static readonly string[] NumericsNamesQ = { "quaternion product", "Slerp", "Lerp of quaternions", "Inverse, Divide", "yaw, pitch, roll", "rotation matrix and back", "axis and angle" };
+        static Vector4 NumericsQ(int op, Vector4 a, Vector4 b, float t, Quaternion q)
+        {
+            var p = Quaternion.Normalize(new Quaternion(b.X, b.Y, b.Z, b.W));
+            switch (op)
+            {
+                case 0: return NumericsVector(q * p + p * t - Quaternion.Concatenate(q, p));
+                case 1: return NumericsVector(Quaternion.Slerp(q, p, t));
+                case 2: return NumericsVector(Quaternion.Lerp(q, p, t));
+                case 3: return NumericsVector(Quaternion.Inverse(new Quaternion(a.X, a.Y, a.Z, a.W)) + q / p + Quaternion.Conjugate(q));
+                case 4: return NumericsVector(Quaternion.CreateFromYawPitchRoll(a.X, t, b.Y));
+                case 5: return Vector4.Transform(a, Matrix4x4.CreateFromQuaternion(Quaternion.CreateFromRotationMatrix(Matrix4x4.CreateFromQuaternion(q))));
+                default: return NumericsVector(Quaternion.CreateFromAxisAngle(Vector3.UnitY, t)) + Vector4.Transform(a, Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, t) * Matrix4x4.CreateScale(2));
             }
         }
         static Vector4 NumericsVector(Quaternion q) => new Vector4(q.X, q.Y, q.Z, q.W);
@@ -117,6 +133,8 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         static void NumericsKernel2(Index1D i, ArrayView<Vector4> o) { NumericsArguments(i.X / NumericsNamesMax, out var a, out var b, out float t, out var q); o[i] = Numerics2(i.X % NumericsNamesMax, new Vector2(a.X, a.Y), new Vector2(b.X, b.Y), t, q); }
         static void NumericsKernel3(Index1D i, ArrayView<Vector4> o) { NumericsArguments(i.X / NumericsNamesMax, out var a, out var b, out float t, out var q); o[i] = Numerics3(i.X % NumericsNamesMax, new Vector3(a.X, a.Y, a.Z), new Vector3(b.X, b.Y, b.Z), t, q); }
         static void NumericsKernel4(Index1D i, ArrayView<Vector4> o) { NumericsArguments(i.X / NumericsNamesMax, out var a, out var b, out float t, out var q); o[i] = Numerics4(i.X % NumericsNamesMax, a, b, t, q); }
+        static void NumericsKernelM(Index1D i, ArrayView<Vector4> o) { NumericsArguments(i.X / NumericsNamesMax, out var a, out var b, out float t, out var q); o[i] = NumericsM(i.X % NumericsNamesMax, a, b, t, q); }
+        static void NumericsKernelQ(Index1D i, ArrayView<Vector4> o) { NumericsArguments(i.X / NumericsNamesMax, out var a, out var b, out float t, out var q); o[i] = NumericsQ(i.X % NumericsNamesMax, a, b, t, q); }
         const int NumericsNamesMax = 20;
 
         async Task NumericsCompare(Accelerator accelerator, string[] names, Action<Index1D, ArrayView<Vector4>> kernel, Func<int, Vector4> host)
@@ -145,9 +163,21 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         }));
 
         [TestMethod]
-        public async Task Numerics_Vector4_Matrix_Quaternion_LikeDotNet() => await RunTest(async accelerator => await NumericsCompare(accelerator, NumericsNames4, NumericsKernel4, i =>
+        public async Task Numerics_Vector4_LikeDotNet() => await RunTest(async accelerator => await NumericsCompare(accelerator, NumericsNames4, NumericsKernel4, i =>
         {
             NumericsArguments(i / NumericsNamesMax, out var a, out var b, out float t, out var q); return Numerics4(i % NumericsNamesMax, a, b, t, q);
+        }));
+
+        [TestMethod]
+        public async Task Numerics_Matrix4x4_LikeDotNet() => await RunTest(async accelerator => await NumericsCompare(accelerator, NumericsNamesM, NumericsKernelM, i =>
+        {
+            NumericsArguments(i / NumericsNamesMax, out var a, out var b, out float t, out var q); return NumericsM(i % NumericsNamesMax, a, b, t, q);
+        }));
+
+        [TestMethod]
+        public async Task Numerics_Quaternion_LikeDotNet() => await RunTest(async accelerator => await NumericsCompare(accelerator, NumericsNamesQ, NumericsKernelQ, i =>
+        {
+            NumericsArguments(i / NumericsNamesMax, out var a, out var b, out float t, out var q); return NumericsQ(i % NumericsNamesMax, a, b, t, q);
         }));
 
         static void NumericsViewKernel(Index1D i, ArrayView<Vector3> positions, ArrayView<Vector3> velocities, Matrix4x4 world, float step)
