@@ -342,6 +342,65 @@ namespace ILGPU.Backends.Velocity
             VelocityWarpOperationMode mode)
             where TILEmitter : struct, IILEmitter;
 
+        // Operations on 32 bit floats that a kernel can have as calls of .NET's own vector
+        // functions (the JIT makes an instruction of each, however large the kernel is).
+        // They take their operands as floats: LoadedAsFloat32 after each one is loaded.
+
+        public virtual bool HasDirectFloat32(BinaryArithmeticKind kind) => false;
+
+        public virtual bool HasDirectFloat32(TernaryArithmeticKind kind) => false;
+
+        public virtual bool HasDirectFloat32(CompareKind kind) => false;
+
+        public virtual void LoadedAsFloat32<TILEmitter>(TILEmitter emitter)
+            where TILEmitter : struct, IILEmitter =>
+            throw new NotSupportedException();
+
+        public virtual void DirectFloat32<TILEmitter>(
+            TILEmitter emitter,
+            BinaryArithmeticKind kind)
+            where TILEmitter : struct, IILEmitter =>
+            throw new NotSupportedException();
+
+        public virtual void DirectFloat32<TILEmitter>(
+            TILEmitter emitter,
+            TernaryArithmeticKind kind)
+            where TILEmitter : struct, IILEmitter =>
+            throw new NotSupportedException();
+
+        public virtual void DirectFloat32<TILEmitter>(
+            TILEmitter emitter,
+            CompareKind kind)
+            where TILEmitter : struct, IILEmitter =>
+            throw new NotSupportedException();
+
+        /// <summary>
+        /// Computes the addresses of elements whose size is a power of two. On the stack are
+        /// the base addresses (64 bit) and, above them, the indices (32 or 64 bit).
+        /// </summary>
+        public virtual void ElementAddress<TILEmitter>(
+            TILEmitter emitter,
+            int shift,
+            bool is32BitIndex)
+            where TILEmitter : struct, IILEmitter
+        {
+            if (is32BitIndex)
+                Convert32To64(emitter, VelocityWarpOperationMode.I);
+            if (shift > 0)
+            {
+                emitter.EmitConstant((long)shift);
+                ConvertScalarTo64(emitter, VelocityWarpOperationMode.U);
+                BinaryOperation64(
+                    emitter,
+                    BinaryArithmeticKind.Shl,
+                    VelocityWarpOperationMode.U);
+            }
+            BinaryOperation64(
+                emitter,
+                BinaryArithmeticKind.Add,
+                VelocityWarpOperationMode.U);
+        }
+
         public abstract void TernaryOperation32<TILEmitter>(
             TILEmitter emitter,
             TernaryArithmeticKind kind,

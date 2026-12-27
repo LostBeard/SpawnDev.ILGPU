@@ -38,6 +38,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -308,22 +309,37 @@ namespace ILGPU.Backends.Velocity.Vec256
 
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector256<long>, Vector256<long>) FromScalarI64(long scalar) =>
-            (Vector256.Create(scalar), Vector256.Create(scalar));
+        internal static (Vector256<long>, Vector256<long>) FromScalarI64(long scalar)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.Create(scalar);
+            result.Item2 = Vector256.Create(scalar);
+            return result;
+        }
 
         public static readonly MethodInfo FromScalarI64Method =
             GetMethod(nameof(FromScalarI64));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector256<long>, Vector256<long>) FromScalarU64(ulong scalar) =>
-            ((Vector256.Create(scalar)).AsInt64(), (Vector256.Create(scalar)).AsInt64());
+        internal static (Vector256<long>, Vector256<long>) FromScalarU64(ulong scalar)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Create(scalar)).AsInt64();
+            result.Item2 = (Vector256.Create(scalar)).AsInt64();
+            return result;
+        }
 
         public static readonly MethodInfo FromScalarU64Method =
             GetMethod(nameof(FromScalarU64));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector256<long>, Vector256<long>) FromScalarF64(double scalar) =>
-            ((Vector256.Create(scalar)).AsInt64(), (Vector256.Create(scalar)).AsInt64());
+        internal static (Vector256<long>, Vector256<long>) FromScalarF64(double scalar)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Create(scalar)).AsInt64();
+            result.Item2 = (Vector256.Create(scalar)).AsInt64();
+            return result;
+        }
 
         public static readonly MethodInfo FromScalarF64Method =
             GetMethod(nameof(FromScalarF64));
@@ -344,9 +360,13 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) Select64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) left,
-            (Vector256<long>, Vector256<long>) right) => (
-                Vector256.ConditionalSelect(Vector256.WidenLower(mask), right.Item1, left.Item1),
-                Vector256.ConditionalSelect(Vector256.WidenUpper(mask), right.Item2, left.Item2));
+            (Vector256<long>, Vector256<long>) right)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.ConditionalSelect(Vector256.WidenLower(mask), right.Item1, left.Item1);
+            result.Item2 = Vector256.ConditionalSelect(Vector256.WidenUpper(mask), right.Item2, left.Item2);
+            return result;
+        }
 
         public static readonly MethodInfo Select32Method = GetMethod(nameof(Select32));
         public static readonly MethodInfo Select64Method = GetMethod(nameof(Select64));
@@ -380,21 +400,30 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) NegI64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return (-warp.Item1, -warp.Item2);
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = -warp.Item1;
+            result.Item2 = -warp.Item2;
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector256<long>, Vector256<long>) NegU64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return ((-warp.Item1.AsUInt64()).AsInt64(), (-warp.Item2.AsUInt64()).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (-warp.Item1.AsUInt64()).AsInt64();
+            result.Item2 = (-warp.Item2.AsUInt64()).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector256<long>, Vector256<long>) NegF64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return ((-warp.Item1.AsDouble()).AsInt64(), (-warp.Item2.AsDouble()).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (-warp.Item1.AsDouble()).AsInt64();
+            result.Item2 = (-warp.Item2.AsDouble()).AsInt64();
+            return result;
         }
 
 
@@ -416,14 +445,20 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) NotI64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return (~warp.Item1, ~warp.Item2);
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = ~warp.Item1;
+            result.Item2 = ~warp.Item2;
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector256<long>, Vector256<long>) NotU64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return ((~warp.Item1.AsUInt64()).AsInt64(), (~warp.Item2.AsUInt64()).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (~warp.Item1.AsUInt64()).AsInt64();
+            result.Item2 = (~warp.Item2.AsUInt64()).AsInt64();
+            return result;
         }
 
 
@@ -452,21 +487,30 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) AbsI64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return (Vector256.Abs(warp.Item1), Vector256.Abs(warp.Item2));
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.Abs(warp.Item1);
+            result.Item2 = Vector256.Abs(warp.Item2);
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector256<long>, Vector256<long>) AbsU64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return ((Vector256.Abs(warp.Item1.AsUInt64())).AsInt64(), (Vector256.Abs(warp.Item2.AsUInt64())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Abs(warp.Item1.AsUInt64())).AsInt64();
+            result.Item2 = (Vector256.Abs(warp.Item2.AsUInt64())).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector256<long>, Vector256<long>) AbsF64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return ((Vector256.Abs(warp.Item1.AsDouble())).AsInt64(), (Vector256.Abs(warp.Item2.AsDouble())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Abs(warp.Item1.AsDouble())).AsInt64();
+            result.Item2 = (Vector256.Abs(warp.Item2.AsDouble())).AsInt64();
+            return result;
         }
 
 
@@ -592,7 +636,10 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) RcpFF64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return ((RcpImpl(warp.Item1.AsDouble())).AsInt64(), (RcpImpl(warp.Item2.AsDouble())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (RcpImpl(warp.Item1.AsDouble())).AsInt64();
+            result.Item2 = (RcpImpl(warp.Item2.AsDouble())).AsInt64();
+            return result;
         }
 
 
@@ -664,7 +711,10 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) SqrtFF64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return ((Vector256.Sqrt(warp.Item1.AsDouble())).AsInt64(), (Vector256.Sqrt(warp.Item2.AsDouble())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Sqrt(warp.Item1.AsDouble())).AsInt64();
+            result.Item2 = (Vector256.Sqrt(warp.Item2.AsDouble())).AsInt64();
+            return result;
         }
 
 
@@ -679,7 +729,10 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) RsqrtFF64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return ((RcpImpl(Vector256.Sqrt(warp.Item1.AsDouble()))).AsInt64(), (RcpImpl(Vector256.Sqrt(warp.Item2.AsDouble()))).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (RcpImpl(Vector256.Sqrt(warp.Item1.AsDouble()))).AsInt64();
+            result.Item2 = (RcpImpl(Vector256.Sqrt(warp.Item2.AsDouble()))).AsInt64();
+            return result;
         }
 
 
@@ -903,7 +956,10 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) FloorFF64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return ((Vector256.Floor(warp.Item1.AsDouble())).AsInt64(), (Vector256.Floor(warp.Item2.AsDouble())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Floor(warp.Item1.AsDouble())).AsInt64();
+            result.Item2 = (Vector256.Floor(warp.Item2.AsDouble())).AsInt64();
+            return result;
         }
 
 
@@ -918,7 +974,10 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) CeilingFF64(
             (Vector256<long>, Vector256<long>) warp)
         {
-            return ((Vector256.Ceiling(warp.Item1.AsDouble())).AsInt64(), (Vector256.Ceiling(warp.Item2.AsDouble())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Ceiling(warp.Item1.AsDouble())).AsInt64();
+            result.Item2 = (Vector256.Ceiling(warp.Item2.AsDouble())).AsInt64();
+            return result;
         }
 
 
@@ -1327,7 +1386,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return (first.Item1 + second.Item1, first.Item2 + second.Item2);
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = first.Item1 + second.Item1;
+            result.Item2 = first.Item2 + second.Item2;
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1335,7 +1397,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((first.Item1.AsUInt64() + second.Item1.AsUInt64()).AsInt64(), (first.Item2.AsUInt64() + second.Item2.AsUInt64()).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (first.Item1.AsUInt64() + second.Item1.AsUInt64()).AsInt64();
+            result.Item2 = (first.Item2.AsUInt64() + second.Item2.AsUInt64()).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1343,7 +1408,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((first.Item1.AsDouble() + second.Item1.AsDouble()).AsInt64(), (first.Item2.AsDouble() + second.Item2.AsDouble()).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (first.Item1.AsDouble() + second.Item1.AsDouble()).AsInt64();
+            result.Item2 = (first.Item2.AsDouble() + second.Item2.AsDouble()).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1375,7 +1443,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return (first.Item1 - second.Item1, first.Item2 - second.Item2);
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = first.Item1 - second.Item1;
+            result.Item2 = first.Item2 - second.Item2;
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1383,7 +1454,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((first.Item1.AsUInt64() - second.Item1.AsUInt64()).AsInt64(), (first.Item2.AsUInt64() - second.Item2.AsUInt64()).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (first.Item1.AsUInt64() - second.Item1.AsUInt64()).AsInt64();
+            result.Item2 = (first.Item2.AsUInt64() - second.Item2.AsUInt64()).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1391,7 +1465,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((first.Item1.AsDouble() - second.Item1.AsDouble()).AsInt64(), (first.Item2.AsDouble() - second.Item2.AsDouble()).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (first.Item1.AsDouble() - second.Item1.AsDouble()).AsInt64();
+            result.Item2 = (first.Item2.AsDouble() - second.Item2.AsDouble()).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1423,7 +1500,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return (first.Item1 * second.Item1, first.Item2 * second.Item2);
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = first.Item1 * second.Item1;
+            result.Item2 = first.Item2 * second.Item2;
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1431,7 +1511,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((first.Item1.AsUInt64() * second.Item1.AsUInt64()).AsInt64(), (first.Item2.AsUInt64() * second.Item2.AsUInt64()).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (first.Item1.AsUInt64() * second.Item1.AsUInt64()).AsInt64();
+            result.Item2 = (first.Item2.AsUInt64() * second.Item2.AsUInt64()).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1439,7 +1522,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((first.Item1.AsDouble() * second.Item1.AsDouble()).AsInt64(), (first.Item2.AsDouble() * second.Item2.AsDouble()).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (first.Item1.AsDouble() * second.Item1.AsDouble()).AsInt64();
+            result.Item2 = (first.Item2.AsDouble() * second.Item2.AsDouble()).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1625,7 +1711,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return (Vector256.BitwiseAnd(first.Item1, second.Item1), Vector256.BitwiseAnd(first.Item2, second.Item2));
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.BitwiseAnd(first.Item1, second.Item1);
+            result.Item2 = Vector256.BitwiseAnd(first.Item2, second.Item2);
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1633,7 +1722,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((Vector256.BitwiseAnd(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64(), (Vector256.BitwiseAnd(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.BitwiseAnd(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64();
+            result.Item2 = (Vector256.BitwiseAnd(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1657,7 +1749,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return (Vector256.BitwiseOr(first.Item1, second.Item1), Vector256.BitwiseOr(first.Item2, second.Item2));
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.BitwiseOr(first.Item1, second.Item1);
+            result.Item2 = Vector256.BitwiseOr(first.Item2, second.Item2);
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1665,7 +1760,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((Vector256.BitwiseOr(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64(), (Vector256.BitwiseOr(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.BitwiseOr(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64();
+            result.Item2 = (Vector256.BitwiseOr(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1689,7 +1787,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return (Vector256.Xor(first.Item1, second.Item1), Vector256.Xor(first.Item2, second.Item2));
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.Xor(first.Item1, second.Item1);
+            result.Item2 = Vector256.Xor(first.Item2, second.Item2);
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1697,7 +1798,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((Vector256.Xor(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64(), (Vector256.Xor(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Xor(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64();
+            result.Item2 = (Vector256.Xor(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1727,9 +1831,18 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return Avx2.IsSupported
-                ? (Avx2.ShiftLeftLogicalVariable(first.Item1, second.Item1.AsUInt64() & Vector256.Create(63UL)), Avx2.ShiftLeftLogicalVariable(first.Item2, second.Item2.AsUInt64() & Vector256.Create(63UL)))
-                : (Vector256.Create(first.Item1.GetElement(0) << (int)second.Item1.GetElement(0), first.Item1.GetElement(1) << (int)second.Item1.GetElement(1), first.Item1.GetElement(2) << (int)second.Item1.GetElement(2), first.Item1.GetElement(3) << (int)second.Item1.GetElement(3)), Vector256.Create(first.Item2.GetElement(0) << (int)second.Item2.GetElement(0), first.Item2.GetElement(1) << (int)second.Item2.GetElement(1), first.Item2.GetElement(2) << (int)second.Item2.GetElement(2), first.Item2.GetElement(3) << (int)second.Item2.GetElement(3)));
+            (Vector256<long>, Vector256<long>) result;
+            if (Avx2.IsSupported)
+            {
+                result.Item1 = Avx2.ShiftLeftLogicalVariable(first.Item1, second.Item1.AsUInt64() & Vector256.Create(63UL));
+                result.Item2 = Avx2.ShiftLeftLogicalVariable(first.Item2, second.Item2.AsUInt64() & Vector256.Create(63UL));
+            }
+            else
+            {
+                result.Item1 = Vector256.Create(first.Item1.GetElement(0) << (int)second.Item1.GetElement(0), first.Item1.GetElement(1) << (int)second.Item1.GetElement(1), first.Item1.GetElement(2) << (int)second.Item1.GetElement(2), first.Item1.GetElement(3) << (int)second.Item1.GetElement(3));
+                result.Item2 = Vector256.Create(first.Item2.GetElement(0) << (int)second.Item2.GetElement(0), first.Item2.GetElement(1) << (int)second.Item2.GetElement(1), first.Item2.GetElement(2) << (int)second.Item2.GetElement(2), first.Item2.GetElement(3) << (int)second.Item2.GetElement(3));
+            }
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1737,9 +1850,18 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return Avx2.IsSupported
-                ? ((Avx2.ShiftLeftLogicalVariable(first.Item1.AsUInt64(), second.Item1.AsUInt64() & Vector256.Create(63UL))).AsInt64(), (Avx2.ShiftLeftLogicalVariable(first.Item2.AsUInt64(), second.Item2.AsUInt64() & Vector256.Create(63UL))).AsInt64())
-                : ((Vector256.Create(first.Item1.AsUInt64().GetElement(0) << (int)second.Item1.AsUInt64().GetElement(0), first.Item1.AsUInt64().GetElement(1) << (int)second.Item1.AsUInt64().GetElement(1), first.Item1.AsUInt64().GetElement(2) << (int)second.Item1.AsUInt64().GetElement(2), first.Item1.AsUInt64().GetElement(3) << (int)second.Item1.AsUInt64().GetElement(3))).AsInt64(), (Vector256.Create(first.Item2.AsUInt64().GetElement(0) << (int)second.Item2.AsUInt64().GetElement(0), first.Item2.AsUInt64().GetElement(1) << (int)second.Item2.AsUInt64().GetElement(1), first.Item2.AsUInt64().GetElement(2) << (int)second.Item2.AsUInt64().GetElement(2), first.Item2.AsUInt64().GetElement(3) << (int)second.Item2.AsUInt64().GetElement(3))).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            if (Avx2.IsSupported)
+            {
+                result.Item1 = (Avx2.ShiftLeftLogicalVariable(first.Item1.AsUInt64(), second.Item1.AsUInt64() & Vector256.Create(63UL))).AsInt64();
+                result.Item2 = (Avx2.ShiftLeftLogicalVariable(first.Item2.AsUInt64(), second.Item2.AsUInt64() & Vector256.Create(63UL))).AsInt64();
+            }
+            else
+            {
+                result.Item1 = (Vector256.Create(first.Item1.AsUInt64().GetElement(0) << (int)second.Item1.AsUInt64().GetElement(0), first.Item1.AsUInt64().GetElement(1) << (int)second.Item1.AsUInt64().GetElement(1), first.Item1.AsUInt64().GetElement(2) << (int)second.Item1.AsUInt64().GetElement(2), first.Item1.AsUInt64().GetElement(3) << (int)second.Item1.AsUInt64().GetElement(3))).AsInt64();
+                result.Item2 = (Vector256.Create(first.Item2.AsUInt64().GetElement(0) << (int)second.Item2.AsUInt64().GetElement(0), first.Item2.AsUInt64().GetElement(1) << (int)second.Item2.AsUInt64().GetElement(1), first.Item2.AsUInt64().GetElement(2) << (int)second.Item2.AsUInt64().GetElement(2), first.Item2.AsUInt64().GetElement(3) << (int)second.Item2.AsUInt64().GetElement(3))).AsInt64();
+            }
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1770,9 +1892,18 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) second)
         {
             // AVX2 has no arithmetic shift of 64 bit lanes: the bits of a negative value are flipped before and after a logical one
-            return Avx2.IsSupported
-                ? (Avx2.ShiftRightLogicalVariable(first.Item1 ^ Vector256.LessThan(first.Item1, Vector256<long>.Zero), second.Item1.AsUInt64() & Vector256.Create(63UL)) ^ Vector256.LessThan(first.Item1, Vector256<long>.Zero), Avx2.ShiftRightLogicalVariable(first.Item2 ^ Vector256.LessThan(first.Item2, Vector256<long>.Zero), second.Item2.AsUInt64() & Vector256.Create(63UL)) ^ Vector256.LessThan(first.Item2, Vector256<long>.Zero))
-                : (Vector256.Create(first.Item1.GetElement(0) >> (int)second.Item1.GetElement(0), first.Item1.GetElement(1) >> (int)second.Item1.GetElement(1), first.Item1.GetElement(2) >> (int)second.Item1.GetElement(2), first.Item1.GetElement(3) >> (int)second.Item1.GetElement(3)), Vector256.Create(first.Item2.GetElement(0) >> (int)second.Item2.GetElement(0), first.Item2.GetElement(1) >> (int)second.Item2.GetElement(1), first.Item2.GetElement(2) >> (int)second.Item2.GetElement(2), first.Item2.GetElement(3) >> (int)second.Item2.GetElement(3)));
+            (Vector256<long>, Vector256<long>) result;
+            if (Avx2.IsSupported)
+            {
+                result.Item1 = Avx2.ShiftRightLogicalVariable(first.Item1 ^ Vector256.LessThan(first.Item1, Vector256<long>.Zero), second.Item1.AsUInt64() & Vector256.Create(63UL)) ^ Vector256.LessThan(first.Item1, Vector256<long>.Zero);
+                result.Item2 = Avx2.ShiftRightLogicalVariable(first.Item2 ^ Vector256.LessThan(first.Item2, Vector256<long>.Zero), second.Item2.AsUInt64() & Vector256.Create(63UL)) ^ Vector256.LessThan(first.Item2, Vector256<long>.Zero);
+            }
+            else
+            {
+                result.Item1 = Vector256.Create(first.Item1.GetElement(0) >> (int)second.Item1.GetElement(0), first.Item1.GetElement(1) >> (int)second.Item1.GetElement(1), first.Item1.GetElement(2) >> (int)second.Item1.GetElement(2), first.Item1.GetElement(3) >> (int)second.Item1.GetElement(3));
+                result.Item2 = Vector256.Create(first.Item2.GetElement(0) >> (int)second.Item2.GetElement(0), first.Item2.GetElement(1) >> (int)second.Item2.GetElement(1), first.Item2.GetElement(2) >> (int)second.Item2.GetElement(2), first.Item2.GetElement(3) >> (int)second.Item2.GetElement(3));
+            }
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1780,9 +1911,18 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return Avx2.IsSupported
-                ? ((Avx2.ShiftRightLogicalVariable(first.Item1.AsUInt64(), second.Item1.AsUInt64() & Vector256.Create(63UL))).AsInt64(), (Avx2.ShiftRightLogicalVariable(first.Item2.AsUInt64(), second.Item2.AsUInt64() & Vector256.Create(63UL))).AsInt64())
-                : ((Vector256.Create(first.Item1.AsUInt64().GetElement(0) >> (int)second.Item1.AsUInt64().GetElement(0), first.Item1.AsUInt64().GetElement(1) >> (int)second.Item1.AsUInt64().GetElement(1), first.Item1.AsUInt64().GetElement(2) >> (int)second.Item1.AsUInt64().GetElement(2), first.Item1.AsUInt64().GetElement(3) >> (int)second.Item1.AsUInt64().GetElement(3))).AsInt64(), (Vector256.Create(first.Item2.AsUInt64().GetElement(0) >> (int)second.Item2.AsUInt64().GetElement(0), first.Item2.AsUInt64().GetElement(1) >> (int)second.Item2.AsUInt64().GetElement(1), first.Item2.AsUInt64().GetElement(2) >> (int)second.Item2.AsUInt64().GetElement(2), first.Item2.AsUInt64().GetElement(3) >> (int)second.Item2.AsUInt64().GetElement(3))).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            if (Avx2.IsSupported)
+            {
+                result.Item1 = (Avx2.ShiftRightLogicalVariable(first.Item1.AsUInt64(), second.Item1.AsUInt64() & Vector256.Create(63UL))).AsInt64();
+                result.Item2 = (Avx2.ShiftRightLogicalVariable(first.Item2.AsUInt64(), second.Item2.AsUInt64() & Vector256.Create(63UL))).AsInt64();
+            }
+            else
+            {
+                result.Item1 = (Vector256.Create(first.Item1.AsUInt64().GetElement(0) >> (int)second.Item1.AsUInt64().GetElement(0), first.Item1.AsUInt64().GetElement(1) >> (int)second.Item1.AsUInt64().GetElement(1), first.Item1.AsUInt64().GetElement(2) >> (int)second.Item1.AsUInt64().GetElement(2), first.Item1.AsUInt64().GetElement(3) >> (int)second.Item1.AsUInt64().GetElement(3))).AsInt64();
+                result.Item2 = (Vector256.Create(first.Item2.AsUInt64().GetElement(0) >> (int)second.Item2.AsUInt64().GetElement(0), first.Item2.AsUInt64().GetElement(1) >> (int)second.Item2.AsUInt64().GetElement(1), first.Item2.AsUInt64().GetElement(2) >> (int)second.Item2.AsUInt64().GetElement(2), first.Item2.AsUInt64().GetElement(3) >> (int)second.Item2.AsUInt64().GetElement(3))).AsInt64();
+            }
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1814,7 +1954,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return (Vector256.Min(first.Item1, second.Item1), Vector256.Min(first.Item2, second.Item2));
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.Min(first.Item1, second.Item1);
+            result.Item2 = Vector256.Min(first.Item2, second.Item2);
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1822,7 +1965,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((Vector256.Min(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64(), (Vector256.Min(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Min(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64();
+            result.Item2 = (Vector256.Min(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1830,7 +1976,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((Vector256.Min(first.Item1.AsDouble(), second.Item1.AsDouble())).AsInt64(), (Vector256.Min(first.Item2.AsDouble(), second.Item2.AsDouble())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Min(first.Item1.AsDouble(), second.Item1.AsDouble())).AsInt64();
+            result.Item2 = (Vector256.Min(first.Item2.AsDouble(), second.Item2.AsDouble())).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1862,7 +2011,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return (Vector256.Max(first.Item1, second.Item1), Vector256.Max(first.Item2, second.Item2));
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.Max(first.Item1, second.Item1);
+            result.Item2 = Vector256.Max(first.Item2, second.Item2);
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1870,7 +2022,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((Vector256.Max(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64(), (Vector256.Max(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Max(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64();
+            result.Item2 = (Vector256.Max(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1878,7 +2033,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second)
         {
-            return ((Vector256.Max(first.Item1.AsDouble(), second.Item1.AsDouble())).AsInt64(), (Vector256.Max(first.Item2.AsDouble(), second.Item2.AsDouble())).AsInt64());
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Max(first.Item1.AsDouble(), second.Item1.AsDouble())).AsInt64();
+            result.Item2 = (Vector256.Max(first.Item2.AsDouble(), second.Item2.AsDouble())).AsInt64();
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2255,22 +2413,37 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) MultiplyAddI64(
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second,
-            (Vector256<long>, Vector256<long>) third) =>
-            (Vector256.Add(Vector256.Multiply(first.Item1, second.Item1), third.Item1), Vector256.Add(Vector256.Multiply(first.Item2, second.Item2), third.Item2));
+            (Vector256<long>, Vector256<long>) third)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.Add(Vector256.Multiply(first.Item1, second.Item1), third.Item1);
+            result.Item2 = Vector256.Add(Vector256.Multiply(first.Item2, second.Item2), third.Item2);
+            return result;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector256<long>, Vector256<long>) MultiplyAddU64(
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second,
-            (Vector256<long>, Vector256<long>) third) =>
-            ((Vector256.Add(Vector256.Multiply(first.Item1.AsUInt64(), second.Item1.AsUInt64()), third.Item1.AsUInt64())).AsInt64(), (Vector256.Add(Vector256.Multiply(first.Item2.AsUInt64(), second.Item2.AsUInt64()), third.Item2.AsUInt64())).AsInt64());
+            (Vector256<long>, Vector256<long>) third)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Add(Vector256.Multiply(first.Item1.AsUInt64(), second.Item1.AsUInt64()), third.Item1.AsUInt64())).AsInt64();
+            result.Item2 = (Vector256.Add(Vector256.Multiply(first.Item2.AsUInt64(), second.Item2.AsUInt64()), third.Item2.AsUInt64())).AsInt64();
+            return result;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector256<long>, Vector256<long>) MultiplyAddF64(
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second,
-            (Vector256<long>, Vector256<long>) third) =>
-            ((Vector256.FusedMultiplyAdd(first.Item1.AsDouble(), second.Item1.AsDouble(), third.Item1.AsDouble())).AsInt64(), (Vector256.FusedMultiplyAdd(first.Item2.AsDouble(), second.Item2.AsDouble(), third.Item2.AsDouble())).AsInt64());
+            (Vector256<long>, Vector256<long>) third)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.FusedMultiplyAdd(first.Item1.AsDouble(), second.Item1.AsDouble(), third.Item1.AsDouble())).AsInt64();
+            result.Item2 = (Vector256.FusedMultiplyAdd(first.Item2.AsDouble(), second.Item2.AsDouble(), third.Item2.AsDouble())).AsInt64();
+            return result;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector256<int> MultiplyAddEstimateI32(
@@ -2297,22 +2470,37 @@ namespace ILGPU.Backends.Velocity.Vec256
         internal static (Vector256<long>, Vector256<long>) MultiplyAddEstimateI64(
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second,
-            (Vector256<long>, Vector256<long>) third) =>
-            (Vector256.Add(Vector256.Multiply(first.Item1, second.Item1), third.Item1), Vector256.Add(Vector256.Multiply(first.Item2, second.Item2), third.Item2));
+            (Vector256<long>, Vector256<long>) third)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.Add(Vector256.Multiply(first.Item1, second.Item1), third.Item1);
+            result.Item2 = Vector256.Add(Vector256.Multiply(first.Item2, second.Item2), third.Item2);
+            return result;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector256<long>, Vector256<long>) MultiplyAddEstimateU64(
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second,
-            (Vector256<long>, Vector256<long>) third) =>
-            ((Vector256.Add(Vector256.Multiply(first.Item1.AsUInt64(), second.Item1.AsUInt64()), third.Item1.AsUInt64())).AsInt64(), (Vector256.Add(Vector256.Multiply(first.Item2.AsUInt64(), second.Item2.AsUInt64()), third.Item2.AsUInt64())).AsInt64());
+            (Vector256<long>, Vector256<long>) third)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.Add(Vector256.Multiply(first.Item1.AsUInt64(), second.Item1.AsUInt64()), third.Item1.AsUInt64())).AsInt64();
+            result.Item2 = (Vector256.Add(Vector256.Multiply(first.Item2.AsUInt64(), second.Item2.AsUInt64()), third.Item2.AsUInt64())).AsInt64();
+            return result;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector256<long>, Vector256<long>) MultiplyAddEstimateF64(
             (Vector256<long>, Vector256<long>) first,
             (Vector256<long>, Vector256<long>) second,
-            (Vector256<long>, Vector256<long>) third) =>
-            ((Vector256.MultiplyAddEstimate(first.Item1.AsDouble(), second.Item1.AsDouble(), third.Item1.AsDouble())).AsInt64(), (Vector256.MultiplyAddEstimate(first.Item2.AsDouble(), second.Item2.AsDouble(), third.Item2.AsDouble())).AsInt64());
+            (Vector256<long>, Vector256<long>) third)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.MultiplyAddEstimate(first.Item1.AsDouble(), second.Item1.AsDouble(), third.Item1.AsDouble())).AsInt64();
+            result.Item2 = (Vector256.MultiplyAddEstimate(first.Item2.AsDouble(), second.Item2.AsDouble(), third.Item2.AsDouble())).AsInt64();
+            return result;
+        }
 
 
         private static readonly Dictionary<
@@ -3770,16 +3958,31 @@ namespace ILGPU.Backends.Velocity.Vec256
             (Vector256.Narrow(warp.Item1.AsDouble(), warp.Item2.AsDouble())).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector256<long>, Vector256<long>) Convert32To64I(Vector256<int> warp) =>
-            (Vector256.WidenLower(warp), Vector256.WidenUpper(warp));
+        internal static (Vector256<long>, Vector256<long>) Convert32To64I(Vector256<int> warp)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = Vector256.WidenLower(warp);
+            result.Item2 = Vector256.WidenUpper(warp);
+            return result;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector256<long>, Vector256<long>) Convert32To64U(Vector256<int> warp) =>
-            ((Vector256.WidenLower(warp.AsUInt32())).AsInt64(), (Vector256.WidenUpper(warp.AsUInt32())).AsInt64());
+        internal static (Vector256<long>, Vector256<long>) Convert32To64U(Vector256<int> warp)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.WidenLower(warp.AsUInt32())).AsInt64();
+            result.Item2 = (Vector256.WidenUpper(warp.AsUInt32())).AsInt64();
+            return result;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector256<long>, Vector256<long>) Convert32To64F(Vector256<int> warp) =>
-            ((Vector256.WidenLower(warp.AsSingle())).AsInt64(), (Vector256.WidenUpper(warp.AsSingle())).AsInt64());
+        internal static (Vector256<long>, Vector256<long>) Convert32To64F(Vector256<int> warp)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = (Vector256.WidenLower(warp.AsSingle())).AsInt64();
+            result.Item2 = (Vector256.WidenUpper(warp.AsSingle())).AsInt64();
+            return result;
+        }
 
         internal static readonly Dictionary<
             (VelocityWarpOperationMode, bool),
@@ -7443,6 +7646,137 @@ namespace ILGPU.Backends.Velocity.Vec256
 
         #endregion
 
+        #region Direct Calls
+
+        // The calls of .NET's own vector functions that make up an operation on 32 bit lanes, for a kernel to have them itself instead of a call of the method in this class: the JIT makes an
+        // instruction of each where it stands, also in a kernel with so many locals that it inlines nothing more. The operands are on the stack, those of a float operation already as floats
+        // (AsFloat). An operation that is not here is called as a method.
+
+        private static MethodInfo Call<TDelegate>(TDelegate function)
+            where TDelegate : Delegate => function.Method;
+
+        public static readonly MethodInfo AsFloat =
+            Call<Func<Vector256<int>, Vector256<float>>>(Vector256.AsSingle);
+        private static readonly MethodInfo FromFloat =
+            Call<Func<Vector256<float>, Vector256<int>>>(Vector256.AsInt32);
+        private static readonly MethodInfo ToUInt32 =
+            Call<Func<Vector256<int>, Vector256<uint>>>(Vector256.AsUInt32);
+        private static readonly MethodInfo ComplementI =
+            Call<Func<Vector256<int>, Vector256<int>>>(Vector256.OnesComplement);
+
+        public static readonly MethodInfo[] DirectScalarI32 =
+            { Call<Func<int, Vector256<int>>>(Vector256.Create) };
+        public static readonly MethodInfo[] DirectScalarF32 =
+            { Call<Func<float, Vector256<float>>>(Vector256.Create), FromFloat };
+
+        private static MethodInfo[] BinaryI(Func<Vector256<int>, Vector256<int>, Vector256<int>> function) =>
+            new[] { function.Method };
+        private static MethodInfo[] BinaryF(Func<Vector256<float>, Vector256<float>, Vector256<float>> function) =>
+            new[] { function.Method, FromFloat };
+
+        private static readonly Dictionary<(BinaryArithmeticKind, VelocityWarpOperationMode), MethodInfo[]>
+            DirectBinary32 = new()
+            {
+                [(BinaryArithmeticKind.Add, VelocityWarpOperationMode.I)] = BinaryI(Vector256.Add),
+                [(BinaryArithmeticKind.Add, VelocityWarpOperationMode.U)] = BinaryI(Vector256.Add),
+                [(BinaryArithmeticKind.Sub, VelocityWarpOperationMode.I)] = BinaryI(Vector256.Subtract),
+                [(BinaryArithmeticKind.Sub, VelocityWarpOperationMode.U)] = BinaryI(Vector256.Subtract),
+                [(BinaryArithmeticKind.Mul, VelocityWarpOperationMode.I)] = BinaryI(Vector256.Multiply),
+                [(BinaryArithmeticKind.Mul, VelocityWarpOperationMode.U)] = BinaryI(Vector256.Multiply),
+                [(BinaryArithmeticKind.And, VelocityWarpOperationMode.I)] = BinaryI(Vector256.BitwiseAnd),
+                [(BinaryArithmeticKind.And, VelocityWarpOperationMode.U)] = BinaryI(Vector256.BitwiseAnd),
+                [(BinaryArithmeticKind.Or, VelocityWarpOperationMode.I)] = BinaryI(Vector256.BitwiseOr),
+                [(BinaryArithmeticKind.Or, VelocityWarpOperationMode.U)] = BinaryI(Vector256.BitwiseOr),
+                [(BinaryArithmeticKind.Xor, VelocityWarpOperationMode.I)] = BinaryI(Vector256.Xor),
+                [(BinaryArithmeticKind.Xor, VelocityWarpOperationMode.U)] = BinaryI(Vector256.Xor),
+                [(BinaryArithmeticKind.Min, VelocityWarpOperationMode.I)] = BinaryI(Vector256.Min),
+                [(BinaryArithmeticKind.Max, VelocityWarpOperationMode.I)] = BinaryI(Vector256.Max),
+                [(BinaryArithmeticKind.Add, VelocityWarpOperationMode.F)] = BinaryF(Vector256.Add),
+                [(BinaryArithmeticKind.Sub, VelocityWarpOperationMode.F)] = BinaryF(Vector256.Subtract),
+                [(BinaryArithmeticKind.Mul, VelocityWarpOperationMode.F)] = BinaryF(Vector256.Multiply),
+                [(BinaryArithmeticKind.Div, VelocityWarpOperationMode.F)] = BinaryF(Vector256.Divide),
+                [(BinaryArithmeticKind.Min, VelocityWarpOperationMode.F)] = BinaryF(Vector256.Min),
+                [(BinaryArithmeticKind.Max, VelocityWarpOperationMode.F)] = BinaryF(Vector256.Max),
+            };
+
+        private static readonly Dictionary<(TernaryArithmeticKind, VelocityWarpOperationMode), MethodInfo[]>
+            DirectTernary32 = new()
+            {
+                [(TernaryArithmeticKind.MultiplyAdd, VelocityWarpOperationMode.F)] = new[]
+                    { Call<Func<Vector256<float>, Vector256<float>, Vector256<float>, Vector256<float>>>(Vector256.FusedMultiplyAdd), FromFloat },
+                [(TernaryArithmeticKind.MultiplyAddEstimate, VelocityWarpOperationMode.F)] = new[]
+                    { Call<Func<Vector256<float>, Vector256<float>, Vector256<float>, Vector256<float>>>(Vector256.MultiplyAddEstimate), FromFloat },
+            };
+
+        private static readonly Dictionary<(CompareKind, VelocityWarpOperationMode), MethodInfo[]>
+            DirectCompare32 = new()
+            {
+                [(CompareKind.LessThan, VelocityWarpOperationMode.I)] = BinaryI(Vector256.LessThan),
+                [(CompareKind.LessThan, VelocityWarpOperationMode.F)] = BinaryF(Vector256.LessThan),
+                [(CompareKind.LessEqual, VelocityWarpOperationMode.I)] = BinaryI(Vector256.LessThanOrEqual),
+                [(CompareKind.LessEqual, VelocityWarpOperationMode.F)] = BinaryF(Vector256.LessThanOrEqual),
+                [(CompareKind.GreaterThan, VelocityWarpOperationMode.I)] = BinaryI(Vector256.GreaterThan),
+                [(CompareKind.GreaterThan, VelocityWarpOperationMode.F)] = BinaryF(Vector256.GreaterThan),
+                [(CompareKind.GreaterEqual, VelocityWarpOperationMode.I)] = BinaryI(Vector256.GreaterThanOrEqual),
+                [(CompareKind.GreaterEqual, VelocityWarpOperationMode.F)] = BinaryF(Vector256.GreaterThanOrEqual),
+                [(CompareKind.Equal, VelocityWarpOperationMode.I)] = BinaryI(Vector256.Equals),
+                [(CompareKind.Equal, VelocityWarpOperationMode.F)] = BinaryF(Vector256.Equals),
+                [(CompareKind.Equal, VelocityWarpOperationMode.U)] = BinaryI(Vector256.Equals),
+                [(CompareKind.NotEqual, VelocityWarpOperationMode.I)] = BinaryI(Vector256.Equals).Append(ComplementI).ToArray(),
+                [(CompareKind.NotEqual, VelocityWarpOperationMode.U)] = BinaryI(Vector256.Equals).Append(ComplementI).ToArray(),
+                [(CompareKind.NotEqual, VelocityWarpOperationMode.F)] = BinaryF(Vector256.Equals).Append(ComplementI).ToArray(),
+            };
+
+        /// <summary>
+        /// The parts of a shift of 32 bit lanes: before the constant 31 is loaded, between it and the shift, and the shift. C# takes a count modulo 32, the instructions shift everything out from 32 on.
+        /// </summary>
+        public static bool TryGetDirectShift32(BinaryArithmeticKind kind, VelocityWarpOperationMode mode, out MethodInfo count, out MethodInfo[] mask, [NotNullWhen(true)] out MethodInfo? shift)
+        {
+            count = ToUInt32;
+            mask = ShiftMask;
+            shift = !Avx2.IsSupported ? null : (kind, mode) switch
+            {
+                (BinaryArithmeticKind.Shl, VelocityWarpOperationMode.I) =>
+                    Call<Func<Vector256<int>, Vector256<uint>, Vector256<int>>>(Avx2.ShiftLeftLogicalVariable),
+                (BinaryArithmeticKind.Shl, VelocityWarpOperationMode.U) =>
+                    Call<Func<Vector256<int>, Vector256<uint>, Vector256<int>>>(Avx2.ShiftLeftLogicalVariable),
+                (BinaryArithmeticKind.Shr, VelocityWarpOperationMode.I) =>
+                    Call<Func<Vector256<int>, Vector256<uint>, Vector256<int>>>(Avx2.ShiftRightArithmeticVariable),
+                (BinaryArithmeticKind.Shr, VelocityWarpOperationMode.U) =>
+                    Call<Func<Vector256<int>, Vector256<uint>, Vector256<int>>>(Avx2.ShiftRightLogicalVariable),
+                _ => null
+            };
+            return shift != null;
+        }
+        private static readonly MethodInfo[] ShiftMask =
+        {
+            Call<Func<uint, Vector256<uint>>>(Vector256.Create),
+            Call<Func<Vector256<uint>, Vector256<uint>, Vector256<uint>>>(Vector256.BitwiseAnd)
+        };
+
+        public static bool TryGetDirectBinary32(BinaryArithmeticKind kind, VelocityWarpOperationMode mode, [NotNullWhen(true)] out MethodInfo[]? calls) =>
+            DirectBinary32.TryGetValue((kind, mode), out calls);
+        public static bool TryGetDirectTernary32(TernaryArithmeticKind kind, VelocityWarpOperationMode mode, [NotNullWhen(true)] out MethodInfo[]? calls) =>
+            DirectTernary32.TryGetValue((kind, mode), out calls);
+        public static bool TryGetDirectCompare32(CompareKind kind, VelocityWarpOperationMode mode, [NotNullWhen(true)] out MethodInfo[]? calls) =>
+            DirectCompare32.TryGetValue((kind, mode), out calls);
+
+        /// <summary>The conversion between two types of 32 bit lanes; no call at all where the lanes stay as they are.</summary>
+        public static bool TryGetDirectConvert32(ArithmeticBasicValueType source, ArithmeticBasicValueType target, [NotNullWhen(true)] out MethodInfo[]? calls)
+        {
+            calls = source.GetBasicValueType() == target.GetBasicValueType() ? Array.Empty<MethodInfo>()
+                : source == ArithmeticBasicValueType.Int32 && target == ArithmeticBasicValueType.Float32 ? DirectIntToFloat
+                : source == ArithmeticBasicValueType.Float32 && target == ArithmeticBasicValueType.Int32 ? DirectFloatToInt
+                : null;
+            return calls != null;
+        }
+        private static readonly MethodInfo[] DirectIntToFloat =
+            { Call<Func<Vector256<int>, Vector256<float>>>(Vector256.ConvertToSingle), FromFloat };
+        private static readonly MethodInfo[] DirectFloatToInt =
+            { AsFloat, Call<Func<Vector256<float>, Vector256<int>>>(Vector256.ConvertToInt32) };
+
+        #endregion
+
         #region IO
 
         // (Warps of 8+ lanes only: on Vector128's 4 lanes the per-lane path is cheap and the checks did not pay off.)
@@ -7453,6 +7787,30 @@ namespace ILGPU.Backends.Velocity.Vec256
         private static readonly Vector256<long> ContiguousOffsets4Hi = Vector256.Create(16L, 20L, 24L, 28L);
         private static readonly Vector256<long> ContiguousOffsets8Lo = Vector256.Create(0L, 8L, 16L, 24L);
         private static readonly Vector256<long> ContiguousOffsets8Hi = Vector256.Create(32L, 40L, 48L, 56L);
+
+        // An element's address, for a size that is a power of two: one operation, because every access of a kernel has it
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static (Vector256<long>, Vector256<long>) ElementAddress32((Vector256<long>, Vector256<long>) source, Vector256<int> index, int shift)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = source.Item1 + (Vector256.WidenLower(index) << shift);
+            result.Item2 = source.Item2 + (Vector256.WidenUpper(index) << shift);
+            return result;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static (Vector256<long>, Vector256<long>) ElementAddress64((Vector256<long>, Vector256<long>) source, (Vector256<long>, Vector256<long>) index, int shift)
+        {
+            (Vector256<long>, Vector256<long>) result;
+            result.Item1 = source.Item1 + (index.Item1 << shift);
+            result.Item2 = source.Item2 + (index.Item2 << shift);
+            return result;
+        }
+
+        public static readonly MethodInfo ElementAddress32Method =
+            GetMethod(nameof(ElementAddress32));
+        public static readonly MethodInfo ElementAddress64Method =
+            GetMethod(nameof(ElementAddress64));
 
         // Every lane addresses the element after the one of the lane before it. The first parameter is lane 0's address in every lane.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -7562,9 +7920,13 @@ namespace ILGPU.Backends.Velocity.Vec256
             if (!Vector256.EqualsAny(mask, Vector256<int>.Zero))
             {
                 var first = Vector256.Create(address.Item1.ToScalar());
-                if (IsContiguous4(first, address))
+                // (the conditions written out: a bool that a method returns takes a local of the kernel)
+                if (Vector256.EqualsAll(address.Item1, first + ContiguousOffsets4Lo) &&
+                    Vector256.EqualsAll(address.Item2, first + ContiguousOffsets4Hi))
+                {
                     return Vector256.Load((int*)first.ToScalar());
-                if (IsBroadcast(first, address))
+                }
+                if (Vector256.EqualsAll(address.Item1, first) && Vector256.EqualsAll(address.Item2, first))
                     return Vector256.Create(*(int*)first.ToScalar());
             }
             return Load32Lanes(mask, address);

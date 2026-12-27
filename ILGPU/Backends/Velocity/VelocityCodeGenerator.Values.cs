@@ -121,9 +121,28 @@ namespace ILGPU.Backends.Velocity
                 Specializer.RoundNarrow(Emitter, value.BasicValueType);
         }
 
+        /// <summary>Loads a value of 32 bit lanes as floats.</summary>
+        private void LoadFloat32(Value value)
+        {
+            Load(value);
+            Specializer.LoadedAsFloat32(Emitter);
+        }
+
         /// <inheritdoc/>
         public void GenerateCode(BinaryArithmeticValue value)
         {
+            if (value.IsTreatedAs32Bit() &&
+                value.GetWarpMode() == VelocityWarpOperationMode.F &&
+                Specializer.HasDirectFloat32(value.Kind))
+            {
+                LoadFloat32(value.Left);
+                LoadFloat32(value.Right);
+                Specializer.DirectFloat32(Emitter, value.Kind);
+                RoundNarrowResult(value);
+                Store(value);
+                return;
+            }
+
             Load(value.Left);
             Load(value.Right);
 
@@ -151,6 +170,19 @@ namespace ILGPU.Backends.Velocity
         /// <inheritdoc/>
         public void GenerateCode(TernaryArithmeticValue value)
         {
+            if (value.IsTreatedAs32Bit() &&
+                value.GetWarpMode() == VelocityWarpOperationMode.F &&
+                Specializer.HasDirectFloat32(value.Kind))
+            {
+                LoadFloat32(value.First);
+                LoadFloat32(value.Second);
+                LoadFloat32(value.Third);
+                Specializer.DirectFloat32(Emitter, value.Kind);
+                RoundNarrowResult(value);
+                Store(value);
+                return;
+            }
+
             Load(value.First);
             Load(value.Second);
             Load(value.Third);
@@ -168,12 +200,25 @@ namespace ILGPU.Backends.Velocity
         /// <inheritdoc/>
         public void GenerateCode(CompareValue value)
         {
-            Load(value.Left);
-            Load(value.Right);
-
             // Determine the current warp mode and its bitness
             var warpMode = value.GetWarpMode();
-            if (value.CompareType.GetBasicValueType().IsTreatedAs32Bit())
+            bool direct = warpMode == VelocityWarpOperationMode.F &&
+                value.CompareType.GetBasicValueType().IsTreatedAs32Bit() &&
+                Specializer.HasDirectFloat32(value.Kind);
+            if (direct)
+            {
+                LoadFloat32(value.Left);
+                LoadFloat32(value.Right);
+            }
+            else
+            {
+                Load(value.Left);
+                Load(value.Right);
+            }
+
+            if (direct)
+                Specializer.DirectFloat32(Emitter, value.Kind);
+            else if (value.CompareType.GetBasicValueType().IsTreatedAs32Bit())
                 Specializer.Compare32(Emitter, value.Kind, warpMode);
             else
                 Specializer.Compare64(Emitter, value.Kind, warpMode);

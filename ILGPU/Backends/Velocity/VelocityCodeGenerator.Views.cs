@@ -125,35 +125,27 @@ namespace ILGPU.Backends.Velocity
                 return;
             }
 
+            // A shift for a size that is a power of two: AVX2 has no multiplication of 64-bit
+            // lanes, .NET puts it together from several 32-bit ones
+            int elementSize = sourceType.ElementType.Size;
+            if (BitOperations.IsPow2(elementSize))
+            {
+                Load(value.Source);
+                Load(value.Offset);
+                Specializer.ElementAddress(
+                    Emitter,
+                    BitOperations.Log2((uint)elementSize),
+                    value.Is32BitAccess);
+                Store(value);
+                return;
+            }
+
             // Load the raw element offset to multiply
             Load(value.Offset);
 
             // Widen the source address if necessary
             if (value.Is32BitAccess)
                 Specializer.Convert32To64(Emitter, VelocityWarpOperationMode.I);
-
-            // A shift for a size that is a power of two: AVX2 has no multiplication of 64-bit
-            // lanes, .NET puts it together from several 32-bit ones
-            int elementSize = sourceType.ElementType.Size;
-            if (BitOperations.IsPow2(elementSize))
-            {
-                if (elementSize > 1)
-                {
-                    Emitter.EmitConstant((long)BitOperations.Log2((uint)elementSize));
-                    Specializer.ConvertScalarTo64(Emitter, VelocityWarpOperationMode.U);
-                    Specializer.BinaryOperation64(
-                        Emitter,
-                        BinaryArithmeticKind.Shl,
-                        VelocityWarpOperationMode.U);
-                }
-                Load(value.Source);
-                Specializer.BinaryOperation64(
-                    Emitter,
-                    BinaryArithmeticKind.Add,
-                    VelocityWarpOperationMode.U);
-                Store(value);
-                return;
-            }
 
             // Load the source type information and the element size to multiply
             Emitter.EmitConstant((long)elementSize);

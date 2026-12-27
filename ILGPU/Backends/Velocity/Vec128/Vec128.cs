@@ -13,6 +13,7 @@ using ILGPU.Backends.IL;
 using ILGPU.IR.Values;
 using ILGPU.Runtime.Velocity;
 using System;
+using System.Reflection;
 using System.Reflection.Emit;
 
 #if NET7_0_OR_GREATER
@@ -149,13 +150,11 @@ namespace ILGPU.Backends.Velocity.Vec128
             switch (mode)
             {
                 case VelocityWarpOperationMode.I:
-                    emitter.EmitCall(Vec128Operations.FromScalarI32Method);
-                    break;
                 case VelocityWarpOperationMode.U:
-                    emitter.EmitCall(Vec128Operations.FromScalarU32Method);
-                    return;
+                    EmitCalls(emitter, Vec128Operations.DirectScalarI32);
+                    break;
                 case VelocityWarpOperationMode.F:
-                    emitter.EmitCall(Vec128Operations.FromScalarF32Method);
+                    EmitCalls(emitter, Vec128Operations.DirectScalarF32);
                     break;
                 default:
                     throw new NotSupportedException();
@@ -184,13 +183,59 @@ namespace ILGPU.Backends.Velocity.Vec128
 
         #endregion
 
+        #region Direct Calls
+
+        private static void EmitCalls<TILEmitter>(TILEmitter emitter, MethodInfo[] calls)
+            where TILEmitter : struct, IILEmitter
+        {
+            foreach (var call in calls)
+                emitter.EmitCall(call);
+        }
+
+        public override void LoadedAsFloat32<TILEmitter>(TILEmitter emitter) =>
+            emitter.EmitCall(Vec128Operations.AsFloat);
+
+        public override bool HasDirectFloat32(BinaryArithmeticKind kind) =>
+            Vec128Operations.TryGetDirectBinary32(kind, VelocityWarpOperationMode.F, out _);
+
+        public override bool HasDirectFloat32(TernaryArithmeticKind kind) =>
+            Vec128Operations.TryGetDirectTernary32(kind, VelocityWarpOperationMode.F, out _);
+
+        public override bool HasDirectFloat32(CompareKind kind) =>
+            Vec128Operations.TryGetDirectCompare32(kind, VelocityWarpOperationMode.F, out _);
+
+        public override void DirectFloat32<TILEmitter>(TILEmitter emitter, BinaryArithmeticKind kind)
+        {
+            if (Vec128Operations.TryGetDirectBinary32(kind, VelocityWarpOperationMode.F, out var calls))
+                EmitCalls(emitter, calls);
+        }
+
+        public override void DirectFloat32<TILEmitter>(TILEmitter emitter, TernaryArithmeticKind kind)
+        {
+            if (Vec128Operations.TryGetDirectTernary32(kind, VelocityWarpOperationMode.F, out var calls))
+                EmitCalls(emitter, calls);
+        }
+
+        public override void DirectFloat32<TILEmitter>(TILEmitter emitter, CompareKind kind)
+        {
+            if (Vec128Operations.TryGetDirectCompare32(kind, VelocityWarpOperationMode.F, out var calls))
+                EmitCalls(emitter, calls);
+        }
+
+        #endregion
+
         #region Comparisons
 
         public override void Compare32<TILEmitter>(
             TILEmitter emitter,
             CompareKind kind,
-            VelocityWarpOperationMode mode) =>
-            emitter.EmitCall(Vec128Operations.GetCompareOperation32(kind, mode));
+            VelocityWarpOperationMode mode)
+        {
+            if (mode != VelocityWarpOperationMode.F && Vec128Operations.TryGetDirectCompare32(kind, mode, out var calls))
+                EmitCalls(emitter, calls);
+            else
+                emitter.EmitCall(Vec128Operations.GetCompareOperation32(kind, mode));
+        }
 
         public override void Compare64<TILEmitter>(
             TILEmitter emitter,
@@ -205,10 +250,13 @@ namespace ILGPU.Backends.Velocity.Vec128
         public override void ConvertSoftware32<TILEmitter>(
             TILEmitter emitter,
             ArithmeticBasicValueType sourceType,
-            ArithmeticBasicValueType targetType) =>
-            emitter.EmitCall(Vec128Operations.GetConvertOperation32(
-                sourceType,
-                targetType));
+            ArithmeticBasicValueType targetType)
+        {
+            if (Vec128Operations.TryGetDirectConvert32(sourceType, targetType, out var calls))
+                EmitCalls(emitter, calls);
+            else
+                emitter.EmitCall(Vec128Operations.GetConvertOperation32(sourceType, targetType));
+        }
 
         public override void ConvertSoftware64<TILEmitter>(
             TILEmitter emitter,
@@ -263,8 +311,20 @@ namespace ILGPU.Backends.Velocity.Vec128
         public override void BinaryOperation32<TILEmitter>(
             TILEmitter emitter,
             BinaryArithmeticKind kind,
-            VelocityWarpOperationMode mode) =>
-            emitter.EmitCall(Vec128Operations.GetBinaryOperation32(kind, mode));
+            VelocityWarpOperationMode mode)
+        {
+            if (Vec128Operations.TryGetDirectShift32(kind, mode, out var count, out var mask, out var shift))
+            {
+                emitter.EmitCall(count);
+                emitter.EmitConstant(31);
+                EmitCalls(emitter, mask);
+                emitter.EmitCall(shift);
+            }
+            else if (mode != VelocityWarpOperationMode.F && Vec128Operations.TryGetDirectBinary32(kind, mode, out var calls))
+                EmitCalls(emitter, calls);
+            else
+                emitter.EmitCall(Vec128Operations.GetBinaryOperation32(kind, mode));
+        }
 
         public override void BinaryOperation64<TILEmitter>(
             TILEmitter emitter,
@@ -283,6 +343,17 @@ namespace ILGPU.Backends.Velocity.Vec128
             TernaryArithmeticKind kind,
             VelocityWarpOperationMode mode) =>
             emitter.EmitCall(Vec128Operations.GetTernaryOperation64(kind, mode));
+
+        public override void ElementAddress<TILEmitter>(
+            TILEmitter emitter,
+            int shift,
+            bool is32BitIndex)
+        {
+            emitter.EmitConstant(shift);
+            emitter.EmitCall(is32BitIndex
+                ? Vec128Operations.ElementAddress32Method
+                : Vec128Operations.ElementAddress64Method);
+        }
 
         #endregion
 

@@ -75,8 +75,10 @@ string Read32(string prefix, string variable) =>
 string Read64(string prefix, string variable, int item) =>
     variable + ".Item" + item + (prefix == "I" ? "" : prefix == "U" ? ".AsUInt64()" : ".AsDouble()");
 string Write32(string prefix, string expression) => prefix == "I" ? expression : "(" + expression + ").AsInt32()";
-string Write64(string prefix, Func<int, string> expression) =>
-    prefix == "I" ? "(" + expression(1) + ", " + expression(2) + ")" : "((" + expression(1) + ").AsInt64(), (" + expression(2) + ").AsInt64())";
+// The two halves of a 64 bit result, assigned to a pair. (Built with its constructor, `(a, b)`, a pair takes three locals of the kernel instead of one: the constructor's arguments, too.)
+string Write64(string prefix, Func<int, string> expression, string indent = "            ") =>
+    string.Join("\r\n" + indent, new[] { 1, 2 }.Select(n => "result.Item" + n + " = " + (prefix == "I" ? expression(n) : "(" + expression(n) + ").AsInt64()") + ";"));
+string pair64 = "(" + vecName + "<long>, " + vecName + "<long>) result;";
 
 var warpType32 = GetWarpTypeName32("int");
 var warpType64 = GetWarpTypeName64("long");
@@ -97,6 +99,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -315,8 +318,12 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 
 <# foreach (var (_, prefix, typeName, _) in ImplementationTypes64) { #>
         [MethodImpl(MethodImplOptions.<#= inliningAttribute #>)]
-        internal static <#= warpType64 #> FromScalar<#= prefix #>64(<#= typeName #> scalar) =>
-            <#= Write64(prefix, _ => vecName + ".Create(scalar)") #>;
+        internal static <#= warpType64 #> FromScalar<#= prefix #>64(<#= typeName #> scalar)
+        {
+            <#= pair64 #>
+            <#= Write64(prefix, _ => vecName + ".Create(scalar)") #>
+            return result;
+        }
 
         public static readonly MethodInfo FromScalar<#= prefix #>64Method =
             GetMethod(nameof(FromScalar<#= prefix #>64));
@@ -338,9 +345,13 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         internal static <#= warpType64 #> Select64(
             <#= warpType32 #> mask,
             <#= warpType64 #> left,
-            <#= warpType64 #> right) => (
-                <#= vecName #>.ConditionalSelect(<#= vecName #>.WidenLower(mask), right.Item1, left.Item1),
-                <#= vecName #>.ConditionalSelect(<#= vecName #>.WidenUpper(mask), right.Item2, left.Item2));
+            <#= warpType64 #> right)
+        {
+            <#= pair64 #>
+            result.Item1 = <#= vecName #>.ConditionalSelect(<#= vecName #>.WidenLower(mask), right.Item1, left.Item1);
+            result.Item2 = <#= vecName #>.ConditionalSelect(<#= vecName #>.WidenUpper(mask), right.Item2, left.Item2);
+            return result;
+        }
 
         public static readonly MethodInfo Select32Method = GetMethod(nameof(Select32));
         public static readonly MethodInfo Select64Method = GetMethod(nameof(Select64));
@@ -387,7 +398,9 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
             <#= warpType64 #> warp)
         {
 <#              if (!velocity.SoftwareEmulation && !use32BitResult) { #>
-            return <#= Write64(prefix, n => velocity.GetImplementation(op, variables: Read64(prefix, "warp", n))) #>;
+            <#= pair64 #>
+            <#= Write64(prefix, n => velocity.GetImplementation(op, variables: Read64(prefix, "warp", n))) #>
+            return result;
         }
 
 <#                  continue; #>
@@ -563,19 +576,28 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#              if (shift == null) { #>
             // AVX2 has no arithmetic shift of 64 bit lanes: the bits of a negative value are flipped before and after a logical one
 <#              } #>
-            return <#= isa #>.IsSupported
-                ? <#= shift == null
-                    ? Write64(prefix, n => isa + ".ShiftRightLogicalVariable(first.Item" + n + " ^ " + Negative(n) + ", " + Count(n) + ") ^ " + Negative(n))
-                    : Write64(prefix, n => isa + "." + shift + "(" + Read64(prefix, "first", n) + ", " + Count(n) + ")") #>
-                : <#= Write64(prefix, n => vecName + ".Create(" + Join(0, half, i => velocity.GetImplementation(op, i, Read64(prefix, "first", n), Read64(prefix, "second", n))) + ")") #>;
+            <#= pair64 #>
+            if (<#= isa #>.IsSupported)
+            {
+                <#= shift == null
+                    ? Write64(prefix, n => isa + ".ShiftRightLogicalVariable(first.Item" + n + " ^ " + Negative(n) + ", " + Count(n) + ") ^ " + Negative(n), "                ")
+                    : Write64(prefix, n => isa + "." + shift + "(" + Read64(prefix, "first", n) + ", " + Count(n) + ")", "                ") #>
+            }
+            else
+            {
+                <#= Write64(prefix, n => vecName + ".Create(" + Join(0, half, i => velocity.GetImplementation(op, i, Read64(prefix, "first", n), Read64(prefix, "second", n))) + ")", "                ") #>
+            }
+            return result;
         }
 
 <#              continue; #>
 <#          } #>
 <#          if (op.Name != "Div" && op.Name != "Rem" && velocity?.SoftwareEmulation != true) { #>
-            return <#= Write64(prefix, n => velocity == null
+            <#= pair64 #>
+            <#= Write64(prefix, n => velocity == null
                 ? op.GetOpOrCall(isBool: false, Read64(prefix, "first", n), Read64(prefix, "second", n))
-                : velocity.GetImplementation(op, null, Read64(prefix, "first", n), Read64(prefix, "second", n))) #>;
+                : velocity.GetImplementation(op, null, Read64(prefix, "first", n), Read64(prefix, "second", n))) #>
+            return result;
         }
 
 <#              continue; #>
@@ -660,10 +682,14 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         internal static <#= warpType64 #> <#= op.Name #><#= prefix #>64(
             <#= warpType64 #> first,
             <#= warpType64 #> second,
-            <#= warpType64 #> third) =>
+            <#= warpType64 #> third)
+        {
+            <#= pair64 #>
             <#= Write64(prefix, n => prefix == "F"
                 ? op.Velocity.Velocity128.GetFloatImplementation(op, Read64(prefix, "first", n), Read64(prefix, "second", n), Read64(prefix, "third", n))
-                : op.Velocity.Velocity128.GetImplementation(op, null, Read64(prefix, "first", n), Read64(prefix, "second", n), Read64(prefix, "third", n))) #>;
+                : op.Velocity.Velocity128.GetImplementation(op, null, Read64(prefix, "first", n), Read64(prefix, "second", n), Read64(prefix, "third", n))) #>
+            return result;
+        }
 
 <#      } #>
 <# } #>
@@ -860,8 +886,12 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <# } #>
 <# foreach (var (_, prefix, typeName, _) in ImplementationTypes64) { #>
         [MethodImpl(MethodImplOptions.<#= inliningAttribute #>)]
-        internal static <#= warpType64 #> Convert32To64<#= prefix #>(<#= warpType32 #> warp) =>
-            <#= Write64(prefix, n => vecName + (n == 1 ? ".WidenLower(" : ".WidenUpper(") + Read32(prefix, "warp") + ")") #>;
+        internal static <#= warpType64 #> Convert32To64<#= prefix #>(<#= warpType32 #> warp)
+        {
+            <#= pair64 #>
+            <#= Write64(prefix, n => vecName + (n == 1 ? ".WidenLower(" : ".WidenUpper(") + Read32(prefix, "warp") + ")") #>
+            return result;
+        }
 
 <# } #>
         internal static readonly Dictionary<
@@ -1228,6 +1258,119 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 
         #endregion
 
+        #region Direct Calls
+
+        // The calls of .NET's own vector functions that make up an operation on 32 bit lanes, for a kernel to have them itself instead of a call of the method in this class: the JIT makes an
+        // instruction of each where it stands, also in a kernel with so many locals that it inlines nothing more. The operands are on the stack, those of a float operation already as floats
+        // (AsFloat). An operation that is not here is called as a method.
+
+        private static MethodInfo Call<TDelegate>(TDelegate function)
+            where TDelegate : Delegate => function.Method;
+
+        public static readonly MethodInfo AsFloat =
+            Call<Func<<#= vecName #><int>, <#= vecName #><float>>>(<#= vecName #>.AsSingle);
+        private static readonly MethodInfo FromFloat =
+            Call<Func<<#= vecName #><float>, <#= vecName #><int>>>(<#= vecName #>.AsInt32);
+        private static readonly MethodInfo ToUInt32 =
+            Call<Func<<#= vecName #><int>, <#= vecName #><uint>>>(<#= vecName #>.AsUInt32);
+        private static readonly MethodInfo ComplementI =
+            Call<Func<<#= vecName #><int>, <#= vecName #><int>>>(<#= vecName #>.OnesComplement);
+
+        public static readonly MethodInfo[] DirectScalarI32 =
+            { Call<Func<int, <#= vecName #><int>>>(<#= vecName #>.Create) };
+        public static readonly MethodInfo[] DirectScalarF32 =
+            { Call<Func<float, <#= vecName #><float>>>(<#= vecName #>.Create), FromFloat };
+
+        private static MethodInfo[] BinaryI(Func<<#= vecName #><int>, <#= vecName #><int>, <#= vecName #><int>> function) =>
+            new[] { function.Method };
+        private static MethodInfo[] BinaryF(Func<<#= vecName #><float>, <#= vecName #><float>, <#= vecName #><float>> function) =>
+            new[] { function.Method, FromFloat };
+
+        private static readonly Dictionary<(BinaryArithmeticKind, VelocityWarpOperationMode), MethodInfo[]>
+            DirectBinary32 = new()
+            {
+<# foreach (var (kind, function) in new[] { ("Add", "Add"), ("Sub", "Subtract"), ("Mul", "Multiply"), ("And", "BitwiseAnd"), ("Or", "BitwiseOr"), ("Xor", "Xor") }) { #>
+<#      foreach (var mode in new[] { "I", "U" }) { #>
+                [(BinaryArithmeticKind.<#= kind #>, VelocityWarpOperationMode.<#= mode #>)] = BinaryI(<#= vecName #>.<#= function #>),
+<#      } #>
+<# } #>
+                [(BinaryArithmeticKind.Min, VelocityWarpOperationMode.I)] = BinaryI(<#= vecName #>.Min),
+                [(BinaryArithmeticKind.Max, VelocityWarpOperationMode.I)] = BinaryI(<#= vecName #>.Max),
+<# foreach (var (kind, function) in new[] { ("Add", "Add"), ("Sub", "Subtract"), ("Mul", "Multiply"), ("Div", "Divide"), ("Min", "Min"), ("Max", "Max") }) { #>
+                [(BinaryArithmeticKind.<#= kind #>, VelocityWarpOperationMode.F)] = BinaryF(<#= vecName #>.<#= function #>),
+<# } #>
+            };
+
+        private static readonly Dictionary<(TernaryArithmeticKind, VelocityWarpOperationMode), MethodInfo[]>
+            DirectTernary32 = new()
+            {
+<# foreach (var (kind, function) in new[] { ("MultiplyAdd", "FusedMultiplyAdd"), ("MultiplyAddEstimate", "MultiplyAddEstimate") }) { #>
+                [(TernaryArithmeticKind.<#= kind #>, VelocityWarpOperationMode.F)] = new[]
+                    { Call<Func<<#= vecName #><float>, <#= vecName #><float>, <#= vecName #><float>, <#= vecName #><float>>>(<#= vecName #>.<#= function #>), FromFloat },
+<# } #>
+            };
+
+        private static readonly Dictionary<(CompareKind, VelocityWarpOperationMode), MethodInfo[]>
+            DirectCompare32 = new()
+            {
+<# foreach (var (kind, function) in new[] { ("LessThan", "LessThan"), ("LessEqual", "LessThanOrEqual"), ("GreaterThan", "GreaterThan"), ("GreaterEqual", "GreaterThanOrEqual"), ("Equal", "Equals") }) { #>
+                [(CompareKind.<#= kind #>, VelocityWarpOperationMode.I)] = BinaryI(<#= vecName #>.<#= function #>),
+                [(CompareKind.<#= kind #>, VelocityWarpOperationMode.F)] = BinaryF(<#= vecName #>.<#= function #>),
+<# } #>
+                [(CompareKind.Equal, VelocityWarpOperationMode.U)] = BinaryI(<#= vecName #>.Equals),
+<# foreach (var mode in new[] { "I", "U" }) { #>
+                [(CompareKind.NotEqual, VelocityWarpOperationMode.<#= mode #>)] = BinaryI(<#= vecName #>.Equals).Append(ComplementI).ToArray(),
+<# } #>
+                [(CompareKind.NotEqual, VelocityWarpOperationMode.F)] = BinaryF(<#= vecName #>.Equals).Append(ComplementI).ToArray(),
+            };
+
+        /// <summary>
+        /// The parts of a shift of 32 bit lanes: before the constant 31 is loaded, between it and the shift, and the shift. C# takes a count modulo 32, the instructions shift everything out from 32 on.
+        /// </summary>
+        public static bool TryGetDirectShift32(BinaryArithmeticKind kind, VelocityWarpOperationMode mode, out MethodInfo count, out MethodInfo[] mask, [NotNullWhen(true)] out MethodInfo? shift)
+        {
+            count = ToUInt32;
+            mask = ShiftMask;
+<# string shiftIsa = vecBits == 512 ? "Avx512F" : "Avx2"; #>
+            shift = !<#= shiftIsa #>.IsSupported ? null : (kind, mode) switch
+            {
+<# foreach (var (kind, mode, function) in new[] { ("Shl", "I", "ShiftLeftLogicalVariable"), ("Shl", "U", "ShiftLeftLogicalVariable"), ("Shr", "I", "ShiftRightArithmeticVariable"), ("Shr", "U", "ShiftRightLogicalVariable") }) { #>
+                (BinaryArithmeticKind.<#= kind #>, VelocityWarpOperationMode.<#= mode #>) =>
+                    Call<Func<<#= vecName #><int>, <#= vecName #><uint>, <#= vecName #><int>>>(<#= shiftIsa #>.<#= function #>),
+<# } #>
+                _ => null
+            };
+            return shift != null;
+        }
+        private static readonly MethodInfo[] ShiftMask =
+        {
+            Call<Func<uint, <#= vecName #><uint>>>(<#= vecName #>.Create),
+            Call<Func<<#= vecName #><uint>, <#= vecName #><uint>, <#= vecName #><uint>>>(<#= vecName #>.BitwiseAnd)
+        };
+
+        public static bool TryGetDirectBinary32(BinaryArithmeticKind kind, VelocityWarpOperationMode mode, [NotNullWhen(true)] out MethodInfo[]? calls) =>
+            DirectBinary32.TryGetValue((kind, mode), out calls);
+        public static bool TryGetDirectTernary32(TernaryArithmeticKind kind, VelocityWarpOperationMode mode, [NotNullWhen(true)] out MethodInfo[]? calls) =>
+            DirectTernary32.TryGetValue((kind, mode), out calls);
+        public static bool TryGetDirectCompare32(CompareKind kind, VelocityWarpOperationMode mode, [NotNullWhen(true)] out MethodInfo[]? calls) =>
+            DirectCompare32.TryGetValue((kind, mode), out calls);
+
+        /// <summary>The conversion between two types of 32 bit lanes; no call at all where the lanes stay as they are.</summary>
+        public static bool TryGetDirectConvert32(ArithmeticBasicValueType source, ArithmeticBasicValueType target, [NotNullWhen(true)] out MethodInfo[]? calls)
+        {
+            calls = source.GetBasicValueType() == target.GetBasicValueType() ? Array.Empty<MethodInfo>()
+                : source == ArithmeticBasicValueType.Int32 && target == ArithmeticBasicValueType.Float32 ? DirectIntToFloat
+                : source == ArithmeticBasicValueType.Float32 && target == ArithmeticBasicValueType.Int32 ? DirectFloatToInt
+                : null;
+            return calls != null;
+        }
+        private static readonly MethodInfo[] DirectIntToFloat =
+            { Call<Func<<#= vecName #><int>, <#= vecName #><float>>>(<#= vecName #>.ConvertToSingle), FromFloat };
+        private static readonly MethodInfo[] DirectFloatToInt =
+            { AsFloat, Call<Func<<#= vecName #><float>, <#= vecName #><int>>>(<#= vecName #>.ConvertToInt32) };
+
+        #endregion
+
         #region IO
 
         // (Warps of 8+ lanes only: on Vector128's 4 lanes the per-lane path is cheap and the checks did not pay off.)
@@ -1238,6 +1381,30 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         private static readonly <#= vecName #><long> ContiguousOffsets4Hi = <#= vecName #>.Create(<#= Join(half, warpSize, i => (4 * i) + "L") #>);
         private static readonly <#= vecName #><long> ContiguousOffsets8Lo = <#= vecName #>.Create(<#= Join(0, half, i => (8 * i) + "L") #>);
         private static readonly <#= vecName #><long> ContiguousOffsets8Hi = <#= vecName #>.Create(<#= Join(half, warpSize, i => (8 * i) + "L") #>);
+
+        // An element's address, for a size that is a power of two: one operation, because every access of a kernel has it
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static <#= warpType64 #> ElementAddress32(<#= warpType64 #> source, <#= warpType32 #> index, int shift)
+        {
+            <#= pair64 #>
+            result.Item1 = source.Item1 + (<#= vecName #>.WidenLower(index) << shift);
+            result.Item2 = source.Item2 + (<#= vecName #>.WidenUpper(index) << shift);
+            return result;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static <#= warpType64 #> ElementAddress64(<#= warpType64 #> source, <#= warpType64 #> index, int shift)
+        {
+            <#= pair64 #>
+            result.Item1 = source.Item1 + (index.Item1 << shift);
+            result.Item2 = source.Item2 + (index.Item2 << shift);
+            return result;
+        }
+
+        public static readonly MethodInfo ElementAddress32Method =
+            GetMethod(nameof(ElementAddress32));
+        public static readonly MethodInfo ElementAddress64Method =
+            GetMethod(nameof(ElementAddress64));
 
         // Every lane addresses the element after the one of the lane before it. The first parameter is lane 0's address in every lane.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1300,9 +1467,13 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
             if (!<#= vecName #>.EqualsAny(mask, <#= vecName #><int>.Zero))
             {
                 var first = <#= vecName #>.Create(address.Item1.ToScalar());
-                if (IsContiguous4(first, address))
+                // (the conditions written out: a bool that a method returns takes a local of the kernel)
+                if (<#= vecName #>.EqualsAll(address.Item1, first + ContiguousOffsets4Lo) &&
+                    <#= vecName #>.EqualsAll(address.Item2, first + ContiguousOffsets4Hi))
+                {
                     return <#= vecName #>.Load((int*)first.ToScalar());
-                if (IsBroadcast(first, address))
+                }
+                if (<#= vecName #>.EqualsAll(address.Item1, first) && <#= vecName #>.EqualsAll(address.Item2, first))
                     return <#= vecName #>.Create(*(int*)first.ToScalar());
             }
             return Load32Lanes(mask, address);
