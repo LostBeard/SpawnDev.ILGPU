@@ -106,7 +106,7 @@ namespace ILGPU.Backends.Velocity.Vec128
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) MaskTo64(Vector128<int> mask) =>
-            Vector128.Widen(mask);
+            (Vector128.WidenLower(mask), Vector128.WidenUpper(mask));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static bool CheckForAnyActiveLane(Vector128<int> warp) =>
@@ -286,62 +286,44 @@ namespace ILGPU.Backends.Velocity.Vec128
         #region Scalar Operations
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector128<int> FromScalarI32(int scalar)
-        {
-            var result = Vector128.Create(scalar);
-            return result;
-        }
+        internal static Vector128<int> FromScalarI32(int scalar) =>
+            Vector128.Create(scalar);
 
         public static readonly MethodInfo FromScalarI32Method =
             GetMethod(nameof(FromScalarI32));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector128<int> FromScalarU32(uint scalar)
-        {
-            var result = Vector128.Create(scalar);
-            return CastUToI32(result);
-        }
+        internal static Vector128<int> FromScalarU32(uint scalar) =>
+            (Vector128.Create(scalar)).AsInt32();
 
         public static readonly MethodInfo FromScalarU32Method =
             GetMethod(nameof(FromScalarU32));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector128<int> FromScalarF32(float scalar)
-        {
-            var result = Vector128.Create(scalar);
-            return CastFToI32(result);
-        }
+        internal static Vector128<int> FromScalarF32(float scalar) =>
+            (Vector128.Create(scalar)).AsInt32();
 
         public static readonly MethodInfo FromScalarF32Method =
             GetMethod(nameof(FromScalarF32));
 
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector128<long>, Vector128<long>) FromScalarI64(long scalar)
-        {
-            var result = Vector128.Create(scalar);
-            return (result, result);
-        }
+        internal static (Vector128<long>, Vector128<long>) FromScalarI64(long scalar) =>
+            (Vector128.Create(scalar), Vector128.Create(scalar));
 
         public static readonly MethodInfo FromScalarI64Method =
             GetMethod(nameof(FromScalarI64));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector128<long>, Vector128<long>) FromScalarU64(ulong scalar)
-        {
-            var result = Vector128.Create(scalar);
-            return CastUToI64((result, result));
-        }
+        internal static (Vector128<long>, Vector128<long>) FromScalarU64(ulong scalar) =>
+            ((Vector128.Create(scalar)).AsInt64(), (Vector128.Create(scalar)).AsInt64());
 
         public static readonly MethodInfo FromScalarU64Method =
             GetMethod(nameof(FromScalarU64));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector128<long>, Vector128<long>) FromScalarF64(double scalar)
-        {
-            var result = Vector128.Create(scalar);
-            return CastFToI64((result, result));
-        }
+        internal static (Vector128<long>, Vector128<long>) FromScalarF64(double scalar) =>
+            ((Vector128.Create(scalar)).AsInt64(), (Vector128.Create(scalar)).AsInt64());
 
         public static readonly MethodInfo FromScalarF64Method =
             GetMethod(nameof(FromScalarF64));
@@ -362,13 +344,9 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static (Vector128<long>, Vector128<long>) Select64(
             Vector128<int> mask,
             (Vector128<long>, Vector128<long>) left,
-            (Vector128<long>, Vector128<long>) right)
-        {
-            var mask64 = MaskTo64(mask);
-            return (
-                Vector128.ConditionalSelect(mask64.Item1, right.Item1, left.Item1),
-                Vector128.ConditionalSelect(mask64.Item2, right.Item2, left.Item2));
-        }
+            (Vector128<long>, Vector128<long>) right) => (
+                Vector128.ConditionalSelect(Vector128.WidenLower(mask), right.Item1, left.Item1),
+                Vector128.ConditionalSelect(Vector128.WidenUpper(mask), right.Item2, left.Item2));
 
         public static readonly MethodInfo Select32Method = GetMethod(nameof(Select32));
         public static readonly MethodInfo Select64Method = GetMethod(nameof(Select64));
@@ -381,60 +359,42 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> NegI32(
             Vector128<int> warp)
         {
-            var value = warp;
-            var result = -value;
-            return result;
+            return -warp;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> NegU32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            var result = -value;
-            return CastUToI32(result);
+            return (-warp.AsUInt32()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> NegF32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = -value;
-            return CastFToI32(result);
+            return (-warp.AsSingle()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) NegI64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = warp;
-            var result = (
-                    -value.Item1,
-                    -value.Item2);
-            return result;
+            return (-warp.Item1, -warp.Item2);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) NegU64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToU64(warp);
-            var result = (
-                    -value.Item1,
-                    -value.Item2);
-            return CastUToI64(result);
+            return ((-warp.Item1.AsUInt64()).AsInt64(), (-warp.Item2.AsUInt64()).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) NegF64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = (
-                    -value.Item1,
-                    -value.Item2);
-            return CastFToI64(result);
+            return ((-warp.Item1.AsDouble()).AsInt64(), (-warp.Item2.AsDouble()).AsInt64());
         }
 
 
@@ -442,40 +402,28 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> NotI32(
             Vector128<int> warp)
         {
-            var value = warp;
-            var result = ~value;
-            return result;
+            return ~warp;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> NotU32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            var result = ~value;
-            return CastUToI32(result);
+            return (~warp.AsUInt32()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) NotI64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = warp;
-            var result = (
-                    ~value.Item1,
-                    ~value.Item2);
-            return result;
+            return (~warp.Item1, ~warp.Item2);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) NotU64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToU64(warp);
-            var result = (
-                    ~value.Item1,
-                    ~value.Item2);
-            return CastUToI64(result);
+            return ((~warp.Item1.AsUInt64()).AsInt64(), (~warp.Item2.AsUInt64()).AsInt64());
         }
 
 
@@ -483,60 +431,42 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> AbsI32(
             Vector128<int> warp)
         {
-            var value = warp;
-            var result = Vector128.Abs(value);
-            return result;
+            return Vector128.Abs(warp);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> AbsU32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            var result = Vector128.Abs(value);
-            return CastUToI32(result);
+            return (Vector128.Abs(warp.AsUInt32())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> AbsF32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = Vector128.Abs(value);
-            return CastFToI32(result);
+            return (Vector128.Abs(warp.AsSingle())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) AbsI64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = warp;
-            var result = (
-                    Vector128.Abs(value.Item1),
-                    Vector128.Abs(value.Item2));
-            return result;
+            return (Vector128.Abs(warp.Item1), Vector128.Abs(warp.Item2));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) AbsU64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToU64(warp);
-            var result = (
-                    Vector128.Abs(value.Item1),
-                    Vector128.Abs(value.Item2));
-            return CastUToI64(result);
+            return ((Vector128.Abs(warp.Item1.AsUInt64())).AsInt64(), (Vector128.Abs(warp.Item2.AsUInt64())).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) AbsF64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = (
-                    Vector128.Abs(value.Item1),
-                    Vector128.Abs(value.Item2));
-            return CastFToI64(result);
+            return ((Vector128.Abs(warp.Item1.AsDouble())).AsInt64(), (Vector128.Abs(warp.Item2.AsDouble())).AsInt64());
         }
 
 
@@ -655,20 +585,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> RcpFF32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = RcpImpl(value);
-            return CastFToI32(result);
+            return (RcpImpl(warp.AsSingle())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) RcpFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = (
-                    RcpImpl(value.Item1),
-                    RcpImpl(value.Item2));
-            return CastFToI64(result);
+            return ((RcpImpl(warp.Item1.AsDouble())).AsInt64(), (RcpImpl(warp.Item2.AsDouble())).AsInt64());
         }
 
 
@@ -733,20 +657,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> SqrtFF32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = Vector128.Sqrt(value);
-            return CastFToI32(result);
+            return (Vector128.Sqrt(warp.AsSingle())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) SqrtFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = (
-                    Vector128.Sqrt(value.Item1),
-                    Vector128.Sqrt(value.Item2));
-            return CastFToI64(result);
+            return ((Vector128.Sqrt(warp.Item1.AsDouble())).AsInt64(), (Vector128.Sqrt(warp.Item2.AsDouble())).AsInt64());
         }
 
 
@@ -754,20 +672,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> RsqrtFF32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = RcpImpl(Vector128.Sqrt(value));
-            return CastFToI32(result);
+            return (RcpImpl(Vector128.Sqrt(warp.AsSingle()))).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) RsqrtFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = (
-                    RcpImpl(Vector128.Sqrt(value.Item1)),
-                    RcpImpl(Vector128.Sqrt(value.Item2)));
-            return CastFToI64(result);
+            return ((RcpImpl(Vector128.Sqrt(warp.Item1.AsDouble()))).AsInt64(), (RcpImpl(Vector128.Sqrt(warp.Item2.AsDouble()))).AsInt64());
         }
 
 
@@ -984,20 +896,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> FloorFF32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = Vector128.Floor(value);
-            return CastFToI32(result);
+            return (Vector128.Floor(warp.AsSingle())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) FloorFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = (
-                    Vector128.Floor(value.Item1),
-                    Vector128.Floor(value.Item2));
-            return CastFToI64(result);
+            return ((Vector128.Floor(warp.Item1.AsDouble())).AsInt64(), (Vector128.Floor(warp.Item2.AsDouble())).AsInt64());
         }
 
 
@@ -1005,20 +911,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> CeilingFF32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = Vector128.Ceiling(value);
-            return CastFToI32(result);
+            return (Vector128.Ceiling(warp.AsSingle())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) CeilingFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = (
-                    Vector128.Ceiling(value.Item1),
-                    Vector128.Ceiling(value.Item2));
-            return CastFToI64(result);
+            return ((Vector128.Ceiling(warp.Item1.AsDouble())).AsInt64(), (Vector128.Ceiling(warp.Item2.AsDouble())).AsInt64());
         }
 
 
@@ -1403,11 +1303,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = first;
-            var right = second;
-
-            var result = left + right;
-            return result;
+            return first + second;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1415,11 +1311,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            var result = left + right;
-            return CastUToI32(result);
+            return (first.AsUInt32() + second.AsUInt32()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1427,11 +1319,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            var result = left + right;
-            return CastFToI32(result);
+            return (first.AsSingle() + second.AsSingle()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1439,14 +1327,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = first;
-            var right = second;
-
-            var result = (
-                left.Item1 + right.Item1,
-                left.Item2 + right.Item2);
-
-            return result;
+            return (first.Item1 + second.Item1, first.Item2 + second.Item2);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1454,14 +1335,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result = (
-                left.Item1 + right.Item1,
-                left.Item2 + right.Item2);
-
-            return CastUToI64(result);
+            return ((first.Item1.AsUInt64() + second.Item1.AsUInt64()).AsInt64(), (first.Item2.AsUInt64() + second.Item2.AsUInt64()).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1469,14 +1343,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result = (
-                left.Item1 + right.Item1,
-                left.Item2 + right.Item2);
-
-            return CastFToI64(result);
+            return ((first.Item1.AsDouble() + second.Item1.AsDouble()).AsInt64(), (first.Item2.AsDouble() + second.Item2.AsDouble()).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1484,11 +1351,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = first;
-            var right = second;
-
-            var result = left - right;
-            return result;
+            return first - second;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1496,11 +1359,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            var result = left - right;
-            return CastUToI32(result);
+            return (first.AsUInt32() - second.AsUInt32()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1508,11 +1367,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            var result = left - right;
-            return CastFToI32(result);
+            return (first.AsSingle() - second.AsSingle()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1520,14 +1375,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = first;
-            var right = second;
-
-            var result = (
-                left.Item1 - right.Item1,
-                left.Item2 - right.Item2);
-
-            return result;
+            return (first.Item1 - second.Item1, first.Item2 - second.Item2);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1535,14 +1383,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result = (
-                left.Item1 - right.Item1,
-                left.Item2 - right.Item2);
-
-            return CastUToI64(result);
+            return ((first.Item1.AsUInt64() - second.Item1.AsUInt64()).AsInt64(), (first.Item2.AsUInt64() - second.Item2.AsUInt64()).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1550,14 +1391,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result = (
-                left.Item1 - right.Item1,
-                left.Item2 - right.Item2);
-
-            return CastFToI64(result);
+            return ((first.Item1.AsDouble() - second.Item1.AsDouble()).AsInt64(), (first.Item2.AsDouble() - second.Item2.AsDouble()).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1565,11 +1399,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = first;
-            var right = second;
-
-            var result = left * right;
-            return result;
+            return first * second;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1577,11 +1407,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            var result = left * right;
-            return CastUToI32(result);
+            return (first.AsUInt32() * second.AsUInt32()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1589,11 +1415,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            var result = left * right;
-            return CastFToI32(result);
+            return (first.AsSingle() * second.AsSingle()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1601,14 +1423,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = first;
-            var right = second;
-
-            var result = (
-                left.Item1 * right.Item1,
-                left.Item2 * right.Item2);
-
-            return result;
+            return (first.Item1 * second.Item1, first.Item2 * second.Item2);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1616,14 +1431,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result = (
-                left.Item1 * right.Item1,
-                left.Item2 * right.Item2);
-
-            return CastUToI64(result);
+            return ((first.Item1.AsUInt64() * second.Item1.AsUInt64()).AsInt64(), (first.Item2.AsUInt64() * second.Item2.AsUInt64()).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1631,14 +1439,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result = (
-                left.Item1 * right.Item1,
-                left.Item2 * right.Item2);
-
-            return CastFToI64(result);
+            return ((first.Item1.AsDouble() * second.Item1.AsDouble()).AsInt64(), (first.Item2.AsDouble() * second.Item2.AsDouble()).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1808,11 +1609,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = first;
-            var right = second;
-
-            var result = Vector128.BitwiseAnd(left, right);
-            return result;
+            return Vector128.BitwiseAnd(first, second);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1820,11 +1617,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            var result = Vector128.BitwiseAnd(left, right);
-            return CastUToI32(result);
+            return (Vector128.BitwiseAnd(first.AsUInt32(), second.AsUInt32())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1832,14 +1625,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = first;
-            var right = second;
-
-            var result = (
-                Vector128.BitwiseAnd(left.Item1, right.Item1),
-                Vector128.BitwiseAnd(left.Item2, right.Item2));
-
-            return result;
+            return (Vector128.BitwiseAnd(first.Item1, second.Item1), Vector128.BitwiseAnd(first.Item2, second.Item2));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1847,14 +1633,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result = (
-                Vector128.BitwiseAnd(left.Item1, right.Item1),
-                Vector128.BitwiseAnd(left.Item2, right.Item2));
-
-            return CastUToI64(result);
+            return ((Vector128.BitwiseAnd(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64(), (Vector128.BitwiseAnd(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1862,11 +1641,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = first;
-            var right = second;
-
-            var result = Vector128.BitwiseOr(left, right);
-            return result;
+            return Vector128.BitwiseOr(first, second);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1874,11 +1649,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            var result = Vector128.BitwiseOr(left, right);
-            return CastUToI32(result);
+            return (Vector128.BitwiseOr(first.AsUInt32(), second.AsUInt32())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1886,14 +1657,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = first;
-            var right = second;
-
-            var result = (
-                Vector128.BitwiseOr(left.Item1, right.Item1),
-                Vector128.BitwiseOr(left.Item2, right.Item2));
-
-            return result;
+            return (Vector128.BitwiseOr(first.Item1, second.Item1), Vector128.BitwiseOr(first.Item2, second.Item2));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1901,14 +1665,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result = (
-                Vector128.BitwiseOr(left.Item1, right.Item1),
-                Vector128.BitwiseOr(left.Item2, right.Item2));
-
-            return CastUToI64(result);
+            return ((Vector128.BitwiseOr(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64(), (Vector128.BitwiseOr(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1916,11 +1673,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = first;
-            var right = second;
-
-            var result = Vector128.Xor(left, right);
-            return result;
+            return Vector128.Xor(first, second);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1928,11 +1681,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            var result = Vector128.Xor(left, right);
-            return CastUToI32(result);
+            return (Vector128.Xor(first.AsUInt32(), second.AsUInt32())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1940,14 +1689,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = first;
-            var right = second;
-
-            var result = (
-                Vector128.Xor(left.Item1, right.Item1),
-                Vector128.Xor(left.Item2, right.Item2));
-
-            return result;
+            return (Vector128.Xor(first.Item1, second.Item1), Vector128.Xor(first.Item2, second.Item2));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1955,14 +1697,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result = (
-                Vector128.Xor(left.Item1, right.Item1),
-                Vector128.Xor(left.Item2, right.Item2));
-
-            return CastUToI64(result);
+            return ((Vector128.Xor(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64(), (Vector128.Xor(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1970,14 +1705,10 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = first;
-            var right = second;
-
             // C# takes the count modulo 32, the instruction shifts everything out from 32 on
-            if (Avx2.IsSupported)
-                return Avx2.ShiftLeftLogicalVariable(left, (right & Vector128.Create((int)31)).AsUInt32()).AsInt32();
-            var result = Vector128.Create(left.GetElement(0) << (int)right.GetElement(0), left.GetElement(1) << (int)right.GetElement(1), left.GetElement(2) << (int)right.GetElement(2), left.GetElement(3) << (int)right.GetElement(3));
-            return result;
+            return Avx2.IsSupported
+                ? Avx2.ShiftLeftLogicalVariable(first, second.AsUInt32() & Vector128.Create(31U))
+                : Vector128.Create(first.GetElement(0) << (int)second.GetElement(0), first.GetElement(1) << (int)second.GetElement(1), first.GetElement(2) << (int)second.GetElement(2), first.GetElement(3) << (int)second.GetElement(3));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1985,14 +1716,10 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
             // C# takes the count modulo 32, the instruction shifts everything out from 32 on
-            if (Avx2.IsSupported)
-                return Avx2.ShiftLeftLogicalVariable(left, (right & Vector128.Create((uint)31)).AsUInt32()).AsInt32();
-            var result = Vector128.Create(left.GetElement(0) << (int)right.GetElement(0), left.GetElement(1) << (int)right.GetElement(1), left.GetElement(2) << (int)right.GetElement(2), left.GetElement(3) << (int)right.GetElement(3));
-            return CastUToI32(result);
+            return Avx2.IsSupported
+                ? (Avx2.ShiftLeftLogicalVariable(first.AsUInt32(), second.AsUInt32() & Vector128.Create(31U))).AsInt32()
+                : (Vector128.Create(first.AsUInt32().GetElement(0) << (int)second.AsUInt32().GetElement(0), first.AsUInt32().GetElement(1) << (int)second.AsUInt32().GetElement(1), first.AsUInt32().GetElement(2) << (int)second.AsUInt32().GetElement(2), first.AsUInt32().GetElement(3) << (int)second.AsUInt32().GetElement(3))).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2000,16 +1727,9 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = first;
-            var right = second;
-
-            if (Avx2.IsSupported)
-                return (
-                    Avx2.ShiftLeftLogicalVariable(left.Item1, (right.Item1 & Vector128.Create((long)63)).AsUInt64()).AsInt64(),
-                    Avx2.ShiftLeftLogicalVariable(left.Item2, (right.Item2 & Vector128.Create((long)63)).AsUInt64()).AsInt64());
-            var result = (Vector128.Create(left.Item1.GetElement(0) << (int)right.Item1.GetElement(0), left.Item1.GetElement(1) << (int)right.Item1.GetElement(1)), Vector128.Create(left.Item2.GetElement(0) << (int)right.Item2.GetElement(0), left.Item2.GetElement(1) << (int)right.Item2.GetElement(1)));
-
-            return result;
+            return Avx2.IsSupported
+                ? (Avx2.ShiftLeftLogicalVariable(first.Item1, second.Item1.AsUInt64() & Vector128.Create(63UL)), Avx2.ShiftLeftLogicalVariable(first.Item2, second.Item2.AsUInt64() & Vector128.Create(63UL)))
+                : (Vector128.Create(first.Item1.GetElement(0) << (int)second.Item1.GetElement(0), first.Item1.GetElement(1) << (int)second.Item1.GetElement(1)), Vector128.Create(first.Item2.GetElement(0) << (int)second.Item2.GetElement(0), first.Item2.GetElement(1) << (int)second.Item2.GetElement(1)));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2017,16 +1737,9 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            if (Avx2.IsSupported)
-                return (
-                    Avx2.ShiftLeftLogicalVariable(left.Item1, (right.Item1 & Vector128.Create((ulong)63)).AsUInt64()).AsInt64(),
-                    Avx2.ShiftLeftLogicalVariable(left.Item2, (right.Item2 & Vector128.Create((ulong)63)).AsUInt64()).AsInt64());
-            var result = (Vector128.Create(left.Item1.GetElement(0) << (int)right.Item1.GetElement(0), left.Item1.GetElement(1) << (int)right.Item1.GetElement(1)), Vector128.Create(left.Item2.GetElement(0) << (int)right.Item2.GetElement(0), left.Item2.GetElement(1) << (int)right.Item2.GetElement(1)));
-
-            return CastUToI64(result);
+            return Avx2.IsSupported
+                ? ((Avx2.ShiftLeftLogicalVariable(first.Item1.AsUInt64(), second.Item1.AsUInt64() & Vector128.Create(63UL))).AsInt64(), (Avx2.ShiftLeftLogicalVariable(first.Item2.AsUInt64(), second.Item2.AsUInt64() & Vector128.Create(63UL))).AsInt64())
+                : ((Vector128.Create(first.Item1.AsUInt64().GetElement(0) << (int)second.Item1.AsUInt64().GetElement(0), first.Item1.AsUInt64().GetElement(1) << (int)second.Item1.AsUInt64().GetElement(1))).AsInt64(), (Vector128.Create(first.Item2.AsUInt64().GetElement(0) << (int)second.Item2.AsUInt64().GetElement(0), first.Item2.AsUInt64().GetElement(1) << (int)second.Item2.AsUInt64().GetElement(1))).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2034,14 +1747,10 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = first;
-            var right = second;
-
             // C# takes the count modulo 32, the instruction shifts everything out from 32 on
-            if (Avx2.IsSupported)
-                return Avx2.ShiftRightArithmeticVariable(left, (right & Vector128.Create((int)31)).AsUInt32()).AsInt32();
-            var result = Vector128.Create(left.GetElement(0) >> (int)right.GetElement(0), left.GetElement(1) >> (int)right.GetElement(1), left.GetElement(2) >> (int)right.GetElement(2), left.GetElement(3) >> (int)right.GetElement(3));
-            return result;
+            return Avx2.IsSupported
+                ? Avx2.ShiftRightArithmeticVariable(first, second.AsUInt32() & Vector128.Create(31U))
+                : Vector128.Create(first.GetElement(0) >> (int)second.GetElement(0), first.GetElement(1) >> (int)second.GetElement(1), first.GetElement(2) >> (int)second.GetElement(2), first.GetElement(3) >> (int)second.GetElement(3));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2049,14 +1758,10 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
             // C# takes the count modulo 32, the instruction shifts everything out from 32 on
-            if (Avx2.IsSupported)
-                return Avx2.ShiftRightLogicalVariable(left, (right & Vector128.Create((uint)31)).AsUInt32()).AsInt32();
-            var result = Vector128.Create(left.GetElement(0) >> (int)right.GetElement(0), left.GetElement(1) >> (int)right.GetElement(1), left.GetElement(2) >> (int)right.GetElement(2), left.GetElement(3) >> (int)right.GetElement(3));
-            return CastUToI32(result);
+            return Avx2.IsSupported
+                ? (Avx2.ShiftRightLogicalVariable(first.AsUInt32(), second.AsUInt32() & Vector128.Create(31U))).AsInt32()
+                : (Vector128.Create(first.AsUInt32().GetElement(0) >> (int)second.AsUInt32().GetElement(0), first.AsUInt32().GetElement(1) >> (int)second.AsUInt32().GetElement(1), first.AsUInt32().GetElement(2) >> (int)second.AsUInt32().GetElement(2), first.AsUInt32().GetElement(3) >> (int)second.AsUInt32().GetElement(3))).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2064,21 +1769,10 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = first;
-            var right = second;
-
             // AVX2 has no arithmetic shift of 64 bit lanes: the bits of a negative value are flipped before and after a logical one
-            if (Avx2.IsSupported)
-            {
-                var sign1 = Vector128.LessThan(left.Item1, Vector128<long>.Zero);
-                var sign2 = Vector128.LessThan(left.Item2, Vector128<long>.Zero);
-                return (
-                    Avx2.ShiftRightLogicalVariable(left.Item1 ^ sign1, (right.Item1 & Vector128.Create(63L)).AsUInt64()) ^ sign1,
-                    Avx2.ShiftRightLogicalVariable(left.Item2 ^ sign2, (right.Item2 & Vector128.Create(63L)).AsUInt64()) ^ sign2);
-            }
-            var result = (Vector128.Create(left.Item1.GetElement(0) >> (int)right.Item1.GetElement(0), left.Item1.GetElement(1) >> (int)right.Item1.GetElement(1)), Vector128.Create(left.Item2.GetElement(0) >> (int)right.Item2.GetElement(0), left.Item2.GetElement(1) >> (int)right.Item2.GetElement(1)));
-
-            return result;
+            return Avx2.IsSupported
+                ? (Avx2.ShiftRightLogicalVariable(first.Item1 ^ Vector128.LessThan(first.Item1, Vector128<long>.Zero), second.Item1.AsUInt64() & Vector128.Create(63UL)) ^ Vector128.LessThan(first.Item1, Vector128<long>.Zero), Avx2.ShiftRightLogicalVariable(first.Item2 ^ Vector128.LessThan(first.Item2, Vector128<long>.Zero), second.Item2.AsUInt64() & Vector128.Create(63UL)) ^ Vector128.LessThan(first.Item2, Vector128<long>.Zero))
+                : (Vector128.Create(first.Item1.GetElement(0) >> (int)second.Item1.GetElement(0), first.Item1.GetElement(1) >> (int)second.Item1.GetElement(1)), Vector128.Create(first.Item2.GetElement(0) >> (int)second.Item2.GetElement(0), first.Item2.GetElement(1) >> (int)second.Item2.GetElement(1)));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2086,16 +1780,9 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            if (Avx2.IsSupported)
-                return (
-                    Avx2.ShiftRightLogicalVariable(left.Item1, (right.Item1 & Vector128.Create((ulong)63)).AsUInt64()).AsInt64(),
-                    Avx2.ShiftRightLogicalVariable(left.Item2, (right.Item2 & Vector128.Create((ulong)63)).AsUInt64()).AsInt64());
-            var result = (Vector128.Create(left.Item1.GetElement(0) >> (int)right.Item1.GetElement(0), left.Item1.GetElement(1) >> (int)right.Item1.GetElement(1)), Vector128.Create(left.Item2.GetElement(0) >> (int)right.Item2.GetElement(0), left.Item2.GetElement(1) >> (int)right.Item2.GetElement(1)));
-
-            return CastUToI64(result);
+            return Avx2.IsSupported
+                ? ((Avx2.ShiftRightLogicalVariable(first.Item1.AsUInt64(), second.Item1.AsUInt64() & Vector128.Create(63UL))).AsInt64(), (Avx2.ShiftRightLogicalVariable(first.Item2.AsUInt64(), second.Item2.AsUInt64() & Vector128.Create(63UL))).AsInt64())
+                : ((Vector128.Create(first.Item1.AsUInt64().GetElement(0) >> (int)second.Item1.AsUInt64().GetElement(0), first.Item1.AsUInt64().GetElement(1) >> (int)second.Item1.AsUInt64().GetElement(1))).AsInt64(), (Vector128.Create(first.Item2.AsUInt64().GetElement(0) >> (int)second.Item2.AsUInt64().GetElement(0), first.Item2.AsUInt64().GetElement(1) >> (int)second.Item2.AsUInt64().GetElement(1))).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2103,11 +1790,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = first;
-            var right = second;
-
-            var result = Vector128.Min(left, right);
-            return result;
+            return Vector128.Min(first, second);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2115,11 +1798,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            var result = Vector128.Min(left, right);
-            return CastUToI32(result);
+            return (Vector128.Min(first.AsUInt32(), second.AsUInt32())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2127,11 +1806,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            var result = Vector128.Min(left, right);
-            return CastFToI32(result);
+            return (Vector128.Min(first.AsSingle(), second.AsSingle())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2139,14 +1814,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = first;
-            var right = second;
-
-            var result = (
-                Vector128.Min(left.Item1, right.Item1),
-                Vector128.Min(left.Item2, right.Item2));
-
-            return result;
+            return (Vector128.Min(first.Item1, second.Item1), Vector128.Min(first.Item2, second.Item2));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2154,14 +1822,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result = (
-                Vector128.Min(left.Item1, right.Item1),
-                Vector128.Min(left.Item2, right.Item2));
-
-            return CastUToI64(result);
+            return ((Vector128.Min(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64(), (Vector128.Min(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2169,14 +1830,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result = (
-                Vector128.Min(left.Item1, right.Item1),
-                Vector128.Min(left.Item2, right.Item2));
-
-            return CastFToI64(result);
+            return ((Vector128.Min(first.Item1.AsDouble(), second.Item1.AsDouble())).AsInt64(), (Vector128.Min(first.Item2.AsDouble(), second.Item2.AsDouble())).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2184,11 +1838,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = first;
-            var right = second;
-
-            var result = Vector128.Max(left, right);
-            return result;
+            return Vector128.Max(first, second);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2196,11 +1846,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            var result = Vector128.Max(left, right);
-            return CastUToI32(result);
+            return (Vector128.Max(first.AsUInt32(), second.AsUInt32())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2208,11 +1854,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             Vector128<int> first,
             Vector128<int> second)
         {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            var result = Vector128.Max(left, right);
-            return CastFToI32(result);
+            return (Vector128.Max(first.AsSingle(), second.AsSingle())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2220,14 +1862,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = first;
-            var right = second;
-
-            var result = (
-                Vector128.Max(left.Item1, right.Item1),
-                Vector128.Max(left.Item2, right.Item2));
-
-            return result;
+            return (Vector128.Max(first.Item1, second.Item1), Vector128.Max(first.Item2, second.Item2));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2235,14 +1870,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result = (
-                Vector128.Max(left.Item1, right.Item1),
-                Vector128.Max(left.Item2, right.Item2));
-
-            return CastUToI64(result);
+            return ((Vector128.Max(first.Item1.AsUInt64(), second.Item1.AsUInt64())).AsInt64(), (Vector128.Max(first.Item2.AsUInt64(), second.Item2.AsUInt64())).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2250,14 +1878,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
         {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result = (
-                Vector128.Max(left.Item1, right.Item1),
-                Vector128.Max(left.Item2, right.Item2));
-
-            return CastFToI64(result);
+            return ((Vector128.Max(first.Item1.AsDouble(), second.Item1.AsDouble())).AsInt64(), (Vector128.Max(first.Item2.AsDouble(), second.Item2.AsDouble())).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2613,187 +2234,85 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> MultiplyAddI32(
             Vector128<int> first,
             Vector128<int> second,
-            Vector128<int> third)
-        {
-            var a = first;
-            var b = second;
-            var c = third;
-
-            var result = Vector128.Add(Vector128.Multiply(a, b), c);
-
-            return result;
-        }
+            Vector128<int> third) =>
+            Vector128.Add(Vector128.Multiply(first, second), third);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> MultiplyAddU32(
             Vector128<int> first,
             Vector128<int> second,
-            Vector128<int> third)
-        {
-            var a = CastIToU32(first);
-            var b = CastIToU32(second);
-            var c = CastIToU32(third);
-
-            var result = Vector128.Add(Vector128.Multiply(a, b), c);
-
-            return CastUToI32(result);
-        }
+            Vector128<int> third) =>
+            (Vector128.Add(Vector128.Multiply(first.AsUInt32(), second.AsUInt32()), third.AsUInt32())).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> MultiplyAddF32(
             Vector128<int> first,
             Vector128<int> second,
-            Vector128<int> third)
-        {
-            var a = CastIToF32(first);
-            var b = CastIToF32(second);
-            var c = CastIToF32(third);
-
-            var result = Vector128.FusedMultiplyAdd(a, b, c);
-
-            return CastFToI32(result);
-        }
+            Vector128<int> third) =>
+            (Vector128.FusedMultiplyAdd(first.AsSingle(), second.AsSingle(), third.AsSingle())).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) MultiplyAddI64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second,
-            (Vector128<long>, Vector128<long>) third)
-        {
-            var a = first;
-            var b = second;
-            var c = third;
-
-            var result1 = Vector128.Add(Vector128.Multiply(a.Item1, b.Item1), c.Item1);
-            var result2 = Vector128.Add(Vector128.Multiply(a.Item2, b.Item2), c.Item2);
-
-            return (result1, result2);
-        }
+            (Vector128<long>, Vector128<long>) third) =>
+            (Vector128.Add(Vector128.Multiply(first.Item1, second.Item1), third.Item1), Vector128.Add(Vector128.Multiply(first.Item2, second.Item2), third.Item2));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) MultiplyAddU64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second,
-            (Vector128<long>, Vector128<long>) third)
-        {
-            var a = CastIToU64(first);
-            var b = CastIToU64(second);
-            var c = CastIToU64(third);
-
-            var result1 = Vector128.Add(Vector128.Multiply(a.Item1, b.Item1), c.Item1);
-            var result2 = Vector128.Add(Vector128.Multiply(a.Item2, b.Item2), c.Item2);
-
-            return CastUToI64((result1, result2));
-        }
+            (Vector128<long>, Vector128<long>) third) =>
+            ((Vector128.Add(Vector128.Multiply(first.Item1.AsUInt64(), second.Item1.AsUInt64()), third.Item1.AsUInt64())).AsInt64(), (Vector128.Add(Vector128.Multiply(first.Item2.AsUInt64(), second.Item2.AsUInt64()), third.Item2.AsUInt64())).AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) MultiplyAddF64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second,
-            (Vector128<long>, Vector128<long>) third)
-        {
-            var a = CastIToF64(first);
-            var b = CastIToF64(second);
-            var c = CastIToF64(third);
-
-            var result1 = Vector128.FusedMultiplyAdd(a.Item1, b.Item1, c.Item1);
-            var result2 = Vector128.FusedMultiplyAdd(a.Item2, b.Item2, c.Item2);
-
-            return CastFToI64((result1, result2));
-        }
+            (Vector128<long>, Vector128<long>) third) =>
+            ((Vector128.FusedMultiplyAdd(first.Item1.AsDouble(), second.Item1.AsDouble(), third.Item1.AsDouble())).AsInt64(), (Vector128.FusedMultiplyAdd(first.Item2.AsDouble(), second.Item2.AsDouble(), third.Item2.AsDouble())).AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> MultiplyAddEstimateI32(
             Vector128<int> first,
             Vector128<int> second,
-            Vector128<int> third)
-        {
-            var a = first;
-            var b = second;
-            var c = third;
-
-            var result = Vector128.Add(Vector128.Multiply(a, b), c);
-
-            return result;
-        }
+            Vector128<int> third) =>
+            Vector128.Add(Vector128.Multiply(first, second), third);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> MultiplyAddEstimateU32(
             Vector128<int> first,
             Vector128<int> second,
-            Vector128<int> third)
-        {
-            var a = CastIToU32(first);
-            var b = CastIToU32(second);
-            var c = CastIToU32(third);
-
-            var result = Vector128.Add(Vector128.Multiply(a, b), c);
-
-            return CastUToI32(result);
-        }
+            Vector128<int> third) =>
+            (Vector128.Add(Vector128.Multiply(first.AsUInt32(), second.AsUInt32()), third.AsUInt32())).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> MultiplyAddEstimateF32(
             Vector128<int> first,
             Vector128<int> second,
-            Vector128<int> third)
-        {
-            var a = CastIToF32(first);
-            var b = CastIToF32(second);
-            var c = CastIToF32(third);
-
-            var result = Vector128.MultiplyAddEstimate(a, b, c);
-
-            return CastFToI32(result);
-        }
+            Vector128<int> third) =>
+            (Vector128.MultiplyAddEstimate(first.AsSingle(), second.AsSingle(), third.AsSingle())).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) MultiplyAddEstimateI64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second,
-            (Vector128<long>, Vector128<long>) third)
-        {
-            var a = first;
-            var b = second;
-            var c = third;
-
-            var result1 = Vector128.Add(Vector128.Multiply(a.Item1, b.Item1), c.Item1);
-            var result2 = Vector128.Add(Vector128.Multiply(a.Item2, b.Item2), c.Item2);
-
-            return (result1, result2);
-        }
+            (Vector128<long>, Vector128<long>) third) =>
+            (Vector128.Add(Vector128.Multiply(first.Item1, second.Item1), third.Item1), Vector128.Add(Vector128.Multiply(first.Item2, second.Item2), third.Item2));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) MultiplyAddEstimateU64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second,
-            (Vector128<long>, Vector128<long>) third)
-        {
-            var a = CastIToU64(first);
-            var b = CastIToU64(second);
-            var c = CastIToU64(third);
-
-            var result1 = Vector128.Add(Vector128.Multiply(a.Item1, b.Item1), c.Item1);
-            var result2 = Vector128.Add(Vector128.Multiply(a.Item2, b.Item2), c.Item2);
-
-            return CastUToI64((result1, result2));
-        }
+            (Vector128<long>, Vector128<long>) third) =>
+            ((Vector128.Add(Vector128.Multiply(first.Item1.AsUInt64(), second.Item1.AsUInt64()), third.Item1.AsUInt64())).AsInt64(), (Vector128.Add(Vector128.Multiply(first.Item2.AsUInt64(), second.Item2.AsUInt64()), third.Item2.AsUInt64())).AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) MultiplyAddEstimateF64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second,
-            (Vector128<long>, Vector128<long>) third)
-        {
-            var a = CastIToF64(first);
-            var b = CastIToF64(second);
-            var c = CastIToF64(third);
-
-            var result1 = Vector128.MultiplyAddEstimate(a.Item1, b.Item1, c.Item1);
-            var result2 = Vector128.MultiplyAddEstimate(a.Item2, b.Item2, c.Item2);
-
-            return CastFToI64((result1, result2));
-        }
+            (Vector128<long>, Vector128<long>) third) =>
+            ((Vector128.MultiplyAddEstimate(first.Item1.AsDouble(), second.Item1.AsDouble(), third.Item1.AsDouble())).AsInt64(), (Vector128.MultiplyAddEstimate(first.Item2.AsDouble(), second.Item2.AsDouble(), third.Item2.AsDouble())).AsInt64());
 
 
         private static readonly Dictionary<
@@ -2859,452 +2378,254 @@ namespace ILGPU.Backends.Velocity.Vec128
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareEqualI32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = first;
-            var right = second;
-
-            return Vector128.Equals(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.Equals(first, second).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareEqualU32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            return Vector128.Equals(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.Equals(first.AsUInt32(), second.AsUInt32()).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareEqualF32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            return Vector128.Equals(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.Equals(first.AsSingle(), second.AsSingle()).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareEqualI64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = first;
-            var right = second;
-
-            var result1 =  Vector128.Equals(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.Equals(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.Equals(first.Item1, second.Item1).AsInt32().AsInt64(),
+                Vector128.Equals(first.Item2, second.Item2).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareEqualU64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result1 =  Vector128.Equals(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.Equals(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.Equals(first.Item1.AsUInt64(), second.Item1.AsUInt64()).AsInt32().AsInt64(),
+                Vector128.Equals(first.Item2.AsUInt64(), second.Item2.AsUInt64()).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareEqualF64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result1 =  Vector128.Equals(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.Equals(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.Equals(first.Item1.AsDouble(), second.Item1.AsDouble()).AsInt32().AsInt64(),
+                Vector128.Equals(first.Item2.AsDouble(), second.Item2.AsDouble()).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareNotEqualI32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = first;
-            var right = second;
-
-            return NotI32(Vector128.Equals(left, right).AsInt32());
-        }
+            Vector128<int> second) =>
+            (~Vector128.Equals(first, second).AsInt32());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareNotEqualU32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            return NotI32(Vector128.Equals(left, right).AsInt32());
-        }
+            Vector128<int> second) =>
+            (~Vector128.Equals(first.AsUInt32(), second.AsUInt32()).AsInt32());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareNotEqualF32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            return NotI32(Vector128.Equals(left, right).AsInt32());
-        }
+            Vector128<int> second) =>
+            (~Vector128.Equals(first.AsSingle(), second.AsSingle()).AsInt32());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareNotEqualI64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = first;
-            var right = second;
-
-            var result1 =  NotI32(Vector128.Equals(left.Item1, right.Item1).AsInt32());
-            var result2 =  NotI32(Vector128.Equals(left.Item2, right.Item2).AsInt32());
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                (~Vector128.Equals(first.Item1, second.Item1).AsInt32()).AsInt64(),
+                (~Vector128.Equals(first.Item2, second.Item2).AsInt32()).AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareNotEqualU64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result1 =  NotI32(Vector128.Equals(left.Item1, right.Item1).AsInt32());
-            var result2 =  NotI32(Vector128.Equals(left.Item2, right.Item2).AsInt32());
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                (~Vector128.Equals(first.Item1.AsUInt64(), second.Item1.AsUInt64()).AsInt32()).AsInt64(),
+                (~Vector128.Equals(first.Item2.AsUInt64(), second.Item2.AsUInt64()).AsInt32()).AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareNotEqualF64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result1 =  NotI32(Vector128.Equals(left.Item1, right.Item1).AsInt32());
-            var result2 =  NotI32(Vector128.Equals(left.Item2, right.Item2).AsInt32());
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                (~Vector128.Equals(first.Item1.AsDouble(), second.Item1.AsDouble()).AsInt32()).AsInt64(),
+                (~Vector128.Equals(first.Item2.AsDouble(), second.Item2.AsDouble()).AsInt32()).AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessThanI32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = first;
-            var right = second;
-
-            return Vector128.LessThan(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.LessThan(first, second).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessThanU32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            return Vector128.LessThan(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.LessThan(first.AsUInt32(), second.AsUInt32()).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessThanF32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            return Vector128.LessThan(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.LessThan(first.AsSingle(), second.AsSingle()).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessThanI64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = first;
-            var right = second;
-
-            var result1 =  Vector128.LessThan(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.LessThan(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.LessThan(first.Item1, second.Item1).AsInt32().AsInt64(),
+                Vector128.LessThan(first.Item2, second.Item2).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessThanU64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result1 =  Vector128.LessThan(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.LessThan(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.LessThan(first.Item1.AsUInt64(), second.Item1.AsUInt64()).AsInt32().AsInt64(),
+                Vector128.LessThan(first.Item2.AsUInt64(), second.Item2.AsUInt64()).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessThanF64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result1 =  Vector128.LessThan(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.LessThan(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.LessThan(first.Item1.AsDouble(), second.Item1.AsDouble()).AsInt32().AsInt64(),
+                Vector128.LessThan(first.Item2.AsDouble(), second.Item2.AsDouble()).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessEqualI32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = first;
-            var right = second;
-
-            return Vector128.LessThanOrEqual(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.LessThanOrEqual(first, second).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessEqualU32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            return Vector128.LessThanOrEqual(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.LessThanOrEqual(first.AsUInt32(), second.AsUInt32()).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessEqualF32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            return Vector128.LessThanOrEqual(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.LessThanOrEqual(first.AsSingle(), second.AsSingle()).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessEqualI64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = first;
-            var right = second;
-
-            var result1 =  Vector128.LessThanOrEqual(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.LessThanOrEqual(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.LessThanOrEqual(first.Item1, second.Item1).AsInt32().AsInt64(),
+                Vector128.LessThanOrEqual(first.Item2, second.Item2).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessEqualU64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result1 =  Vector128.LessThanOrEqual(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.LessThanOrEqual(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.LessThanOrEqual(first.Item1.AsUInt64(), second.Item1.AsUInt64()).AsInt32().AsInt64(),
+                Vector128.LessThanOrEqual(first.Item2.AsUInt64(), second.Item2.AsUInt64()).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareLessEqualF64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result1 =  Vector128.LessThanOrEqual(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.LessThanOrEqual(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.LessThanOrEqual(first.Item1.AsDouble(), second.Item1.AsDouble()).AsInt32().AsInt64(),
+                Vector128.LessThanOrEqual(first.Item2.AsDouble(), second.Item2.AsDouble()).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterThanI32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = first;
-            var right = second;
-
-            return Vector128.GreaterThan(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.GreaterThan(first, second).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterThanU32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            return Vector128.GreaterThan(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.GreaterThan(first.AsUInt32(), second.AsUInt32()).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterThanF32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            return Vector128.GreaterThan(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.GreaterThan(first.AsSingle(), second.AsSingle()).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterThanI64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = first;
-            var right = second;
-
-            var result1 =  Vector128.GreaterThan(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.GreaterThan(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.GreaterThan(first.Item1, second.Item1).AsInt32().AsInt64(),
+                Vector128.GreaterThan(first.Item2, second.Item2).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterThanU64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result1 =  Vector128.GreaterThan(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.GreaterThan(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.GreaterThan(first.Item1.AsUInt64(), second.Item1.AsUInt64()).AsInt32().AsInt64(),
+                Vector128.GreaterThan(first.Item2.AsUInt64(), second.Item2.AsUInt64()).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterThanF64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result1 =  Vector128.GreaterThan(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.GreaterThan(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.GreaterThan(first.Item1.AsDouble(), second.Item1.AsDouble()).AsInt32().AsInt64(),
+                Vector128.GreaterThan(first.Item2.AsDouble(), second.Item2.AsDouble()).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterEqualI32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = first;
-            var right = second;
-
-            return Vector128.GreaterThanOrEqual(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.GreaterThanOrEqual(first, second).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterEqualU32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToU32(first);
-            var right = CastIToU32(second);
-
-            return Vector128.GreaterThanOrEqual(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.GreaterThanOrEqual(first.AsUInt32(), second.AsUInt32()).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterEqualF32(
             Vector128<int> first,
-            Vector128<int> second)
-        {
-            var left = CastIToF32(first);
-            var right = CastIToF32(second);
-
-            return Vector128.GreaterThanOrEqual(left, right).AsInt32();
-        }
+            Vector128<int> second) =>
+            Vector128.GreaterThanOrEqual(first.AsSingle(), second.AsSingle()).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterEqualI64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = first;
-            var right = second;
-
-            var result1 =  Vector128.GreaterThanOrEqual(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.GreaterThanOrEqual(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.GreaterThanOrEqual(first.Item1, second.Item1).AsInt32().AsInt64(),
+                Vector128.GreaterThanOrEqual(first.Item2, second.Item2).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterEqualU64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToU64(first);
-            var right = CastIToU64(second);
-
-            var result1 =  Vector128.GreaterThanOrEqual(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.GreaterThanOrEqual(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.GreaterThanOrEqual(first.Item1.AsUInt64(), second.Item1.AsUInt64()).AsInt32().AsInt64(),
+                Vector128.GreaterThanOrEqual(first.Item2.AsUInt64(), second.Item2.AsUInt64()).AsInt32().AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> CompareGreaterEqualF64(
             (Vector128<long>, Vector128<long>) first,
-            (Vector128<long>, Vector128<long>) second)
-        {
-            var left = CastIToF64(first);
-            var right = CastIToF64(second);
-
-            var result1 =  Vector128.GreaterThanOrEqual(left.Item1, right.Item1).AsInt32();
-            var result2 =  Vector128.GreaterThanOrEqual(left.Item2, right.Item2).AsInt32();
-
-            return Vector128.Narrow(result1.AsInt64(), result2.AsInt64());
-        }
+            (Vector128<long>, Vector128<long>) second) =>
+            Vector128.Narrow(
+                Vector128.GreaterThanOrEqual(first.Item1.AsDouble(), second.Item1.AsDouble()).AsInt32().AsInt64(),
+                Vector128.GreaterThanOrEqual(first.Item2.AsDouble(), second.Item2.AsDouble()).AsInt32().AsInt64());
 
         private static readonly Dictionary<
             (CompareKind, VelocityWarpOperationMode, bool),
@@ -3635,8 +2956,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertInt32ToFloat_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.ConvertToSingle(value).AsInt32();
+            return Vector128.ConvertToSingle(warp).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3838,8 +3158,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertUInt32ToFloat_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.ConvertToSingle(value).AsInt32();
+            return Vector128.ConvertToSingle(warp.AsUInt32()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3934,8 +3253,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertFloatToInt32_32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            return Vector128.ConvertToInt32(value).AsInt32();
+            return Vector128.ConvertToInt32(warp.AsSingle()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3960,8 +3278,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertFloatToUInt32_32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            return Vector128.ConvertToUInt32(value).AsInt32();
+            return Vector128.ConvertToUInt32(warp.AsSingle()).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3999,10 +3316,9 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static (Vector128<long>, Vector128<long>) ConvertInt64ToDouble_64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = warp;
             return (
-                Vector128.ConvertToDouble(value.Item1).AsInt64(),
-                Vector128.ConvertToDouble(value.Item2).AsInt64());
+                Vector128.ConvertToDouble(warp.Item1).AsInt64(),
+                Vector128.ConvertToDouble(warp.Item2).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -4023,30 +3339,27 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static (Vector128<long>, Vector128<long>) ConvertUInt64ToDouble_64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToU64(warp);
             return (
-                Vector128.ConvertToDouble(value.Item1).AsInt64(),
-                Vector128.ConvertToDouble(value.Item2).AsInt64());
+                Vector128.ConvertToDouble(warp.Item1.AsUInt64()).AsInt64(),
+                Vector128.ConvertToDouble(warp.Item2.AsUInt64()).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) ConvertDoubleToInt64_64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
             return (
-                Vector128.ConvertToInt64(value.Item1).AsInt64(),
-                Vector128.ConvertToInt64(value.Item2).AsInt64());
+                Vector128.ConvertToInt64(warp.Item1.AsDouble()).AsInt64(),
+                Vector128.ConvertToInt64(warp.Item2.AsDouble()).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static (Vector128<long>, Vector128<long>) ConvertDoubleToUInt64_64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
             return (
-                Vector128.ConvertToUInt64(value.Item1).AsInt64(),
-                Vector128.ConvertToUInt64(value.Item2).AsInt64());
+                Vector128.ConvertToUInt64(warp.Item1.AsDouble()).AsInt64(),
+                Vector128.ConvertToUInt64(warp.Item2.AsDouble()).AsInt64());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -4445,52 +3758,28 @@ namespace ILGPU.Backends.Velocity.Vec128
         #region Vector Convert Operations
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector128<int> Convert64To32I((Vector128<long>, Vector128<long>) warp)
-        {
-            var value = warp;
-            var result = Vector128.Narrow(value.Item1, value.Item2);
-            return result;
-        }
+        internal static Vector128<int> Convert64To32I((Vector128<long>, Vector128<long>) warp) =>
+            Vector128.Narrow(warp.Item1, warp.Item2);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector128<int> Convert64To32U((Vector128<long>, Vector128<long>) warp)
-        {
-            var value = CastIToU64(warp);
-            var result = Vector128.Narrow(value.Item1, value.Item2);
-            return CastUToI32(result);
-        }
+        internal static Vector128<int> Convert64To32U((Vector128<long>, Vector128<long>) warp) =>
+            (Vector128.Narrow(warp.Item1.AsUInt64(), warp.Item2.AsUInt64())).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector128<int> Convert64To32F((Vector128<long>, Vector128<long>) warp)
-        {
-            var value = CastIToF64(warp);
-            var result = Vector128.Narrow(value.Item1, value.Item2);
-            return CastFToI32(result);
-        }
+        internal static Vector128<int> Convert64To32F((Vector128<long>, Vector128<long>) warp) =>
+            (Vector128.Narrow(warp.Item1.AsDouble(), warp.Item2.AsDouble())).AsInt32();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector128<long>, Vector128<long>) Convert32To64I(Vector128<int> warp)
-        {
-            var value = warp;
-            var result = Vector128.Widen(value);
-            return result;
-        }
+        internal static (Vector128<long>, Vector128<long>) Convert32To64I(Vector128<int> warp) =>
+            (Vector128.WidenLower(warp), Vector128.WidenUpper(warp));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector128<long>, Vector128<long>) Convert32To64U(Vector128<int> warp)
-        {
-            var value = CastIToU32(warp);
-            var result = Vector128.Widen(value);
-            return CastUToI64(result);
-        }
+        internal static (Vector128<long>, Vector128<long>) Convert32To64U(Vector128<int> warp) =>
+            ((Vector128.WidenLower(warp.AsUInt32())).AsInt64(), (Vector128.WidenUpper(warp.AsUInt32())).AsInt64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static (Vector128<long>, Vector128<long>) Convert32To64F(Vector128<int> warp)
-        {
-            var value = CastIToF32(warp);
-            var result = Vector128.Widen(value);
-            return CastFToI64(result);
-        }
+        internal static (Vector128<long>, Vector128<long>) Convert32To64F(Vector128<int> warp) =>
+            ((Vector128.WidenLower(warp.AsSingle())).AsInt64(), (Vector128.WidenUpper(warp.AsSingle())).AsInt64());
 
         internal static readonly Dictionary<
             (VelocityWarpOperationMode, bool),
@@ -6749,35 +6038,22 @@ namespace ILGPU.Backends.Velocity.Vec128
         private static readonly Vector128<long> ContiguousOffsets8Lo = Vector128.Create(0L, 8L);
         private static readonly Vector128<long> ContiguousOffsets8Hi = Vector128.Create(16L, 24L);
 
-        // All lanes active and every lane at the same address (a uniform load such as a matrix row element shared by the
-        // warp): one scalar load replaces one load per lane.
+        // Every lane addresses the element after the one of the lane before it. The first parameter is lane 0's address in every lane.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool IsBroadcast(
-            Vector128<int> mask,
-            (Vector128<long>, Vector128<long>) address,
-            out long first)
-        {
-            first = address.Item1.GetElement(0);
-            var start = Vector128.Create(first);
-            return !Vector128.EqualsAny(mask, Vector128<int>.Zero) &&
-                Vector128.EqualsAll(address.Item1, start) &&
-                Vector128.EqualsAll(address.Item2, start);
-        }
+        private static bool IsContiguous4(Vector128<long> first, (Vector128<long>, Vector128<long>) address) =>
+            Vector128.EqualsAll(address.Item1, first + ContiguousOffsets4Lo) &&
+            Vector128.EqualsAll(address.Item2, first + ContiguousOffsets4Hi);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool IsContiguous(
-            Vector128<int> mask,
-            (Vector128<long>, Vector128<long>) address,
-            Vector128<long> offsetsLo,
-            Vector128<long> offsetsHi,
-            out long first)
-        {
-            first = address.Item1.GetElement(0);
-            var start = Vector128.Create(first);
-            return !Vector128.EqualsAny(mask, Vector128<int>.Zero) &&
-                Vector128.EqualsAll(address.Item1, start + offsetsLo) &&
-                Vector128.EqualsAll(address.Item2, start + offsetsHi);
-        }
+        private static bool IsContiguous8(Vector128<long> first, (Vector128<long>, Vector128<long>) address) =>
+            Vector128.EqualsAll(address.Item1, first + ContiguousOffsets8Lo) &&
+            Vector128.EqualsAll(address.Item2, first + ContiguousOffsets8Hi);
+
+        // Every lane has the same address (a uniform load such as a matrix row element shared by the warp): one scalar load replaces one load per lane.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsBroadcast(Vector128<long> first, (Vector128<long>, Vector128<long>) address) =>
+            Vector128.EqualsAll(address.Item1, first) &&
+            Vector128.EqualsAll(address.Item2, first);
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
                     MethodImplOptions.AggressiveInlining)]

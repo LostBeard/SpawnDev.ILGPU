@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Tracing;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using ILGPU;
@@ -25,7 +26,7 @@ public class VelocityVectorCodeTests
         var operations = typeof(Context).Assembly.GetType($"ILGPU.Backends.Velocity.Vec{width}.Vec{width}Operations", throwOnError: true)!;
         MethodInfo Operation(string name) => operations.GetMethod(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
             ?? throw new Exception($"Vec{width}Operations has no {name}");
-        int lanes = Marshal.SizeOf<TVector32>() / sizeof(int);
+        int lanes = Unsafe.SizeOf<TVector32>() / sizeof(int);
         int[] counts = { 0, 1, 7, 31, 32, 33, 62, 63, 64, 65, 100, -1, -32, -33, int.MaxValue, int.MinValue, 16, 5 };
         long[] samples = { 0, 1, -1, 5, -5, int.MaxValue, int.MinValue, long.MaxValue, long.MinValue, 0x123456789ABCDEF, -0x123456789ABCDEF, 0x80000000, 0xFFFFFFFF };
 
