@@ -2,7 +2,7 @@
 
 TJ approved: processor speed for ML comes from Velocity, not from AVX2 written by hand. Tuvok's half is kernels without barriers and with a layout for eight lanes, mine is the generated code.
 
-## Where it stands (Tuvok, Yoda, 56 logical processors, one matrix of 16384 x 4096, median of 15)
+## Where it stands (Tuvok, Yoda, 12 logical processors, one matrix of 16384 x 4096, median of 15)
 | | Q8_0 | Q4_0 |
 |---|---|---|
 | the library's kernel today (six barriers) | 87 ms | 285 ms |
@@ -17,10 +17,10 @@ A launch costs 1.3 to 4.2 us there. So about 17 times lie in the code that Veloc
 3. `Load32` finds out at run time whether the lanes' addresses are consecutive, and if not, whether they are all the same: up to six compares and the mask test for each load. `x[k]` is the second case, so it pays for both.
 4. The loops: a condition becomes two masks, each edge unites and intersects masks, each phi value is merged under the mask, also when all lanes always go the same way.
 
-The inner loop has one consecutive load, four loads of one address, four fused multiply-adds, and nothing in it diverges.
+The inner loop of Q8_0 has one consecutive load, four loads of one address, four fused multiply-adds, and nothing in it diverges. Q4_0's has eight loads of one address for one consecutive load, so point 3 weighs more there.
 
 ## Step 0: measure before building
-`DOTNET_JitDisasm` of the kernel's method, instructions of the inner loop counted by the four points above, and a hand-written C# version that adds them one at a time to `ByHand`. That says which of 1 to 4 is worth what. If the list above is wrong, the plan changes here.
+`DOTNET_JitDisasm` of the kernel's method, instructions of the inner loop counted by the four points above, and a hand-written C# version that adds them one at a time to `ByHand`. Both for Q8_0 and for Q4_0. That says which of 1 to 4 is worth what. If the list above is wrong, the plan changes here.
 
 ## Design
 **An analysis, `VelocityLaneShapes`** (beside `VelocityMasks`), gives every value one of three shapes:
@@ -37,6 +37,7 @@ A fixed point over the blocks, starting optimistic, so that loop counters come o
 - A uniform branch is a real branch: all active lanes go one way, the target gets the block's mask as it is, and the phi values on the edge are plain moves.
 
 **`i / 8` and `i % 8`**: uniform and consecutive only if a warp begins at a multiple of its size. Velocity chooses the group size of implicitly grouped kernels itself, so that can be guaranteed there; it has to be stated by the entry point, not assumed. With 16 lanes `i / 8` stays varying and takes today's path.
+**This can wait**: Tuvok's `InterleavedGroupsImpl` uses an explicit group for eight rows, where `Grid.IdxX` is uniform and `Group.IdxX` consecutive as they stand.
 
 ## What must not break
 - A value of a loop used after it, when lanes leave at different times, is not uniform outside (the loop-closed locals of `CollectLoopLiveOuts` stay).
