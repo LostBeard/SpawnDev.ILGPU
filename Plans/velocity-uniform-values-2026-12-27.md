@@ -36,7 +36,17 @@ How many times the loop by hand each variant takes, median of three runs. Every 
 
 - Addresses and the checks at each load are most of it. Uniform values and consecutive loads (points 1 to 3) come first; the masks bring less than a factor of 2 and come after.
 - Tuvok measured 17 times between Velocity without barriers and by hand, on another processor and with all threads. The parts make 12 to 14 here, so the list explains most of it, not surely all.
-- **This is my rewriting of what the generated code does, not the generated code.** `DOTNET_JitDisasm` of the real kernel on Yoda is still to do, before the analysis is built.
+- **This is my rewriting of what the generated code does, not the generated code.** What that does is below, and it changes the order.
+
+### Second result: the real machine code (12-27, Yoda, .NET 10, `DOTNET_JitDisasm=ILGPULauncher`, `InterleavedImpl` for Q8_0)
+The kernels are compiled with full optimization. Two things cost much that were not on the list:
+- **5. Most operations are calls.** `AddI32`, `FromScalarU32`, `MultiplyAddU64`, `ShlI32`, `Load32` and so on are marked `AggressiveInlining`, but the JIT refuses: **"too many locals"**, 4,096 times in one run of
+  VELGEMV (event MethodJitInliningFailed). It stops inlining in a method with more than 512 locals. Each call passes its vectors through memory: of 767 instructions in the inner loop's range, slow paths included, 323 touch the stack.
+- **6. Shifts are done lane by lane** (`ShlI32`, `ShrI32`: eight `shlx`, with an extract and an insert each), although AVX2 has `vpsllvd`, `vpsravd` and `vpsrlvd`. This kernel has seven for each word.
+- Yoda's processor has AVX-512VL, so `Vector256.Multiply` on `long` is one instruction there (`vpmullq`). Point 2 costs less there than on the EPYC above.
+
+**New order:** first 6 (small and safe), then 5 (the operations without locals of their own, or their intrinsics emitted directly; fewer locals for the values), measure again, and only then the analysis below.
+Both help every Velocity kernel, not only those with uniform values.
 
 ## Design
 **An analysis, `VelocityLaneShapes`** (beside `VelocityMasks`), gives every value one of three shapes:
