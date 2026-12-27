@@ -5,11 +5,12 @@ TJ approved: processor speed for ML comes from Velocity, not from AVX2 written b
 ## Where it stands (Tuvok, Yoda, 12 logical processors, one matrix of 16384 x 4096, median of 15)
 | | Q8_0 | Q4_0 |
 |---|---|---|
-| the library's kernel today (six barriers) | 87 ms | 285 ms |
-| `InterleavedImpl`, no barrier, a lane a row | 36 ms | 30 ms |
-| the same layout by hand in AVX2 | 2.1 ms | 1.8 ms |
+| the library's kernel today (six barriers) | 97 ms | 248 ms |
+| `InterleavedImpl`, no barrier, a lane a row | 37.4 ms | 29.3 ms |
+| `InterleavedGroupsImpl`, the same with a work group for eight rows | 37.9 ms | |
+| the same layout by hand in AVX2 | 2.20 ms | 1.77 ms |
 
-A launch costs 1.3 to 4.2 us there. So about 17 times lie in the code that Velocity makes of `InterleavedImpl`. That kernel (`SpawnDev.ILGPU.ML.DemoConsole/VelocityGemvBench.cs`) is the test case.
+(Second run, 17:05.) A launch costs 1.5 to 2.9 us there, and the form with groups costs nothing measurable. So about 17 times lie in the code that Velocity makes of `InterleavedImpl`. That kernel (`SpawnDev.ILGPU.ML.DemoConsole/VelocityGemvBench.cs`) is the test case.
 
 ## What the generated code does (read in the source, NOT measured yet)
 1. No value is known to be the same in all lanes. The loop counters `b` and `j`, `k`, `group * blocks` and every view's pointer are vectors.
