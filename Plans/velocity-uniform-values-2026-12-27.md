@@ -1,0 +1,49 @@
+# Velocity: values that are the same in every lane (2026-12-27, Data)
+
+TJ approved: processor speed for ML comes from Velocity, not from AVX2 written by hand. Tuvok's half is kernels without barriers and with a layout for eight lanes, mine is the generated code.
+
+## Where it stands (Tuvok, Yoda, 56 logical processors, one matrix of 16384 x 4096, median of 15)
+| | Q8_0 | Q4_0 |
+|---|---|---|
+| the library's kernel today (six barriers) | 87 ms | 285 ms |
+| `InterleavedImpl`, no barrier, a lane a row | 36 ms | 30 ms |
+| the same layout by hand in AVX2 | 2.1 ms | 1.8 ms |
+
+A launch costs 1.3 to 4.2 us there. So about 17 times lie in the code that Velocity makes of `InterleavedImpl`. That kernel (`SpawnDev.ILGPU.ML.DemoConsole/VelocityGemvBench.cs`) is the test case.
+
+## What the generated code does (read in the source, NOT measured yet)
+1. No value is known to be the same in all lanes. The loop counters `b` and `j`, `k`, `group * blocks` and every view's pointer are vectors.
+2. An element address is a 64-bit multiply and add over all lanes: `Vector256.Multiply` on `long`, twice (AVX2 has no such instruction, .NET puts it together from 32-bit ones), for a factor that is 4.
+3. `Load32` finds out at run time whether the lanes' addresses are consecutive, and if not, whether they are all the same: up to six compares and the mask test for each load. `x[k]` is the second case, so it pays for both.
+4. The loops: a condition becomes two masks, each edge unites and intersects masks, each phi value is merged under the mask, also when all lanes always go the same way.
+
+The inner loop has one consecutive load, four loads of one address, four fused multiply-adds, and nothing in it diverges.
+
+## Step 0: measure before building
+`DOTNET_JitDisasm` of the kernel's method, instructions of the inner loop counted by the four points above, and a hand-written C# version that adds them one at a time to `ByHand`. That says which of 1 to 4 is worth what. If the list above is wrong, the plan changes here.
+
+## Design
+**An analysis, `VelocityLaneShapes`** (beside `VelocityMasks`), gives every value one of three shapes:
+- *uniform*: the same in all active lanes. Constants, kernel parameters, the group and grid sizes; an operation whose operands are all uniform; a load from a uniform address; a phi value whose arguments are uniform and whose edges are chosen by uniform branches.
+- *consecutive*: `uniform + lane * constant`. The thread index; sums, differences and products of it with uniform values; element addresses with such an index.
+- *varying*: everything else, as today.
+
+A fixed point over the blocks, starting optimistic, so that loop counters come out uniform.
+
+**Emission**
+- A uniform value lives in a scalar IL local, computed with scalar IL. It is broadcast where a vector is needed.
+- A consecutive address keeps a scalar base. With all lanes active the load is one vector load without any check, otherwise a masked one from the same base (`Avx2.MaskLoad`), and the same for stores.
+- A load from a uniform address is one scalar load and a broadcast.
+- A uniform branch is a real branch: all active lanes go one way, the target gets the block's mask as it is, and the phi values on the edge are plain moves.
+
+**`i / 8` and `i % 8`**: uniform and consecutive only if a warp begins at a multiple of its size. Velocity chooses the group size of implicitly grouped kernels itself, so that can be guaranteed there; it has to be stated by the entry point, not assumed. With 16 lanes `i / 8` stays varying and takes today's path.
+
+## What must not break
+- A value of a loop used after it, when lanes leave at different times, is not uniform outside (the loop-closed locals of `CollectLoopLiveOuts` stay).
+- Scalar integer division throws where the vector form gives a result; so do `int.MinValue / -1` and a load by a block without active lanes. A uniform operation runs only in a block that has active lanes, and division keeps the vector path's rules.
+- Atomics and operations between threads are never uniform, whatever their operands.
+- Barriers: after one, each warp goes on for itself, uniform means "within the warp".
+- The method size limits of the JIT (`velocity-jit-method-budget-2026-11-15.md`): scalar locals make methods smaller, not larger.
+
+## Gates
+Velocity lanes at 128, 256 and 512 bits; the random kernels (they compare with the plain CPU backend); new tests for each rule above, each seen to fail with that rule taken out; ML's processor lane with checksums; `VELGEMV` before and after. Kernels that diverge must not get slower (LocalWork, VP9 loop filter).
