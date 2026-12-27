@@ -22,6 +22,21 @@ The inner loop of Q8_0 has one consecutive load, four loads of one address, four
 ## Step 0: measure before building
 `DOTNET_JitDisasm` of the kernel's method, instructions of the inner loop counted by the four points above, and a hand-written C# version that adds them one at a time to `ByHand`. Both for Q8_0 and for Q4_0. That says which of 1 to 4 is worth what. If the list above is wrong, the plan changes here.
 
+### First result: the parts by hand (12-27, GitHub, AMD EPYC 7763, one thread, Windows / Linux)
+How many times the loop by hand each variant takes, median of three runs. Every variant gives the same bits.
+
+| | Q8_0 | Q4_0 |
+|---|---|---|
+| by hand | 1.0 | 1.0 |
+| points 1 and 2: counters and addresses for each lane | 4.4 / 4.9 | 4.4 / 4.3 |
+| and point 3: the checks at each load | 11.4 / 12.3 | 10.1 / 11.4 |
+| and point 4: masks and merged loop values | 12.9 / 14.5 | 11.8 / 13.0 |
+| point 4 alone, on the loop by hand | 1.7 / 1.8 | 1.8 / 1.8 |
+
+- Addresses and the checks at each load are most of it. Uniform values and consecutive loads (points 1 to 3) come first; the masks bring less than a factor of 2 and come after.
+- Tuvok measured 17 times between Velocity without barriers and by hand, on another processor and with all threads. The parts make 12 to 14 here, so the list explains most of it, not surely all.
+- **This is my rewriting of what the generated code does, not the generated code.** `DOTNET_JitDisasm` of the real kernel on Yoda is still to do, before the analysis is built.
+
 ## Design
 **An analysis, `VelocityLaneShapes`** (beside `VelocityMasks`), gives every value one of three shapes:
 - *uniform*: the same in all active lanes. Constants, kernel parameters, the group and grid sizes; an operation whose operands are all uniform; a load from a uniform address; a phi value whose arguments are uniform and whose edges are chosen by uniform branches.
