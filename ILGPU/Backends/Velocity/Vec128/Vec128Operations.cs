@@ -127,6 +127,17 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static int GetNumberOfActiveLanes(Vector128<int> warp) =>
             -Vector128.Sum(warp);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int FirstLane32(Vector128<int> value) => value.ToScalar();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static long FirstLane64((Vector128<long>, Vector128<long>) value) => value.Item1.ToScalar();
+
+        public static readonly MethodInfo FirstLane32Method =
+            GetMethod(nameof(FirstLane32));
+        public static readonly MethodInfo FirstLane64Method =
+            GetMethod(nameof(FirstLane64));
+
         public static readonly MethodInfo CheckForAnyActiveLaneMethod =
             GetMethod(nameof(CheckForAnyActiveLane));
         public static readonly MethodInfo CheckForNoActiveLaneMethod =

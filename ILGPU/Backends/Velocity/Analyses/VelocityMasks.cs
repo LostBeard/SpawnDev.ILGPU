@@ -229,6 +229,11 @@ namespace ILGPU.Backends.Velocity.Analyses
             return order;
         }
 
+        /// <summary>
+        /// The loops of the method.
+        /// </summary>
+        public Loops<ReversePostOrder, Forwards> Loops => loops;
+
         #endregion
 
         #region Methods
