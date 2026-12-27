@@ -48,6 +48,20 @@ The kernels are compiled with full optimization. Two things cost much that were 
 **New order:** first 6 (small and safe), then 5 (the operations without locals of their own, or their intrinsics emitted directly; fewer locals for the values), measure again, and only then the analysis below.
 Both help every Velocity kernel, not only those with uniform values.
 
+### Third result: points 5 and 6 done, and the multiplication of point 2 (12-27, Yoda, VELGEMV, median of 15)
+| | before | after |
+|---|---|---|
+| Q8_0, the library's kernel today | 85 ms | 59 ms |
+| Q8_0, `InterleavedImpl` | 36 | 4.6 |
+| Q4_0, the library's kernel today | 260 | 140 |
+| Q4_0, `InterleavedQ4Impl` | 30 | 4.4 |
+| by hand | 2.0 / 1.7 | |
+
+- No call in a kernel is refused any more (4,096 before). What took the locals, per access: the pair of vectors that is an address, and its constructor's two arguments, for each of the four operations that made it. A kernel's own values are 90 to 393 locals.
+- 2.3 to 2.6 times are left to the loop by hand. That is what the analysis below can bring for `InterleavedImpl` at most.
+- **To measure again:** a launch of up to 64 threads runs as the kernel's own .NET code (`HostLaunchMaxThreads`), from a time when each operation was a call. A launch of 8 threads, each a loop of 8 with 32 multiplications, now takes 0.9 us vectorized and
+  2.3 us that way. Kernels with branches (VP9 parser) have to be in that measurement.
+
 ## Design
 **An analysis, `VelocityLaneShapes`** (beside `VelocityMasks`), gives every value one of three shapes:
 - *uniform*: the same in all active lanes. Constants, kernel parameters, the group and grid sizes; an operation whose operands are all uniform; a load from a uniform address; a phi value whose arguments are uniform and whose edges are chosen by uniform branches.
