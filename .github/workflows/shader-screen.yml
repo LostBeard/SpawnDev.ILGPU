@@ -117,8 +117,8 @@ jobs:
     - name: Clang
       if: ${{ !cancelled() && startsWith(matrix.kind, 'opencl') }}
       run: |
-        # it calls a method without a body, and a test wants the driver's refusal
-        case ${{ matrix.library }}-${{ matrix.kind }} in suite-opencl) refused=BackendTestBase.UnimplementableCallKernel;; esac
+        # they call methods without a body, and a test wants the driver's refusal (Kernel_CallingAMethodWithoutBody_FailsLoudly)
+        case ${{ matrix.library }}-${{ matrix.kind }} in suite-opencl) refused=BackendTestBase.UnimplementableCallKernel,BackendTestBase.UnimplementableMaxKernel,BackendTestBase.UnimplementableLogKernel,BackendTestBase.UnimplementableDoubleKernel;; esac
         python Scripts/WgslScreen/clang_opencl.py out/new --refused "$refused" | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
     - name: Chrome (Tint or ANGLE)
       if: ${{ !cancelled() && !startsWith(matrix.kind, 'ptx') && !startsWith(matrix.kind, 'opencl') }}
