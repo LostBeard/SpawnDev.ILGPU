@@ -72,6 +72,15 @@ string GetCastXToI64(string prefix, string variable) =>
 var warpType32 = GetWarpTypeName32("int");
 var warpType64 = GetWarpTypeName64("long");
 string inliningAttribute = "AggressiveInlining";
+// The JIT inlines nothing more into a method once that has 512 locals, and a kernel is one method: from then on each addition of it is a call that passes its vectors through memory. An access lane by
+// lane brings two or three locals for each lane, so with 8 lanes and more it is a method of its own.
+string lanesAttribute = warpSize >= 8 ? "NoInlining" : inliningAttribute;
+// The instruction set and the method that shift each lane by its own count; null: there is none for this width.
+(string Isa, string Method) GetVectorShift(string opName, string prefix, bool is64Bit) =>
+    opName != "Shl" && opName != "Shr" ? (null, null) :
+    (vecBits == 512 ? "Avx512F" : "Avx2",
+        opName == "Shl" ? "ShiftLeftLogicalVariable" : prefix != "I" ? "ShiftRightLogicalVariable" :
+        is64Bit && vecBits < 512 ? null : "ShiftRightArithmeticVariable");
 #>
 using ILGPU.IR.Values;
 using ILGPU.Util;
@@ -84,6 +93,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 
 // ReSharper disable ArrangeMethodOrOperatorBody
 // ReSharper disable RedundantCast
@@ -501,6 +511,12 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#          } else if (velocity == null) { #>
             var result = <#= op.GetOpOrCall(isBool: false, "left", "right") #>;
 <#          } else if (velocity.SoftwareEmulation) { #>
+<#              var (isa, shift) = GetVectorShift(op.Name, prefix, false); #>
+<#              if (isa != null) { #>
+            // C# takes the count modulo 32, the instruction shifts everything out from 32 on
+            if (<#= isa #>.IsSupported)
+                return <#= isa #>.<#= shift #>(left, (right & <#= vecName #>.Create((<#= typeName #>)31)).AsUInt32()).AsInt32();
+<#              } #>
             var result = <#= Create32(i => velocity.GetImplementation(op, i, "left", "right")) #>;
 <#          } else { #>
             var result = <#= velocity.GetImplementation(op, null, "left", "right") #>;
@@ -528,6 +544,25 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
                 <#= op.GetOpOrCall(isBool: false, "left.Item1", "right.Item1") #>,
                 <#= op.GetOpOrCall(isBool: false, "left.Item2", "right.Item2") #>);
 <#          } else if (velocity.SoftwareEmulation) { #>
+<#              var (isa, shift) = GetVectorShift(op.Name, prefix, true); #>
+<#              if (isa != null) { #>
+<#                  if (shift == null) { #>
+            // AVX2 has no arithmetic shift of 64 bit lanes: the bits of a negative value are flipped before and after a logical one
+            if (<#= isa #>.IsSupported)
+            {
+                var sign1 = <#= vecName #>.LessThan(left.Item1, <#= vecName #><long>.Zero);
+                var sign2 = <#= vecName #>.LessThan(left.Item2, <#= vecName #><long>.Zero);
+                return (
+                    <#= isa #>.ShiftRightLogicalVariable(left.Item1 ^ sign1, (right.Item1 & <#= vecName #>.Create(63L)).AsUInt64()) ^ sign1,
+                    <#= isa #>.ShiftRightLogicalVariable(left.Item2 ^ sign2, (right.Item2 & <#= vecName #>.Create(63L)).AsUInt64()) ^ sign2);
+            }
+<#                  } else { #>
+            if (<#= isa #>.IsSupported)
+                return (
+                    <#= isa #>.<#= shift #>(left.Item1, (right.Item1 & <#= vecName #>.Create((<#= typeName #>)63)).AsUInt64()).AsInt64(),
+                    <#= isa #>.<#= shift #>(left.Item2, (right.Item2 & <#= vecName #>.Create((<#= typeName #>)63)).AsUInt64()).AsInt64());
+<#                  } #>
+<#              } #>
             var result = <#= Create64(i => velocity.GetImplementation(op, i % half, i < half ? "left.Item1" : "left.Item2", i < half ? "right.Item1" : "right.Item2")) #>;
 <#          } else { #>
             var result = (
@@ -871,7 +906,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 
         #region Atomic Operations
 
-        [MethodImpl(MethodImplOptions.<#= inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= lanesAttribute #>)]
         internal static unsafe <#= warpType32 #> AtomicCompareExchange32(
             <#= warpType32 #> mask,
             <#= warpType64 #> target,
@@ -897,7 +932,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         public static readonly MethodInfo AtomicCompareExchange32Method =
             GetMethod(nameof(AtomicCompareExchange32));
 
-        [MethodImpl(MethodImplOptions.<#= inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= lanesAttribute #>)]
         internal static unsafe <#= warpType64 #> AtomicCompareExchange64(
             <#= warpType32 #> mask,
             <#= warpType64 #> target,
@@ -927,7 +962,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#      foreach (var (_, prefix, typeName, _) in ImplementationTypes32) { #>
 <#          var targetPrefix = isBinary ? "U" : prefix; #>
 <#          var targetTypeName = isBinary ? "uint" : typeName; #>
-        [MethodImpl(MethodImplOptions.<#= inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= lanesAttribute #>)]
         internal static unsafe <#= warpType32 #> Atomic<#= op #><#= prefix #>32(
             <#= warpType32 #> mask,
             <#= warpType64 #> target,
@@ -955,7 +990,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#      foreach (var (_, prefix, typeName, _) in ImplementationTypes64) { #>
 <#          var targetPrefix = isBinary ? "U" : prefix; #>
 <#          var targetTypeName = isBinary ? "ulong" : typeName; #>
-        [MethodImpl(MethodImplOptions.<#= inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= lanesAttribute #>)]
         internal static unsafe <#= warpType64 #> Atomic<#= op #><#= prefix #>64(
             <#= warpType32 #> mask,
             <#= warpType64 #> target,
@@ -1247,7 +1282,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.<#= inliningAttribute #>)]
+                    MethodImplOptions.<#= lanesAttribute #>)]
         internal static unsafe <#= warpType32 #> Load8(
             <#= warpType32 #> mask,
             <#= warpType64 #> address)
@@ -1264,7 +1299,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.<#= inliningAttribute #>)]
+                    MethodImplOptions.<#= lanesAttribute #>)]
         internal static unsafe <#= warpType32 #> Load16(
             <#= warpType32 #> mask,
             <#= warpType64 #> address)
@@ -1291,6 +1326,15 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
                 return <#= vecName #>.Load((int*)first);
             if (IsBroadcast(mask, address, out first))
                 return <#= vecName #>.Create(*(int*)first);
+            return Load32Lanes(mask, address);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= lanesAttribute #>)]
+        private static unsafe <#= warpType32 #> Load32Lanes(
+            <#= warpType32 #> mask,
+            <#= warpType64 #> address)
+        {
 <# } #>
 <# for (int i = 0; i < warpSize; ++i) { #>
             int mask<#= i #> = mask.GetElement(<#= i #>);
@@ -1317,6 +1361,15 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
                 var v = <#= vecName #>.Create(*(long*)first);
                 return (v, v);
             }
+            return Load64Lanes(mask, address);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= lanesAttribute #>)]
+        private static unsafe <#= warpType64 #> Load64Lanes(
+            <#= warpType32 #> mask,
+            <#= warpType64 #> address)
+        {
 <# } #>
 <# for (int i = 0; i < warpSize; ++i) { #>
             int mask<#= i #> = mask.GetElement(<#= i #>);
@@ -1330,7 +1383,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.<#= inliningAttribute #>)]
+                    MethodImplOptions.<#= lanesAttribute #>)]
         internal static unsafe void Store8(
             <#= warpType32 #> mask,
             <#= warpType64 #> address,
@@ -1352,7 +1405,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.<#= inliningAttribute #>)]
+                    MethodImplOptions.<#= lanesAttribute #>)]
         internal static unsafe void Store16(
             <#= warpType32 #> mask,
             <#= warpType64 #> address,
@@ -1386,6 +1439,16 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
                 value.Store((int*)first);
                 return;
             }
+            Store32Lanes(mask, address, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= lanesAttribute #>)]
+        private static unsafe void Store32Lanes(
+            <#= warpType32 #> mask,
+            <#= warpType64 #> address,
+            <#= warpType32 #> value)
+        {
 <# } #>
 <# for (int i = 0; i < warpSize; ++i) { #>
             int mask<#= i #> = mask.GetElement(<#= i #>);
@@ -1416,6 +1479,16 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
                 value.Item2.Store((long*)first + <#= half #>);
                 return;
             }
+            Store64Lanes(mask, address, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= lanesAttribute #>)]
+        private static unsafe void Store64Lanes(
+            <#= warpType32 #> mask,
+            <#= warpType64 #> address,
+            <#= warpType64 #> value)
+        {
 <# } #>
 <# for (int i = 0; i < warpSize; ++i) { #>
             int mask<#= i #> = mask.GetElement(<#= i #>);

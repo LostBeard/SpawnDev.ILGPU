@@ -43,6 +43,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 
 // ReSharper disable ArrangeMethodOrOperatorBody
 // ReSharper disable RedundantCast
@@ -1972,6 +1973,9 @@ namespace ILGPU.Backends.Velocity.Vec128
             var left = first;
             var right = second;
 
+            // C# takes the count modulo 32, the instruction shifts everything out from 32 on
+            if (Avx2.IsSupported)
+                return Avx2.ShiftLeftLogicalVariable(left, (right & Vector128.Create((int)31)).AsUInt32()).AsInt32();
             var result = Vector128.Create(left.GetElement(0) << (int)right.GetElement(0), left.GetElement(1) << (int)right.GetElement(1), left.GetElement(2) << (int)right.GetElement(2), left.GetElement(3) << (int)right.GetElement(3));
             return result;
         }
@@ -1984,6 +1988,9 @@ namespace ILGPU.Backends.Velocity.Vec128
             var left = CastIToU32(first);
             var right = CastIToU32(second);
 
+            // C# takes the count modulo 32, the instruction shifts everything out from 32 on
+            if (Avx2.IsSupported)
+                return Avx2.ShiftLeftLogicalVariable(left, (right & Vector128.Create((uint)31)).AsUInt32()).AsInt32();
             var result = Vector128.Create(left.GetElement(0) << (int)right.GetElement(0), left.GetElement(1) << (int)right.GetElement(1), left.GetElement(2) << (int)right.GetElement(2), left.GetElement(3) << (int)right.GetElement(3));
             return CastUToI32(result);
         }
@@ -1996,6 +2003,10 @@ namespace ILGPU.Backends.Velocity.Vec128
             var left = first;
             var right = second;
 
+            if (Avx2.IsSupported)
+                return (
+                    Avx2.ShiftLeftLogicalVariable(left.Item1, (right.Item1 & Vector128.Create((long)63)).AsUInt64()).AsInt64(),
+                    Avx2.ShiftLeftLogicalVariable(left.Item2, (right.Item2 & Vector128.Create((long)63)).AsUInt64()).AsInt64());
             var result = (Vector128.Create(left.Item1.GetElement(0) << (int)right.Item1.GetElement(0), left.Item1.GetElement(1) << (int)right.Item1.GetElement(1)), Vector128.Create(left.Item2.GetElement(0) << (int)right.Item2.GetElement(0), left.Item2.GetElement(1) << (int)right.Item2.GetElement(1)));
 
             return result;
@@ -2009,6 +2020,10 @@ namespace ILGPU.Backends.Velocity.Vec128
             var left = CastIToU64(first);
             var right = CastIToU64(second);
 
+            if (Avx2.IsSupported)
+                return (
+                    Avx2.ShiftLeftLogicalVariable(left.Item1, (right.Item1 & Vector128.Create((ulong)63)).AsUInt64()).AsInt64(),
+                    Avx2.ShiftLeftLogicalVariable(left.Item2, (right.Item2 & Vector128.Create((ulong)63)).AsUInt64()).AsInt64());
             var result = (Vector128.Create(left.Item1.GetElement(0) << (int)right.Item1.GetElement(0), left.Item1.GetElement(1) << (int)right.Item1.GetElement(1)), Vector128.Create(left.Item2.GetElement(0) << (int)right.Item2.GetElement(0), left.Item2.GetElement(1) << (int)right.Item2.GetElement(1)));
 
             return CastUToI64(result);
@@ -2022,6 +2037,9 @@ namespace ILGPU.Backends.Velocity.Vec128
             var left = first;
             var right = second;
 
+            // C# takes the count modulo 32, the instruction shifts everything out from 32 on
+            if (Avx2.IsSupported)
+                return Avx2.ShiftRightArithmeticVariable(left, (right & Vector128.Create((int)31)).AsUInt32()).AsInt32();
             var result = Vector128.Create(left.GetElement(0) >> (int)right.GetElement(0), left.GetElement(1) >> (int)right.GetElement(1), left.GetElement(2) >> (int)right.GetElement(2), left.GetElement(3) >> (int)right.GetElement(3));
             return result;
         }
@@ -2034,6 +2052,9 @@ namespace ILGPU.Backends.Velocity.Vec128
             var left = CastIToU32(first);
             var right = CastIToU32(second);
 
+            // C# takes the count modulo 32, the instruction shifts everything out from 32 on
+            if (Avx2.IsSupported)
+                return Avx2.ShiftRightLogicalVariable(left, (right & Vector128.Create((uint)31)).AsUInt32()).AsInt32();
             var result = Vector128.Create(left.GetElement(0) >> (int)right.GetElement(0), left.GetElement(1) >> (int)right.GetElement(1), left.GetElement(2) >> (int)right.GetElement(2), left.GetElement(3) >> (int)right.GetElement(3));
             return CastUToI32(result);
         }
@@ -2046,6 +2067,15 @@ namespace ILGPU.Backends.Velocity.Vec128
             var left = first;
             var right = second;
 
+            // AVX2 has no arithmetic shift of 64 bit lanes: the bits of a negative value are flipped before and after a logical one
+            if (Avx2.IsSupported)
+            {
+                var sign1 = Vector128.LessThan(left.Item1, Vector128<long>.Zero);
+                var sign2 = Vector128.LessThan(left.Item2, Vector128<long>.Zero);
+                return (
+                    Avx2.ShiftRightLogicalVariable(left.Item1 ^ sign1, (right.Item1 & Vector128.Create(63L)).AsUInt64()) ^ sign1,
+                    Avx2.ShiftRightLogicalVariable(left.Item2 ^ sign2, (right.Item2 & Vector128.Create(63L)).AsUInt64()) ^ sign2);
+            }
             var result = (Vector128.Create(left.Item1.GetElement(0) >> (int)right.Item1.GetElement(0), left.Item1.GetElement(1) >> (int)right.Item1.GetElement(1)), Vector128.Create(left.Item2.GetElement(0) >> (int)right.Item2.GetElement(0), left.Item2.GetElement(1) >> (int)right.Item2.GetElement(1)));
 
             return result;
@@ -2059,6 +2089,10 @@ namespace ILGPU.Backends.Velocity.Vec128
             var left = CastIToU64(first);
             var right = CastIToU64(second);
 
+            if (Avx2.IsSupported)
+                return (
+                    Avx2.ShiftRightLogicalVariable(left.Item1, (right.Item1 & Vector128.Create((ulong)63)).AsUInt64()).AsInt64(),
+                    Avx2.ShiftRightLogicalVariable(left.Item2, (right.Item2 & Vector128.Create((ulong)63)).AsUInt64()).AsInt64());
             var result = (Vector128.Create(left.Item1.GetElement(0) >> (int)right.Item1.GetElement(0), left.Item1.GetElement(1) >> (int)right.Item1.GetElement(1)), Vector128.Create(left.Item2.GetElement(0) >> (int)right.Item2.GetElement(0), left.Item2.GetElement(1) >> (int)right.Item2.GetElement(1)));
 
             return CastUToI64(result);

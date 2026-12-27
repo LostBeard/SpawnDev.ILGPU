@@ -43,6 +43,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 
 // ReSharper disable ArrangeMethodOrOperatorBody
 // ReSharper disable RedundantCast
@@ -1972,6 +1973,9 @@ namespace ILGPU.Backends.Velocity.Vec256
             var left = first;
             var right = second;
 
+            // C# takes the count modulo 32, the instruction shifts everything out from 32 on
+            if (Avx2.IsSupported)
+                return Avx2.ShiftLeftLogicalVariable(left, (right & Vector256.Create((int)31)).AsUInt32()).AsInt32();
             var result = Vector256.Create(left.GetElement(0) << (int)right.GetElement(0), left.GetElement(1) << (int)right.GetElement(1), left.GetElement(2) << (int)right.GetElement(2), left.GetElement(3) << (int)right.GetElement(3), left.GetElement(4) << (int)right.GetElement(4), left.GetElement(5) << (int)right.GetElement(5), left.GetElement(6) << (int)right.GetElement(6), left.GetElement(7) << (int)right.GetElement(7));
             return result;
         }
@@ -1984,6 +1988,9 @@ namespace ILGPU.Backends.Velocity.Vec256
             var left = CastIToU32(first);
             var right = CastIToU32(second);
 
+            // C# takes the count modulo 32, the instruction shifts everything out from 32 on
+            if (Avx2.IsSupported)
+                return Avx2.ShiftLeftLogicalVariable(left, (right & Vector256.Create((uint)31)).AsUInt32()).AsInt32();
             var result = Vector256.Create(left.GetElement(0) << (int)right.GetElement(0), left.GetElement(1) << (int)right.GetElement(1), left.GetElement(2) << (int)right.GetElement(2), left.GetElement(3) << (int)right.GetElement(3), left.GetElement(4) << (int)right.GetElement(4), left.GetElement(5) << (int)right.GetElement(5), left.GetElement(6) << (int)right.GetElement(6), left.GetElement(7) << (int)right.GetElement(7));
             return CastUToI32(result);
         }
@@ -1996,6 +2003,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             var left = first;
             var right = second;
 
+            if (Avx2.IsSupported)
+                return (
+                    Avx2.ShiftLeftLogicalVariable(left.Item1, (right.Item1 & Vector256.Create((long)63)).AsUInt64()).AsInt64(),
+                    Avx2.ShiftLeftLogicalVariable(left.Item2, (right.Item2 & Vector256.Create((long)63)).AsUInt64()).AsInt64());
             var result = (Vector256.Create(left.Item1.GetElement(0) << (int)right.Item1.GetElement(0), left.Item1.GetElement(1) << (int)right.Item1.GetElement(1), left.Item1.GetElement(2) << (int)right.Item1.GetElement(2), left.Item1.GetElement(3) << (int)right.Item1.GetElement(3)), Vector256.Create(left.Item2.GetElement(0) << (int)right.Item2.GetElement(0), left.Item2.GetElement(1) << (int)right.Item2.GetElement(1), left.Item2.GetElement(2) << (int)right.Item2.GetElement(2), left.Item2.GetElement(3) << (int)right.Item2.GetElement(3)));
 
             return result;
@@ -2009,6 +2020,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             var left = CastIToU64(first);
             var right = CastIToU64(second);
 
+            if (Avx2.IsSupported)
+                return (
+                    Avx2.ShiftLeftLogicalVariable(left.Item1, (right.Item1 & Vector256.Create((ulong)63)).AsUInt64()).AsInt64(),
+                    Avx2.ShiftLeftLogicalVariable(left.Item2, (right.Item2 & Vector256.Create((ulong)63)).AsUInt64()).AsInt64());
             var result = (Vector256.Create(left.Item1.GetElement(0) << (int)right.Item1.GetElement(0), left.Item1.GetElement(1) << (int)right.Item1.GetElement(1), left.Item1.GetElement(2) << (int)right.Item1.GetElement(2), left.Item1.GetElement(3) << (int)right.Item1.GetElement(3)), Vector256.Create(left.Item2.GetElement(0) << (int)right.Item2.GetElement(0), left.Item2.GetElement(1) << (int)right.Item2.GetElement(1), left.Item2.GetElement(2) << (int)right.Item2.GetElement(2), left.Item2.GetElement(3) << (int)right.Item2.GetElement(3)));
 
             return CastUToI64(result);
@@ -2022,6 +2037,9 @@ namespace ILGPU.Backends.Velocity.Vec256
             var left = first;
             var right = second;
 
+            // C# takes the count modulo 32, the instruction shifts everything out from 32 on
+            if (Avx2.IsSupported)
+                return Avx2.ShiftRightArithmeticVariable(left, (right & Vector256.Create((int)31)).AsUInt32()).AsInt32();
             var result = Vector256.Create(left.GetElement(0) >> (int)right.GetElement(0), left.GetElement(1) >> (int)right.GetElement(1), left.GetElement(2) >> (int)right.GetElement(2), left.GetElement(3) >> (int)right.GetElement(3), left.GetElement(4) >> (int)right.GetElement(4), left.GetElement(5) >> (int)right.GetElement(5), left.GetElement(6) >> (int)right.GetElement(6), left.GetElement(7) >> (int)right.GetElement(7));
             return result;
         }
@@ -2034,6 +2052,9 @@ namespace ILGPU.Backends.Velocity.Vec256
             var left = CastIToU32(first);
             var right = CastIToU32(second);
 
+            // C# takes the count modulo 32, the instruction shifts everything out from 32 on
+            if (Avx2.IsSupported)
+                return Avx2.ShiftRightLogicalVariable(left, (right & Vector256.Create((uint)31)).AsUInt32()).AsInt32();
             var result = Vector256.Create(left.GetElement(0) >> (int)right.GetElement(0), left.GetElement(1) >> (int)right.GetElement(1), left.GetElement(2) >> (int)right.GetElement(2), left.GetElement(3) >> (int)right.GetElement(3), left.GetElement(4) >> (int)right.GetElement(4), left.GetElement(5) >> (int)right.GetElement(5), left.GetElement(6) >> (int)right.GetElement(6), left.GetElement(7) >> (int)right.GetElement(7));
             return CastUToI32(result);
         }
@@ -2046,6 +2067,15 @@ namespace ILGPU.Backends.Velocity.Vec256
             var left = first;
             var right = second;
 
+            // AVX2 has no arithmetic shift of 64 bit lanes: the bits of a negative value are flipped before and after a logical one
+            if (Avx2.IsSupported)
+            {
+                var sign1 = Vector256.LessThan(left.Item1, Vector256<long>.Zero);
+                var sign2 = Vector256.LessThan(left.Item2, Vector256<long>.Zero);
+                return (
+                    Avx2.ShiftRightLogicalVariable(left.Item1 ^ sign1, (right.Item1 & Vector256.Create(63L)).AsUInt64()) ^ sign1,
+                    Avx2.ShiftRightLogicalVariable(left.Item2 ^ sign2, (right.Item2 & Vector256.Create(63L)).AsUInt64()) ^ sign2);
+            }
             var result = (Vector256.Create(left.Item1.GetElement(0) >> (int)right.Item1.GetElement(0), left.Item1.GetElement(1) >> (int)right.Item1.GetElement(1), left.Item1.GetElement(2) >> (int)right.Item1.GetElement(2), left.Item1.GetElement(3) >> (int)right.Item1.GetElement(3)), Vector256.Create(left.Item2.GetElement(0) >> (int)right.Item2.GetElement(0), left.Item2.GetElement(1) >> (int)right.Item2.GetElement(1), left.Item2.GetElement(2) >> (int)right.Item2.GetElement(2), left.Item2.GetElement(3) >> (int)right.Item2.GetElement(3)));
 
             return result;
@@ -2059,6 +2089,10 @@ namespace ILGPU.Backends.Velocity.Vec256
             var left = CastIToU64(first);
             var right = CastIToU64(second);
 
+            if (Avx2.IsSupported)
+                return (
+                    Avx2.ShiftRightLogicalVariable(left.Item1, (right.Item1 & Vector256.Create((ulong)63)).AsUInt64()).AsInt64(),
+                    Avx2.ShiftRightLogicalVariable(left.Item2, (right.Item2 & Vector256.Create((ulong)63)).AsUInt64()).AsInt64());
             var result = (Vector256.Create(left.Item1.GetElement(0) >> (int)right.Item1.GetElement(0), left.Item1.GetElement(1) >> (int)right.Item1.GetElement(1), left.Item1.GetElement(2) >> (int)right.Item1.GetElement(2), left.Item1.GetElement(3) >> (int)right.Item1.GetElement(3)), Vector256.Create(left.Item2.GetElement(0) >> (int)right.Item2.GetElement(0), left.Item2.GetElement(1) >> (int)right.Item2.GetElement(1), left.Item2.GetElement(2) >> (int)right.Item2.GetElement(2), left.Item2.GetElement(3) >> (int)right.Item2.GetElement(3)));
 
             return CastUToI64(result);
@@ -4496,7 +4530,7 @@ namespace ILGPU.Backends.Velocity.Vec256
 
         #region Atomic Operations
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicCompareExchange32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -4581,7 +4615,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         public static readonly MethodInfo AtomicCompareExchange32Method =
             GetMethod(nameof(AtomicCompareExchange32));
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicCompareExchange64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -4666,7 +4700,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         public static readonly MethodInfo AtomicCompareExchange64Method =
             GetMethod(nameof(AtomicCompareExchange64));
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicExchangeI32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -4740,7 +4774,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicExchangeU32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -4814,7 +4848,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI32(Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicExchangeF32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -4889,7 +4923,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicExchangeI64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -4963,7 +4997,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return (Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicExchangeU64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5037,7 +5071,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicExchangeF64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5111,7 +5145,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastFToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicAddI32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5185,7 +5219,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicAddU32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5259,7 +5293,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI32(Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicAddF32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5334,7 +5368,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicAddI64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5408,7 +5442,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return (Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicAddU64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5482,7 +5516,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicAddF64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5556,7 +5590,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastFToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicMaxI32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5630,7 +5664,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicMaxU32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5704,7 +5738,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI32(Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicMaxF32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5779,7 +5813,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicMaxI64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5853,7 +5887,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return (Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicMaxU64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -5927,7 +5961,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicMaxF64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6001,7 +6035,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastFToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicMinI32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6075,7 +6109,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicMinU32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6149,7 +6183,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI32(Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicMinF32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6224,7 +6258,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicMinI64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6298,7 +6332,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return (Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicMinU64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6372,7 +6406,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicMinF64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6446,7 +6480,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastFToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicAndI32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6520,7 +6554,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI32(Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicAndU32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6594,7 +6628,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI32(Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicAndF32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6669,7 +6703,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicAndI64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6743,7 +6777,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicAndU64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6817,7 +6851,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicAndF64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6891,7 +6925,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicOrI32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -6965,7 +6999,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI32(Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicOrU32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -7039,7 +7073,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI32(Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicOrF32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -7114,7 +7148,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicOrI64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -7188,7 +7222,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicOrU64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -7262,7 +7296,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicOrF64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -7336,7 +7370,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicXorI32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -7410,7 +7444,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI32(Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicXorU32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -7484,7 +7518,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI32(Vector256.Create(result0, result1, result2, result3, result4, result5, result6, result7));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> AtomicXorF32(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -7559,7 +7593,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicXorI64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -7633,7 +7667,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicXorU64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -7707,7 +7741,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             return CastUToI64((Vector256.Create(result0, result1, result2, result3), Vector256.Create(result4, result5, result6, result7)));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe (Vector256<long>, Vector256<long>) AtomicXorF64(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) target,
@@ -8162,7 +8196,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.AggressiveInlining)]
+                    MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> Load8(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) address)
@@ -8203,7 +8237,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.AggressiveInlining)]
+                    MethodImplOptions.NoInlining)]
         internal static unsafe Vector256<int> Load16(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) address)
@@ -8253,6 +8287,15 @@ namespace ILGPU.Backends.Velocity.Vec256
                 return Vector256.Load((int*)first);
             if (IsBroadcast(mask, address, out first))
                 return Vector256.Create(*(int*)first);
+            return Load32Lanes(mask, address);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static unsafe Vector256<int> Load32Lanes(
+            Vector256<int> mask,
+            (Vector256<long>, Vector256<long>) address)
+        {
             int mask0 = mask.GetElement(0);
             int mask1 = mask.GetElement(1);
             int mask2 = mask.GetElement(2);
@@ -8301,6 +8344,15 @@ namespace ILGPU.Backends.Velocity.Vec256
                 var v = Vector256.Create(*(long*)first);
                 return (v, v);
             }
+            return Load64Lanes(mask, address);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static unsafe (Vector256<long>, Vector256<long>) Load64Lanes(
+            Vector256<int> mask,
+            (Vector256<long>, Vector256<long>) address)
+        {
             int mask0 = mask.GetElement(0);
             int mask1 = mask.GetElement(1);
             int mask2 = mask.GetElement(2);
@@ -8337,7 +8389,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.AggressiveInlining)]
+                    MethodImplOptions.NoInlining)]
         internal static unsafe void Store8(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) address,
@@ -8386,7 +8438,7 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.AggressiveInlining)]
+                    MethodImplOptions.NoInlining)]
         internal static unsafe void Store16(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) address,
@@ -8446,6 +8498,16 @@ namespace ILGPU.Backends.Velocity.Vec256
                 value.Store((int*)first);
                 return;
             }
+            Store32Lanes(mask, address, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static unsafe void Store32Lanes(
+            Vector256<int> mask,
+            (Vector256<long>, Vector256<long>) address,
+            Vector256<int> value)
+        {
             int mask0 = mask.GetElement(0);
             int mask1 = mask.GetElement(1);
             int mask2 = mask.GetElement(2);
@@ -8501,6 +8563,16 @@ namespace ILGPU.Backends.Velocity.Vec256
                 value.Item2.Store((long*)first + 4);
                 return;
             }
+            Store64Lanes(mask, address, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static unsafe void Store64Lanes(
+            Vector256<int> mask,
+            (Vector256<long>, Vector256<long>) address,
+            (Vector256<long>, Vector256<long>) value)
+        {
             int mask0 = mask.GetElement(0);
             int mask1 = mask.GetElement(1);
             int mask2 = mask.GetElement(2);
