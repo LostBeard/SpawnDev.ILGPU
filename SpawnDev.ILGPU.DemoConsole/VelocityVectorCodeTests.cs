@@ -185,7 +185,7 @@ public class VelocityVectorCodeTests
     sealed class KernelTierListener : EventListener
     {
         const EventKeywords Jit = (EventKeywords)0x10;
-        public readonly ConcurrentQueue<int> Tiers = new();
+        public readonly ConcurrentQueue<(int Tier, uint Bytes)> Kernels = new();
 
         protected override void OnEventSourceCreated(EventSource source)
         {
@@ -196,8 +196,8 @@ public class VelocityVectorCodeTests
         {
             if (e.EventName?.StartsWith("MethodLoadVerbose") != true || e.PayloadNames == null) return;
             string Field(string name) => e.Payload![e.PayloadNames.IndexOf(name)]?.ToString() ?? "";
-            if (Field("MethodNamespace") == "dynamicClass" && Field("MethodSignature").Contains("VelocityGroupExecutionContext"))
-                Tiers.Enqueue((int)(uint.Parse(Field("MethodFlags")) >> 7) & 7);
+            if (Field("MethodNamespace") == "dynamicClass" && Field("MethodName") == "ILGPULauncher")
+                Kernels.Enqueue(((int)(uint.Parse(Field("MethodFlags")) >> 7) & 7, uint.Parse(Field("MethodSize"))));
         }
     }
 
@@ -255,9 +255,12 @@ public class VelocityVectorCodeTests
             if (!(Math.Abs(got[i] - want) <= 1e-4f * Math.Abs(want) + 1f)) throw new Exception($"thread {i}: {got[i]}, expected {want}");
         }
 
-        for (int wait = 0; wait < 100 && listener.Tiers.IsEmpty; wait++) await Task.Delay(50);
-        if (listener.Tiers.IsEmpty) throw new Exception("the runtime did not say how it compiled the kernel");
-        if (listener.Tiers.Contains(MinOptJitted)) throw new Exception($"the kernel is compiled without optimization: tiers {string.Join(", ", listener.Tiers)}");
+        // The kernel is by far the largest; the others are launchers
+        for (int wait = 0; wait < 100 && !listener.Kernels.Any(k => k.Bytes > 10_000); wait++) await Task.Delay(50);
+        string all = string.Join("; ", listener.Kernels.Select(k => $"tier {k.Tier}, {k.Bytes:N0} bytes"));
+        Console.WriteLine($"[report] {width}: {all}");
+        if (!listener.Kernels.Any(k => k.Bytes > 10_000)) throw new Exception($"the runtime did not say how it compiled the kernel ({all})");
+        if (listener.Kernels.Any(k => k.Tier == MinOptJitted)) throw new Exception($"the kernel is compiled without optimization: {all}");
     }
 
     [TestMethod]
