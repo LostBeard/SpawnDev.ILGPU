@@ -176,8 +176,20 @@ No longer a limitation, with one condition for AOT and one exclusion:
   `LoadAutoGroupedKernel`, `LoadImplicitlyGroupedKernel`) still return the launcher delegate itself; they work
   when your own compiled code calls that delegate, which also makes the AOT compiler build its wrapper. Prefer the
   stream loaders for kernels with 6+ parameters in AOT builds.
-- **A kernel that kills the page while it loads under AOT, with `Assertion at ... loader.c:1826`** (seen in one application, .NET 10.0.16): Mono fails while it looks for the compiled method of the delegate that the stream
-  loader returns. Whether a kernel is hit depends on the whole application and can change with each build. Launch the kernel without that delegate:
+- **A page that dies under AOT with `Assertion at ... loader.c:1826`** (.NET 10.0.16): a fault of Mono that a certain form of generic call brings out. When a generic method calls another one with one of its own type
+  parameters and one fixed type, Mono's AOT compiler makes an instance for `object` as well, even where the constraint says `unmanaged` or `struct`. If that instance uses a delegate over a type that cannot exist with
+  `object`, such as `Action<Index1D, ArrayView1D<T, Stride1D.Dense>>`, any later search for a compiled method can end the runtime. Which kernel is hit changes with each build. Put the open type parameter on a class:
+
+  ```csharp
+  static void Run<T>() where T : unmanaged
+  {
+      Kernels.Launch<T, FixedKeys>();      // can end the page: T is open, FixedKeys is fixed
+      KernelsOf<T>.Launch<FixedKeys>();    // safe: T belongs to the class
+  }
+  ```
+
+  Calls whose type arguments are all open or all fixed are safe. `Scripts/PartlyOpenCalls` lists the dangerous calls of a compiled library; it looks at a method's own code, not at what it calls. `Reduce` of `Half` had
+  three such calls up to 5.4.101. When the call is in a library you cannot change, `LoadBoxedLaunchAutoGroupedKernel` and `LaunchBoxed` launch a kernel without the delegate:
 
   ```csharp
   Action<Index1D, ArrayView<float>, int> code = MyKernel;

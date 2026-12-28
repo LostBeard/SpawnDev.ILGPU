@@ -1,0 +1,28 @@
+name: Partly open calls
+
+# Generic calls that can end a Blazor WebAssembly AOT page (Mono, loader.c:1826): Docs/limitations.md. Looks at the compiled libraries, needs no device.
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, data/aot-open-calls]
+    paths: [ILGPU/**, ILGPU.Algorithms/**, SpawnDev.ILGPU/**, Scripts/PartlyOpenCalls/**, .github/workflows/partly-open-calls.yml]
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
+      with: { dotnet-version: 10.0.x }
+    - run: cd Scripts/PartlyOpenCalls && dotnet build -c Release -o /tmp/scan --nologo -v q -clp:ErrorsOnly
+    - name: control, a package with three such calls
+      run: |
+        curl -sSfL -o /tmp/a.zip https://api.nuget.org/v3-flatcontainer/spawndev.ilgpu.algorithms.fork/2.4.57/spawndev.ilgpu.algorithms.fork.2.4.57.nupkg; unzip -q /tmp/a.zip -d /tmp/a
+        if /tmp/scan/PartlyOpenCalls /tmp/a/lib/net10.0/*.dll > /tmp/a.txt; then echo "the scanner found nothing"; exit 1; fi
+        grep "^FATAL\|report" /tmp/a.txt; test $(grep -c "^FATAL" /tmp/a.txt) = 3
+    - run: dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly
+    - name: this commit
+      run: |
+        cd SpawnDev.ILGPU.DemoConsole/bin/Release/net10.0; ls -l ILGPU.dll ILGPU.Algorithms.dll SpawnDev.ILGPU.dll
+        /tmp/scan/PartlyOpenCalls ILGPU.dll ILGPU.Algorithms.dll SpawnDev.ILGPU.dll
