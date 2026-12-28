@@ -3,6 +3,9 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## Next version (unreleased)
 
+- **Fixed (Blazor WebAssembly with AOT): `Reduce` of `Half` could end the page of an application that never calls it,** with `Assertion at ... loader.c:1826`. Mono's AOT compiler makes an instance for `object` of a generic
+  call with one open and one fixed type argument, and the delegates of such an instance can end the runtime at any later search for a method. Three calls had that form. How to avoid it in your own code is in
+  [Limitations](Docs/limitations.md), and `Scripts/PartlyOpenCalls` finds such calls in a compiled library.
 - WebGL: a launch that fails names its kernel and the number of its threads. The error arrives at a later synchronize, often after other kernels, and gave only the number of the output.
   Test `StoreAddress_OneSiteManyElements_RunsOrIsRefusedOnWebGL`.
 - Velocity: large kernels run faster. .NET compiles a method of more than 60,000 bytes of IL without any optimization, and does not say so. Kernels are up to a third smaller now: a shift by a constant is one
