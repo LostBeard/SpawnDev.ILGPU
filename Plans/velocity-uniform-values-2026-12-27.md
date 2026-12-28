@@ -194,6 +194,13 @@ Tuvok's recurrence of the Gated DeltaNet (`GatedScanKernel` in `VelocityVectorCo
 - The accelerator keeps its kernels: two loads of the same method are one `VelocityKernel`, with its trials. A test that needs a fresh kernel needs a fresh accelerator or has to run first.
 - The counter of the threads left in a group (eleventh result) could be broken without any test failing: no test had groups without barriers that are no multiple of a warp. `VelocityGroups_OfAnySize_RunEveryThreadOnce` has them.
 
+### Twelfth result: a thread takes half a microsecond of work at a time (12-28, `VelocityChunkRunner.GetStep`, `VelocityKernel.ChooseWidePath`)
+- Launches of 1,536 threads took 3.6 to 6.8 us, and differently in each start of the program. Three explanations were wrong (the .NET path, the expected time, cache lines). Counters in a throwaway build showed the same decisions in fast and slow starts, only longer chunks: all processors waited for each other at the counter the chunks come from.
+- So a thread takes as many chunks at once as make half a microsecond (`StepTicks`), counted from `TicksPerThread`. 1,536 threads 3.9 -> 2.0 us, 6,144 threads 3.9 -> 1.9, `Exp` and `Tanh` 6.5 -> 3.7. Measured again in ML by Tuvok: 3.9 -> 2.3 and 3.9 -> 2.0, no model slower.
+- The choice for the host now holds for launches of up to four times the measured size (`HostSizeMargin`). A kernel that was faster there with 72 threads had kept that path for 1,536.
+- **Put in counters first.** Each of the three wrong explanations cost more than the counters did.
+- Not tested: kernels whose threads need very different times.
+
 ### Eleventh result: the calling thread works, and the loop of a kernel has no divisions (12-28, `VelocityChunkRunner`, `VelocityKernelFunctionGenerator`)
 - What a launch cost after a pause was the time until a worker was awake (13 to 46 us). The caller could not work itself because of its stack (`VelocityBigFrame`: frames of more than 1 MB). `NoteFrame` measures the real frame: the distance between the stack before the kernel and
   that of a method it calls. A kernel of one line has some hundred bytes, the test's large one 144 KB with 4 lanes. `TryEnsureSufficientExecutionStack` promises 128 KB.

@@ -9,7 +9,7 @@
 		<!-- This is the text nuget.org shows on the listing page. It MUST lead with the version being shipped:
 		     Directory.Build.targets (SDPKG001) fails the build when the leading version differs from <Version>.
 		     It sat at "v5.4.16" through 5.4.29 because nothing checked it. -->
-		<PackageReleaseNotes>v5.4.102 (forks 2.4.58) - Large kernels run faster on the processor (Velocity). 5.4.101: Fixes wrong results of loops with a flag on WebGL on Windows (a fault of its shader compiler) and poor arcus and hyperbolic functions there. Kernels compile in 41 % less time in the browser. OpenCL: Mesa's driver, and reductions and scans with an operation of your own. Rebuild libraries with embedded shaders with this version. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v5.4.102 (forks 2.4.58) - The processor backend (Velocity) is faster: short launches, large kernels, kernels over Index2D and Index3D, exponential and trigonometric functions. Fixes Reduce of Half, which could end a Blazor page built with AOT. 5.4.101: Fixes wrong results of loops with a flag on WebGL on Windows (a fault of its shader compiler) and poor arcus and hyperbolic functions there. Kernels compile in 41 % less time in the browser. OpenCL: Mesa's driver, and reductions and scans with an operation of your own. Rebuild libraries with embedded shaders with this version. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>
