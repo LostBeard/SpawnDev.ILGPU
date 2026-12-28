@@ -228,12 +228,23 @@ public class VelocityVectorCodeTests
         o[Grid.IdxX * lanes + lane] = s;
     }
 
-    static async Task<double> ScoresTime<T>(VelocityAccelerator accelerator, Func<float, T> convert) where T : unmanaged, System.Numerics.INumber<T>
+    // the same with BFloat16 as its bits, how ML reads them
+    static void ScoresOfBitsKernel(ArrayView<float> queries, ArrayView<ushort> keys, ArrayView<float> o)
+    {
+        int lanes = Group.Dimension.X, lane = Group.IdxX, key = Grid.IdxX * 64;
+        float s = 0f;
+        for (int k = 0; k < 64; k++) s = float.MultiplyAddEstimate(queries[k * lanes + lane], Interop.IntAsFloat((uint)keys[key + k] << 16), s);
+        o[Grid.IdxX * lanes + lane] = s;
+    }
+
+    static Task<double> ScoresTime<T>(VelocityAccelerator accelerator, Func<float, T> convert) where T : unmanaged, System.Numerics.INumber<T> => ScoresTime(accelerator, convert, ScoresKernel<T>);
+
+    static async Task<double> ScoresTime<T>(VelocityAccelerator accelerator, Func<float, T> convert, Action<ArrayView<float>, ArrayView<T>, ArrayView<float>> scores) where T : unmanaged
     {
         const int keys = 1 << 12; int lanes = accelerator.WarpSize;
         float[] q = Enumerable.Range(0, 64 * lanes).Select(k => (float)(k * 5 % 13 - 6)).ToArray(), all = Enumerable.Range(0, keys * 64).Select(k => (float)(k * 7 % 17 - 8)).ToArray();
         using var queries = accelerator.Allocate1D(q); using var store = accelerator.Allocate1D(all.Select(convert).ToArray()); using var o = accelerator.Allocate1D<float>(keys * lanes);
-        var kernel = accelerator.LoadStreamKernel<ArrayView<float>, ArrayView<T>, ArrayView<float>>(ScoresKernel<T>);
+        var kernel = accelerator.LoadStreamKernel<ArrayView<float>, ArrayView<T>, ArrayView<float>>(scores);
         double best = double.MaxValue;
         for (int r = 0; r < 200; r++)
         {
@@ -256,8 +267,8 @@ public class VelocityVectorCodeTests
         using var context = Context.Create(builder => builder.Velocity(VelocityDeviceType.Vector256).EnableAlgorithms());
         using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
         accelerator.AdaptiveHostLaunches = false;
-        double single = await ScoresTime(accelerator, x => x), brain = await ScoresTime(accelerator, x => (BFloat16)x), half = await ScoresTime(accelerator, x => (Half)x);
-        Console.WriteLine($"[report] {accelerator.Name}: 8 queries times 4096 keys of 64 numbers, best of 200, store in float {single:F3} ms, BFloat16 {brain:F3} ms, Half {half:F3} ms");
+        double single = await ScoresTime(accelerator, x => x), brain = await ScoresTime(accelerator, x => (BFloat16)x), half = await ScoresTime(accelerator, x => (Half)x), bits = await ScoresTime(accelerator, x => ((BFloat16)x).RawValue, ScoresOfBitsKernel);
+        Console.WriteLine($"[report] {accelerator.Name}: 8 queries times 4096 keys of 64 numbers, best of 200, store in float {single:F3} ms, BFloat16 {brain:F3} ms, Half {half:F3} ms, BFloat16 as ushort {bits:F3} ms");
     }
 
     #endregion
