@@ -10,6 +10,7 @@ public class VelocityLaunchTests
 {
     static void CountKernel(Index1D i, ArrayView<int> runs) => runs[i]++;
 
+    static void CurvesKernel(Index1D i, ArrayView<float> v) => v[i] = MathF.Exp(-v[i]) * 0.5f + MathF.Tanh(v[i]);
     static void ScaleKernel(Index1D i, ArrayView<float> v) => v[i] = v[i] * 0.5f + 1f;
 
     static void WaitMicroseconds(double time)
@@ -343,6 +344,36 @@ public class VelocityLaunchTests
         numbers.MemSetToZero();
         var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>>(ScaleKernel);
         var parts = new List<string>();
+        // Launches of 3 to 10 us, one after the other: longer than it takes a worker that is awake, shorter than to wake one
+        var curves = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>>(CurvesKernel);
+        // Before .NET has compiled the launches themselves with optimization, 192 threads take twice as long as 768
+        for (int round = 0; round < 3; round++)
+        {
+            for (var warm = Stopwatch.StartNew(); warm.ElapsedMilliseconds < 200;)
+            {
+                foreach (int threads in new[] { 8, 192, 1536, 65536 })
+                {
+                    kernel(threads, numbers.View); curves(threads, numbers.View);
+                    await accelerator.SynchronizeAsync();
+                }
+                WaitMicroseconds(300);
+            }
+            await Task.Delay(200);
+        }
+        foreach (int threads in new[] { 192, 384, 576, 768, 1536, 3072 })
+        {
+            var times = new double[3000];
+            for (int i = -700; i < times.Length; i++)
+            {
+                // First with pauses, in which the workers fall asleep: do the launches that follow each other then wake them?
+                if (i < -400) WaitMicroseconds(400);
+                long start = Stopwatch.GetTimestamp();
+                curves(threads, numbers.View);
+                await accelerator.SynchronizeAsync();
+                if (i >= 0) times[i] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+            }
+            parts.Add($"curves {threads} threads {times.Order().ElementAt(times.Length / 2):F1} us");
+        }
         foreach (int threads in new[] { 8, 72, 1536, 65536, 1 << 20 })
             foreach (int pause in new[] { 0, 50, 400 })
             {
