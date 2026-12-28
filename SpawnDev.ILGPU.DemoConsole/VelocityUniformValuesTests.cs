@@ -545,9 +545,9 @@ public class VelocityUniformValuesTests
     {
         var bytes = a.Cast<byte>(); var shorts = b.Cast<short>(); var signed = b.Cast<sbyte>(); var ints = b.Cast<int>(); var halves = b.Cast<BFloat16>();
         long r = bytes[i + n] + 1000L * shorts[i + m] + signed[n + i] * 5000000L + signed.SubView(m, 230)[i];
-        if (i < 100) r += ints[i + n] ^ (long)ints[(long)i + 1];
+        if (i < 100) r += ints[i + n] ^ (long)ints[(long)(int)i + 1];
         if (i < 50) r ^= b[i + m] + a[i];
-        if (i >= 3) r += bytes[i - 3] + shorts[(uint)(i - 3)];
+        if (i >= 3) r += bytes[i - 3] + shorts[(long)(uint)(i - 3)];
         if (i % 3 != 1) { r = r * 3 + bytes[i]; if (i < 60) r ^= b[i]; }
         for (int k = 0; k < n; k++)
         {
@@ -563,8 +563,8 @@ public class VelocityUniformValuesTests
     {
         var bytes = o.Cast<byte>(); var shorts = o.Cast<short>(); var ints = o.Cast<int>();
         int v = a[i & 63] ^ i * 77;
-        bytes[i] = (byte)v; bytes[i + 208] = (byte)(v >> 9); if (i % 3 == 0) bytes[i + 208] = (byte)i;
-        shorts[i + 208] = (short)(v >> 3); if (i > n) shorts[i + 208] = (short)i;
+        bytes[i] = (byte)v; bytes[i + 208] = (byte)(v >> 9); if (i % 3 == 0) bytes[i + 208] = (byte)(int)i;
+        shorts[i + 208] = (short)(v >> 3); if (i > n) shorts[i + 208] = (short)(int)i;
         if ((v & 1) == 0) ints[i + 208] = v; else ints[i + 208] = -i;
         for (int k = 0; k < 3; k++) if (i < 60) o[i + 260] = b[i] + v + k;
         bytes[2000 - i] = (byte)(v >> 5);
