@@ -436,6 +436,11 @@ namespace ILGPU.Backends.Velocity
         /// </summary>
         public bool MayThrow { get; set; }
 
+        /// <summary>
+        /// True if the kernel, or a function that it calls, has a function whose result can differ from .NET's in the last bit.
+        /// </summary>
+        public bool HasOwnFunctions { get; set; }
+
         #endregion
 
         #region Methods

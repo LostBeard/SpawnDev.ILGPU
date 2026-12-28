@@ -317,6 +317,121 @@ public class VelocityMathTests
         if (slowest > 4 * usual + 5) throw new Exception($"With the trials a launch takes {slowest:F1} ms, {usual:F1} ms without");
     }
 
+    static void SameExp(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Exp(x[k]); }
+    static void SameExp2(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = XMath.Exp2(x[k]); }
+    static void SameLog(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Log(x[k]); }
+    static void SameLog2(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = XMath.Log2(x[k]); }
+    static void SameLog10(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = XMath.Log10(x[k]); }
+    static void SameSin(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Sin(x[k]); }
+    static void SameCos(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Cos(x[k]); }
+    static void SameTan(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Tan(x[k]); }
+    static void SameSinh(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Sinh(x[k]); }
+    static void SameCosh(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Cosh(x[k]); }
+    static void SameTanh(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Tanh(x[k]); }
+    static void SameAsin(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Asin(x[k]); }
+    static void SameAcos(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Acos(x[k]); }
+    static void SameAtan(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Atan(x[k]); }
+    static void SameAtan2(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Atan2(x[k], x[l]); }
+    static void SamePow(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Pow(x[k], x[l]); }
+    static void SameSqrt(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Sqrt(x[k]); }
+    static void SameRsqrt(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = XMath.Rsqrt(x[k]); }
+    static void SameRcp(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = XMath.Rcp(x[k]); }
+    static void SameRem(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = x[k] % x[l]; }
+    static void SameRound(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Round(x[k]) + MathF.Floor(x[k]) * 3f + MathF.Truncate(x[l]); }
+    static void SameFused(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.FusedMultiplyAdd(x[k], x[l], x[k]); }
+    static void SameSum(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = x[k] * x[l] + x[k] / x[l] - x[l]; }
+    static void SameMinMax(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Max(x[k], x[l]) + MathF.Min(x[k], 3f); }
+    static void SameExp64(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = (float)Math.Exp(x[k]); }
+    static void SameSin64(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = (float)Math.Sin(x[k]); }
+    static void SameExpHalf(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = (float)(Half)MathF.Exp((float)(Half)x[k]); }
+
+    static readonly (string Name, Action<Index1D, ArrayView<float>, ArrayView<float>, int, int> Kernel)[] SameBitsFunctions =
+    {
+        ("Exp", SameExp),
+        ("Exp2", SameExp2),
+        ("Log", SameLog),
+        ("Log2", SameLog2),
+        ("Log10", SameLog10),
+        ("Sin", SameSin),
+        ("Cos", SameCos),
+        ("Tan", SameTan),
+        ("Sinh", SameSinh),
+        ("Cosh", SameCosh),
+        ("Tanh", SameTanh),
+        ("Asin", SameAsin),
+        ("Acos", SameAcos),
+        ("Atan", SameAtan),
+        ("Atan2", SameAtan2),
+        ("Pow", SamePow),
+        ("Sqrt", SameSqrt),
+        ("Rsqrt", SameRsqrt),
+        ("Rcp", SameRcp),
+        ("Rem", SameRem),
+        ("Round", SameRound),
+        ("Fused", SameFused),
+        ("Sum", SameSum),
+        ("MinMax", SameMinMax),
+        ("Exp64", SameExp64),
+        ("Sin64", SameSin64),
+        ("ExpHalf", SameExpHalf),
+    };
+
+    // The same number has the same result, bit for bit: in a small and in a large launch, in one that tries the host, and whatever numbers its neighbours in the vector have.
+    // (Two identical runs of a language model differed, because the host's exp rounds differently from the vector one.)
+    static async Task SameBits(VelocityDeviceType type)
+    {
+        if (type == VelocityDeviceType.Vector512 && !Vector512.IsHardwareAccelerated || type == VelocityDeviceType.Vector256 && !Vector256.IsHardwareAccelerated)
+            throw new UnsupportedTestException($"This processor has no {type}");
+        const int n = 4096;
+        using var context = Context.Create(builder => builder.Velocity(type).EnableAlgorithms());
+        using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+        var random = new Random(11);
+        var numbers = new float[n];
+        for (int i = 0; i < n; i++)
+            numbers[i] = random.Next(24) switch
+            {
+                0 => (float)(random.NextDouble() * 4e7 - 2e7), 1 => -0f, 2 => 0f, 3 => random.Next(2) == 0 ? float.PositiveInfinity : float.NaN,
+                < 12 => (float)(random.NextDouble() * 2 - 1), _ => (float)(random.NextDouble() * 40 - 12),
+            };
+        using var x = accelerator.Allocate1D(numbers); using var o = accelerator.Allocate1D<float>(16 * n);
+        var wrong = new List<string>(); long before = accelerator.HostLaunchCount;
+        foreach (var (name, function) in SameBitsFunctions)
+        {
+            var kernel = accelerator.LoadAutoGroupedStreamKernel(function);
+            int?[] bits = new int?[n]; int differences = 0; string first = "";
+            async Task Launch(int threads, int start, int step)
+            {
+                kernel(threads, x.View, o.View, start, step);
+                await accelerator.SynchronizeAsync();
+                var got = await o.View.SubView(0, threads).CopyToHostAsync();
+                for (int i = 0; i < threads; i++)
+                {
+                    int k = (start + i * step) & (n - 1);
+                    int now = float.IsNaN(got[i]) ? 0x7FC00000 : BitConverter.SingleToInt32Bits(got[i]);
+                    if (bits[k] is not int then) bits[k] = now;
+                    else if (then != now && differences++ == 0)
+                        first = $"of {numbers[k]:R}: {BitConverter.Int32BitsToSingle(then):R}, then {got[i]:R} in a launch of {threads} threads, step {step}";
+                }
+            }
+            for (int r = 0; r < 12; r++) await Launch(16 * n, r * 5, 1);        // the trials are here
+            for (int r = 0; r < 12; r++) await Launch(n, r, 1021 + 2 * r);      // other neighbours
+            for (int r = 0; r < 64; r++) await Launch(1 + r, r * 61, 3);        // small ones
+            if (differences > 0) wrong.Add($"{name} {first} ({differences} differences)");
+        }
+        Console.WriteLine($"[report] {type}: {accelerator.HostLaunchCount - before} launches on the host");
+        if (accelerator.HostLaunchCount - before < 64) throw new Exception("The host ran nearly nothing: this test compares too little");
+        if (wrong.Count > 0) throw new Exception($"{wrong.Count} functions do not repeat their results: {string.Join("; ", wrong)}");
+    }
+
+    [TestMethod]
+    public Task VelocityMath_SameNumber_SameBits_Scalar2() => SameBits(VelocityDeviceType.Scalar2);
+    [TestMethod]
+    public Task VelocityMath_SameNumber_SameBits_Vector128() => SameBits(VelocityDeviceType.Vector128);
+    [TestMethod]
+    public Task VelocityMath_SameNumber_SameBits_Vector256() => SameBits(VelocityDeviceType.Vector256);
+    [TestMethod]
+    public Task VelocityMath_SameNumber_SameBits_Vector512() => SameBits(VelocityDeviceType.Vector512);
+
     // A barrier in a branch only the first warp takes. Its block has enough work to be jumped over without lanes, and must not be: every warp takes part in every barrier
     static void BarrierInABranchKernel(ArrayView<int> input, ArrayView<int> output, int turns)
     {

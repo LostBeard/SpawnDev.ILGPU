@@ -269,7 +269,8 @@ namespace ILGPU.Runtime.Velocity
         /// for wide launches, ~60x slower for a few threads that each run a long serial loop (measured 2026-11-09:
         /// 402.6 vs 6.7 ns per iteration of a one-thread bool-decoder loop; SpawnDev.Codecs' VP9 parse 1,105 vs 3.4 ms
         /// per frame). Results are the same: both execute the kernel's semantics on the same host memory. A kernel with a
-        /// <c>throw</c> always runs as vector code, since .NET would throw the exception.
+        /// <c>throw</c> always runs as vector code, since .NET would throw the exception. So does a kernel with exp, log, sin,
+        /// cos, tanh or pow of 32-bit floats: the vector code has its own, which can differ from .NET's in the last bit.
         /// </summary>
         public int HostLaunchMaxThreads { get; set; } = 64;
 
@@ -278,7 +279,8 @@ namespace ILGPU.Runtime.Velocity
         /// path is faster for that kernel, measured per kernel (see <see cref="VelocityKernel.WideLaunchesOnHost"/>):
         /// Velocity's vectorized code wins on uniform arithmetic, the kernel's own IL on the host accelerator wins on
         /// branchy serial per-thread code (SpawnDev.Codecs' VP9 reconstruction on Vector256: 51.2 vs 7.6 ms per frame).
-        /// Results are the same either way. False keeps every wider launch on Velocity.
+        /// Results are the same bits either way (see <see cref="HostLaunchMaxThreads"/> for the kernels that never run on the
+        /// host because of that). False keeps every wider launch on Velocity.
         /// </summary>
         public bool AdaptiveHostLaunches { get; set; } = true;
 

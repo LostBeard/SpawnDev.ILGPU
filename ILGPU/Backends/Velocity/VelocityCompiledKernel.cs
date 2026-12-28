@@ -50,12 +50,14 @@ namespace ILGPU.Backends.Velocity
             int allocatedSharedMemorySize,
             bool usesGroupSynchronization,
             bool usesWarpBarriers,
-            bool mayThrow)
+            bool mayThrow,
+            bool hasOwnFunctions)
             : base(context, entryPoint, null)
         {
             UsesGroupSynchronization = usesGroupSynchronization;
             UsesWarpBarriers = usesWarpBarriers;
             MayThrow = mayThrow;
+            HasOwnFunctions = hasOwnFunctions;
             KernelMethod = kernelMethod;
             ParametersType = parametersType;
             ParameterFields = parameterFields;
@@ -108,6 +110,12 @@ namespace ILGPU.Backends.Velocity
         /// would throw in small launches, and go on in large ones.
         /// </summary>
         internal bool MayThrow { get; }
+
+        /// <summary>
+        /// True if the kernel has functions such as exp that the vector code computes itself. They can differ from .NET's in the
+        /// last bit, so it never runs as .NET code either: the same work would give other bits from one launch to the next.
+        /// </summary>
+        internal bool HasOwnFunctions { get; }
 
         #endregion
 

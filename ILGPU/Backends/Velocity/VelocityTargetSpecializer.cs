@@ -537,6 +537,17 @@ namespace ILGPU.Backends.Velocity
         public virtual bool SupportsLines => false;
 
         /// <summary>
+        /// Returns true if a function of 32 bit floats is computed here and not by .NET, whose result can differ in the last bit.
+        /// </summary>
+        public virtual bool HasOwnFunction(UnaryArithmeticKind kind) => false;
+
+        /// <summary>
+        /// Returns true if a function of two 32 bit floats is computed here and not by .NET, whose result can differ in the
+        /// last bit.
+        /// </summary>
+        public virtual bool HasOwnFunction(BinaryArithmeticKind kind) => false;
+
+        /// <summary>
         /// Loads elements of 1, 2, 4 or 8 bytes that follow each other in memory. On the stack: the mask, the first lane's
         /// address, an int that is 0 if the lanes do not follow each other, and what each lane adds to the index.
         /// </summary>

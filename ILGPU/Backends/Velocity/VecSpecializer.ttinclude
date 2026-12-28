@@ -487,6 +487,10 @@ namespace ILGPU.Backends.Velocity.<#= vecClass #>
 
         public override bool SupportsLines => true;
 
+        public override bool HasOwnFunction(UnaryArithmeticKind kind) => <#= opsClass #>.HasOwnFunction(kind);
+
+        public override bool HasOwnFunction(BinaryArithmeticKind kind) => <#= opsClass #>.HasOwnFunction(kind);
+
         public override void LoadLine<TILEmitter>(TILEmitter emitter, int size) =>
             emitter.EmitCall(<#= opsClass #>.GetLoadLineMethod(size));
 

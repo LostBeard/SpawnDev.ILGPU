@@ -190,6 +190,7 @@ namespace ILGPU.Backends.Velocity
                     $"intrinsic implements it");
             }
             data.Module.MayThrow |= method.HasFlags(MethodFlags.MayThrow);
+            data.Module.HasOwnFunctions |= HasOwnFunctions(method);
             return new VelocityFunctionGenerator<TILEmitter>(data, method, allocas);
         }
 
@@ -201,10 +202,35 @@ namespace ILGPU.Backends.Velocity
             VelocityCodeGenerator<TILEmitter>.GeneratorArgs data)
         {
             data.Module.MayThrow |= method.HasFlags(MethodFlags.MayThrow);
+            data.Module.HasOwnFunctions |= HasOwnFunctions(method);
             return new VelocityKernelFunctionGenerator<TILEmitter>(
                 data,
                 method,
                 allocas);
+        }
+
+        /// <summary>
+        /// Returns true if the method has a function whose result can differ from .NET's in the last bit.
+        /// </summary>
+        private bool HasOwnFunctions(Method method)
+        {
+            foreach (var block in method.Blocks)
+            {
+                foreach (var entry in block)
+                {
+                    bool isOwn = entry.Value switch
+                    {
+                        UnaryArithmeticValue unary =>
+                            unary.BasicValueType != BasicValueType.Float64 && Specializer.HasOwnFunction(unary.Kind),
+                        BinaryArithmeticValue binary =>
+                            binary.BasicValueType != BasicValueType.Float64 && Specializer.HasOwnFunction(binary.Kind),
+                        _ => false,
+                    };
+                    if (isOwn)
+                        return true;
+                }
+            }
+            return false;
         }
 
         protected override CompiledKernel CreateKernel(
@@ -224,7 +250,8 @@ namespace ILGPU.Backends.Velocity
                 module.SharedAllocationSize,
                 module.UsesGroupSynchronization,
                 module.UsesWarpBarriers,
-                module.MayThrow);
+                module.MayThrow,
+                module.HasOwnFunctions);
         }
     }
 }

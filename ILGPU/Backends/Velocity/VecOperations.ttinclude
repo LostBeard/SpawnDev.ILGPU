@@ -120,6 +120,8 @@ string FloatClass(string opName, string typeName, string x) => opName switch
 // A function of .NET for one lane at a time is a call for each lane: as a method of its own it takes no locals of the kernel. Those of vectorMath have a version for whole vectors (Try...)
 var callsForEachLane = new HashSet<string> { "ExpF", "Exp2F", "LogF", "Log2F", "Log10F", "SinF", "CosF", "TanF", "SinhF", "CoshF", "TanhF", "AsinF", "AcosF", "AtanF", "PowF", "Atan2F", "BinaryLogF" };
 var vectorMath = new HashSet<string> { "ExpF", "Exp2F", "LogF", "Log2F", "Log10F", "SinF", "CosF", "TanhF", "PowF" };
+// Those of them that leave some lanes to .NET's function (Knows... says which they compute)
+var partialMath = new HashSet<string> { "SinF", "CosF", "PowF" };
 // The instruction set and the method that shift each lane by its own count; null: there is none for this width.
 (string Isa, string Method) GetVectorShift(string opName, string prefix, bool is64Bit) =>
     opName != "Shl" && opName != "Shr" ? (null, null) :
@@ -406,7 +408,13 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         #region Math
 
         // exp, log, sin and their relatives of 32 bit lanes. .NET's own vector versions stop at an error of about one unit in the last place, exp(0) is 1.0000001 there. These compute in 64 bit floats
-        // with terms enough for the result to be the nearest float but for one input in many thousands. What one of them does not know it leaves to the function for one lane (false).
+        // with terms enough for the result to be the nearest float but for one input in many thousands. What one of them does not know it leaves to the function for one lane (false),
+        // for that lane only: a lane's result must not depend on what its neighbours have. .NET's functions round differently, so a kernel with one of these never runs as .NET code (HasOwnFunction).
+        internal static bool HasOwnFunction(UnaryArithmeticKind kind) =>
+            kind is <#= string.Join(" or ", vectorMath.Where(name => name != "PowF").Select(name => "UnaryArithmeticKind." + name)) #>;
+
+        internal static bool HasOwnFunction(BinaryArithmeticKind kind) =>
+            kind is BinaryArithmeticKind.PowF;
 
         // 2^z, |z| < 1000: z = n + f, |f| <= 1/2, 2^f by its series
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -507,14 +515,15 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool TrySine(<#= vecName #><float> x, long turn, out <#= vecName #><float> result)
         {
-            if (!<#= vecName #>.LessThanAll(<#= vecName #>.Abs(x), <#= vecName #>.Create(1048576f)))
-            {
-                result = default;
-                return false;
-            }
             result = <#= vecName #>.Narrow(SineOf(<#= vecName #>.WidenLower(x), turn), SineOf(<#= vecName #>.WidenUpper(x), turn));
-            return true;
+            return <#= vecName #>.LessThanAll(<#= vecName #>.Abs(x), <#= vecName #>.Create(1048576f));
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static <#= vecName #><float> KnowsSinF(<#= vecName #><float> x) => <#= vecName #>.LessThan(<#= vecName #>.Abs(x), <#= vecName #>.Create(1048576f));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static <#= vecName #><float> KnowsCosF(<#= vecName #><float> x) => KnowsSinF(x);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool TrySinF(<#= vecName #><float> x, out <#= vecName #><float> result) => TrySine(x, 0, out result);
@@ -556,24 +565,23 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         private static bool TryPowF(<#= vecName #><float> x, <#= vecName #><float> y, out <#= vecName #><float> result)
         {
             var infinity = <#= vecName #>.Create(float.PositiveInfinity);
-            if (!(<#= vecName #>.GreaterThanOrEqualAll(x, <#= vecName #><float>.Zero) && <#= vecName #>.LessThanAll(x, infinity) && <#= vecName #>.LessThanAll(<#= vecName #>.Abs(y), infinity)))
-            {
-                result = default;
-                return false;
-            }
             result = <#= vecName #>.Narrow(
                 PowerOf(<#= vecName #>.WidenLower(x), <#= vecName #>.WidenLower(y)),
                 PowerOf(<#= vecName #>.WidenUpper(x), <#= vecName #>.WidenUpper(y)));
             if (<#= vecName #>.EqualsAny(x, <#= vecName #><float>.Zero))
             {
-                // A zero with a sign gives a result with a sign for odd y
-                if (<#= vecName #>.EqualsAny(x.AsInt32(), <#= vecName #>.Create(int.MinValue)))
-                    return false;
                 var ofZero = <#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(y, <#= vecName #><float>.Zero), infinity, <#= vecName #>.ConditionalSelect(<#= vecName #>.Equals(y, <#= vecName #><float>.Zero), <#= vecName #><float>.One, <#= vecName #><float>.Zero));
                 result = <#= vecName #>.ConditionalSelect(<#= vecName #>.Equals(x, <#= vecName #><float>.Zero), ofZero, result);
             }
-            return true;
+            return <#= vecName #>.EqualsAll(KnowsPowF(x, y).AsInt32(), <#= vecName #><int>.AllBitsSet);
         }
+
+        // (a zero with a sign gives a result with a sign for odd y: as a whole number a float without a sign is not negative)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static <#= vecName #><float> KnowsPowF(<#= vecName #><float> x, <#= vecName #><float> y) =>
+            <#= vecName #>.GreaterThanOrEqual(x.AsInt32(), <#= vecName #><int>.Zero).AsSingle() &
+            <#= vecName #>.LessThan(x, <#= vecName #>.Create(float.PositiveInfinity)) &
+            <#= vecName #>.LessThan(<#= vecName #>.Abs(y), <#= vecName #>.Create(float.PositiveInfinity));
 
         #endregion
 
@@ -608,6 +616,9 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
             var result = <#= Create32(i => velocity.GetImplementation(op, i, "value") + (op.IsPredicate ? " ? -1 : 0" : "")) #>;
 <#              } else { #>
             var result = <#= velocity.GetImplementation(op, variables: "value") #>;
+<#              } #>
+<#              if (prefix == "F" && partialMath.Contains(op.Name)) { #>
+            result = <#= vecName #>.ConditionalSelect(Knows<#= op.Name #>(warp.AsSingle()), results, result);
 <#              } #>
 <#              if (!op.IsPredicate && !op.Velocity.ReturnAsWarp32) { #>
             return <#= GetCastXToI32(prefix, "result") #>;
@@ -795,6 +806,9 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
             var result = <#= Create32(i => velocity.GetImplementation(op, i, "left", "right")) #>;
 <#          } else { #>
             var result = <#= velocity.GetImplementation(op, null, "left", "right") #>;
+<#          } #>
+<#          if (prefix == "F" && partialMath.Contains(op.Name)) { #>
+            result = <#= vecName #>.ConditionalSelect(Knows<#= op.Name #>(first.AsSingle(), second.AsSingle()), results, result);
 <#          } #>
             return <#= GetCastXToI32(prefix, "result") #>;
         }
