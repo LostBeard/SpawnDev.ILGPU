@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.Intrinsics;
 using ILGPU;
 using ILGPU.Algorithms;
 using ILGPU.Runtime;
@@ -53,8 +54,9 @@ public class VelocityMathTests
 
     static async Task MatchesDouble(VelocityDeviceType type)
     {
+        if (!(type switch { VelocityDeviceType.Vector512 => Vector512.IsHardwareAccelerated, VelocityDeviceType.Vector256 => Vector256.IsHardwareAccelerated, _ => Vector128.IsHardwareAccelerated }))
+            throw new UnsupportedTestException($"This processor has no {type}");
         using var context = Context.Create(builder => builder.Velocity(type).EnableAlgorithms());
-        if (context.GetVelocityDevices().Count == 0) throw new UnsupportedTestException($"No {type} here");
         using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
         accelerator.HostLaunchMaxThreads = 0;
         accelerator.AdaptiveHostLaunches = false;
