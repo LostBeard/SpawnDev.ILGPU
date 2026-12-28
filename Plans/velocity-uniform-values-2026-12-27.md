@@ -74,7 +74,10 @@ Both help every Velocity kernel, not only those with uniform values.
 
 - 1.2 to 1.4 times are left to the loop by hand. Consecutive addresses (stage 2) can bring that at most.
 - Report tests, best of three: kernels with branches 0.99 to 1.01, sorts 0.95 to 0.99, mathematics 0.97 to 1.03 of the time before.
-- **Open:** the kernel with six barriers got about 7% slower, within its own scatter but in every number. Not looked into; ML replaces that kernel.
+- **Open:** the kernel with six barriers got about 7% slower, within its own scatter but in every number. Released so in 5.4.101. It matters: ML keeps such kernels for Q4_K, Q6_K, attention and matrices that do not fit the new layout.
+  Assumed, NOT measured: the scalar locals take this large kernel over the JIT's 512 locals again (point 5), so that it refuses to inline. To find out: count MethodJitInliningFailed "too many locals" in VELGEMV before and after
+  (`_TestStats/velbench/base` and `shapes`), and the locals of the kernel. No refusals in `shapes`: the assumption is wrong, compare the machine code (`DOTNET_JitDisasm`).
+- `Docs/velocity.md` has times from before the work of 12-27. Measure its two tables again in the same quiet time.
 - Each rule of the analysis was left out once; every one is noticed by a kernel of VelocityUniformValuesTests. The rule for irregular loops never applies: VelocityLoopLatches and SingleEntryLoops leave none.
 
 ## Design
