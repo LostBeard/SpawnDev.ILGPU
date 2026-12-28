@@ -505,7 +505,13 @@ namespace ILGPU.Backends.Velocity.Vec256
         private static Vector256<float> KnowsCosF(Vector256<float> x) => KnowsSinF(x);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool TrySinF(Vector256<float> x, out Vector256<float> result) => TrySine(x, 0, out result);
+        private static bool TrySinF(Vector256<float> x, out Vector256<float> result)
+        {
+            bool isAll = TrySine(x, 0, out result);
+            // (a zero keeps its sign)
+            result = Vector256.ConditionalSelect(Vector256.Equals(x, Vector256<float>.Zero), x, result);
+            return isAll;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool TryCosF(Vector256<float> x, out Vector256<float> result) => TrySine(x, 1, out result);
@@ -526,7 +532,8 @@ namespace ILGPU.Backends.Velocity.Vec256
         private static bool TryTanhF(Vector256<float> x, out Vector256<float> result)
         {
             result = Vector256.Narrow(HyperbolicTangent(Vector256.WidenLower(x)), HyperbolicTangent(Vector256.WidenUpper(x)));
-            result = Vector256.ConditionalSelect(Vector256.Equals(x, x), result, x);
+            // Not a number stays what it is, and a zero keeps its sign
+            result = Vector256.ConditionalSelect(Vector256.Equals(x, x) & ~Vector256.Equals(x, Vector256<float>.Zero), result, x);
             return true;
         }
 
