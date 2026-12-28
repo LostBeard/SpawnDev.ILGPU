@@ -8223,6 +8223,247 @@ namespace ILGPU.Backends.Velocity.Vec256
                 *addr7 = value7;
         }
 
+        // Elements of 8 bits that follow each other from the first lane's address on: one access if all lanes are active
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe Vector256<int> LoadLine8(
+            Vector256<int> mask,
+            long first,
+            int inLine,
+            Vector256<int> laneOffsets)
+        {
+            if (Avx2.IsSupported && inLine != 0 && !Vector256.EqualsAny(mask, Vector256<int>.Zero))
+                return Avx2.ConvertToVector256Int32((byte*)first);
+            return LoadLine8Lanes(mask, first, laneOffsets);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static Vector256<int> LoadLine8Lanes(
+            Vector256<int> mask,
+            long first,
+            Vector256<int> laneOffsets)
+        {
+            var source = Vector256.Create(first);
+            return Load8(mask, ElementAddress32((source, source), laneOffsets, 0));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe void StoreLine8(
+            Vector256<int> mask,
+            long first,
+            int inLine,
+            Vector256<int> laneOffsets,
+            Vector256<int> value)
+        {
+            if (inLine != 0 && !Vector256.EqualsAny(mask, Vector256<int>.Zero))
+            {
+                var words = Vector256.Narrow(value.AsUInt32(), value.AsUInt32());
+                var bytes = Vector256.Narrow(words, words);
+                *(ulong*)first = bytes.AsUInt64().ToScalar();
+                return;
+            }
+            StoreLine8Lanes(mask, first, laneOffsets, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static void StoreLine8Lanes(
+            Vector256<int> mask,
+            long first,
+            Vector256<int> laneOffsets,
+            Vector256<int> value)
+        {
+            var source = Vector256.Create(first);
+            Store8(mask, ElementAddress32((source, source), laneOffsets, 0), value);
+        }
+
+        // Elements of 16 bits that follow each other from the first lane's address on: one access if all lanes are active
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe Vector256<int> LoadLine16(
+            Vector256<int> mask,
+            long first,
+            int inLine,
+            Vector256<int> laneOffsets)
+        {
+            if (Avx2.IsSupported && inLine != 0 && !Vector256.EqualsAny(mask, Vector256<int>.Zero))
+                return Avx2.ConvertToVector256Int32((ushort*)first);
+            return LoadLine16Lanes(mask, first, laneOffsets);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static Vector256<int> LoadLine16Lanes(
+            Vector256<int> mask,
+            long first,
+            Vector256<int> laneOffsets)
+        {
+            var source = Vector256.Create(first);
+            return Load16(mask, ElementAddress32((source, source), laneOffsets, 1));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe void StoreLine16(
+            Vector256<int> mask,
+            long first,
+            int inLine,
+            Vector256<int> laneOffsets,
+            Vector256<int> value)
+        {
+            if (inLine != 0 && !Vector256.EqualsAny(mask, Vector256<int>.Zero))
+            {
+                var words = Vector256.Narrow(value.AsUInt32(), value.AsUInt32());
+                words.GetLower().Store((ushort*)first);
+                return;
+            }
+            StoreLine16Lanes(mask, first, laneOffsets, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static void StoreLine16Lanes(
+            Vector256<int> mask,
+            long first,
+            Vector256<int> laneOffsets,
+            Vector256<int> value)
+        {
+            var source = Vector256.Create(first);
+            Store16(mask, ElementAddress32((source, source), laneOffsets, 1), value);
+        }
+
+        // Elements of 32 bits that follow each other from the first lane's address on: one access if all lanes are active
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe Vector256<int> LoadLine32(
+            Vector256<int> mask,
+            long first,
+            int inLine,
+            Vector256<int> laneOffsets)
+        {
+            if (inLine != 0 && !Vector256.EqualsAny(mask, Vector256<int>.Zero))
+                return Vector256.Load((int*)first);
+            return LoadLine32Lanes(mask, first, laneOffsets);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static Vector256<int> LoadLine32Lanes(
+            Vector256<int> mask,
+            long first,
+            Vector256<int> laneOffsets)
+        {
+            var source = Vector256.Create(first);
+            return Load32Lanes(mask, ElementAddress32((source, source), laneOffsets, 2));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe void StoreLine32(
+            Vector256<int> mask,
+            long first,
+            int inLine,
+            Vector256<int> laneOffsets,
+            Vector256<int> value)
+        {
+            if (inLine != 0 && !Vector256.EqualsAny(mask, Vector256<int>.Zero))
+            {
+                value.Store((int*)first);
+                return;
+            }
+            StoreLine32Lanes(mask, first, laneOffsets, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static void StoreLine32Lanes(
+            Vector256<int> mask,
+            long first,
+            Vector256<int> laneOffsets,
+            Vector256<int> value)
+        {
+            var source = Vector256.Create(first);
+            Store32Lanes(mask, ElementAddress32((source, source), laneOffsets, 2), value);
+        }
+
+        // Elements of 64 bits that follow each other from the first lane's address on: one access if all lanes are active
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe (Vector256<long>, Vector256<long>) LoadLine64(
+            Vector256<int> mask,
+            long first,
+            int inLine,
+            Vector256<int> laneOffsets)
+        {
+            if (inLine != 0 && !Vector256.EqualsAny(mask, Vector256<int>.Zero))
+                return (Vector256.Load((long*)first), Vector256.Load((long*)first + 4));
+            return LoadLine64Lanes(mask, first, laneOffsets);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static (Vector256<long>, Vector256<long>) LoadLine64Lanes(
+            Vector256<int> mask,
+            long first,
+            Vector256<int> laneOffsets)
+        {
+            var source = Vector256.Create(first);
+            return Load64Lanes(mask, ElementAddress32((source, source), laneOffsets, 3));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe void StoreLine64(
+            Vector256<int> mask,
+            long first,
+            int inLine,
+            Vector256<int> laneOffsets,
+            (Vector256<long>, Vector256<long>) value)
+        {
+            if (inLine != 0 && !Vector256.EqualsAny(mask, Vector256<int>.Zero))
+            {
+                value.Item1.Store((long*)first);
+                value.Item2.Store((long*)first + 4);
+                return;
+            }
+            StoreLine64Lanes(mask, first, laneOffsets, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static void StoreLine64Lanes(
+            Vector256<int> mask,
+            long first,
+            Vector256<int> laneOffsets,
+            (Vector256<long>, Vector256<long>) value)
+        {
+            var source = Vector256.Create(first);
+            Store64Lanes(mask, ElementAddress32((source, source), laneOffsets, 3), value);
+        }
+
+        private static readonly MethodInfo[] LoadLineMethods =
+        {
+            GetMethod(nameof(LoadLine8)),
+            GetMethod(nameof(LoadLine16)),
+            GetMethod(nameof(LoadLine32)),
+            GetMethod(nameof(LoadLine64)),
+        };
+        private static readonly MethodInfo[] StoreLineMethods =
+        {
+            GetMethod(nameof(StoreLine8)),
+            GetMethod(nameof(StoreLine16)),
+            GetMethod(nameof(StoreLine32)),
+            GetMethod(nameof(StoreLine64)),
+        };
+
+        // For elements of 1, 2, 4 or 8 bytes
+        public static MethodInfo GetLoadLineMethod(int size) =>
+            LoadLineMethods[BitOperations.Log2((uint)size)];
+        public static MethodInfo GetStoreLineMethod(int size) =>
+            StoreLineMethods[BitOperations.Log2((uint)size)];
+
         public static readonly MethodInfo Load8Method =
             GetMethod(nameof(Load8));
         public static readonly MethodInfo Load16Method =

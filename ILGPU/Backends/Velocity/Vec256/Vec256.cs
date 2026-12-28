@@ -477,6 +477,14 @@ namespace ILGPU.Backends.Velocity.Vec256
         public override void Load64<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(Vec256Operations.Load64Method);
 
+        public override bool SupportsLines => true;
+
+        public override void LoadLine<TILEmitter>(TILEmitter emitter, int size) =>
+            emitter.EmitCall(Vec256Operations.GetLoadLineMethod(size));
+
+        public override void StoreLine<TILEmitter>(TILEmitter emitter, int size) =>
+            emitter.EmitCall(Vec256Operations.GetStoreLineMethod(size));
+
         public override void Store8<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(Vec256Operations.Store8Method);
 

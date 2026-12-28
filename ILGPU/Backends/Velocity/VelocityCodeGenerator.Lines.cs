@@ -147,7 +147,7 @@ namespace ILGPU.Backends.Velocity
         {
             while (address is AddressSpaceCast cast)
                 address = cast.Value;
-            return address.As<LoadElementAddress>(address).Source.Type
+            return ((LoadElementAddress)address).Source.Type
                 .As<PointerType>(address).ElementType.Size;
         }
 
