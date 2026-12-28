@@ -14,6 +14,7 @@ using ILGPU.Backends.Velocity.Analyses;
 using ILGPU.IR;
 using ILGPU.IR.Types;
 using ILGPU.IR.Values;
+using ILGPU.Util;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
