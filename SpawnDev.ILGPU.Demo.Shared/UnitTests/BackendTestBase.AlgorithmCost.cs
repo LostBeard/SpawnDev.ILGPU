@@ -89,10 +89,12 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 foreach (int n in new[] { 1 << 16, 1 << 23 })
                 {
                     if (slowest * 128 > 5_000) break;   // software renderers
+                    int tempLength = Math.Max(acc.ComputeRadixSortPairsTempStorageSize<int, int, AscendingInt32>(n), acc.ComputeScanTempStorageSize<int>(n));
+                    if (tempLength * 4L > acc.MaxBufferLengthInBytes) break;   // Mesa on the processor: 128 MB
                     var numbers = new int[n]; var random = new Random(5);
                     for (int i = 0; i < n; i++) numbers[i] = random.Next(int.MinValue, int.MaxValue);
                     using var source = acc.Allocate1D(numbers); using var keys = acc.Allocate1D<int>(n); using var values = acc.Allocate1D<int>(n); using var one = acc.Allocate1D<int>(1);
-                    using var temp = acc.Allocate1D<int>(Math.Max(acc.ComputeRadixSortPairsTempStorageSize<int, int, AscendingInt32>(n), acc.ComputeScanTempStorageSize<int>(n)));
+                    using var temp = acc.Allocate1D<int>(tempLength);
                     foreach (var (name, launch) in new (string, Action)[]
                     {
                         ("reduce", () => reduce(stream, source.View, one.View.AsContiguous())),
