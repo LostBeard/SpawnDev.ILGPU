@@ -129,6 +129,59 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
         });
 
+        // a flag turns in the loop and says which array is read and which is written
+        static void TurnLocalArraysKernel(Index1D i, ArrayView<int> o, int rounds)
+        {
+            var a = new int[4]; var b = new int[4]; bool turned = false;
+            for (int k = 0; k < 4; k++) { a[k] = i + k; b[k] = k * i; }
+            for (int round = 0; round < rounds; round++)
+            {
+                var x = turned ? b : a; var y = turned ? a : b;
+                for (int k = 0; k < 4; k++) y[k] = x[(k + 1) & 3] * 3 + round;
+                turned = !turned;
+            }
+            var last = turned ? b : a;
+            o[i] = last[0] + 7 * last[1] + 49 * last[2] + 343 * last[3];
+        }
+
+        // the same with the two halves of one array
+        static void TurnHalvesKernel(Index1D i, ArrayView<int> o, int rounds)
+        {
+            var a = LocalMemory.Allocate1D<int>(8); int from = 0, to = 4;
+            if (rounds > 100 + i) { from = 4; to = 0; }
+            for (int k = 0; k < 4; k++) { a[from + k] = i + k; a[to + k] = k * i; }
+            for (int round = 0; round < rounds; round++)
+            {
+                for (int k = 0; k < 4; k++) a[to + k] = a[from + ((k + 1) & 3)] * 3 + round;
+                (from, to) = (to, from);
+            }
+            o[i] = a[from] + 7 * a[from + 1] + 49 * a[from + 2] + 343 * a[from + 3];
+        }
+
+        static async Task LocalDoubleBuffer(Accelerator accelerator, Action<Index1D, ArrayView<int>, int> kernel)
+        {
+            const int n = 20; using var o = accelerator.Allocate1D<int>(n); var launch = accelerator.LoadAutoGroupedStreamKernel(kernel);
+            foreach (int rounds in new[] { 5, 4, 0 })
+            {
+                launch(n, o.View, rounds); await accelerator.SynchronizeAsync(); var got = await o.CopyToHostAsync<int>();
+                for (int i = 0; i < n; i++)
+                {
+                    var x = new int[4]; var y = new int[4]; for (int k = 0; k < 4; k++) x[k] = i + k;
+                    for (int round = 0; round < rounds; round++) { for (int k = 0; k < 4; k++) y[k] = x[(k + 1) & 3] * 3 + round; (x, y) = (y, x); }
+                    int want = x[0] + 7 * x[1] + 49 * x[2] + 343 * x[3];
+                    if (got[i] != want) throw new Exception($"item {i}, {rounds} rounds: {got[i]}, expected {want}");
+                }
+            }
+        }
+
+        /// <summary>Two local arrays, a flag that turns in the loop chooses which one is read. NVIDIA's driver gets such loops wrong on WebGPU.</summary>
+        [TestMethod]
+        public async Task LocalArrays_TurnedByAFlag() => await RunTest(async accelerator => await LocalDoubleBuffer(accelerator, TurnLocalArraysKernel));
+
+        /// <summary>Two halves of one local array that change places in a loop, in an order that a condition chooses.</summary>
+        [TestMethod]
+        public async Task LocalArrays_TwoHalvesSwapped() => await RunTest(async accelerator => await LocalDoubleBuffer(accelerator, TurnHalvesKernel));
+
         // c ? a : b, a chosen array chosen again, the length, an element whose address is chosen as well
         static void ChooseLocalArraysKernel(Index1D i, ArrayView<int> o)
         {

@@ -16,8 +16,6 @@ namespace SpawnDev.ILGPU.CodeGen;
 /// Windows always goes through FXC, WebGPU only with old graphics drivers. Measured with random loops, compared with the same in JavaScript
 /// (Chrome's D3D11, December 2026): 803 of 8,000 were wrong, and none with the start values hidden that are found here. With hidden zeros in the
 /// loop instead some still were. Counters keep their start value: compilers use it to unroll loops, and none was wrong.
-/// A choice between constants is known, too: NVIDIA's driver gets loops wrong that start with one (WebGPU, two local arrays that change places,
-/// <c>x = c ? a : b</c> before the loop; December 2026).
 /// </remarks>
 internal static class LoopStarts
 {
@@ -48,17 +46,14 @@ internal static class LoopStarts
     public static bool IsKnown(PhiValue phi, Value start) =>
         phi.Type is global::ILGPU.IR.Types.PrimitiveType && !IsZero(start) && IsConstant(start, 4);
 
-    /// <summary>A constant, something a compiler makes one of (<c>MathF.Sqrt(4f)</c>), or a choice between constants.</summary>
+    /// <summary>A constant, or something a compiler makes one of (<c>MathF.Sqrt(4f)</c>).</summary>
     private static bool IsConstant(Value value, int depth)
     {
         value = value.Resolve();
         if (value is PrimitiveValue)
             return true;
-        if (depth == 0)
-            return false;
-        if (value is Predicate choice)
-            return IsConstant(choice.TrueValue, depth - 1) && IsConstant(choice.FalseValue, depth - 1);
-        if (value is not (UnaryArithmeticValue or BinaryArithmeticValue or TernaryArithmeticValue or ConvertValue or CompareValue or PhiValue))
+        if (depth == 0 || value is not (UnaryArithmeticValue or BinaryArithmeticValue or TernaryArithmeticValue or ConvertValue or Predicate
+            or CompareValue))
             return false;
         foreach (var operand in value.Nodes)
             if (!IsConstant(operand, depth - 1))

@@ -3610,7 +3610,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>
         /// The variables that must not enter a loop over the edge <paramref name="source"/> to <paramref name="target"/> with a value that the
         /// shader compiler knows, and how their value is written instead; null when there are none. With <see cref="WebGPUBackend.GuardAppleCompiler"/>
-        /// these are the emulated 64-bit integers, and everywhere the flags that <see cref="LoopStarts"/> finds (FXC: Direct3D with an old driver).
+        /// these are the emulated 64-bit integers, and everywhere the flags that <see cref="LoopStarts"/> finds (FXC: Direct3D with an old driver)
+        /// and the numbers that <see cref="ChosenOffsets"/> finds (NVIDIA's driver), these also on an edge that enters no loop.
         /// </summary>
         protected Dictionary<string, Func<string, string>>? LoopEntryGuards(BasicBlock source, BasicBlock target)
         {
@@ -3628,7 +3629,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     if (EntersLoop(source, target) && LoopEntryZero(target.Method) is { } zero)
                         (guards ??= new())[Load(phi).Name] = value => $"({value} | vec2<u32>({zero}))";
                 }
-                else if (LoopStarts.Hides(_guardLoops!, phi, start!, source) && HiddenLoopEntryZero(target.Method) is { } hidden)
+                else if ((LoopStarts.Hides(_guardLoops!, phi, start!, source) || ChosenOffsets.IsOffset(phi)) && HiddenLoopEntryZero(target.Method) is { } hidden)
                 {
                     string type = TypeGenerator[phi.Type];
                     (guards ??= new())[Load(phi).Name] = value => HiddenLoopStart(value, type, hidden);
@@ -3655,9 +3656,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <paramref name="value"/>, a constant, with a zero mixed in that the compiler cannot see.
         /// </summary>
         /// <remarks>
-        /// Not as a choice between the value and 0: a compiler knows both. NVIDIA's driver (32.0.16.2114, RTX 4070) computes wrong numbers for
-        /// two arrays in one variable that change places in a loop, if the index of the first element starts at <c>select(4, 0, c)</c>. It is
-        /// right with the same DXC output on Microsoft's WARP, and with a start value nobody knows (LocalArrays_SwappedInALoop).
+        /// Not as a choice between the value and 0: a compiler knows both, and NVIDIA's driver gets loops wrong with one
+        /// (<see cref="ChosenOffsets"/>, LocalArrays_SwappedInALoop).
         /// </remarks>
         private static string HiddenLoopStart(string value, string type, string zero) => type switch
         {
@@ -4569,8 +4569,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var target = Load(value);
             var cond = Load(value.Condition);
             Declare(target);
-            var trueVal = Load(value.TrueValue);
-            var falseVal = Load(value.FalseValue);
+            string trueVal = Load(value.TrueValue).ToString(), falseVal = Load(value.FalseValue).ToString();
+            if (SpawnDev.ILGPU.CodeGen.ChosenOffsets.IsOffset(value) && HiddenLoopEntryZero(value.Method) is { } hidden)
+            {
+                string type = TypeGenerator[value.Type];
+                if (SpawnDev.ILGPU.CodeGen.ChosenOffsets.IsNumber(value.TrueValue)) trueVal = HiddenLoopStart(trueVal, type, hidden);
+                if (SpawnDev.ILGPU.CodeGen.ChosenOffsets.IsNumber(value.FalseValue)) falseVal = HiddenLoopStart(falseVal, type, hidden);
+            }
             AppendLine($"{target} = select({falseVal}, {trueVal}, {cond});");
         }
 
