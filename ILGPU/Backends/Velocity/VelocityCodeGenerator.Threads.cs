@@ -96,7 +96,7 @@ namespace ILGPU.Backends.Velocity
         private static FieldInfo GetContextField(string name) =>
             typeof(VelocityGroupExecutionContext).GetField(name).AsNotNull();
 
-        private static FieldInfo GetGridDimField(DeviceConstantDimension3D dimension) =>
+        protected static FieldInfo GetGridDimField(DeviceConstantDimension3D dimension) =>
             dimension switch
             {
                 DeviceConstantDimension3D.X => GridDimXField,
@@ -144,10 +144,18 @@ namespace ILGPU.Backends.Velocity
         /// <summary>
         /// Emits the index of the current group, which all lanes have in common.
         /// </summary>
-        protected void EmitGridIndexScalar(DeviceConstantDimension3D dimension)
+        protected virtual void EmitGridIndexScalar(DeviceConstantDimension3D dimension) =>
+            EmitGridIndexScalar(dimension, LoadGlobalIndexScalar);
+
+        /// <summary>
+        /// Computes the index of the group of the given linear thread number.
+        /// </summary>
+        protected void EmitGridIndexScalar(
+            DeviceConstantDimension3D dimension,
+            Action loadGlobalIndex)
         {
             // The linear number of the group
-            LoadGlobalIndexScalar();
+            loadGlobalIndex();
             LoadGroupDimScalar();
             Emitter.Emit(OpCodes.Div);
 
@@ -178,12 +186,30 @@ namespace ILGPU.Backends.Velocity
         /// </summary>
         protected void EmitGroupIndex(DeviceConstantDimension3D dimension)
         {
+            if (dimension != DeviceConstantDimension3D.X)
+            {
+                // All threads of a one dimensional group have the index 0 here. (Vectors of integers are divided lane by lane)
+                var hasRows = Emitter.DeclareLabel();
+                var done = Emitter.DeclareLabel();
+                LoadContextField(IsLinearField);
+                Emitter.Emit(OpCodes.Brfalse, hasRows);
+                Emitter.EmitConstant(0);
+                Specializer.ConvertScalarTo32(Emitter, VelocityWarpOperationMode.I);
+                Emitter.Emit(OpCodes.Br, done);
+                Emitter.MarkLabel(hasRows);
+                EmitGroupIndexByDivision(dimension);
+                Emitter.MarkLabel(done);
+                return;
+            }
+            EmitGroupIndexByDivision(dimension);
+        }
+
+        private void EmitGroupIndexByDivision(DeviceConstantDimension3D dimension)
+        {
             // The linear thread index within the group: the lane plus the number of
             // threads of this group that earlier warps covered (zero for a group of at
             // most one warp, see the kernel iteration loop)
-            LoadGlobalIndexScalar();
-            LoadGroupDimScalar();
-            Emitter.Emit(OpCodes.Rem);
+            LoadCoveredInGroupScalar();
             Specializer.ConvertScalarTo32(Emitter, VelocityWarpOperationMode.I);
             Specializer.LoadLaneIndexVector32(Emitter);
             Specializer.BinaryOperation32(

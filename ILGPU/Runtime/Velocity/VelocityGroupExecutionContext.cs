@@ -91,9 +91,7 @@ namespace ILGPU.Runtime.Velocity
             ExtentX = extent.X;
             ExtentY = extent.Y;
             ExtentZ = extent.Z;
-            IsLinear =
-                gridDim.Y == 1 && gridDim.Z == 1 &&
-                groupDim.Y == 1 && groupDim.Z == 1 ? 1 : 0;
+            IsLinear = groupDim.Y == 1 && groupDim.Z == 1 ? 1 : 0;
         }
 
         /// <summary>

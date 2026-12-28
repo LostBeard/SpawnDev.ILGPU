@@ -547,9 +547,7 @@ namespace ILGPU.Backends.Velocity
             var inLine = Emitter.DeclareLocal(typeof(int));
             var laneOffsets = Emitter.DeclareLocal(Specializer.WarpType32);
 
-            LoadGlobalIndexScalar();
-            LoadGroupDimScalar();
-            Emitter.Emit(OpCodes.Rem);
+            LoadCoveredInGroupScalar();
             var linear = Emitter.DeclareLabel();
             LoadContextField(IsLinearField);
             Emitter.Emit(OpCodes.Brtrue, linear);

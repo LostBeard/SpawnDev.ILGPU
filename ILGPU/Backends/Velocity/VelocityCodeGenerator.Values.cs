@@ -37,6 +37,16 @@ namespace ILGPU.Backends.Velocity
         /// </summary>
         protected abstract void LoadGridDimScalar();
 
+        /// <summary>
+        /// Loads the number of threads of the current group that earlier warps covered.
+        /// </summary>
+        protected virtual void LoadCoveredInGroupScalar()
+        {
+            LoadGlobalIndexScalar();
+            LoadGroupDimScalar();
+            Emitter.Emit(OpCodes.Rem);
+        }
+
         /// <inheritdoc/>
         public void GenerateCode(MethodCall methodCall)
         {

@@ -44,6 +44,12 @@ namespace ILGPU.Backends.Velocity
         private readonly ILLocal targetMaskCount;
         private readonly ILLocal globalIndex;
 
+        /// <summary>The threads of the group that earlier iterations covered, if the kernel asks for it.</summary>
+        private ILLocal? coveredInGroup;
+
+        /// <summary>The index of the group in each dimension, if the kernel asks for it: counted, not divided in each iteration.</summary>
+        private ILLocal[]? gridIndex;
+
         /// <summary>
         /// Creates a new Velocity kernel generator.
         /// </summary>
@@ -113,6 +119,80 @@ namespace ILGPU.Backends.Velocity
             Emitter.Emit(ArgumentOperation.Load, GlobalGridDimIndex);
 
         /// <inheritdoc/>
+        protected override void LoadCoveredInGroupScalar()
+        {
+            if (coveredInGroup.HasValue)
+                Emitter.Emit(LocalOperation.Load, coveredInGroup.Value);
+            else
+                base.LoadCoveredInGroupScalar();
+        }
+
+        /// <inheritdoc/>
+        protected override void EmitGridIndexScalar(DeviceConstantDimension3D dimension)
+        {
+            if (gridIndex is null)
+                base.EmitGridIndexScalar(dimension);
+            else
+                Emitter.Emit(LocalOperation.Load, gridIndex[(int)dimension]);
+        }
+
+        /// <summary>
+        /// Declares the counters that the kernel needs. The other kernels do not pay for them.
+        /// </summary>
+        private void DeclareIndexCounters()
+        {
+            bool grid = EntryPoint.IsImplicitlyGrouped && EntryPoint.NumFlattendedIndexParameters > 1;
+            bool group = grid;
+            foreach (Value value in Method.Blocks.Values)
+            {
+                grid |= value is GridIndexValue;
+                group |= value is GroupIndexValue;
+            }
+            if (group)
+                coveredInGroup = Emitter.DeclareLocal(typeof(int));
+            if (!grid)
+                return;
+            var counters = new ILLocal[3];
+            for (int i = 0; i < counters.Length; ++i)
+            {
+                counters[i] = Emitter.DeclareLocal(typeof(int));
+                EmitGridIndexScalar(
+                    (DeviceConstantDimension3D)i,
+                    () => Emitter.Emit(ArgumentOperation.Load, GlobalStartIndex));
+                Emitter.Emit(LocalOperation.Store, counters[i]);
+            }
+            gridIndex = counters;
+        }
+
+        /// <summary>
+        /// Goes on to the index of the next group, X first, if the iteration was the last one of its group.
+        /// </summary>
+        private void EmitNextGroup(ILLocal leftInGroup)
+        {
+            if (gridIndex is null)
+                return;
+            var done = Emitter.DeclareLabel();
+            Emitter.Emit(LocalOperation.Load, leftInGroup);
+            Emitter.Emit(ArgumentOperation.Load, GlobalGroupDimIndex);
+            Emitter.Emit(OpCodes.Bne_Un, done);
+            for (int i = 0; i < gridIndex.Length; ++i)
+            {
+                Emitter.Emit(LocalOperation.Load, gridIndex[i]);
+                Emitter.EmitConstant(1);
+                Emitter.Emit(OpCodes.Add);
+                Emitter.Emit(LocalOperation.Store, gridIndex[i]);
+                if (i == gridIndex.Length - 1)
+                    break;
+                Emitter.Emit(LocalOperation.Load, gridIndex[i]);
+                LoadContextField(GetGridDimField((DeviceConstantDimension3D)i));
+                Emitter.Emit(OpCodes.Blt, done);
+                Emitter.EmitConstant(0);
+                Emitter.Emit(LocalOperation.Store, gridIndex[i]);
+            }
+            Emitter.MarkLabel(done);
+        }
+
+        /// <inheritdoc/>
         protected override ILLocal LinearIndex => globalIndex;
 
         /// <summary>
@@ -167,6 +247,8 @@ namespace ILGPU.Backends.Velocity
             Emitter.Emit(OpCodes.Sub);
             Emitter.Emit(LocalOperation.Store, leftInGroup);
 
+            DeclareIndexCounters();
+
             // Build our execution loop header
             var iterationHeader = Emitter.DeclareLabel();
             Emitter.MarkLabel(iterationHeader);
@@ -202,6 +284,14 @@ namespace ILGPU.Backends.Velocity
             Emitter.Emit(LocalOperation.Load, leftInGroup);
             Emitter.Emit(ArgumentOperation.Load, GlobalGroupDimIndex);
             Emitter.EmitCall(BeginIterationMethod);
+
+            if (coveredInGroup.HasValue)
+            {
+                Emitter.Emit(ArgumentOperation.Load, GlobalGroupDimIndex);
+                Emitter.Emit(LocalOperation.Load, leftInGroup);
+                Emitter.Emit(OpCodes.Sub);
+                Emitter.Emit(LocalOperation.Store, coveredInGroup.Value);
+            }
 
             // left -= step; if (left == 0) left = groupDim
             var groupGoesOn = Emitter.DeclareLabel();
@@ -305,6 +395,8 @@ namespace ILGPU.Backends.Velocity
                 // Emit the exit marker
                 Emitter.MarkLabel(localExitMarker);
             }
+
+            EmitNextGroup(leftInGroup);
 
             // Increase the processing index by the number of threads this iteration covered
             Emitter.Emit(LocalOperation.Load, globalIndex);
