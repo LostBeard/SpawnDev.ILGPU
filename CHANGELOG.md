@@ -12,11 +12,15 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   instruction, and values take the short forms of IL. ML's kernel for Q8_0 matrices went from 62,420 bytes to 40,201 and runs 1.46 times as fast (63 to 43 ms).
 - **Velocity: a branch no lane takes is jumped over.** Its code ran in every case, with only the reads and writes left out, so an expensive branch cost its full time even when no thread ever took it. The recurrence of a Gated
   DeltaNet with such a branch: 298 to about 35 ms on Linux, 325 to about 20 on Windows (GitHub, 4 processors). Test `VelocityKernel_AnArmNoLaneTakes_CostsNoTime_Vector256`.
-- **Velocity: `Exp`, `Exp2`, `Log`, `Log2`, `Log10`, `Sin`, `Cos`, `Tanh` and `Pow` of `float` are computed for whole vectors**, 1.7 to 4.6 times faster than one lane at a time, and closer to the exact value: of 7.3 million numbers from the
+- **Velocity: `Exp`, `Exp2`, `Log`, `Log2`, `Log10`, `Sin`, `Cos`, `Tanh` and `Pow` of `float` are computed for whole vectors**, 1.5 to 4.6 times faster than one lane at a time, and closer to the exact value: of 7.3 million numbers from the
   whole range of `float`, each result of `Exp`, `Log` and `Tanh` is the nearest `float`, which .NET's `MathF` misses for 29 to 6,802 of them. **Results can differ in the last bit from earlier versions and from the CPU backend.** Large angles and
   powers of negative numbers still go lane by lane. Tests `VelocityMath_MatchesDouble_*`.
 - Velocity: while it measures whether a kernel is faster as .NET code, a launch gives that path only a slice when it is the slower one. Whole launches ran there, a hundred times slower for matrix kernels: a chat model's first prompt took
   three times as long. The first ten launches of a kernel made for vectors: 438 to 118 ms on Linux, 440 to 186 on Windows. Test `VelocityKernel_FirstLaunches_AreNotSlowedByTheTrials_Vector256`.
+- **Velocity: a short launch costs about 2 us instead of 7** (GitHub, 4 processors), also after a pause of 50 us: worker threads look for the next launch for 100 us before they sleep, and a launch wakes only as many of them as it needs.
+  Launches of a million threads after a pause of 400 us became about 5% slower on Linux, not on Windows. Tests `VelocityLaunches_*`.
+- Velocity: the constant in `x[k + 3]` with an `int` index goes into the address of the element. A matrix in rows of eight: 6 to 12% faster on an AMD processor, no difference on an Intel one. Test: `IndexAndConstant` in
+  `VelocityUniformValues_MatchTheCpu_*`.
 - Velocity: comparisons that are true for NaN (every negated condition is one), `IsNaN`, `IsInfinity` and `IsFinite` are vector instructions, no longer one lane at a time. Tests `VelocityComparisons_WithNaNs_MatchTheHost_*`.
 - Velocity: operations that are methods of their own are optimized from their first call on. .NET ran them unoptimized for the first 100 ms or more.
 - **Velocity: elements that follow each other are read and written as one vector, without comparing their addresses**: `a[i]`, `a[i + n]`, the rows of groups with one and more dimensions, all sizes from bytes to doubles (bytes and

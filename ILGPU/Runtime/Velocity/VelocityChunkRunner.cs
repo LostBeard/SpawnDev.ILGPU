@@ -52,7 +52,7 @@ namespace ILGPU.Runtime.Velocity
         /// How long the caller looks for the end of a launch that has a worker for every processor: one of them needs the
         /// processor the caller is on.
         /// </summary>
-        private static readonly long ShortSpinTicks = Stopwatch.Frequency / 100_000;
+        private static readonly long ShortSpinTicks = Stopwatch.Frequency / 300_000;
 
         #region Nested types
 
