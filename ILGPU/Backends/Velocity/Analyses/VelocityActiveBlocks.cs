@@ -137,6 +137,11 @@ namespace ILGPU.Backends.Velocity.Analyses
         public bool IsActive(BasicBlock block) => active.Contains(block);
 
         /// <summary>
+        /// Notes that the code of the block asks for its lanes itself and does not run without one.
+        /// </summary>
+        public void Enter(BasicBlock block) => active.Add(block);
+
+        /// <summary>
         /// Returns true if all lanes that are in the innermost loop of the block are in
         /// the block when its code runs.
         /// </summary>

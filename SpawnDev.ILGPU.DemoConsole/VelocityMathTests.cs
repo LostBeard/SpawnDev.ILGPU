@@ -138,4 +138,58 @@ public class VelocityMathTests
         }
         Console.WriteLine($"[report] {accelerator.Name}: 262144 numbers, best of 60, {string.Join(", ", times)}");
     }
+
+    // An arm no lane ever takes. With the reads the compiler cannot turn it into a choice between two values
+    static void RareArmKernel(Index1D i, ArrayView<float> x, ArrayView<float> o, float limit)
+    {
+        float v = x[i];
+        for (int k = 0; k < 16; k++)
+        {
+            v = v * 0.5f + 1f;
+            if (v > limit)
+            {
+                float w = v + x[k];
+                w = MathF.Pow(w, 1.1f) + MathF.Atan(w); w = MathF.Pow(w, 1.2f) + MathF.Atan(w);
+                w = MathF.Pow(w, 1.3f) + MathF.Atan(w); w = MathF.Pow(w, 1.4f) + MathF.Atan(w);
+                v = w;
+            }
+        }
+        o[i] = v;
+    }
+
+    static void NoArmKernel(Index1D i, ArrayView<float> x, ArrayView<float> o, float limit)
+    {
+        float v = x[i];
+        for (int k = 0; k < 16; k++) v = v * 0.5f + 1f;
+        o[i] = v > limit ? limit : v;
+    }
+
+    [TestMethod]
+    public async Task VelocityKernel_AnArmNoLaneTakes_CostsNoTime_Vector256()
+    {
+        const int n = 1 << 16;
+        using var context = Context.Create(builder => builder.Velocity(VelocityDeviceType.Vector256));
+        using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+        accelerator.HostLaunchMaxThreads = 0;
+        accelerator.AdaptiveHostLaunches = false;
+        using var x = accelerator.Allocate1D(Enumerable.Range(0, n).Select(i => i * (1f / n)).ToArray());
+        using var o = accelerator.Allocate1D<float>(n);
+        async Task<double> Time(Action<Index1D, ArrayView<float>, ArrayView<float>, float> function)
+        {
+            var kernel = accelerator.LoadAutoGroupedStreamKernel(function);
+            double best = double.MaxValue;
+            for (int r = 0; r < 100; r++)
+            {
+                var clock = Stopwatch.StartNew();
+                kernel(n, x.View, o.View, 1000f);
+                await accelerator.SynchronizeAsync();
+                best = Math.Min(best, clock.Elapsed.TotalMilliseconds);
+            }
+            return best;
+        }
+        double without = await Time(NoArmKernel), with = await Time(RareArmKernel);
+        Console.WriteLine($"[report] {accelerator.Name}: 65536 threads, {without:F3} ms without the arm, {with:F3} ms with it");
+        // Computed and thrown away, its functions take some hundred times as long as the rest
+        if (with > 10 * without + 0.2) throw new Exception($"An arm no lane takes is computed: {with:F3} ms, {without:F3} ms without it");
+    }
 }

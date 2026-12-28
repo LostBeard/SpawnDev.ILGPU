@@ -426,6 +426,8 @@ namespace ILGPU.Backends.Velocity
                 DumpAllMasks("");
 #endif
 
+                bool canSkip = TryEmitJumpWithoutLanes(block, out var behind);
+
                 // Generate code for all values
                 currentBlock = block;
                 BeginBlockLocals(block);
@@ -443,6 +445,8 @@ namespace ILGPU.Backends.Velocity
 
                 // Build terminator
                 this.GenerateCodeFor(block.Terminator.AsNotNull());
+                if (canSkip)
+                    Emitter.MarkLabel(behind);
             }
             currentBlock = null;
         }
