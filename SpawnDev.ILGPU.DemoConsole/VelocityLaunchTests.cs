@@ -2,6 +2,7 @@ using System.Diagnostics;
 using ILGPU;
 using ILGPU.Runtime;
 using ILGPU.Runtime.Velocity;
+using SpawnDev.ILGPU;
 using SpawnDev.UnitTesting;
 
 /// <summary>How Velocity starts its launches: every thread runs once however short the launch, and what a launch costs beside its work.</summary>
