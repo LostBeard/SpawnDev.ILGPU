@@ -6343,6 +6343,21 @@ namespace ILGPU.Backends.Velocity.Vec128
             };
             return shift != null;
         }
+
+        /// <summary>The shift of all 32 bit lanes by one count.</summary>
+        public static bool TryGetConstantShift32(BinaryArithmeticKind kind, VelocityWarpOperationMode mode, [NotNullWhen(true)] out MethodInfo? shift)
+        {
+            shift = (kind, mode) switch
+            {
+                (BinaryArithmeticKind.Shl, VelocityWarpOperationMode.I) => Call<Func<Vector128<int>, int, Vector128<int>>>(Vector128.ShiftLeft),
+                (BinaryArithmeticKind.Shl, VelocityWarpOperationMode.U) => Call<Func<Vector128<int>, int, Vector128<int>>>(Vector128.ShiftLeft),
+                (BinaryArithmeticKind.Shr, VelocityWarpOperationMode.I) => Call<Func<Vector128<int>, int, Vector128<int>>>(Vector128.ShiftRightArithmetic),
+                (BinaryArithmeticKind.Shr, VelocityWarpOperationMode.U) => Call<Func<Vector128<int>, int, Vector128<int>>>(Vector128.ShiftRightLogical),
+                _ => null
+            };
+            return shift != null;
+        }
+
         private static readonly MethodInfo[] ShiftMask =
         {
             Call<Func<uint, Vector128<uint>>>(Vector128.Create),

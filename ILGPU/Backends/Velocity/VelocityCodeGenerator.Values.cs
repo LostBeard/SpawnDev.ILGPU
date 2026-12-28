@@ -144,6 +144,18 @@ namespace ILGPU.Backends.Velocity
             }
 
             Load(value.Left);
+            if (value.IsTreatedAs32Bit() &&
+                value.Kind is BinaryArithmeticKind.Shl or BinaryArithmeticKind.Shr &&
+                value.Right.Resolve() is PrimitiveValue count &&
+                Specializer.TryShiftByConstant32(
+                    Emitter,
+                    value.Kind,
+                    value.GetWarpMode(),
+                    count.Int32Value & 31))
+            {
+                Store(value);
+                return;
+            }
             Load(value.Right);
 
             // Check for operation types

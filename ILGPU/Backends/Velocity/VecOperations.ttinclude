@@ -1353,6 +1353,20 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
             };
             return shift != null;
         }
+
+        /// <summary>The shift of all 32 bit lanes by one count.</summary>
+        public static bool TryGetConstantShift32(BinaryArithmeticKind kind, VelocityWarpOperationMode mode, [NotNullWhen(true)] out MethodInfo? shift)
+        {
+            shift = (kind, mode) switch
+            {
+<# foreach (var (kind, mode, function) in new[] { ("Shl", "I", "ShiftLeft"), ("Shl", "U", "ShiftLeft"), ("Shr", "I", "ShiftRightArithmetic"), ("Shr", "U", "ShiftRightLogical") }) { #>
+                (BinaryArithmeticKind.<#= kind #>, VelocityWarpOperationMode.<#= mode #>) => Call<Func<<#= vecName #><int>, int, <#= vecName #><int>>>(<#= vecName #>.<#= function #>),
+<# } #>
+                _ => null
+            };
+            return shift != null;
+        }
+
         private static readonly MethodInfo[] ShiftMask =
         {
             Call<Func<uint, <#= vecName #><uint>>>(<#= vecName #>.Create),

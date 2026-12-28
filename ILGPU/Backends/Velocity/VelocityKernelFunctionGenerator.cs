@@ -290,6 +290,7 @@ namespace ILGPU.Backends.Velocity
             // Return
             Emitter.MarkLabel(exitMarker);
             Emitter.Emit(OpCodes.Ret);
+            Emitter.Finish();
         }
 
         /// <inheritdoc />

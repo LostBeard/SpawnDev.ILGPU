@@ -232,7 +232,7 @@ namespace ILGPU.Runtime.Velocity
             // Init(new VelocityBackend<DebugILEmitter>(
 
             // Init the underlying Velocity backend
-            Init(new VelocityBackend<ILEmitter>(
+            Init(new VelocityBackend<CompactILEmitter>(
                 context,
                 device.Capabilities.AsNotNullCast<VelocityCapabilityContext>(),
                 WarpSize,
@@ -247,8 +247,8 @@ namespace ILGPU.Runtime.Velocity
         /// <summary>
         /// Returns the Velocity backend of this accelerator.
         /// </summary>
-        internal new VelocityBackend<ILEmitter> Backend =>
-            base.Backend.AsNotNullCast<VelocityBackend<ILEmitter>>();
+        internal new VelocityBackend<CompactILEmitter> Backend =>
+            base.Backend.AsNotNullCast<VelocityBackend<CompactILEmitter>>();
 
         /// <summary>
         /// Returns the required data alignment in bytes.

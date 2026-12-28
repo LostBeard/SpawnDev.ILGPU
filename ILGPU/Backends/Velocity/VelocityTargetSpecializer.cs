@@ -354,6 +354,19 @@ namespace ILGPU.Backends.Velocity
             VelocityWarpOperationMode mode)
             where TILEmitter : struct, IILEmitter;
 
+        /// <summary>
+        /// Shifts 32 bit lanes by the same constant, 0 to 31 (one instruction and 7 bytes of IL,
+        /// where a vector of counts takes three and 24). False: there is no such shift, and
+        /// nothing was emitted.
+        /// </summary>
+        public virtual bool TryShiftByConstant32<TILEmitter>(
+            TILEmitter emitter,
+            BinaryArithmeticKind kind,
+            VelocityWarpOperationMode mode,
+            int count)
+            where TILEmitter : struct, IILEmitter =>
+            false;
+
         // Operations on 32 bit floats that a kernel can have as calls of .NET's own vector
         // functions (the JIT makes an instruction of each, however large the kernel is).
         // They take their operands as floats: LoadedAsFloat32 after each one is loaded.

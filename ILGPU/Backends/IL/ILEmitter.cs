@@ -249,8 +249,29 @@ namespace ILGPU.Backends.IL
     /// <summary>
     /// A default IL emitter.
     /// </summary>
+    /// <remarks>
+    /// It takes the shortest form of an instruction: .NET's JIT compiles a method of more than 60,000 bytes
+    /// of IL without any optimization (MinOpts), and kernels with many vectors get there.
+    /// </remarks>
     public readonly struct ILEmitter : IILEmitter
     {
+        #region Static
+
+        private static readonly OpCode[] ShortLoadArgument =
+        {
+            OpCodes.Ldarg_0, OpCodes.Ldarg_1, OpCodes.Ldarg_2, OpCodes.Ldarg_3
+        };
+
+        // From -1 on
+        private static readonly OpCode[] ShortLoadConstant =
+        {
+            OpCodes.Ldc_I4_M1, OpCodes.Ldc_I4_0, OpCodes.Ldc_I4_1, OpCodes.Ldc_I4_2,
+            OpCodes.Ldc_I4_3, OpCodes.Ldc_I4_4, OpCodes.Ldc_I4_5, OpCodes.Ldc_I4_6,
+            OpCodes.Ldc_I4_7, OpCodes.Ldc_I4_8
+        };
+
+        #endregion
+
         #region Instance
 
         private readonly List<LocalBuilder> declaredLocals;
@@ -344,11 +365,20 @@ namespace ILGPU.Backends.IL
         {
             switch (operation)
             {
+                case ArgumentOperation.Load when argumentIndex < ShortLoadArgument.Length:
+                    Generator.Emit(ShortLoadArgument[argumentIndex]);
+                    break;
+                case ArgumentOperation.Load when argumentIndex <= byte.MaxValue:
+                    Generator.Emit(OpCodes.Ldarg_S, (byte)argumentIndex);
+                    break;
                 case ArgumentOperation.Load:
-                    Generator.Emit(OpCodes.Ldarg, argumentIndex);
+                    Generator.Emit(OpCodes.Ldarg, (short)argumentIndex);
+                    break;
+                case var _ when argumentIndex <= byte.MaxValue:
+                    Generator.Emit(OpCodes.Ldarga_S, (byte)argumentIndex);
                     break;
                 default:
-                    Generator.Emit(OpCodes.Ldarga, argumentIndex);
+                    Generator.Emit(OpCodes.Ldarga, (short)argumentIndex);
                     break;
             }
         }
@@ -378,20 +408,41 @@ namespace ILGPU.Backends.IL
             Generator.Emit(opCode, field);
 
         /// <summary cref="IILEmitter.EmitAlloca(int)"/>
-        public void EmitAlloca(int size) =>
-            Generator.Emit(OpCodes.Localloc, size);
+        public void EmitAlloca(int size)
+        {
+            EmitConstant(size);
+            Generator.Emit(OpCodes.Conv_U);
+            Generator.Emit(OpCodes.Localloc);
+        }
 
         /// <summary cref="IILEmitter.EmitConstant(string)"/>
         public void EmitConstant(string constant) =>
             Generator.Emit(OpCodes.Ldstr, constant);
 
         /// <summary cref="IILEmitter.EmitConstant(int)"/>
-        public void EmitConstant(int constant) =>
-            Generator.Emit(OpCodes.Ldc_I4, constant);
+        public void EmitConstant(int constant)
+        {
+            if (constant >= -1 && constant < ShortLoadConstant.Length - 1)
+                Generator.Emit(ShortLoadConstant[constant + 1]);
+            else if (constant >= sbyte.MinValue && constant <= sbyte.MaxValue)
+                Generator.Emit(OpCodes.Ldc_I4_S, (sbyte)constant);
+            else
+                Generator.Emit(OpCodes.Ldc_I4, constant);
+        }
 
         /// <summary cref="IILEmitter.EmitConstant(long)"/>
-        public void EmitConstant(long constant) =>
-            Generator.Emit(OpCodes.Ldc_I8, constant);
+        public void EmitConstant(long constant)
+        {
+            if (constant >= int.MinValue && constant <= int.MaxValue)
+            {
+                EmitConstant((int)constant);
+                Generator.Emit(OpCodes.Conv_I8);
+            }
+            else
+            {
+                Generator.Emit(OpCodes.Ldc_I8, constant);
+            }
+        }
 
         /// <summary cref="IILEmitter.EmitConstant(float)"/>
         public void EmitConstant(float constant) =>

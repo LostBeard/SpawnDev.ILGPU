@@ -314,6 +314,19 @@ namespace ILGPU.Backends.Velocity.Vec128
             VelocityWarpOperationMode mode) =>
             emitter.EmitCall(Vec128Operations.GetUnaryOperation64(kind, mode));
 
+        public override bool TryShiftByConstant32<TILEmitter>(
+            TILEmitter emitter,
+            BinaryArithmeticKind kind,
+            VelocityWarpOperationMode mode,
+            int count)
+        {
+            if (!Vec128Operations.TryGetConstantShift32(kind, mode, out var shift))
+                return false;
+            emitter.EmitConstant(count);
+            emitter.EmitCall(shift);
+            return true;
+        }
+
         public override void BinaryOperation32<TILEmitter>(
             TILEmitter emitter,
             BinaryArithmeticKind kind,

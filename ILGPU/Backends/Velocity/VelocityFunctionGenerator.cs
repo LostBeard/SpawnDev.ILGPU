@@ -125,6 +125,7 @@ namespace ILGPU.Backends.Velocity
             if (returnLocal.HasValue)
                 Emitter.Emit(LocalOperation.Load, returnLocal.Value);
             Emitter.Emit(OpCodes.Ret);
+            Emitter.Finish();
         }
 
         /// <inheritdoc />
