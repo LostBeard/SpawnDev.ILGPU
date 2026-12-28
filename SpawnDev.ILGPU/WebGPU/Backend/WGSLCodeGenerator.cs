@@ -3628,10 +3628,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     if (EntersLoop(source, target) && LoopEntryZero(target.Method) is { } zero)
                         (guards ??= new())[Load(phi).Name] = value => $"({value} | vec2<u32>({zero}))";
                 }
-                else if (LoopStarts.Hides(_guardLoops!, phi, start!, source) && LoopEntryNever(target.Method) is { } never)
+                else if (LoopStarts.Hides(_guardLoops!, phi, start!, source) && HiddenLoopEntryZero(target.Method) is { } hidden)
                 {
                     string type = TypeGenerator[phi.Type];
-                    (guards ??= new())[Load(phi).Name] = value => $"select({value}, {type}(), {never})";
+                    (guards ??= new())[Load(phi).Name] = value => HiddenLoopStart(value, type, hidden);
                 }
             }
             return guards;
@@ -3646,10 +3646,27 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         }
 
         /// <summary>
-        /// A condition that is never true and that no shader compiler knows, in <paramref name="body"/> (see <see cref="LoopEntryZero"/>). The
-        /// number of workgroups comes from a buffer in Direct3D; what FXC knows about the thread and group numbers is enough to see through them.
+        /// A zero (u32) that no shader compiler knows, in <paramref name="body"/> (see <see cref="LoopEntryZero"/>). The number of workgroups
+        /// comes from a buffer in Direct3D; what FXC knows about the thread and group numbers is enough to see through them.
         /// </summary>
-        protected virtual string? LoopEntryNever(Method body) => LoopEntryZero(body) is { } zero ? zero + " != 0u" : null;
+        protected virtual string? HiddenLoopEntryZero(Method body) => LoopEntryZero(body);
+
+        /// <summary>
+        /// <paramref name="value"/>, a constant, with a zero mixed in that the compiler cannot see.
+        /// </summary>
+        /// <remarks>
+        /// Not as a choice between the value and 0: a compiler knows both. NVIDIA's driver (32.0.16.2114, RTX 4070) computes wrong numbers for
+        /// two arrays in one variable that change places in a loop, if the index of the first element starts at <c>select(4, 0, c)</c>. It is
+        /// right with the same DXC output on Microsoft's WARP, and with a start value nobody knows (LocalArrays_SwappedInALoop).
+        /// </remarks>
+        private static string HiddenLoopStart(string value, string type, string zero) => type switch
+        {
+            "i32" => $"({value} ^ i32({zero}))",
+            "u32" => $"({value} ^ {zero})",
+            "f32" => $"bitcast<f32>(bitcast<u32>({value}) ^ {zero})",
+            "emu_i64" or "emu_u64" => $"({value} ^ vec2<u32>({zero}))",
+            _ => $"select({value}, {type}(), {zero} != 0u)",
+        };
 
         /// <summary>
         /// A phi whose value is a VIEW chosen at run time has no WGSL variable of its own (WGSL has no pointer

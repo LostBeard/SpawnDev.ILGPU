@@ -95,6 +95,40 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             o[i] = a[0].A + 7 * a[1].A + 49 * a[2].A + 343 * a[3].A + (int)a[2].B;
         }
 
+        // the same with arrays that a condition has chosen before the loop
+        static void SwapChosenLocalArraysKernel(Index1D i, ArrayView<int> o, int first)
+        {
+            var a = new SwapPair[4]; var b = new SwapPair[4];
+            for (int k = 0; k < 4; k++) { a[k] = new SwapPair { A = i + k, B = k }; b[k] = new SwapPair { A = i - k, B = 2 * k }; }
+            var x = i % 7 == first ? b : a; var y = i % 7 == first ? a : b;
+            for (int round = 0; round < 5; round++)
+            {
+                for (int k = 0; k < 4; k++) y[k] = new SwapPair { A = x[(k + 1) & 3].A * 3 + round, B = x[k].B + 1f };
+                var t = x; x = y; y = t;
+            }
+            o[i] = x[0].A + 7 * x[1].A + 49 * x[2].A + 343 * x[3].A + (int)x[2].B;
+        }
+
+        /// <summary>Two local arrays that a condition chooses and that change places in a loop. NVIDIA's driver computed this wrong on WebGPU.</summary>
+        [TestMethod]
+        public async Task LocalArrays_ChosenThenSwappedInALoop() => await RunTest(async accelerator =>
+        {
+            const int n = 20; using var o = accelerator.Allocate1D<int>(n);
+            foreach (int first in new[] { 3, 9 })   // 9: no thread takes the other order
+            {
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, int>(SwapChosenLocalArraysKernel)(n, o.View, first); await accelerator.SynchronizeAsync();
+                var got = await o.CopyToHostAsync<int>();
+                for (int i = 0; i < n; i++)
+                {
+                    bool other = i % 7 == first;
+                    var x = new int[4]; var y = new int[4]; for (int k = 0; k < 4; k++) x[k] = other ? i - k : i + k;
+                    for (int round = 0; round < 5; round++) { for (int k = 0; k < 4; k++) y[k] = x[(k + 1) & 3] * 3 + round; (x, y) = (y, x); }
+                    int want = x[0] + 7 * x[1] + 49 * x[2] + 343 * x[3] + (other ? 9 : 7);
+                    if (got[i] != want) throw new Exception($"item {i}, first {first}: {got[i]}, expected {want}");
+                }
+            }
+        });
+
         // c ? a : b, a chosen array chosen again, the length, an element whose address is chosen as well
         static void ChooseLocalArraysKernel(Index1D i, ArrayView<int> o)
         {

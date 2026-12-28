@@ -61,7 +61,7 @@ public sealed record CapabilityProfile
     /// 14 (5.4.99): emulated doubles on WebGL could lose their low half, depending on the rest of the shader.
     /// 15 (5.4.100): the kernels of the radix sort have the same names and other contents.
     /// 16 (5.4.101): Direct3D's old shader compiler removed loops with a flag that starts at a constant (see <see cref="LoopStarts"/>).</remarks>
-    public const int CurrentSchemaVersion = 16;
+    public const int CurrentSchemaVersion = 17;
 
     /// <summary>
     /// Which backend's generator this profile targets. Reuses ILGPU's

@@ -6751,7 +6751,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         protected override string? LoopEntryZero(Method body) => _emittingHelperFunction ? base.LoopEntryZero(body) : "(group_id.x >> 31u)";
 
         /// <inheritdoc/>
-        protected override string? LoopEntryNever(Method body) => _emittingHelperFunction ? base.LoopEntryNever(body) : "num_workgroups.x == 0u";
+        protected override string? HiddenLoopEntryZero(Method body) => _emittingHelperFunction ? base.HiddenLoopEntryZero(body) : "(num_workgroups.x >> 31u)";
 
         /// <summary>
         /// Pushes PHI values transitively through intermediate blocks that sit between
