@@ -1,13 +1,15 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.101 (forks 2.4.57) - unreleased
+## 5.4.101 (forks 2.4.57) - 2026-12-27
 
-- **Velocity: up to 8 times faster code for the processor.** A matrix of 16384 x 4096 packed weights times a vector, with kernels of SpawnDev.ILGPU.ML on a Ryzen with 12 logical processors: 4.6 ms instead of 36 (Q8_0) and 4.4 instead of 30 (Q4_0) with a
-  kernel without barriers, 59 instead of 85 and 140 instead of 260 with one that has them. By hand in AVX2 it takes 2.0 and 1.7. The results are the same.
+- **Velocity: up to 15 times faster code for the processor.** A matrix of 16384 x 4096 packed weights times a vector, with kernels of SpawnDev.ILGPU.ML on a Ryzen with 12 logical processors: 2.3 ms instead of 36 (Q8_0) and 2.0 instead of 30 (Q4_0) with a
+  kernel without barriers, 62 instead of 85 and 146 instead of 260 with one that has them. By hand in AVX2 it takes 2.0 and 1.7. The results are the same.
   - .NET's JIT inlines nothing more into a method once that has 512 locals. The operations a kernel is made of brought so many that most of the later ones stayed calls, with their vectors passed through memory. Now operations on 32-bit lanes are .NET's
     own vector functions, of which the JIT makes an instruction each, the others bring fewer locals, and an access lane by lane is a method of its own. Test `VelocityKernel_ManyReads_JitStillInlinesTheOperations_Vector256` asks the JIT.
   - Shifts use the processor's shifts with a count for each lane (AVX2, AVX-512). They took every lane out of the vector and put it back. Tests `VelocityShifts_EveryLaneItsOwnCount_MatchHost_*`.
+  - A value that is the same in every lane is computed once: loop counters, sizes, the addresses made of them, and what is read there. A branch that all lanes take the same way is a branch, without masks. Half of the time above was that. Tests
+    `VelocityUniformValues_MatchTheCpu_*`, 18 kernels compared with the CPU backend, one or more for each way in which a value only looks the same.
   - The address of an element whose size is a power of two is shifted, not multiplied: AVX2 has no multiplication of 64-bit lanes.
 - **Worked around (WebGPU on NVIDIA cards): two local arrays that change places in a loop could give wrong numbers.** `var x = c ? a : b; var y = c ? b : a;` before the loop or in it: NVIDIA's
   driver (32.0.16.2114, RTX 4070) translates such loops wrongly when it knows both numbers a start is chosen from. The same shader is right on Microsoft's software renderer. In random loops of that kind up to nine of ten were wrong. The numbers are now

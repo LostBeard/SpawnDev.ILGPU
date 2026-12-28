@@ -62,6 +62,21 @@ Both help every Velocity kernel, not only those with uniform values.
 - **To measure again:** a launch of up to 64 threads runs as the kernel's own .NET code (`HostLaunchMaxThreads`), from a time when each operation was a call. A launch of 8 threads, each a loop of 8 with 32 multiplications, now takes 0.9 us vectorized and
   2.3 us that way. Kernels with branches (VP9 parser) have to be in that measurement.
 
+### Fourth result: uniform values and uniform branches (12-27, Yoda, VELGEMV, six runs each, median of the medians)
+| | before | with uniform values | by hand (AVX2) |
+|---|---|---|---|
+| Q8_0, a lane a row | 4.58 ms | 2.31 | 1.98 |
+| Q8_0, in the file's own bytes, fp16 scales | 4.88 | 2.67 | 1.98 |
+| Q4_0, a lane a row | 4.43 | 2.04 | 1.71 |
+| Q4_0, in the file's own bytes, fp16 scales | 4.75 | 2.33 | 1.71 |
+| Q8_0, the library's kernel today (six barriers) | 56.4 | 62.2 | |
+| Q4_0, the library's kernel today (six barriers) | 137.8 | 145.6 | |
+
+- 1.2 to 1.4 times are left to the loop by hand. Consecutive addresses (stage 2) can bring that at most.
+- Report tests, best of three: kernels with branches 0.99 to 1.01, sorts 0.95 to 0.99, mathematics 0.97 to 1.03 of the time before.
+- **Open:** the kernel with six barriers got about 7% slower, within its own scatter but in every number. Not looked into; ML replaces that kernel.
+- Each rule of the analysis was left out once; every one is noticed by a kernel of VelocityUniformValuesTests. The rule for irregular loops never applies: VelocityLoopLatches and SingleEntryLoops leave none.
+
 ## Design
 **An analysis, `VelocityLaneShapes`** (beside `VelocityMasks`), gives every value one of three shapes:
 - *uniform*: the same in all active lanes. Constants, kernel parameters, the group and grid sizes; an operation whose operands are all uniform; a load from a uniform address; a phi value whose arguments are uniform and whose edges are chosen by uniform branches.
