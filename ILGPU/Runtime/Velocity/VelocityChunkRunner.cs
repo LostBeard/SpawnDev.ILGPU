@@ -11,7 +11,7 @@
 
 using ILGPU.Util;
 using System;
-using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 
@@ -27,6 +27,13 @@ namespace ILGPU.Runtime.Velocity
     /// through Parallel.For: a stack overflow killed the process (0xC00000FD). The
     /// worker threads live as long as the accelerator.
     /// </summary>
+    /// <remarks>
+    /// Most launches of a neural network take some microseconds, and to wake a sleeping
+    /// thread takes some, too. So a worker looks for the next launch for a short time
+    /// before it sleeps, the caller wakes two workers only, each worker that finds work
+    /// left wakes two more, and a launch is over when its chunks are done, not when every
+    /// worker has come by: a small launch is over before most workers would be awake.
+    /// </remarks>
     sealed class VelocityChunkRunner : DisposeBase
     {
         /// <summary>
@@ -35,27 +42,47 @@ namespace ILGPU.Runtime.Velocity
         /// </summary>
         internal const int WorkerStackSize = 64 << 20;
 
+        /// <summary>
+        /// How long a worker looks for the next launch before it sleeps, and the caller for the end of its launch.
+        /// </summary>
+        private static readonly long SpinTicks = Stopwatch.Frequency / 10_000;
+
         #region Nested types
 
         private sealed class Worker
         {
+            public int Index;
             public Thread Thread = null!;
             public readonly SemaphoreSlim Start = new(0);
+            /// <summary>1 while the worker sleeps. Who sets it back to 0 wakes it.</summary>
+            public int Asleep;
             public VelocityGroupExecutionContext? Context;
+        }
+
+        /// <summary>
+        /// One launch. A worker that comes late finds no chunk left in it and never touches the launch after it.
+        /// </summary>
+        private sealed class Launch
+        {
+            public Action<int, VelocityGroupExecutionContext>? Body;
+            public int NumChunks;
+            public int MaxWorkers;
+            public int NextChunk = -1;
+            /// <summary>The chunks that are not done yet.</summary>
+            public int Remaining;
+            /// <summary>1 while the caller sleeps. Who sets it back to 0 wakes it.</summary>
+            public int CallerAsleep;
+            public int Failed;
+            public Exception? Error;
         }
 
         #endregion
 
         private readonly VelocityAccelerator accelerator;
-        private readonly List<Worker> workers = new();
+        private readonly SemaphoreSlim callerStart = new(0);
+        private volatile Worker[] workers = Array.Empty<Worker>();
+        private volatile Launch? current;
         private volatile bool shutdown;
-
-        private Action<int, VelocityGroupExecutionContext>? body;
-        private int nextChunk;
-        private int numChunks;
-        private CountdownEvent? done;
-        private int failed;
-        private Exception? error;
 
         public VelocityChunkRunner(VelocityAccelerator accelerator)
         {
@@ -73,71 +100,175 @@ namespace ILGPU.Runtime.Velocity
             int maxWorkers,
             Action<int, VelocityGroupExecutionContext> chunkBody)
         {
+            if (chunks < 1)
+                return;
             int count = Math.Max(1, Math.Min(chunks, maxWorkers));
             EnsureWorkers(count);
 
-            body = chunkBody;
-            nextChunk = -1;
-            numChunks = chunks;
-            failed = 0;
-            error = null;
-            var finished = done = new CountdownEvent(count);
-            Thread.MemoryBarrier();
+            var launch = new Launch
+            {
+                Body = chunkBody,
+                NumChunks = chunks,
+                MaxWorkers = count,
+                Remaining = chunks,
+            };
+            current = launch;
+            // A worker notes that it sleeps and looks for a launch again, the caller notes the launch and looks who sleeps
+            Interlocked.MemoryBarrier();
+            WakeWorkers(launch, 2);
 
-            for (int i = 0; i < count; ++i)
-                workers[i].Start.Release();
-            finished.Wait();
-            finished.Dispose();
-            done = null;
-            body = null;
+            WaitForEnd(launch);
+            launch.Body = null;
 
-            if (error is Exception exception)
+            if (launch.Error is Exception exception)
                 ExceptionDispatchInfo.Capture(exception).Throw();
+        }
+
+        private void WaitForEnd(Launch launch)
+        {
+            long start = Stopwatch.GetTimestamp();
+            for (int i = 0; Volatile.Read(ref launch.Remaining) > 0; ++i)
+            {
+                if (Stopwatch.GetTimestamp() - start < SpinTicks)
+                {
+                    Pause(i);
+                    continue;
+                }
+                Interlocked.Exchange(ref launch.CallerAsleep, 1);
+                // Done in the meantime, and nobody will wake this thread
+                if (Volatile.Read(ref launch.Remaining) == 0 &&
+                    Interlocked.Exchange(ref launch.CallerAsleep, 0) == 1)
+                {
+                    return;
+                }
+                callerStart.Wait();
+                return;
+            }
+        }
+
+        /// <summary>
+        /// Waits a moment. From time to time another thread gets the processor, if one waits for it.
+        /// </summary>
+        private static void Pause(int step)
+        {
+            if ((step & 15) == 15)
+                Thread.Yield();
+            else
+                Thread.SpinWait(8);
+        }
+
+        /// <summary>
+        /// Wakes sleeping workers of a launch, at most as many as given and as it has chunks left.
+        /// </summary>
+        private void WakeWorkers(Launch launch, int count)
+        {
+            var all = workers;
+            int end = Math.Min(all.Length, launch.MaxWorkers);
+            for (int i = 0; i < end && count > 0; ++i)
+            {
+                if (Volatile.Read(ref launch.NextChunk) + 1 >= launch.NumChunks)
+                    return;
+                var worker = all[i];
+                if (Volatile.Read(ref worker.Asleep) == 1 &&
+                    Interlocked.Exchange(ref worker.Asleep, 0) == 1)
+                {
+                    worker.Start.Release();
+                    --count;
+                }
+            }
         }
 
         private void EnsureWorkers(int count)
         {
-            while (workers.Count < count)
+            int existing = workers.Length;
+            if (existing >= count)
+                return;
+            var all = workers;
+            Array.Resize(ref all, count);
+            for (int i = existing; i < count; ++i)
             {
-                var worker = new Worker();
+                var worker = all[i] = new Worker { Index = i };
                 worker.Thread = new Thread(() => WorkerLoop(worker), WorkerStackSize)
                 {
                     IsBackground = true,
-                    Name = $"Velocity worker {workers.Count}",
+                    Name = $"Velocity worker {i}",
                 };
-                workers.Add(worker);
-                worker.Thread.Start();
+            }
+            workers = all;
+            for (int i = existing; i < count; ++i)
+                all[i].Thread.Start();
+        }
+
+        /// <summary>
+        /// Waits for a launch other than the last one. Returns null at the end of the accelerator.
+        /// </summary>
+        private Launch? WaitForLaunch(Worker worker, Launch? last)
+        {
+            long start = Stopwatch.GetTimestamp();
+            for (int i = 0; ; ++i)
+            {
+                if (shutdown)
+                    return null;
+                var launch = current;
+                if (launch != last)
+                    return launch;
+                if (Stopwatch.GetTimestamp() - start < SpinTicks)
+                {
+                    Pause(i);
+                    continue;
+                }
+
+                Interlocked.Exchange(ref worker.Asleep, 1);
+                if ((current != last || shutdown) &&
+                    Interlocked.Exchange(ref worker.Asleep, 0) == 1)
+                {
+                    continue;
+                }
+                worker.Start.Wait();
+                start = Stopwatch.GetTimestamp();
             }
         }
 
         private void WorkerLoop(Worker worker)
         {
-            while (true)
+            Launch? launch = null;
+            while ((launch = WaitForLaunch(worker, launch)) != null)
             {
-                worker.Start.Wait();
-                if (shutdown)
-                    return;
-                var finished = done.AsNotNull();
-                try
+                if (worker.Index < launch.MaxWorkers)
+                    RunChunks(worker, launch);
+            }
+        }
+
+        private void RunChunks(Worker worker, Launch launch)
+        {
+            bool isFirst = true;
+            int chunk;
+            while ((chunk = Interlocked.Increment(ref launch.NextChunk)) < launch.NumChunks)
+            {
+                if (isFirst)
                 {
-                    var context = worker.Context ??= new VelocityGroupExecutionContext(
-                        accelerator);
-                    var chunkBody = body.AsNotNull();
-                    int chunk;
-                    while (Volatile.Read(ref failed) == 0 &&
-                        (chunk = Interlocked.Increment(ref nextChunk)) < numChunks)
+                    WakeWorkers(launch, 2);
+                    isFirst = false;
+                }
+                // (after an exception the chunks left are only counted)
+                if (Volatile.Read(ref launch.Failed) == 0)
+                {
+                    try
                     {
-                        chunkBody(chunk, context);
+                        var context = worker.Context ??= new VelocityGroupExecutionContext(
+                            accelerator);
+                        launch.Body.AsNotNull()(chunk, context);
+                    }
+                    catch (Exception exception)
+                    {
+                        if (Interlocked.Exchange(ref launch.Failed, 1) == 0)
+                            launch.Error = exception;
                     }
                 }
-                catch (Exception exception)
+                if (Interlocked.Decrement(ref launch.Remaining) == 0 &&
+                    Interlocked.Exchange(ref launch.CallerAsleep, 0) == 1)
                 {
-                    if (Interlocked.Exchange(ref failed, 1) == 0)
-                        error = exception;
-                }
-                finally
-                {
-                    finished.Signal();
+                    callerStart.Release();
                 }
             }
         }
@@ -150,8 +281,12 @@ namespace ILGPU.Runtime.Velocity
             if (disposing)
             {
                 shutdown = true;
+                Interlocked.MemoryBarrier();
                 foreach (var worker in workers)
-                    worker.Start.Release();
+                {
+                    if (Interlocked.Exchange(ref worker.Asleep, 0) == 1)
+                        worker.Start.Release();
+                }
                 foreach (var worker in workers)
                     worker.Thread.Join();
                 foreach (var worker in workers)
@@ -159,6 +294,7 @@ namespace ILGPU.Runtime.Velocity
                     worker.Context?.Dispose();
                     worker.Start.Dispose();
                 }
+                callerStart.Dispose();
             }
             base.Dispose(disposing);
         }
