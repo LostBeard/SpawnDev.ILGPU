@@ -391,7 +391,7 @@ public class VelocityTests : BackendTestBase
         var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
         var velocityKernel = (VelocityKernel)((Delegate)kernel).Target!;
         const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
-        var decide = typeof(VelocityKernel).GetMethod("HostWinsTrial", Any)!;
+        var decide = typeof(VelocityKernel).GetMethod("GetHostThreads", Any)!;
         var type = decide.GetParameters()[0].ParameterType;
         void Check(string what, double host, double velocity, int threads, bool restOnHost, bool? chosen)
         {
@@ -399,11 +399,32 @@ public class VelocityTests : BackendTestBase
             type.GetField("Block", Any)!.SetValue(trial, 8);
             type.GetField("HostSeconds", Any)!.SetValue(trial, 2 * host);      // each way has two blocks
             type.GetField("VelocitySeconds", Any)!.SetValue(trial, 2 * velocity);
-            bool got = (bool)decide.Invoke(velocityKernel, new object[] { trial, threads })!;
-            if (got != restOnHost) throw new Exception($"{what}: the rest on the host {got}, expected {restOnHost}");
+            int got = (int)decide.Invoke(velocityKernel, new object[] { trial, threads })!, rest = threads - 32;
+            if (got != (restOnHost ? rest : 0)) throw new Exception($"{what}: {got} threads on the host, expected {(restOnHost ? rest : 0)}");
             if (velocityKernel.WideLaunchesOnHost != chosen) throw new Exception($"{what}: chosen {velocityKernel.WideLaunchesOnHost?.ToString() ?? "nothing"}, expected {chosen?.ToString() ?? "nothing"}");
         }
         const int Many = 1 << 20;
+        // A launch that is to measure the host: all of it where that costs little, else a slice of about a millisecond or a quarter of Velocity's time
+        int Measured(double host, double velocity, int threads)
+        {
+            var trial = Activator.CreateInstance(type, true)!;
+            type.GetField("Block", Any)!.SetValue(trial, 8);
+            type.GetField("RestOnHost", Any)!.SetValue(trial, true);
+            type.GetField("HostSeconds", Any)!.SetValue(trial, 2 * host);
+            type.GetField("VelocitySeconds", Any)!.SetValue(trial, 2 * velocity);
+            return (int)decide.Invoke(velocityKernel, new object[] { trial, threads })!;
+        }
+        double Seconds(int threads, double block) => threads / 8.0 * block / velocityKernel.VelocityAccelerator.NumMultiprocessors;
+        void Slice(string what, double host, double velocity, double most)
+        {
+            int got = Measured(host, velocity, Many);
+            if (got <= 0 || got % 8 != 0 || Seconds(got, host) > most + Seconds(8, host)) throw new Exception($"{what}: {got} threads on the host, {Seconds(got, host) * 1000:F2} ms, at most {most * 1000:F2} ms");
+            if (velocityKernel.WideLaunchesOnHost != null) throw new Exception($"{what}: a choice is made");
+        }
+        if (Measured(0.0001, 0.00012, Many) != Many - 32) throw new Exception("a host as fast as Velocity does not run the whole launch");
+        if (Measured(0.0001, 0.000001, 64) != 32) throw new Exception("a host that is slower, but done at once, does not run the whole launch");
+        Slice("a host a hundred times slower", 0.0002, 0.000002, Math.Max(0.001, 0.25 * Seconds(Many, 0.000002)));
+        Slice("a host three times slower, a long launch", 0.0030, 0.0010, 0.25 * Seconds(Many, 0.0010));
         Check("Velocity faster", 0.010, 0.005, Many, false, null);
         Check("a little slower", 0.010, 0.013, Many, false, null);
         Check("far slower, but too short to say", 0.0001, 0.0015, Many, false, null);

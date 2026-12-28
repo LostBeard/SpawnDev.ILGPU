@@ -485,18 +485,23 @@ namespace ILGPU.Runtime.Velocity
                 executionEngine.FirstThread = 0;
 
                 // A trial: the host has run the first block and the fourth. Velocity runs the two between them,
-                // and when it is much slower, or the launch measures the host, the rest of the launch goes to the host, too
+                // and when it is much slower, or the launch measures the host, the rest of the launch goes to the host, too,
+                // or a slice of it
                 if (trial != null)
                 {
                     RunTrialBlock(trial);
-                    if (kernel.HostWinsTrial(trial, userSize))
+                    int done = VelocityKernel.TrialBlocks * trial.Block;
+                    int hostThreads = kernel.GetHostThreads(trial, userSize);
+                    if (hostThreads > 0)
                     {
-                        kernel.LaunchRestOnHost(trial, userSize);
-                        return;
+                        kernel.LaunchBehindTrialOnHost(trial, hostThreads);
+                        done += hostThreads;
+                        if (done >= userSize)
+                            return;
                     }
-                    executionEngine.FirstThread = VelocityKernel.TrialBlocks * trial.Block;
+                    executionEngine.FirstThread = done;
                     executionEngine.ChunkSize = paddedChunkSize;
-                    totalSize -= VelocityKernel.TrialBlocks * trial.Block;
+                    totalSize -= done;
                 }
                 int numChunks = IntrinsicMath.DivRoundUp(totalSize, paddedChunkSize);
 

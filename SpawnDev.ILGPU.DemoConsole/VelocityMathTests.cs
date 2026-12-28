@@ -273,4 +273,47 @@ public class VelocityMathTests
 
     [TestMethod]
     public Task VelocityComparisons_WithNaNs_MatchTheHost_Vector512() => ComparisonsMatchTheHost(VelocityDeviceType.Vector512);
+
+    // Made for vectors: the numbers are the same for all lanes
+    static void SumsKernel(Index1D i, ArrayView<float> x, ArrayView<float> o)
+    {
+        float v = i * 1e-6f, sum = 0f;
+        for (int k = 0; k < 2048; k++) sum = float.MultiplyAddEstimate(x[k], v, sum) * 0.999f;
+        o[i] = sum;
+    }
+
+    // While Velocity finds out whether a kernel is faster as .NET code, no launch may take many times as long as it needs: matrix kernels of SpawnDev.ILGPU.ML ran four of their first eight launches
+    // a hundred times slower, and a chat model's first prompt took three times as long
+    [TestMethod]
+    public async Task VelocityKernel_FirstLaunches_AreNotSlowedByTheTrials_Vector256()
+    {
+        const int n = 1 << 16;
+        using var context = Context.Create(builder => builder.Velocity(VelocityDeviceType.Vector256));
+        async Task<(double[] Times, float[] Output, long OnHost)> Launches(bool trials)
+        {
+            using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+            accelerator.AdaptiveHostLaunches = trials;
+            using var x = accelerator.Allocate1D(Enumerable.Range(0, 2048).Select(k => MathF.Sin(k)).ToArray());
+            using var o = accelerator.Allocate1D<float>(n);
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>>(SumsKernel);
+            var times = new double[10];
+            for (int r = 0; r < times.Length; r++)
+            {
+                var clock = Stopwatch.StartNew();
+                kernel(n, x.View, o.View);
+                await accelerator.SynchronizeAsync();
+                times[r] = clock.Elapsed.TotalMilliseconds;
+            }
+            return (times, await o.CopyToHostAsync<float>(), accelerator.HostLaunchCount);
+        }
+        var off = await Launches(false); var on = await Launches(true);
+        string Show(double[] times) => string.Join(" ", times.Select(t => t.ToString("F1")));
+        Console.WriteLine($"[report] first ten launches, trials off {off.Times.Sum():F1} ms, trials on {on.Times.Sum():F1} ms ({Show(off.Times)} | {Show(on.Times)})");
+        for (int i = 0; i < n; i++)
+            if (Math.Abs(on.Output[i] - off.Output[i]) > 1e-4f) throw new Exception($"thread {i}: {on.Output[i]}, expected {off.Output[i]}");
+        if (on.OnHost < 4) throw new Exception($"{on.OnHost} launches tried the host, expected 4");
+        // (the first launch of each compiles)
+        double usual = off.Times.Skip(1).Order().ElementAt(4), slowest = on.Times.Skip(2).Order().ElementAt(5);
+        if (slowest > 4 * usual + 5) throw new Exception($"With the trials a launch takes {slowest:F1} ms, {usual:F1} ms without");
+    }
 }

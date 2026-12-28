@@ -149,6 +149,7 @@ namespace ILGPU.Runtime.Velocity
             bool onHost = ChooseWidePath(config.Size);
             // while the choice is open, every launch begins with a trial: LaunchOnHost prepares it, then Velocity goes on
             trialRequested = wideDecision == 0 && CanDivide(config, out trialBlock);
+            pendingIsWhole = !trialRequested;
             trialRestOnHost = onHost;
             return onHost || trialRequested;
         }
@@ -160,22 +161,34 @@ namespace ILGPU.Runtime.Velocity
         // branchy, serial per-thread code: SpawnDev.Codecs' VP9 reconstruction, one thread per 4x4 unit, 51.2 vs 7.6 ms per
         // frame on Vector256, 2026-11-10). Neither wins everywhere, so each kernel measures both: after one warm-up launch per
         // path (compilation, JIT, the host kernel's load), it alternates SamplesPerPath timed launches per path, normalized
-        // per thread, and runs on the host only when the host's median is HostMargin times faster. It measures again after
-        // RecheckAfter wide launches. (A first attempt with ONE sample per path picked the wrong path on noise.)
+        // per thread, and runs on the host only when the host's median is HostMargin times faster. (A first attempt with ONE
+        // sample per path picked the wrong path on noise.) It measures again after RecheckAfter wide launches, and after twice as
+        // many each time the choice was the same; the first time earlier, because .NET runs the host's method unoptimized at first,
+        // and all launches that made the first choice may have been over before it was optimized.
 
         private const int SamplesPerPath = 3;
         private const double HostMargin = 1.25;
         private const int RecheckAfter = 1024;
+        private const int MaxRecheckAfter = 16384;
+        private const int FirstRecheckAfter = 64;
+        private const double FirstRecheckSeconds = 0.5;
 
         /// <summary>0 = measuring, 1 = wide launches on the host, 2 = wide launches on Velocity.</summary>
         private int wideDecision;
         private int wideLaunchesSinceDecision;
+        private int lastDecision;
+        private int recheckAfter = RecheckAfter;
+        private long firstDecisionTime;
         private int measureStep;
         private readonly double[] hostSamples = new double[SamplesPerPath];
         private readonly double[] velocitySamples = new double[SamplesPerPath];
         private long pendingStart;
         private bool pendingOnHost;
         private long pendingSize;
+        /// <summary>True for a launch without a trial, which runs to its end on the path it tries.</summary>
+        private bool pendingIsWhole;
+        /// <summary>What a thread took in the last whole launch on Velocity while measuring, in ticks.</summary>
+        private double lastWholeVelocity;
 
         /// <summary>
         /// Where wide launches of this kernel run: null while measuring, true on the host, false on Velocity (a
@@ -189,24 +202,40 @@ namespace ILGPU.Runtime.Velocity
             {
                 if (wideDecision != 0)
                 {
-                    if (++wideLaunchesSinceDecision < RecheckAfter)
+                    ++wideLaunchesSinceDecision;
+                    bool isFirst = firstDecisionTime != 0 && wideLaunchesSinceDecision >= FirstRecheckAfter &&
+                        Stopwatch.GetElapsedTime(firstDecisionTime).TotalSeconds >= FirstRecheckSeconds;
+                    if (!isFirst && wideLaunchesSinceDecision < recheckAfter)
                         return wideDecision == 1;
                     // measure again: the data (and so the better path) can change over a kernel's life
+                    firstDecisionTime = 0;
                     wideDecision = 0;
                     measureStep = 2; // both paths are warm
                     pairedHost = pairedVelocity = 0;
                 }
                 // steps 0 and 1: one untimed warm-up launch per path; then pairs of timed launches
                 bool onHost = (measureStep & 1) == 1;
+                pendingOnHost = onHost;
                 if (measureStep >= 2)
                 {
                     pendingStart = Stopwatch.GetTimestamp();
-                    pendingOnHost = onHost;
                     pendingSize = size;
                 }
                 measureStep++;
                 return onHost;
             }
+        }
+
+        /// <summary>Makes the choice, with the lock held.</summary>
+        private void Decide(bool onHost)
+        {
+            wideDecision = onHost ? 1 : 2;
+            wideLaunchesSinceDecision = 0;
+            if (lastDecision == 0)
+                firstDecisionTime = Stopwatch.GetTimestamp();
+            else
+                recheckAfter = lastDecision == wideDecision ? Math.Min(MaxRecheckAfter, 2 * recheckAfter) : RecheckAfter;
+            lastDecision = wideDecision;
         }
 
         // A trial. The measured launches above run to their end on the path they try. For a kernel that Velocity executes a
@@ -219,6 +248,12 @@ namespace ILGPU.Runtime.Velocity
         // block and the host two full ones). Would the rest of the launch take long on Velocity, and is it slower by TrialRestMargin, the host runs the
         // rest of this launch, and the measuring goes on: four blocks are too few to choose for good on a small difference.
         // Is it slower by TrialMargin, the choice is made, for all launches after this one, too.
+        //
+        // The other way round, a launch that is to measure the host does not have to run on it to its end: matrix kernels of
+        // SpawnDev.ILGPU.ML are a hundred times slower there, and the trials made the first prompt of a chat model three times
+        // slower (12-28). Would the host take longer for the rest than Velocity, it gets a slice that costs little
+        // (SliceSeconds, or SliceShare of what Velocity needs), and Velocity runs the others. No choice is made for good at this
+        // point: the host's method is not optimized yet in a kernel's first launches, and the slices are what warms it up.
         //
         // The trials have a second use. Each measured launch runs on one path only, so the medians compare different launches,
         // and a kernel that works in rounds can give one path the full ones and the other the empty ones (the LZ4 compressor's
@@ -233,6 +268,10 @@ namespace ILGPU.Runtime.Velocity
         private const double TrialMinSeconds = 0.002;
         /// <summary>What the rest of the launch would have to take on Velocity at least (below that the measuring is cheap).</summary>
         private const double TrialMinRestSeconds = 0.05;
+        /// <summary>What a launch that measures a slower host may cost more, in seconds, ...</summary>
+        private const double SliceSeconds = 0.001;
+        /// <summary>... or as a part of the time that Velocity needs.</summary>
+        private const double SliceShare = 0.25;
 
         /// <summary>The blocks of threads of a trial: host, Velocity, Velocity, host.</summary>
         internal const int TrialBlocks = 4;
@@ -322,10 +361,11 @@ namespace ILGPU.Runtime.Velocity
         }
 
         /// <summary>
-        /// Decides a trial. True: the host runs the rest of this launch (and all launches after it when the difference is
-        /// large). False: Velocity goes on. The time of a measured launch starts after the trial.
+        /// Decides a trial: how many of the threads behind its blocks the host runs. All of them when it is faster (and all
+        /// launches after this one when the difference is large), none, or a slice when the launch is to measure a host that is
+        /// slower. The time of a measured launch starts after the trial.
         /// </summary>
-        internal bool HostWinsTrial(Trial trial, int numThreads)
+        internal int GetHostThreads(Trial trial, int numThreads)
         {
             double velocity = Math.Max(0.0, trial.VelocitySeconds) / 2, host = Math.Max(0.0, trial.HostSeconds) / 2;
             int rest = Math.Max(0, numThreads - TrialBlocks * trial.Block);
@@ -338,12 +378,17 @@ namespace ILGPU.Runtime.Velocity
                 pairedVelocity += velocity;
                 if (trial.RestOnHost && !(hostWins && velocity > host * TrialMargin))
                 {
+                    double hostSeconds = host / trial.Block * rest / Math.Max(1, VelocityAccelerator.NumMultiprocessors);
+                    double allowed = Math.Max(SliceSeconds, SliceShare * restSeconds);
+                    int threads = hostSeconds - restSeconds <= allowed
+                        ? rest
+                        : (int)Math.Min(rest, Math.Max(1, Math.Ceiling(allowed / hostSeconds * rest / trial.Block)) * trial.Block);
                     if (pendingStart != 0)
                     {
                         pendingStart = Stopwatch.GetTimestamp();
-                        pendingSize = rest;
+                        pendingSize = threads;
                     }
-                    return true;
+                    return threads;
                 }
                 if (hostWins && velocity <= host * TrialMargin)
                 {
@@ -359,8 +404,7 @@ namespace ILGPU.Runtime.Velocity
                 }
                 else if (hostWins)
                 {
-                    wideDecision = 1;
-                    wideLaunchesSinceDecision = 0;
+                    Decide(onHost: true);
                     pendingStart = 0;
                     ChosenByTrial = true;
                     Trace.WriteLine($"Velocity: kernel '{CompiledKernel.Name}' wide launches on the host (a trial of {trial.Block} " +
@@ -372,13 +416,13 @@ namespace ILGPU.Runtime.Velocity
                     pendingSize = rest;
                 }
             }
-            return hostWins;
+            return hostWins ? rest : 0;
         }
 
-        /// <summary>Runs what a trial has left of its launch on the host.</summary>
-        internal void LaunchRestOnHost(Trial trial, int numThreads)
+        /// <summary>Runs the first threads behind the blocks of a trial on the host.</summary>
+        internal void LaunchBehindTrialOnHost(Trial trial, int numThreads)
         {
-            LaunchPartOnHost(trial, TrialBlocks * trial.Block, numThreads);
+            LaunchPartOnHost(trial, TrialBlocks * trial.Block, TrialBlocks * trial.Block + numThreads);
             VelocityAccelerator.CountHostLaunch();
             EndMeasuredLaunch(onHost: true);
         }
@@ -408,6 +452,21 @@ namespace ILGPU.Runtime.Velocity
                 if (pair < 0 || pair >= SamplesPerPath)
                     return;
                 double perThread = (double)elapsed / Math.Max(1L, pendingSize);
+                if (pendingIsWhole)
+                {
+                    // No trial can stop a launch that cannot be divided: one that took long on the host, and far longer than
+                    // the one before it on Velocity, is the last one there
+                    if (!onHost)
+                    {
+                        lastWholeVelocity = perThread;
+                    }
+                    else if (elapsed >= TrialMinRestSeconds * Stopwatch.Frequency && lastWholeVelocity > 0 &&
+                        perThread > lastWholeVelocity * TrialMargin)
+                    {
+                        Decide(onHost: false);
+                        return;
+                    }
+                }
                 (onHost ? hostSamples : velocitySamples)[pair] = perThread;
                 if (measureStep >= 2 + 2 * SamplesPerPath && onHost)
                 {
@@ -420,8 +479,7 @@ namespace ILGPU.Runtime.Velocity
                         else if (pairedHost > pairedVelocity * TrialRestMargin)
                             onHostNow = false;
                     }
-                    wideDecision = onHostNow ? 1 : 2;
-                    wideLaunchesSinceDecision = 0;
+                    Decide(onHostNow);
                     Trace.WriteLine($"Velocity: kernel '{CompiledKernel.Name}' wide launches on " +
                         $"{(wideDecision == 1 ? "the host" : "Velocity")} (median per thread: host {host:F1}, Velocity {velocity:F1} ticks; " +
                         $"trials: host {pairedHost * 1000:F2}, Velocity {pairedVelocity * 1000:F2} ms)");
