@@ -3648,7 +3648,8 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
         /// <summary>
         /// A zero (u32) that no shader compiler knows, in <paramref name="body"/> (see <see cref="LoopEntryZero"/>). The number of workgroups
-        /// comes from a buffer in Direct3D; what FXC knows about the thread and group numbers is enough to see through them.
+        /// comes from a buffer in Direct3D; what FXC knows about the thread and group numbers is enough to see through them. The sign is shifted
+        /// into every bit: of a zero that can only be 0 or 1 a compiler knows 31 bits (FXC: LoopFlag_Mask).
         /// </summary>
         protected virtual string? HiddenLoopEntryZero(Method body) => LoopEntryZero(body);
 
