@@ -66,7 +66,7 @@ namespace ILGPU.Backends.Velocity
             }
             foreach (var entry in block)
             {
-                if (entry.Value is BarrierOperation or MemoryBarrier or Broadcast or
+                if (entry.Value is BarrierOperation or MemoryBarrier or IR.Values.Broadcast or
                     ShuffleOperation or MethodCall or LanguageEmitValue)
                 {
                     return false;
@@ -84,7 +84,7 @@ namespace ILGPU.Backends.Velocity
                 {
                     PhiValue or PrimitiveValue or UndefinedValue => 0,
                     // Each has a test of its own in a block that can run without lanes
-                    Load or Store or AtomicValue => 4,
+                    IR.Values.Load or IR.Values.Store or AtomicValue => 4,
                     UnaryArithmeticValue unary => IsFunction(unary.Kind) ? 20 : 1,
                     BinaryArithmeticValue binary => binary.Kind switch
                     {
