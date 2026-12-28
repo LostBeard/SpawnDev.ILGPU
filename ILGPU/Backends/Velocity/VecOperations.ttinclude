@@ -107,6 +107,9 @@ string inliningAttribute = "AggressiveInlining";
 // The JIT inlines nothing more into a method once that has 512 locals, and a kernel is one method: from then on each addition of it is a call that passes its vectors through memory. So the operations
 // kernels are made of are single expressions, which bring no locals of their own. An access lane by lane brings two or three for each lane: with 8 lanes and more it is a method of its own.
 string lanesAttribute = warpSize >= 8 ? "NoInlining" : inliningAttribute;
+// A function of .NET for one lane at a time is a call for each lane: as a method of its own it takes no locals of the kernel. Those of vectorMath have a version for whole vectors (Try...)
+var callsForEachLane = new HashSet<string> { "ExpF", "Exp2F", "LogF", "Log2F", "Log10F", "SinF", "CosF", "TanF", "SinhF", "CoshF", "TanhF", "AsinF", "AcosF", "AtanF", "PowF", "Atan2F", "BinaryLogF" };
+var vectorMath = new HashSet<string> { "ExpF", "Exp2F", "LogF", "Log2F", "Log10F", "SinF", "CosF", "TanhF", "PowF" };
 // The instruction set and the method that shift each lane by its own count; null: there is none for this width.
 (string Isa, string Method) GetVectorShift(string opName, string prefix, bool is64Bit) =>
     opName != "Shl" && opName != "Shr" ? (null, null) :
@@ -390,13 +393,187 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 
         #endregion
 
+        #region Math
+
+        // exp, log, sin and their relatives of 32 bit lanes. .NET's own vector versions stop at an error of about one unit in the last place, exp(0) is 1.0000001 there. These compute in 64 bit floats
+        // with terms enough for the result to be the nearest float but for one input in many thousands. What one of them does not know it leaves to the function for one lane (false).
+
+        // 2^z, |z| < 1000: z = n + f, |f| <= 1/2, 2^f by its series
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static <#= vecName #><double> PowerOfTwo(<#= vecName #><double> z)
+        {
+            var magic = <#= vecName #>.Create(6755399441055744.0);
+            var n = z + magic;
+            var f = z - (n - magic);
+            var f2 = f * f;
+            var f4 = f2 * f2;
+            var f8 = f4 * f4;
+            var p = <#= vecName #>.MultiplyAddEstimate(f8, <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(7.054911620801121e-09), f2, <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(1.0178086009239696e-07), f, <#= vecName #>.Create(1.3215486790144305e-06))), <#= vecName #>.MultiplyAddEstimate(f4, <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(1.5252733804059838e-05), f, <#= vecName #>.Create(0.00015403530393381606)), f2, <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(0.0013333558146428441), f, <#= vecName #>.Create(0.009618129107628477))), <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(0.055504108664821576), f, <#= vecName #>.Create(0.2402265069591007)), f2, <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(0.6931471805599453), f, <#= vecName #>.Create(1.0)))));
+            return (p.AsInt64() + (n.AsInt64() << 52)).AsDouble();
+        }
+
+        // ln x of a positive finite float: x = 2^k m, sqrt(1/2) <= m < sqrt(2). Adds k * scaleOfTwo to ln m * scale
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static <#= vecName #><double> Logarithm(<#= vecName #><double> x, double scaleOfTwo, double scale)
+        {
+            // (the exponent stays biased, so that the shift needs no sign)
+            var biased = (x.AsInt64() + <#= vecName #>.Create(0x3FF0000000000000L - 0x3FE6A09E667F3BCDL)) >>> 52;
+            var m = (x.AsInt64() - ((biased - <#= vecName #>.Create(1023L)) << 52)).AsDouble();
+            var k = (biased | <#= vecName #>.Create(0x4330000000000000L)).AsDouble() - <#= vecName #>.Create(4503599627370496.0 + 1023);
+            var s = (m - <#= vecName #><double>.One) / (m + <#= vecName #><double>.One);
+            var s2 = s * s;
+            var s4 = s2 * s2;
+            var s8 = s4 * s4;
+            var p = <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(s8, <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(0.11764705882352941), s4, <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(0.13333333333333333), s2, <#= vecName #>.Create(0.15384615384615385))), <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(0.18181818181818182), s2, <#= vecName #>.Create(0.2222222222222222)), s4, <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(0.2857142857142857), s2, <#= vecName #>.Create(0.4)))), s4, <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(0.6666666666666666), s2, <#= vecName #>.Create(2.0)));
+            return <#= vecName #>.MultiplyAddEstimate(k, <#= vecName #>.Create(scaleOfTwo), p * s * <#= vecName #>.Create(scale));
+        }
+
+        // sin (turn 0) or cos (turn 1) of |x| <= 2^20: x = n pi/2 + r
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static <#= vecName #><double> SineOf(<#= vecName #><double> x, long turn)
+        {
+            var magic = <#= vecName #>.Create(6755399441055744.0);
+            var turns = <#= vecName #>.MultiplyAddEstimate(x, <#= vecName #>.Create(0.6366197723675814), magic);
+            var n = turns - magic;
+            // (33 bits of pi/2, times n without an error, and the rest)
+            var r = x - n * <#= vecName #>.Create(1.5707963267341256) - n * <#= vecName #>.Create(6.077100506506192e-11);
+            var r2 = r * r;
+            var quarter = turns.AsInt64() + <#= vecName #>.Create(turn);
+            var sine = <#= vecName #>.MultiplyAddEstimate(r * r2, <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(1.6059043836821613e-10), r2, <#= vecName #>.Create(-2.505210838544172e-08)), r2, <#= vecName #>.Create(2.7557319223985893e-06)), r2, <#= vecName #>.Create(-0.0001984126984126984)), r2, <#= vecName #>.Create(0.008333333333333333)), r2, <#= vecName #>.Create(-0.16666666666666666)), r);
+            var cosine = <#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.MultiplyAddEstimate(<#= vecName #>.Create(-1.1470745597729725e-11), r2, <#= vecName #>.Create(2.08767569878681e-09)), r2, <#= vecName #>.Create(-2.755731922398589e-07)), r2, <#= vecName #>.Create(2.48015873015873e-05)), r2, <#= vecName #>.Create(-0.001388888888888889)), r2, <#= vecName #>.Create(0.041666666666666664)), r2, <#= vecName #>.Create(-0.5)), r2, <#= vecName #>.Create(1.0));
+            var odd = <#= vecName #>.Equals(quarter & <#= vecName #><long>.One, <#= vecName #><long>.One).AsDouble();
+            var sign = ((quarter & <#= vecName #>.Create(2L)) << 62).AsDouble();
+            return <#= vecName #>.ConditionalSelect(odd, cosine, sine) ^ sign;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryPowerOf(<#= vecName #><float> x, double scale, float inside, float zero, float infinity, out <#= vecName #><float> result)
+        {
+            result = <#= vecName #>.Narrow(
+                PowerOfTwo(<#= vecName #>.WidenLower(x) * <#= vecName #>.Create(scale)),
+                PowerOfTwo(<#= vecName #>.WidenUpper(x) * <#= vecName #>.Create(scale)));
+            if (!<#= vecName #>.LessThanAll(<#= vecName #>.Abs(x), <#= vecName #>.Create(inside)))
+            {
+                result = <#= vecName #>.ConditionalSelect(<#= vecName #>.GreaterThan(x, <#= vecName #>.Create(infinity)), <#= vecName #>.Create(float.PositiveInfinity), result);
+                result = <#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(x, <#= vecName #>.Create(zero)), <#= vecName #><float>.Zero, result);
+                result = <#= vecName #>.ConditionalSelect(<#= vecName #>.Equals(x, x), result, x);
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryExpF(<#= vecName #><float> x, out <#= vecName #><float> result) =>
+            TryPowerOf(x, 1.4426950408889634, 87f, -104f, 89f, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryExp2F(<#= vecName #><float> x, out <#= vecName #><float> result) =>
+            TryPowerOf(x, 1.0, 126f, -151f, 129f, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryLogarithm(<#= vecName #><float> x, double scaleOfTwo, double scale, out <#= vecName #><float> result)
+        {
+            result = <#= vecName #>.Narrow(
+                Logarithm(<#= vecName #>.WidenLower(x), scaleOfTwo, scale),
+                Logarithm(<#= vecName #>.WidenUpper(x), scaleOfTwo, scale));
+            if (!(<#= vecName #>.GreaterThanAll(x, <#= vecName #><float>.Zero) && <#= vecName #>.LessThanAll(x, <#= vecName #>.Create(float.PositiveInfinity))))
+            {
+                // Zero of both signs, negative numbers, and infinity or not a number, which stay what they are
+                result = <#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(x, <#= vecName #>.Create(float.PositiveInfinity)), result, x);
+                result = <#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(x, <#= vecName #><float>.Zero), <#= vecName #>.Create(float.NaN), result);
+                result = <#= vecName #>.ConditionalSelect(<#= vecName #>.Equals(x, <#= vecName #><float>.Zero), <#= vecName #>.Create(float.NegativeInfinity), result);
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryLogF(<#= vecName #><float> x, out <#= vecName #><float> result) => TryLogarithm(x, 0.6931471805599453, 1.0, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryLog2F(<#= vecName #><float> x, out <#= vecName #><float> result) => TryLogarithm(x, 1.0, 1.4426950408889634, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryLog10F(<#= vecName #><float> x, out <#= vecName #><float> result) => TryLogarithm(x, 0.3010299956639812, 0.43429448190325176, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TrySine(<#= vecName #><float> x, long turn, out <#= vecName #><float> result)
+        {
+            if (!<#= vecName #>.LessThanAll(<#= vecName #>.Abs(x), <#= vecName #>.Create(1048576f)))
+            {
+                result = default;
+                return false;
+            }
+            result = <#= vecName #>.Narrow(SineOf(<#= vecName #>.WidenLower(x), turn), SineOf(<#= vecName #>.WidenUpper(x), turn));
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TrySinF(<#= vecName #><float> x, out <#= vecName #><float> result) => TrySine(x, 0, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryCosF(<#= vecName #><float> x, out <#= vecName #><float> result) => TrySine(x, 1, out result);
+
+        // tanh x = (e^2x - 1) / (e^2x + 1), near zero by its series; from 20 on it is 1
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static <#= vecName #><double> HyperbolicTangent(<#= vecName #><double> x)
+        {
+            var size = <#= vecName #>.Abs(x);
+            var x2 = x * x;
+            var near = <#= vecName #>.MultiplyAddEstimate(x * x2, <#= vecName #>.MultiplyAddEstimate(x2, <#= vecName #>.Create(0.13333333333333333), <#= vecName #>.Create(-0.3333333333333333)), x);
+            var power = PowerOfTwo(<#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(size, <#= vecName #>.Create(20.0)), size, <#= vecName #>.Create(20.0)) * <#= vecName #>.Create(2.8853900817779268));
+            var far = <#= vecName #>.CopySign((power - <#= vecName #><double>.One) / (power + <#= vecName #><double>.One), x);
+            return <#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(size, <#= vecName #>.Create(0.00390625)), near, far);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryTanhF(<#= vecName #><float> x, out <#= vecName #><float> result)
+        {
+            result = <#= vecName #>.Narrow(HyperbolicTangent(<#= vecName #>.WidenLower(x)), HyperbolicTangent(<#= vecName #>.WidenUpper(x)));
+            result = <#= vecName #>.ConditionalSelect(<#= vecName #>.Equals(x, x), result, x);
+            return true;
+        }
+
+        // x^y = 2^(y log2 x) for 0 <= x
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static <#= vecName #><double> PowerOf(<#= vecName #><double> x, <#= vecName #><double> y)
+        {
+            var z = y * Logarithm(x, 1.0, 1.4426950408889634);
+            var most = <#= vecName #>.Create(200.0);
+            z = <#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(z, most), z, most);
+            return PowerOfTwo(<#= vecName #>.ConditionalSelect(<#= vecName #>.GreaterThan(z, -most), z, -most));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryPowF(<#= vecName #><float> x, <#= vecName #><float> y, out <#= vecName #><float> result)
+        {
+            var infinity = <#= vecName #>.Create(float.PositiveInfinity);
+            if (!(<#= vecName #>.GreaterThanOrEqualAll(x, <#= vecName #><float>.Zero) && <#= vecName #>.LessThanAll(x, infinity) && <#= vecName #>.LessThanAll(<#= vecName #>.Abs(y), infinity)))
+            {
+                result = default;
+                return false;
+            }
+            result = <#= vecName #>.Narrow(
+                PowerOf(<#= vecName #>.WidenLower(x), <#= vecName #>.WidenLower(y)),
+                PowerOf(<#= vecName #>.WidenUpper(x), <#= vecName #>.WidenUpper(y)));
+            if (<#= vecName #>.EqualsAny(x, <#= vecName #><float>.Zero))
+            {
+                // A zero with a sign gives a result with a sign for odd y
+                if (<#= vecName #>.EqualsAny(x.AsInt32(), <#= vecName #>.Create(int.MinValue)))
+                    return false;
+                var ofZero = <#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(y, <#= vecName #><float>.Zero), infinity, <#= vecName #>.ConditionalSelect(<#= vecName #>.Equals(y, <#= vecName #><float>.Zero), <#= vecName #><float>.One, <#= vecName #><float>.Zero));
+                result = <#= vecName #>.ConditionalSelect(<#= vecName #>.Equals(x, <#= vecName #><float>.Zero), ofZero, result);
+            }
+            return true;
+        }
+
+        #endregion
+
         #region Unary Operations
 
 <# foreach (var op in unaryOps) { #>
 <#      foreach (var (_, prefix, typeName, _) in
             ImplementationTypes32.Where(t => (t.Flags & op.Flags) != 0)) { #>
 <#          var velocity = op.Velocity.Velocity128; #>
-        [MethodImpl(MethodImplOptions.<#= inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? "NoInlining" : inliningAttribute #>)]
         internal static <#= warpType32 #> <#= op.Name #><#= prefix #>32(
             <#= warpType32 #> warp)
         {
@@ -405,6 +582,10 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         }
 
 <#                  continue; #>
+<#              } #>
+<#              if (prefix == "F" && vectorMath.Contains(op.Name)) { #>
+            if (Try<#= op.Name #>(warp.AsSingle(), out var results))
+                return results.AsInt32();
 <#              } #>
             var value = <#= GetCastIToX32(prefix, "warp") #>;
 <#              if (velocity.SoftwareEmulation) { #>
@@ -425,7 +606,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#          bool use32BitResult = op.Velocity.ReturnAsWarp32 | op.IsPredicate; #>
 <#          var returnType = use32BitResult ? warpType32 : warpType64; #>
 <#          var velocity = op.Velocity.Velocity128; #>
-        [MethodImpl(MethodImplOptions.<#= inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? "NoInlining" : inliningAttribute #>)]
         internal static <#= returnType #> <#= op.Name #><#= prefix #>64(
             <#= warpType64 #> warp)
         {
@@ -553,7 +734,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#      foreach (var (_, prefix, typeName, _) in
             ImplementationTypes32.Where(t => (t.Flags & op.Flags) != 0)) { #>
 <#          var velocity = op.Velocity?.Velocity128; #>
-        [MethodImpl(MethodImplOptions.<#= inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? "NoInlining" : inliningAttribute #>)]
         internal static <#= warpType32 #> <#= op.Name #><#= prefix #>32(
             <#= warpType32 #> first,
             <#= warpType32 #> second)
@@ -576,6 +757,10 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 
 <#              continue; #>
 <#          } #>
+<#          if (prefix == "F" && vectorMath.Contains(op.Name)) { #>
+            if (Try<#= op.Name #>(first.AsSingle(), second.AsSingle(), out var results))
+                return results.AsInt32();
+<#          } #>
             var left = <#= GetCastIToX32(prefix, "first") #>;
             var right = <#= GuardDivisor(op.Name, prefix, "left", GetCastIToX32(prefix, "second")) #>;
 
@@ -596,7 +781,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#      foreach (var (_, prefix, typeName, _) in
             ImplementationTypes64.Where(t => (t.Flags & op.Flags) != 0)) { #>
 <#          var velocity = op.Velocity?.Velocity128; #>
-        [MethodImpl(MethodImplOptions.<#= inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? "NoInlining" : inliningAttribute #>)]
         internal static <#= warpType64 #> <#= op.Name #><#= prefix #>64(
             <#= warpType64 #> first,
             <#= warpType64 #> second)
@@ -1314,6 +1499,11 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
             { Call<Func<int, <#= vecName #><int>>>(<#= vecName #>.Create) };
         public static readonly MethodInfo[] DirectScalarF32 =
             { Call<Func<float, <#= vecName #><float>>>(<#= vecName #>.Create), FromFloat };
+
+        public static readonly MethodInfo DirectNoLanes32 = typeof(<#= vecName #><int>).GetProperty("Zero")!.GetMethod!;
+        public static readonly MethodInfo DirectAllLanes32 = typeof(<#= vecName #><int>).GetProperty("AllBitsSet")!.GetMethod!;
+        public static readonly MethodInfo DirectEqualsAny32 =
+            Call<Func<<#= vecName #><int>, <#= vecName #><int>, bool>>(<#= vecName #>.EqualsAny);
 
         private static MethodInfo[] BinaryI(Func<<#= vecName #><int>, <#= vecName #><int>, <#= vecName #><int>> function) =>
             new[] { function.Method };

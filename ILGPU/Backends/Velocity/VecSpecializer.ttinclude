@@ -66,10 +66,10 @@ namespace ILGPU.Backends.Velocity.<#= vecClass #>
         #region Masks
 
         public override void PushAllLanesMask32<TILEmitter>(TILEmitter emitter) =>
-            emitter.EmitCall(<#= opsClass #>.LoadAllLanesMask32Method);
+            emitter.EmitCall(<#= opsClass #>.DirectAllLanes32);
 
         public override void PushNoLanesMask32<TILEmitter>(TILEmitter emitter) =>
-            emitter.EmitCall(<#= opsClass #>.LoadNoLanesMask32Method);
+            emitter.EmitCall(<#= opsClass #>.DirectNoLanes32);
 
         public override void ConvertMask32To64<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(<#= opsClass #>.GetConvert32To64Operation(
@@ -80,9 +80,7 @@ namespace ILGPU.Backends.Velocity.<#= vecClass #>
                 VelocityWarpOperationMode.I));
 
         public override void IntersectMask32<TILEmitter>(TILEmitter emitter) =>
-            emitter.EmitCall(<#= opsClass #>.GetBinaryOperation32(
-                BinaryArithmeticKind.And,
-                VelocityWarpOperationMode.U));
+            BinaryOperation32(emitter, BinaryArithmeticKind.And, VelocityWarpOperationMode.U);
 
         public override void IntersectMask64<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(<#= opsClass #>.GetBinaryOperation64(
@@ -90,9 +88,7 @@ namespace ILGPU.Backends.Velocity.<#= vecClass #>
                 VelocityWarpOperationMode.U));
 
         public override void UnifyMask32<TILEmitter>(TILEmitter emitter) =>
-            emitter.EmitCall(<#= opsClass #>.GetBinaryOperation32(
-                BinaryArithmeticKind.Or,
-                VelocityWarpOperationMode.U));
+            BinaryOperation32(emitter, BinaryArithmeticKind.Or, VelocityWarpOperationMode.U);
 
         public override void UnifyMask64<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(<#= opsClass #>.GetBinaryOperation64(
@@ -118,8 +114,11 @@ namespace ILGPU.Backends.Velocity.<#= vecClass #>
                 VelocityWarpOperationMode.U);
         }
 
-        public override void CheckForAnyActiveLaneMask<TILEmitter>(TILEmitter emitter) =>
-            emitter.EmitCall(<#= opsClass #>.CheckForAnyActiveLaneMethod);
+        public override void CheckForAnyActiveLaneMask<TILEmitter>(TILEmitter emitter)
+        {
+            emitter.EmitCall(<#= opsClass #>.DirectAllLanes32);
+            emitter.EmitCall(<#= opsClass #>.DirectEqualsAny32);
+        }
 
         public override void CheckForNoActiveLaneMask<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(<#= opsClass #>.CheckForNoActiveLaneMethod);
