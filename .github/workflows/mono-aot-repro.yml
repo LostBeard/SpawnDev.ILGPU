@@ -1,0 +1,26 @@
+name: Mono AOT repro
+on:
+  push:
+    branches: [data/mono-aot-repro]
+jobs:
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults: { run: { shell: bash, working-directory: Repro/MonoAotViews } }
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
+      with: { dotnet-version: 10.0.x }
+    - uses: actions/setup-node@v5
+      with: { node-version: 22 }
+    - run: rm -f ../../global.json; dotnet --version; dotnet workload install wasm-tools
+    - run: dotnet publish -c Release -o out 2>&1 | tail -15
+    - name: names of the compiled wrappers
+      if: always()
+      run: |
+        find . -name "*.symbols" | head; S=$(find . -name "dotnet.native*.symbols" | head -1)
+        for m in One Two Mixed Closure Created Instance GenericClass Uncalled; do echo "[report] Mark$m: $(grep -i "delegate_invoke" "$S" | grep "Mark$m" | grep -vE "View_1_(int|single|half|long)|View_1_System_(Half|Single|Int)" | cut -c1-260 | tr '\n' ' ')"; done
+        echo "[report] sample: $(grep "MarkOne" "$S" | head -12 | cut -c1-200 | tr '\n' ' ')"
+    - name: run
+      if: always()
+      run: cd out/wwwroot && node main.mjs 2>&1 | tail -20
