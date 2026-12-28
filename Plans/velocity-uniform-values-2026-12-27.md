@@ -97,7 +97,8 @@ Both help every Velocity kernel, not only those with uniform values.
   The JIT has five such limits (compiler.h of .NET 10, DEFAULT_MIN_OPTS_*): 60,000 bytes, 20,000 instructions, 2,000 blocks, 2,000 locals, 8,000 uses of locals. This kernel had 15,728 instructions and about 7,300 uses.
 - **Measured with the shorter code** (12-28, 06:05, Yoda, seven runs of each by turns, median of the medians): the kernel has 40,201 bytes and is optimized. Q8_0 63.1 -> 43.2 ms (60 launches), 99.7 -> 68.8 (the first 8);
   Q4_0 135.1 -> 128.7 and 153.5 -> 145.4. So the missing optimization was a third of Q8_0's time and not the reason for the 20 times to the kernel without barriers. A sampling profile shows the threads of this kernel nearly
-  only in SignalAndWait (the sampler prefers such places). Next: what the barriers cost, and a group that needs no threads to meet.
+  only in SignalAndWait (the sampler prefers such places). What the barriers cost: see `velocity-barrier-groups-2026-11-15.md`. The JIT limits were already
+  known from `velocity-jit-method-budget-2026-11-15.md` (no gain on the VP9 loop filter then); here they cost a third.
 - Locals of the type their accesses want (branch data/velocity-typed-locals, all tests green): 960 bytes less, the same machine code. Not merged. Block-local values share their locals between integers and floats, so most have no
   type that fits.
 - Without that warm-up, 12 runs of each build by turns: Q8_0 1.05 (0.99 to 1.15), Q4_0 1.04 (1.00 to 1.09) times as long with uniform values. A few percent at most; not looked into further.

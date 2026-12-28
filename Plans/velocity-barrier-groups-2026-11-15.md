@@ -44,6 +44,17 @@ own frame, and one thread would loop "for each warp: run until the next barrier"
 barrier moves into the frame (slower code between barriers), shared memory and warp shuffles inside a phase need care,
 and it is a second execution model to keep correct on the whole suite.
 
+## A second case: ML's one-row product (2026-12-28), and what has to be measured before option B
+
+ML's kernel for a Q8_0 / Q4_0 matrix and one row (`FusedDequantMatMul.ForwardRows`) runs one group of 64 threads per output row: 8 warps on Vector256, so 8 threads meet at every barrier of the final
+sum, once per output row (4,096 groups a launch in VELGEMV). After the JIT optimizes it (5.4.102, see `velocity-uniform-values-2026-12-27.md`) a launch takes 43 ms; ML's kernel without barriers takes 2.4 to 2.6 ms.
+
+- ESTIMATE, not measured: about 7 meetings a group (with the group's end) x 4,096 groups x 0.5 to 0.8 us (Docs/velocity.md) = 14 to 23 ms when one team runs, a third to half of the 43 ms. The rest would be the kernel's own
+  work, which option B does not make faster. A sampling profile shows the threads mostly in SignalAndWait, but such a profile prefers places where threads wait.
+- ML 5.8.88 moves Q8_0 and Q4_0 to the kernel without barriers, so this case alone does not justify option B. Q4_K, Q5_K and Q6_K still use groups of 64.
+- A group of one warp needs no meeting at all: where a kernel can choose its group size, 8 threads on Vector256 instead of 64 is a change of one number in the library, without a second execution model. Try that first.
+- Needed for a decision on B: the share of a whole model's time on Velocity that its kernels with barriers take (asked Tuvok 12-28). The November plan for the JIT limits shows why: chunking was built before its use was measured.
+
 ## Recommendation
 
 C first (largest: ~45x the scalar work), then A (cheap, kernel-local), and decide B only after both are measured. If
