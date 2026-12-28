@@ -384,6 +384,180 @@ namespace ILGPU.Backends.Velocity.Vec128
 
         #endregion
 
+        #region Math
+
+        // exp, log, sin and their relatives of 32 bit lanes. .NET's own vector versions stop at an error of about one unit in the last place, exp(0) is 1.0000001 there. These compute in 64 bit floats
+        // with terms enough for the result to be the nearest float but for one input in many thousands. What one of them does not know it leaves to the function for one lane (false).
+
+        // 2^z, |z| < 1000: z = n + f, |f| <= 1/2, 2^f by its series
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<double> PowerOfTwo(Vector128<double> z)
+        {
+            var magic = Vector128.Create(6755399441055744.0);
+            var n = z + magic;
+            var f = z - (n - magic);
+            var f2 = f * f;
+            var f4 = f2 * f2;
+            var f8 = f4 * f4;
+            var p = Vector128.MultiplyAddEstimate(f8, Vector128.MultiplyAddEstimate(Vector128.Create(7.054911620801121e-09), f2, Vector128.MultiplyAddEstimate(Vector128.Create(1.0178086009239696e-07), f, Vector128.Create(1.3215486790144305e-06))), Vector128.MultiplyAddEstimate(f4, Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.Create(1.5252733804059838e-05), f, Vector128.Create(0.00015403530393381606)), f2, Vector128.MultiplyAddEstimate(Vector128.Create(0.0013333558146428441), f, Vector128.Create(0.009618129107628477))), Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.Create(0.055504108664821576), f, Vector128.Create(0.2402265069591007)), f2, Vector128.MultiplyAddEstimate(Vector128.Create(0.6931471805599453), f, Vector128.Create(1.0)))));
+            return (p.AsInt64() + (n.AsInt64() << 52)).AsDouble();
+        }
+
+        // ln x of a positive finite float: x = 2^k m, sqrt(1/2) <= m < sqrt(2). Adds k * scaleOfTwo to ln m * scale
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<double> Logarithm(Vector128<double> x, double scaleOfTwo, double scale)
+        {
+            // (the exponent stays biased, so that the shift needs no sign)
+            var biased = (x.AsInt64() + Vector128.Create(0x3FF0000000000000L - 0x3FE6A09E667F3BCDL)) >>> 52;
+            var m = (x.AsInt64() - ((biased - Vector128.Create(1023L)) << 52)).AsDouble();
+            var k = (biased | Vector128.Create(0x4330000000000000L)).AsDouble() - Vector128.Create(4503599627370496.0 + 1023);
+            var s = (m - Vector128<double>.One) / (m + Vector128<double>.One);
+            var s2 = s * s;
+            var s4 = s2 * s2;
+            var s8 = s4 * s4;
+            var p = Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(s8, Vector128.MultiplyAddEstimate(Vector128.Create(0.11764705882352941), s4, Vector128.MultiplyAddEstimate(Vector128.Create(0.13333333333333333), s2, Vector128.Create(0.15384615384615385))), Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.Create(0.18181818181818182), s2, Vector128.Create(0.2222222222222222)), s4, Vector128.MultiplyAddEstimate(Vector128.Create(0.2857142857142857), s2, Vector128.Create(0.4)))), s4, Vector128.MultiplyAddEstimate(Vector128.Create(0.6666666666666666), s2, Vector128.Create(2.0)));
+            return Vector128.MultiplyAddEstimate(k, Vector128.Create(scaleOfTwo), p * s * Vector128.Create(scale));
+        }
+
+        // sin (turn 0) or cos (turn 1) of |x| <= 2^20: x = n pi/2 + r
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<double> SineOf(Vector128<double> x, long turn)
+        {
+            var magic = Vector128.Create(6755399441055744.0);
+            var turns = Vector128.MultiplyAddEstimate(x, Vector128.Create(0.6366197723675814), magic);
+            var n = turns - magic;
+            // (33 bits of pi/2, times n without an error, and the rest)
+            var r = x - n * Vector128.Create(1.5707963267341256) - n * Vector128.Create(6.077100506506192e-11);
+            var r2 = r * r;
+            var quarter = turns.AsInt64() + Vector128.Create(turn);
+            var sine = Vector128.MultiplyAddEstimate(r * r2, Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.Create(1.6059043836821613e-10), r2, Vector128.Create(-2.505210838544172e-08)), r2, Vector128.Create(2.7557319223985893e-06)), r2, Vector128.Create(-0.0001984126984126984)), r2, Vector128.Create(0.008333333333333333)), r2, Vector128.Create(-0.16666666666666666)), r);
+            var cosine = Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.MultiplyAddEstimate(Vector128.Create(-1.1470745597729725e-11), r2, Vector128.Create(2.08767569878681e-09)), r2, Vector128.Create(-2.755731922398589e-07)), r2, Vector128.Create(2.48015873015873e-05)), r2, Vector128.Create(-0.001388888888888889)), r2, Vector128.Create(0.041666666666666664)), r2, Vector128.Create(-0.5)), r2, Vector128.Create(1.0));
+            var odd = Vector128.Equals(quarter & Vector128<long>.One, Vector128<long>.One).AsDouble();
+            var sign = ((quarter & Vector128.Create(2L)) << 62).AsDouble();
+            return Vector128.ConditionalSelect(odd, cosine, sine) ^ sign;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryPowerOf(Vector128<float> x, double scale, float inside, float zero, float infinity, out Vector128<float> result)
+        {
+            result = Vector128.Narrow(
+                PowerOfTwo(Vector128.WidenLower(x) * Vector128.Create(scale)),
+                PowerOfTwo(Vector128.WidenUpper(x) * Vector128.Create(scale)));
+            if (!Vector128.LessThanAll(Vector128.Abs(x), Vector128.Create(inside)))
+            {
+                result = Vector128.ConditionalSelect(Vector128.GreaterThan(x, Vector128.Create(infinity)), Vector128.Create(float.PositiveInfinity), result);
+                result = Vector128.ConditionalSelect(Vector128.LessThan(x, Vector128.Create(zero)), Vector128<float>.Zero, result);
+                result = Vector128.ConditionalSelect(Vector128.Equals(x, x), result, x);
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryExpF(Vector128<float> x, out Vector128<float> result) =>
+            TryPowerOf(x, 1.4426950408889634, 87f, -104f, 89f, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryExp2F(Vector128<float> x, out Vector128<float> result) =>
+            TryPowerOf(x, 1.0, 126f, -151f, 129f, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryLogarithm(Vector128<float> x, double scaleOfTwo, double scale, out Vector128<float> result)
+        {
+            result = Vector128.Narrow(
+                Logarithm(Vector128.WidenLower(x), scaleOfTwo, scale),
+                Logarithm(Vector128.WidenUpper(x), scaleOfTwo, scale));
+            if (!(Vector128.GreaterThanAll(x, Vector128<float>.Zero) && Vector128.LessThanAll(x, Vector128.Create(float.PositiveInfinity))))
+            {
+                // Zero of both signs, negative numbers, and infinity or not a number, which stay what they are
+                result = Vector128.ConditionalSelect(Vector128.LessThan(x, Vector128.Create(float.PositiveInfinity)), result, x);
+                result = Vector128.ConditionalSelect(Vector128.LessThan(x, Vector128<float>.Zero), Vector128.Create(float.NaN), result);
+                result = Vector128.ConditionalSelect(Vector128.Equals(x, Vector128<float>.Zero), Vector128.Create(float.NegativeInfinity), result);
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryLogF(Vector128<float> x, out Vector128<float> result) => TryLogarithm(x, 0.6931471805599453, 1.0, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryLog2F(Vector128<float> x, out Vector128<float> result) => TryLogarithm(x, 1.0, 1.4426950408889634, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryLog10F(Vector128<float> x, out Vector128<float> result) => TryLogarithm(x, 0.3010299956639812, 0.43429448190325176, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TrySine(Vector128<float> x, long turn, out Vector128<float> result)
+        {
+            if (!Vector128.LessThanAll(Vector128.Abs(x), Vector128.Create(1048576f)))
+            {
+                result = default;
+                return false;
+            }
+            result = Vector128.Narrow(SineOf(Vector128.WidenLower(x), turn), SineOf(Vector128.WidenUpper(x), turn));
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TrySinF(Vector128<float> x, out Vector128<float> result) => TrySine(x, 0, out result);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryCosF(Vector128<float> x, out Vector128<float> result) => TrySine(x, 1, out result);
+
+        // tanh x = (e^2x - 1) / (e^2x + 1), near zero by its series; from 20 on it is 1
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<double> HyperbolicTangent(Vector128<double> x)
+        {
+            var size = Vector128.Abs(x);
+            var x2 = x * x;
+            var near = Vector128.MultiplyAddEstimate(x * x2, Vector128.MultiplyAddEstimate(x2, Vector128.Create(0.13333333333333333), Vector128.Create(-0.3333333333333333)), x);
+            var power = PowerOfTwo(Vector128.ConditionalSelect(Vector128.LessThan(size, Vector128.Create(20.0)), size, Vector128.Create(20.0)) * Vector128.Create(2.8853900817779268));
+            var far = Vector128.CopySign((power - Vector128<double>.One) / (power + Vector128<double>.One), x);
+            return Vector128.ConditionalSelect(Vector128.LessThan(size, Vector128.Create(0.00390625)), near, far);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryTanhF(Vector128<float> x, out Vector128<float> result)
+        {
+            result = Vector128.Narrow(HyperbolicTangent(Vector128.WidenLower(x)), HyperbolicTangent(Vector128.WidenUpper(x)));
+            result = Vector128.ConditionalSelect(Vector128.Equals(x, x), result, x);
+            return true;
+        }
+
+        // x^y = 2^(y log2 x) for 0 <= x
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<double> PowerOf(Vector128<double> x, Vector128<double> y)
+        {
+            var z = y * Logarithm(x, 1.0, 1.4426950408889634);
+            var most = Vector128.Create(200.0);
+            z = Vector128.ConditionalSelect(Vector128.LessThan(z, most), z, most);
+            return PowerOfTwo(Vector128.ConditionalSelect(Vector128.GreaterThan(z, -most), z, -most));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryPowF(Vector128<float> x, Vector128<float> y, out Vector128<float> result)
+        {
+            var infinity = Vector128.Create(float.PositiveInfinity);
+            if (!(Vector128.GreaterThanOrEqualAll(x, Vector128<float>.Zero) && Vector128.LessThanAll(x, infinity) && Vector128.LessThanAll(Vector128.Abs(y), infinity)))
+            {
+                result = default;
+                return false;
+            }
+            result = Vector128.Narrow(
+                PowerOf(Vector128.WidenLower(x), Vector128.WidenLower(y)),
+                PowerOf(Vector128.WidenUpper(x), Vector128.WidenUpper(y)));
+            if (Vector128.EqualsAny(x, Vector128<float>.Zero))
+            {
+                // A zero with a sign gives a result with a sign for odd y
+                if (Vector128.EqualsAny(x.AsInt32(), Vector128.Create(int.MinValue)))
+                    return false;
+                var ofZero = Vector128.ConditionalSelect(Vector128.LessThan(y, Vector128<float>.Zero), infinity, Vector128.ConditionalSelect(Vector128.Equals(y, Vector128<float>.Zero), Vector128<float>.One, Vector128<float>.Zero));
+                result = Vector128.ConditionalSelect(Vector128.Equals(x, Vector128<float>.Zero), ofZero, result);
+            }
+            return true;
+        }
+
+        #endregion
+
         #region Unary Operations
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -747,7 +921,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> AsinFF32(
             Vector128<int> warp)
         {
@@ -756,7 +930,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) AsinFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -766,16 +940,18 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> SinFF32(
             Vector128<int> warp)
         {
+            if (TrySinF(warp.AsSingle(), out var results))
+                return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector128.Create(IntrinsicMath.CPUOnly.Sin(value.GetElement(0)), IntrinsicMath.CPUOnly.Sin(value.GetElement(1)), IntrinsicMath.CPUOnly.Sin(value.GetElement(2)), IntrinsicMath.CPUOnly.Sin(value.GetElement(3)));
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) SinFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -785,7 +961,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> SinhFF32(
             Vector128<int> warp)
         {
@@ -794,7 +970,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) SinhFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -804,7 +980,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> AcosFF32(
             Vector128<int> warp)
         {
@@ -813,7 +989,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) AcosFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -823,16 +999,18 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> CosFF32(
             Vector128<int> warp)
         {
+            if (TryCosF(warp.AsSingle(), out var results))
+                return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector128.Create(IntrinsicMath.CPUOnly.Cos(value.GetElement(0)), IntrinsicMath.CPUOnly.Cos(value.GetElement(1)), IntrinsicMath.CPUOnly.Cos(value.GetElement(2)), IntrinsicMath.CPUOnly.Cos(value.GetElement(3)));
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) CosFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -842,7 +1020,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> CoshFF32(
             Vector128<int> warp)
         {
@@ -851,7 +1029,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) CoshFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -861,7 +1039,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> TanFF32(
             Vector128<int> warp)
         {
@@ -870,7 +1048,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) TanFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -880,16 +1058,18 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> TanhFF32(
             Vector128<int> warp)
         {
+            if (TryTanhF(warp.AsSingle(), out var results))
+                return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector128.Create(IntrinsicMath.CPUOnly.Tanh(value.GetElement(0)), IntrinsicMath.CPUOnly.Tanh(value.GetElement(1)), IntrinsicMath.CPUOnly.Tanh(value.GetElement(2)), IntrinsicMath.CPUOnly.Tanh(value.GetElement(3)));
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) TanhFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -899,7 +1079,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> AtanFF32(
             Vector128<int> warp)
         {
@@ -908,7 +1088,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) AtanFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -918,16 +1098,18 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> ExpFF32(
             Vector128<int> warp)
         {
+            if (TryExpF(warp.AsSingle(), out var results))
+                return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector128.Create(IntrinsicMath.CPUOnly.Exp(value.GetElement(0)), IntrinsicMath.CPUOnly.Exp(value.GetElement(1)), IntrinsicMath.CPUOnly.Exp(value.GetElement(2)), IntrinsicMath.CPUOnly.Exp(value.GetElement(3)));
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) ExpFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -937,16 +1119,18 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> Exp2FF32(
             Vector128<int> warp)
         {
+            if (TryExp2F(warp.AsSingle(), out var results))
+                return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector128.Create(IntrinsicMath.CPUOnly.Exp2(value.GetElement(0)), IntrinsicMath.CPUOnly.Exp2(value.GetElement(1)), IntrinsicMath.CPUOnly.Exp2(value.GetElement(2)), IntrinsicMath.CPUOnly.Exp2(value.GetElement(3)));
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) Exp2FF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -992,16 +1176,18 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> LogFF32(
             Vector128<int> warp)
         {
+            if (TryLogF(warp.AsSingle(), out var results))
+                return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector128.Create(IntrinsicMath.CPUOnly.Log(value.GetElement(0)), IntrinsicMath.CPUOnly.Log(value.GetElement(1)), IntrinsicMath.CPUOnly.Log(value.GetElement(2)), IntrinsicMath.CPUOnly.Log(value.GetElement(3)));
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) LogFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1011,16 +1197,18 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> Log2FF32(
             Vector128<int> warp)
         {
+            if (TryLog2F(warp.AsSingle(), out var results))
+                return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector128.Create(IntrinsicMath.CPUOnly.Log2(value.GetElement(0)), IntrinsicMath.CPUOnly.Log2(value.GetElement(1)), IntrinsicMath.CPUOnly.Log2(value.GetElement(2)), IntrinsicMath.CPUOnly.Log2(value.GetElement(3)));
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) Log2FF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1030,16 +1218,18 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> Log10FF32(
             Vector128<int> warp)
         {
+            if (TryLog10F(warp.AsSingle(), out var results))
+                return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector128.Create(IntrinsicMath.CPUOnly.Log10(value.GetElement(0)), IntrinsicMath.CPUOnly.Log10(value.GetElement(1)), IntrinsicMath.CPUOnly.Log10(value.GetElement(2)), IntrinsicMath.CPUOnly.Log10(value.GetElement(3)));
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) Log10FF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -2050,7 +2240,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return result;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> Atan2FF32(
             Vector128<int> first,
             Vector128<int> second)
@@ -2062,7 +2252,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) Atan2FF64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
@@ -2075,11 +2265,13 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI64(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> PowFF32(
             Vector128<int> first,
             Vector128<int> second)
         {
+            if (TryPowF(first.AsSingle(), second.AsSingle(), out var results))
+                return results.AsInt32();
             var left = CastIToF32(first);
             var right = CastIToF32(second);
 
@@ -2087,7 +2279,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) PowFF64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
@@ -2100,7 +2292,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI64(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Vector128<int> BinaryLogFF32(
             Vector128<int> first,
             Vector128<int> second)
@@ -2112,7 +2304,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static (Vector128<long>, Vector128<long>) BinaryLogFF64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
@@ -6199,6 +6391,11 @@ namespace ILGPU.Backends.Velocity.Vec128
             { Call<Func<int, Vector128<int>>>(Vector128.Create) };
         public static readonly MethodInfo[] DirectScalarF32 =
             { Call<Func<float, Vector128<float>>>(Vector128.Create), FromFloat };
+
+        public static readonly MethodInfo DirectNoLanes32 = typeof(Vector128<int>).GetProperty("Zero")!.GetMethod!;
+        public static readonly MethodInfo DirectAllLanes32 = typeof(Vector128<int>).GetProperty("AllBitsSet")!.GetMethod!;
+        public static readonly MethodInfo DirectEqualsAny32 =
+            Call<Func<Vector128<int>, Vector128<int>, bool>>(Vector128.EqualsAny);
 
         private static MethodInfo[] BinaryI(Func<Vector128<int>, Vector128<int>, Vector128<int>> function) =>
             new[] { function.Method };

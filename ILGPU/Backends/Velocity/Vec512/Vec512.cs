@@ -57,10 +57,10 @@ namespace ILGPU.Backends.Velocity.Vec512
         #region Masks
 
         public override void PushAllLanesMask32<TILEmitter>(TILEmitter emitter) =>
-            emitter.EmitCall(Vec512Operations.LoadAllLanesMask32Method);
+            emitter.EmitCall(Vec512Operations.DirectAllLanes32);
 
         public override void PushNoLanesMask32<TILEmitter>(TILEmitter emitter) =>
-            emitter.EmitCall(Vec512Operations.LoadNoLanesMask32Method);
+            emitter.EmitCall(Vec512Operations.DirectNoLanes32);
 
         public override void ConvertMask32To64<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(Vec512Operations.GetConvert32To64Operation(
@@ -71,9 +71,7 @@ namespace ILGPU.Backends.Velocity.Vec512
                 VelocityWarpOperationMode.I));
 
         public override void IntersectMask32<TILEmitter>(TILEmitter emitter) =>
-            emitter.EmitCall(Vec512Operations.GetBinaryOperation32(
-                BinaryArithmeticKind.And,
-                VelocityWarpOperationMode.U));
+            BinaryOperation32(emitter, BinaryArithmeticKind.And, VelocityWarpOperationMode.U);
 
         public override void IntersectMask64<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(Vec512Operations.GetBinaryOperation64(
@@ -81,9 +79,7 @@ namespace ILGPU.Backends.Velocity.Vec512
                 VelocityWarpOperationMode.U));
 
         public override void UnifyMask32<TILEmitter>(TILEmitter emitter) =>
-            emitter.EmitCall(Vec512Operations.GetBinaryOperation32(
-                BinaryArithmeticKind.Or,
-                VelocityWarpOperationMode.U));
+            BinaryOperation32(emitter, BinaryArithmeticKind.Or, VelocityWarpOperationMode.U);
 
         public override void UnifyMask64<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(Vec512Operations.GetBinaryOperation64(
@@ -109,8 +105,11 @@ namespace ILGPU.Backends.Velocity.Vec512
                 VelocityWarpOperationMode.U);
         }
 
-        public override void CheckForAnyActiveLaneMask<TILEmitter>(TILEmitter emitter) =>
-            emitter.EmitCall(Vec512Operations.CheckForAnyActiveLaneMethod);
+        public override void CheckForAnyActiveLaneMask<TILEmitter>(TILEmitter emitter)
+        {
+            emitter.EmitCall(Vec512Operations.DirectAllLanes32);
+            emitter.EmitCall(Vec512Operations.DirectEqualsAny32);
+        }
 
         public override void CheckForNoActiveLaneMask<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(Vec512Operations.CheckForNoActiveLaneMethod);
