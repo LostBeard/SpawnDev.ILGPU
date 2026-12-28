@@ -248,6 +248,10 @@ namespace ILGPU.Runtime.Velocity
         // sample per path picked the wrong path on noise.) It measures again after RecheckAfter wide launches, and after twice as
         // many each time the choice was the same; the first time earlier, because .NET runs the host's method unoptimized at first,
         // and all launches that made the first choice may have been over before it was optimized.
+        // A choice for the host holds for launches of up to HostSizeMargin times the threads it was measured with. Few threads are
+        // done on the host before Velocity's workers are awake, so 72 threads chose the host, and the next 1,485 launches of
+        // 1,536 threads took 10 us there instead of 2.3 on Velocity (12-28). The other way round it costs little: Velocity
+        // runs a short launch on the calling thread alone.
 
         private const int SamplesPerPath = 3;
         private const double HostMargin = 1.25;
@@ -255,6 +259,7 @@ namespace ILGPU.Runtime.Velocity
         private const int MaxRecheckAfter = 16384;
         private const int FirstRecheckAfter = 64;
         private const double FirstRecheckSeconds = 0.5;
+        private const int HostSizeMargin = 4;
 
         /// <summary>0 = measuring, 1 = wide launches on the host, 2 = wide launches on Velocity.</summary>
         private int wideDecision;
@@ -263,6 +268,10 @@ namespace ILGPU.Runtime.Velocity
         private int recheckAfter = RecheckAfter;
         private long firstDecisionTime;
         private int measureStep;
+        /// <summary>The threads of the largest launch since the measuring began.</summary>
+        private long measuredSize;
+        /// <summary>The threads of the largest launch that the choice for the host holds for.</summary>
+        private long hostUpTo;
         private readonly double[] hostSamples = new double[SamplesPerPath];
         private readonly double[] velocitySamples = new double[SamplesPerPath];
         private long pendingStart;
@@ -288,14 +297,19 @@ namespace ILGPU.Runtime.Velocity
                     ++wideLaunchesSinceDecision;
                     bool isFirst = firstDecisionTime != 0 && wideLaunchesSinceDecision >= FirstRecheckAfter &&
                         Stopwatch.GetElapsedTime(firstDecisionTime).TotalSeconds >= FirstRecheckSeconds;
-                    if (!isFirst && wideLaunchesSinceDecision < recheckAfter)
+                    bool isLarger = wideDecision == 1 && size > hostUpTo;
+                    if (!isFirst && !isLarger && wideLaunchesSinceDecision < recheckAfter)
                         return wideDecision == 1;
                     // measure again: the data (and so the better path) can change over a kernel's life
-                    firstDecisionTime = 0;
+                    // (for a larger launch that can be before the host's method is optimized: the first choice is still to be checked)
+                    if (!isLarger)
+                        firstDecisionTime = 0;
                     wideDecision = 0;
+                    measuredSize = 0;
                     measureStep = 2; // both paths are warm
                     pairedHost = pairedVelocity = 0;
                 }
+                measuredSize = Math.Max(measuredSize, size);
                 // steps 0 and 1: one untimed warm-up launch per path; then pairs of timed launches
                 bool onHost = (measureStep & 1) == 1;
                 pendingOnHost = onHost;
@@ -314,6 +328,7 @@ namespace ILGPU.Runtime.Velocity
         {
             wideDecision = onHost ? 1 : 2;
             wideLaunchesSinceDecision = 0;
+            hostUpTo = onHost ? Math.Max(hostUpTo, HostSizeMargin * measuredSize) : 0;
             if (lastDecision == 0)
                 firstDecisionTime = Stopwatch.GetTimestamp();
             else

@@ -582,4 +582,53 @@ public class VelocityTests : BackendTestBase
         }
         finally { velocity.AdaptiveHostLaunches = true; }
     });
+
+    // A choice for the host holds for launches of up to four times the threads it was measured with: 72 threads are done on the
+    // host before Velocity's workers are awake, and 1,536 threads of the same kernel then ran there for 1,485 launches, four
+    // times slower than on Velocity (2026-12-28). A larger launch measures again, once: this kernel has work in one
+    // lane of eight and is far faster on the host at every size, so the host is chosen again, for the larger launches too.
+    [TestMethod]
+    public async Task AdaptiveHostLaunch_ALargerLaunchMeasuresAgain() => await RunTest(async accelerator =>
+    {
+        var velocity = (VelocityAccelerator)accelerator;
+        const int small = 256, most = 4 * small, larger = most + 1, iters = 100_000;
+        using var dRuns = accelerator.Allocate1D<int>(larger);
+        using var dOut = accelerator.Allocate1D<int>(larger);
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
+        var velocityKernel = ((Delegate)kernel).Target as VelocityKernel
+            ?? throw new Exception("the launcher delegate's target is not the VelocityKernel");
+        velocity.HostKernelAfterSeconds = 0;        // (the first launch is the first one that measures)
+        var expected = new int[larger];
+        for (int i = 0; i < larger; i++) expected[i] = OneLaneInEightExpected(i, iters);
+
+        async Task Launch(int threads, bool? choice, string what)
+        {
+            dOut.MemSetToZero();
+            kernel(accelerator.DefaultStream, threads, dRuns.View, dOut.View, iters);
+            await accelerator.SynchronizeAsync();
+            var got = await dOut.CopyToHostAsync<int>();
+            for (int i = 0; i < larger; i++)
+                if (got[i] != (i < threads ? expected[i] : 0))
+                    throw new Exception($"{what}: [{i}] = {got[i]}, expected {(i < threads ? expected[i] : 0)}");
+            if (velocityKernel.WideLaunchesOnHost != choice)
+                throw new Exception($"{what}, {threads} threads: on the host {velocityKernel.WideLaunchesOnHost?.ToString() ?? "undecided"}, expected {choice?.ToString() ?? "undecided"}");
+        }
+
+        for (int r = 0; r < 8 && velocityKernel.WideLaunchesOnHost == null; r++)
+        {
+            kernel(accelerator.DefaultStream, small, dRuns.View, dOut.View, iters);
+            await accelerator.SynchronizeAsync();
+        }
+        await Launch(small, true, "after the choice");
+        await Launch(most, true, "four times the threads");
+        await Launch(larger, null, "more than four times the threads");
+        for (int r = 0; r < 8 && velocityKernel.WideLaunchesOnHost == null; r++)
+        {
+            kernel(accelerator.DefaultStream, larger, dRuns.View, dOut.View, iters);
+            await accelerator.SynchronizeAsync();
+        }
+        await Launch(larger, true, "after the second choice");
+        await Launch(small, true, "few threads after the second choice");
+        await Launch(larger, true, "many threads again");
+    });
 }

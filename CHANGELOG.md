@@ -24,6 +24,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Velocity: a kernel is compiled for the .NET path only when it has used some time.** To measure which path is faster, each kernel was compiled a second time in its first launch, about 4 to 5 ms. Now it first has to have used four times what such a compilation takes, or a launch has to
   show with its first threads that it will take long (`VelocityAccelerator.HostKernelAfterSeconds`; 0 = in the first launch, as before). Eight launches each of 24 kernels (GitHub, medians of 3 rounds by turns): 234 to 119 ms on Linux, 286 to 140 on Windows, as fast as with the
   trials off. Tests `AdaptiveHostLaunch_*`.
+- Velocity: a kernel that ran small launches as plain .NET code, because that was faster for them, did the same with large ones for its next 1,024 launches or more. 1,536 threads of a small kernel took 10 us each that way instead of
+  2.3. That choice holds for launches of up to four times the measured size now; a larger one measures again.
 - **Velocity: a launch of a few threads costs about 0.5 us instead of 7, and also after a pause.** The calling thread works on its launch now; it only waited. A launch that is over before a worker could help runs on it alone. The stack of a calling thread can be small, so the first
   launch of a kernel measures the kernel's frame on a worker, and only kernels with a frame of at most 64 KB (`VelocityKernel.FrameBytes`) run on the calling thread. Worker threads look for the next launch for 100 us before they sleep, and a launch wakes only as many of them as it needs.
   GitHub, 4 processors, 72 threads after a pause of 400 us: 20 to 0.5 us on Linux, 26 to 46 before and 0.4 to 0.6 now on Windows. Tests `VelocityLaunches_*`.
