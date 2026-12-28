@@ -219,6 +219,53 @@ public class VelocityVectorCodeTests
     [TestMethod]
     public void VelocityNarrowFloats_EveryCode_MatchHost_Vector512() => NarrowFloatsMatchHost<Vector512<int>>("512");
 
+    // Conversions between the integer types of a lane, and to and from float: every code of the lower 16 bits with different upper ones, the ends of the range, and random numbers. C#'s casts give the expected bits
+    static void NarrowIntegersMatchHost<TVector32>(string width) where TVector32 : struct
+    {
+        var operations = typeof(Context).Assembly.GetType($"ILGPU.Backends.Velocity.Vec{width}.Vec{width}Operations", throwOnError: true)!;
+        int lanes = Unsafe.SizeOf<TVector32>() / sizeof(int), compared = 0;
+        var input = new List<int>();
+        var random = new Random(8);
+        for (int c = 0; c < 1 << 16; c++) { input.Add(c); input.Add(c | -65536); input.Add(c | random.Next() << 16); input.Add(BitConverter.SingleToInt32Bits(c - 32768f)); input.Add(BitConverter.SingleToInt32Bits((c - 32768) * 0.37f)); }
+        foreach (var x in new[] { 0f, -0f, 0.99f, -0.99f, 2147483520f, 2147483648f, -2147483648f, -2147483904f, 4294967296f, 1e20f, -1e20f, float.NaN, -float.NaN, float.PositiveInfinity, float.NegativeInfinity, float.Epsilon }) input.Add(BitConverter.SingleToInt32Bits(x));
+        while (input.Count < 1_000_000 || input.Count % 16 != 0) input.Add(random.Next(int.MinValue, int.MaxValue));
+        var lane = input.ToArray(); var got = new int[lanes];
+        var types = new (string Name, int Size, Func<int, int> Extend, Func<float, int> OfFloat)[]
+        {
+            ("Int8", 1, v => (sbyte)v, x => (sbyte)x), ("UInt8", 1, v => (byte)v, x => (byte)x), ("Int16", 2, v => (short)v, x => (short)x), ("UInt16", 2, v => (ushort)v, x => (ushort)x), ("Int32", 4, v => v, x => (int)x), ("UInt32", 4, v => v, x => (int)(uint)x),
+        };
+        void Compare(string name, Func<int, int> expected)
+        {
+            var operation = (operations.GetMethod(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) ?? throw new Exception($"no {name}")).CreateDelegate<Func<TVector32, TVector32>>();
+            for (int i = 0; i < lane.Length; i += lanes)
+            {
+                MemoryMarshal.Write(MemoryMarshal.AsBytes(got.AsSpan()), operation(MemoryMarshal.Read<TVector32>(MemoryMarshal.AsBytes(lane.AsSpan(i, lanes)))));
+                for (int k = 0; k < lanes; k++)
+                    if (got[k] != expected(lane[i + k])) throw new Exception($"{name}, {width} bits: 0x{lane[i + k]:X8} gives 0x{got[k]:X8}, expected 0x{expected(lane[i + k]):X8}");
+            }
+            compared++;
+        }
+        foreach (var source in types)
+        {
+            // (types of the same size share their lanes: nothing is converted)
+            foreach (var target in types)
+                if (source.Size != target.Size) Compare($"Convert{source.Name}To{target.Name}_32", v => target.Extend(source.Extend(v)));
+            if (source.Size == 4) continue;
+            Compare($"Convert{source.Name}ToFloat_32", v => BitConverter.SingleToInt32Bits((float)source.Extend(v)));
+            Compare($"ConvertFloatTo{source.Name}_32", v => source.OfFloat(BitConverter.Int32BitsToSingle(v)));
+        }
+        Console.WriteLine($"[report] {width} bits: {compared} conversions of {lane.Length} numbers");
+    }
+
+    [TestMethod]
+    public void VelocityNarrowIntegers_EveryCode_MatchHost_Vector128() => NarrowIntegersMatchHost<Vector128<int>>("128");
+
+    [TestMethod]
+    public void VelocityNarrowIntegers_EveryCode_MatchHost_Vector256() => NarrowIntegersMatchHost<Vector256<int>>("256");
+
+    [TestMethod]
+    public void VelocityNarrowIntegers_EveryCode_MatchHost_Vector512() => NarrowIntegersMatchHost<Vector512<int>>("512");
+
     // As in attention: a lane is a query of 64 numbers, and all lanes read the same key
     static void ScoresKernel<T>(ArrayView<float> queries, ArrayView<T> keys, ArrayView<float> o) where T : unmanaged, System.Numerics.INumber<T>
     {

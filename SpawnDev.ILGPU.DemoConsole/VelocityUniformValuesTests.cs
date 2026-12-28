@@ -520,6 +520,26 @@ public class VelocityUniformValuesTests
         o[i] = r;
     }
 
+    // bytes and shorts all lanes read: widened with and without sign, to 32 and 64 bits, to float, compared, and chosen by lane
+    static void NarrowLoads(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        var bytes = a.Cast<byte>(); var signedBytes = a.Cast<sbyte>(); var words = a.Cast<ushort>(); var signedWords = a.Cast<short>();
+        long r = i;
+        for (int k = 0; k < n + 3; k++)
+        {
+            byte p = bytes[k * 5 + m]; sbyte q = signedBytes[k * 7 + m]; ushort s = words[k * 3 + m]; short t = signedWords[k * 3 + m + 1];
+            r = r * 3 + (p << 9) + q; r ^= (uint)s << 16; r = r * 5 + t;
+            r += (long)q * i + (long)(ulong)p; r ^= (long)(ulong)t; r -= (long)(uint)q >> 3;
+            if (s > 40000) r += 7;
+            if (t < i) r ^= 21;
+            r += (long)((float)q * 4f) + (long)((float)s * 2f);
+            short chosen = t; if (i % 3 == 0) chosen = signedWords[k]; else if (i % 3 == 1) chosen = (short)(chosen + s);
+            r = r * 7 + chosen + (byte)(q + p);
+        }
+        if (i > 100000) r += words[(m + 1) * 700000000L];
+        o[i] = r;
+    }
+
     struct Pair { public long Sum; public int Turns; }
 
     // a structure as loop value
@@ -563,6 +583,7 @@ public class VelocityUniformValuesTests
         (nameof(TwoWaysOut), TwoWaysOut),
         (nameof(LoopAfterLoop), LoopAfterLoop),
         (nameof(LeftFromAnArm), LeftFromAnArm),
+        (nameof(NarrowLoads), NarrowLoads),
     };
 
     static (int[] A, long[] B) Input()

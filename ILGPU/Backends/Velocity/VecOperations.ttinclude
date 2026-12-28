@@ -41,6 +41,27 @@ var acceleratedConvTypes64 = new (TypeInformation Left, TypeInformation Right, s
 // lanes of the 32 bit warp type, and the halves of the 64 bit warp type (a pair of vectors)
 int warpSize = vecBits / 32;
 int half = warpSize / 2;
+// A lane read as an integer type and extended to 32 bits. Null for a type that is no 32 bit integer lane
+string ExtendLanes(string type, string lanes) => type switch
+{
+    "sbyte" => $"({lanes} << 24 >> 24)",
+    "short" => $"({lanes} << 16 >> 16)",
+    "byte" => $"({lanes} & {vecName}.Create(0xFF))",
+    "ushort" => $"({lanes} & {vecName}.Create(0xFFFF))",
+    "int" or "uint" => lanes,
+    _ => null,
+};
+int LaneTypeSize(string type) => type is "sbyte" or "byte" ? 1 : type is "short" or "ushort" ? 2 : 4;
+// (target)(source)lane on whole vectors: the narrower type decides. Null: lane by lane
+string ConvertLanes(string source, string target) =>
+    source == "float" && LaneTypeSize(target) < 4 && ExtendLanes(target, "") != null
+        ? ExtendLanes(target, vecName + ".ConvertToInt32(warp.AsSingle())")
+    : ExtendLanes(source, "") == null ? null
+    : target == "float" ? $"{vecName}.ConvertToSingle({ExtendLanes(source, "warp")}).AsInt32()"
+    : ExtendLanes(target, "") == null ? null
+    : LaneTypeSize(target) <= LaneTypeSize(source) ? ExtendLanes(target, "warp")
+    : source == "sbyte" && target == "ushort" ? ExtendLanes(target, ExtendLanes(source, "warp"))
+    : ExtendLanes(source, "warp");
 string Join(int from, int to, Func<int, string> f) =>
     string.Join(", ", Enumerable.Range(from, to - from).Select(f));
 // vecName.Create(f(0), ..., f(warpSize - 1))
@@ -809,6 +830,8 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
             return warp;
 <#      } else if (acceleratedOp.Op != null) { #>
             return <#= acceleratedOp.Op #>(<#= Read32(sourceImplType32.Prefix, "warp") #>).AsInt32();
+<#      } else if (ConvertLanes(sourceType.Type, targetType.Type) is string converted) { #>
+            return <#= converted #>;
 <#      } else { #>
             var value = <#= GetCastIToX32(sourceImplType32.Prefix, "warp") #>;
             return <#= Create32(i => "(" + targetType.Type + ")(" + sourceType.Type + ")value.GetElement(" + i + ")") #>

@@ -2967,18 +2967,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertInt8ToInt16_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((short)(sbyte)value.GetElement(0), (short)(sbyte)value.GetElement(1), (short)(sbyte)value.GetElement(2), (short)(sbyte)value.GetElement(3))
-                .AsInt32();
+            return (warp << 24 >> 24);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertInt8ToInt32_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((int)(sbyte)value.GetElement(0), (int)(sbyte)value.GetElement(1), (int)(sbyte)value.GetElement(2), (int)(sbyte)value.GetElement(3))
-                .AsInt32();
+            return (warp << 24 >> 24);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2992,18 +2988,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertInt8ToUInt16_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((ushort)(sbyte)value.GetElement(0), (ushort)(sbyte)value.GetElement(1), (ushort)(sbyte)value.GetElement(2), (ushort)(sbyte)value.GetElement(3))
-                .AsInt32();
+            return ((warp << 24 >> 24) & Vector128.Create(0xFFFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertInt8ToUInt32_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((uint)(sbyte)value.GetElement(0), (uint)(sbyte)value.GetElement(1), (uint)(sbyte)value.GetElement(2), (uint)(sbyte)value.GetElement(3))
-                .AsInt32();
+            return (warp << 24 >> 24);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3019,18 +3011,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertInt8ToFloat_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((float)(sbyte)value.GetElement(0), (float)(sbyte)value.GetElement(1), (float)(sbyte)value.GetElement(2), (float)(sbyte)value.GetElement(3))
-                .AsInt32();
+            return Vector128.ConvertToSingle((warp << 24 >> 24)).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertInt16ToInt8_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((sbyte)(short)value.GetElement(0), (sbyte)(short)value.GetElement(1), (sbyte)(short)value.GetElement(2), (sbyte)(short)value.GetElement(3))
-                .AsInt32();
+            return (warp << 24 >> 24);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3044,18 +3032,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertInt16ToInt32_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((int)(short)value.GetElement(0), (int)(short)value.GetElement(1), (int)(short)value.GetElement(2), (int)(short)value.GetElement(3))
-                .AsInt32();
+            return (warp << 16 >> 16);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertInt16ToUInt8_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((byte)(short)value.GetElement(0), (byte)(short)value.GetElement(1), (byte)(short)value.GetElement(2), (byte)(short)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3069,9 +3053,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertInt16ToUInt32_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((uint)(short)value.GetElement(0), (uint)(short)value.GetElement(1), (uint)(short)value.GetElement(2), (uint)(short)value.GetElement(3))
-                .AsInt32();
+            return (warp << 16 >> 16);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3087,27 +3069,21 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertInt16ToFloat_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((float)(short)value.GetElement(0), (float)(short)value.GetElement(1), (float)(short)value.GetElement(2), (float)(short)value.GetElement(3))
-                .AsInt32();
+            return Vector128.ConvertToSingle((warp << 16 >> 16)).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertInt32ToInt8_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((sbyte)(int)value.GetElement(0), (sbyte)(int)value.GetElement(1), (sbyte)(int)value.GetElement(2), (sbyte)(int)value.GetElement(3))
-                .AsInt32();
+            return (warp << 24 >> 24);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertInt32ToInt16_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((short)(int)value.GetElement(0), (short)(int)value.GetElement(1), (short)(int)value.GetElement(2), (short)(int)value.GetElement(3))
-                .AsInt32();
+            return (warp << 16 >> 16);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3121,18 +3097,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertInt32ToUInt8_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((byte)(int)value.GetElement(0), (byte)(int)value.GetElement(1), (byte)(int)value.GetElement(2), (byte)(int)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertInt32ToUInt16_32(
             Vector128<int> warp)
         {
-            var value = warp;
-            return Vector128.Create((ushort)(int)value.GetElement(0), (ushort)(int)value.GetElement(1), (ushort)(int)value.GetElement(2), (ushort)(int)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFFFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3169,18 +3141,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertUInt8ToInt16_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((short)(byte)value.GetElement(0), (short)(byte)value.GetElement(1), (short)(byte)value.GetElement(2), (short)(byte)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertUInt8ToInt32_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((int)(byte)value.GetElement(0), (int)(byte)value.GetElement(1), (int)(byte)value.GetElement(2), (int)(byte)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3194,18 +3162,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertUInt8ToUInt16_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((ushort)(byte)value.GetElement(0), (ushort)(byte)value.GetElement(1), (ushort)(byte)value.GetElement(2), (ushort)(byte)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertUInt8ToUInt32_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((uint)(byte)value.GetElement(0), (uint)(byte)value.GetElement(1), (uint)(byte)value.GetElement(2), (uint)(byte)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3221,18 +3185,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertUInt8ToFloat_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((float)(byte)value.GetElement(0), (float)(byte)value.GetElement(1), (float)(byte)value.GetElement(2), (float)(byte)value.GetElement(3))
-                .AsInt32();
+            return Vector128.ConvertToSingle((warp & Vector128.Create(0xFF))).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertUInt16ToInt8_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((sbyte)(ushort)value.GetElement(0), (sbyte)(ushort)value.GetElement(1), (sbyte)(ushort)value.GetElement(2), (sbyte)(ushort)value.GetElement(3))
-                .AsInt32();
+            return (warp << 24 >> 24);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3246,18 +3206,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertUInt16ToInt32_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((int)(ushort)value.GetElement(0), (int)(ushort)value.GetElement(1), (int)(ushort)value.GetElement(2), (int)(ushort)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFFFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertUInt16ToUInt8_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((byte)(ushort)value.GetElement(0), (byte)(ushort)value.GetElement(1), (byte)(ushort)value.GetElement(2), (byte)(ushort)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3271,9 +3227,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertUInt16ToUInt32_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((uint)(ushort)value.GetElement(0), (uint)(ushort)value.GetElement(1), (uint)(ushort)value.GetElement(2), (uint)(ushort)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFFFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3289,27 +3243,21 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertUInt16ToFloat_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((float)(ushort)value.GetElement(0), (float)(ushort)value.GetElement(1), (float)(ushort)value.GetElement(2), (float)(ushort)value.GetElement(3))
-                .AsInt32();
+            return Vector128.ConvertToSingle((warp & Vector128.Create(0xFFFF))).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertUInt32ToInt8_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((sbyte)(uint)value.GetElement(0), (sbyte)(uint)value.GetElement(1), (sbyte)(uint)value.GetElement(2), (sbyte)(uint)value.GetElement(3))
-                .AsInt32();
+            return (warp << 24 >> 24);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertUInt32ToInt16_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((short)(uint)value.GetElement(0), (short)(uint)value.GetElement(1), (short)(uint)value.GetElement(2), (short)(uint)value.GetElement(3))
-                .AsInt32();
+            return (warp << 16 >> 16);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3323,18 +3271,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertUInt32ToUInt8_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((byte)(uint)value.GetElement(0), (byte)(uint)value.GetElement(1), (byte)(uint)value.GetElement(2), (byte)(uint)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertUInt32ToUInt16_32(
             Vector128<int> warp)
         {
-            var value = CastIToU32(warp);
-            return Vector128.Create((ushort)(uint)value.GetElement(0), (ushort)(uint)value.GetElement(1), (ushort)(uint)value.GetElement(2), (ushort)(uint)value.GetElement(3))
-                .AsInt32();
+            return (warp & Vector128.Create(0xFFFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3434,18 +3378,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertFloatToInt8_32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            return Vector128.Create((sbyte)(float)value.GetElement(0), (sbyte)(float)value.GetElement(1), (sbyte)(float)value.GetElement(2), (sbyte)(float)value.GetElement(3))
-                .AsInt32();
+            return (Vector128.ConvertToInt32(warp.AsSingle()) << 24 >> 24);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertFloatToInt16_32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            return Vector128.Create((short)(float)value.GetElement(0), (short)(float)value.GetElement(1), (short)(float)value.GetElement(2), (short)(float)value.GetElement(3))
-                .AsInt32();
+            return (Vector128.ConvertToInt32(warp.AsSingle()) << 16 >> 16);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3459,18 +3399,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> ConvertFloatToUInt8_32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            return Vector128.Create((byte)(float)value.GetElement(0), (byte)(float)value.GetElement(1), (byte)(float)value.GetElement(2), (byte)(float)value.GetElement(3))
-                .AsInt32();
+            return (Vector128.ConvertToInt32(warp.AsSingle()) & Vector128.Create(0xFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> ConvertFloatToUInt16_32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            return Vector128.Create((ushort)(float)value.GetElement(0), (ushort)(float)value.GetElement(1), (ushort)(float)value.GetElement(2), (ushort)(float)value.GetElement(3))
-                .AsInt32();
+            return (Vector128.ConvertToInt32(warp.AsSingle()) & Vector128.Create(0xFFFF));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

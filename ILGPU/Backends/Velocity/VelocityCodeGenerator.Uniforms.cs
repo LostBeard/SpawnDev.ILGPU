@@ -103,7 +103,8 @@ namespace ILGPU.Backends.Velocity
                     !address.Source.Type.As<AddressSpaceType>(address)
                         .ElementType.BasicValueType.IsPackedNibble(),
                 GetField field => !field.FieldSpan.HasSpan,
-                ConvertValue convert => IsInteger(convert.Value),
+                ConvertValue convert =>
+                    IsInteger(convert.Value) || IsNarrowIntegerLoad(convert.Value),
                 UnaryArithmeticValue unary =>
                     unary.Kind == UnaryArithmeticKind.Neg ||
                     unary.Kind == UnaryArithmeticKind.Not,
@@ -130,6 +131,13 @@ namespace ILGPU.Backends.Velocity
 
         private static bool IsInteger(Value value) =>
             value.Type is PrimitiveType && HasScalarType(value);
+
+        /// <summary>
+        /// Returns true if the value is a load of 8 or 16 bits: GenerateUniformLoad keeps them in a scalar for the
+        /// conversions to a wider integer (the upper bits are zero, whatever the sign of the type).
+        /// </summary>
+        private static bool IsNarrowIntegerLoad(Value value) =>
+            value is Load { BasicValueType: BasicValueType.Int8 or BasicValueType.Int16 };
 
         /// <summary>
         /// Returns true if something reads the vector of a value that is computed as a scalar.
@@ -210,16 +218,19 @@ namespace ILGPU.Backends.Velocity
         /// <summary>
         /// Stores the scalar on the stack as the given value.
         /// </summary>
-        private void StoreScalar(Value value)
+        private void StoreScalar(Value value) =>
+            StoreScalar(value, value is CompareValue
+                ? typeof(int)
+                : GetScalarType(value.Type).AsNotNull());
+
+        private void StoreScalar(Value value, Type type)
         {
             if (!value.Uses.HasAny)
             {
                 Emitter.Emit(OpCodes.Pop);
                 return;
             }
-            var local = DeclareValueLocal(
-                value,
-                value is CompareValue ? typeof(int) : GetScalarType(value.Type).AsNotNull());
+            var local = DeclareValueLocal(value, type);
             scalarLocals.Add(value, local);
             Emitter.Emit(LocalOperation.Store, local);
             if (NeedsVector(value))
@@ -311,7 +322,20 @@ namespace ILGPU.Backends.Velocity
                         Specializer.FirstLane64(Emitter);
                     break;
                 case ConvertValue convert:
-                    LoadScalar(convert.Value);
+                    if (IsNarrowIntegerLoad(convert.Value))
+                    {
+                        Emitter.Emit(LocalOperation.Load, scalarLocals[convert.Value]);
+                        if (!convert.IsSourceUnsigned)
+                        {
+                            Emitter.Emit(convert.Value.BasicValueType == BasicValueType.Int8
+                                ? OpCodes.Conv_I1
+                                : OpCodes.Conv_I2);
+                        }
+                    }
+                    else
+                    {
+                        LoadScalar(convert.Value);
+                    }
                     if (GetScalarType(value.Type) == typeof(int))
                         Emitter.Emit(OpCodes.Conv_I4);
                     else
@@ -470,6 +494,11 @@ namespace ILGPU.Backends.Velocity
             if (HasScalarType(load))
             {
                 StoreScalar(load);
+                return;
+            }
+            if (IsNarrowIntegerLoad(load))
+            {
+                StoreScalar(load, typeof(int));
                 return;
             }
             switch (basicValueType)
