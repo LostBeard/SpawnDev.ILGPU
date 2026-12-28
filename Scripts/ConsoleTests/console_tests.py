@@ -1,12 +1,12 @@
 """console_tests.py <DemoConsole executable> <test, or start of the name of tests>[,...] [--alone <part of a name>,...] [--repeat N] [--one <part of a name>,...] [--skip <part of a name>,...] [--limit <seconds per test>]
 
-Runs tests of SpawnDev.ILGPU.DemoConsole, a process each, four at a time; those that measure times (--alone, default "Adaptive") one after
+Runs tests of SpawnDev.ILGPU.DemoConsole, a process each, four at a time; those that measure times (--alone, default "Adaptive,BarrierWarmUp") one after
 another at the end, N times each; --one: one after another, too, but once (many threads that wait for each other). DemoConsole exits 0 also when a test fails, so its TEST line decides. Exit code 1: a test failed, gave no
 result, or nothing ran. The time of each test goes into console-durations.json (as pmt-durations.json of the browser tests).
 """
 import argparse, concurrent.futures, json, pathlib, subprocess, sys, time
 
-p = argparse.ArgumentParser(); p.add_argument("exe"); p.add_argument("tests"); p.add_argument("--alone", default="Adaptive"); p.add_argument("--repeat", type=int, default=1); p.add_argument("--one", default=""); p.add_argument("--skip", default="")
+p = argparse.ArgumentParser(); p.add_argument("exe"); p.add_argument("tests"); p.add_argument("--alone", default="Adaptive,BarrierWarmUp"); p.add_argument("--repeat", type=int, default=1); p.add_argument("--one", default=""); p.add_argument("--skip", default="")
 p.add_argument("--limit", type=int, default=600)     # seconds per test: what the slow ones allow themselves, [TestMethod(Timeout = 600000)]
 a = p.parse_args()
 exe = pathlib.Path(a.exe).resolve(); a.exe = str(exe if exe.is_file() else exe.with_name(exe.name + ".exe"))     # Windows starts only the full name
@@ -22,6 +22,8 @@ def one(name):
     try: r = subprocess.run([a.exe, name], capture_output=True, text=True, timeout=a.limit)
     except subprocess.TimeoutExpired: return name, "TIMEOUT", "", a.limit
     line = [l for l in r.stdout.splitlines() if l.startswith("TEST: ")]
+    for l in r.stdout.splitlines():
+        if "[report]" in l: print(f"  {name}: {l.strip()[:900]}", flush=True)     # the times a test measured
     if not line: return name, f"NO RESULT, exit code {r.returncode}", (r.stdout + r.stderr)[-600:], time.time() - start
     d = json.loads(line[-1][6:])
     text = "ok" if d["Result"] == 2 else d["ResultText"]
