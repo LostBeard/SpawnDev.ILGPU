@@ -293,20 +293,20 @@ public class VelocityUniformValuesTests
     // every type of memory, from one address for all lanes
     static void Loads(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
     {
-        var bytes = b.Cast<long, byte>();
-        var signed = b.Cast<long, sbyte>();
-        var shorts = b.Cast<long, short>();
-        var words = b.Cast<long, ushort>();
-        var halves = b.Cast<long, Half>();
-        var brains = b.Cast<long, BFloat16>();
-        var floats = b.Cast<long, float>();
-        var doubles = b.Cast<long, double>();
-        var structs = b.Cast<long, Fields>();
+        var bytes = b.Cast<byte>();
+        var signed = b.Cast<sbyte>();
+        var shorts = b.Cast<short>();
+        var words = b.Cast<ushort>();
+        var halves = b.Cast<ILGPU.Half>();
+        var brains = b.Cast<BFloat16>();
+        var floats = b.Cast<float>();
+        var doubles = b.Cast<double>();
+        var structs = b.Cast<Fields>();
         long h = i;
         for (int k = 0; k < 24; k++)
         {
             h = h * 31 + bytes[k] + signed[k] * 3 + shorts[k] * 5 + words[k] * 7;
-            h = h * 31 + (halves[k] > (Half)1 ? 1 : 2) + (brains[k] > (BFloat16)0f ? 4 : 8);
+            h = h * 31 + (halves[k] > (ILGPU.Half)1 ? 1 : 2) + (brains[k] > (BFloat16)0f ? 4 : 8);
             h = h * 31 + (floats[k] > 0f ? 1 : 2) + (doubles[k] < 0.0 ? 4 : 8);
             h = h * 31 + Interop.FloatAsInt(floats[k]) + (long)Interop.FloatAsInt(doubles[k]);
         }
