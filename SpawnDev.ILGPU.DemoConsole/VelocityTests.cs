@@ -323,6 +323,70 @@ public class VelocityTests : BackendTestBase
         Console.WriteLine($"[report] {groups} groups of {groupSize / velocity.WarpSize} warps with 3 barriers, ms a launch, ten launches each: {string.Join(" ", blocks.Select(b => b.ToString("F2")))}");
     });
 
+    // A matrix of signed bytes times M rows, eight outputs side by side (the words 4 k .. + 3 of eight matrix rows follow each other). The number of the input row is the same for all eight, but only the group form says so.
+    static float RowsOfEight(ArrayView<float> x, ArrayView<int> w, int line, int group, int row, int K)
+    {
+        float s0 = 0f, s1 = 0f, s2 = 0f, s3 = 0f;
+        for (int j = 0; j < K / 4; j++)
+        {
+            int q = w[(group * (K / 4) + j) * 8 + row], k = line + j * 4;
+            s0 = float.MultiplyAddEstimate(x[k], (q << 24) >> 24, s0);
+            s1 = float.MultiplyAddEstimate(x[k + 1], (q << 16) >> 24, s1);
+            s2 = float.MultiplyAddEstimate(x[k + 2], (q << 8) >> 24, s2);
+            s3 = float.MultiplyAddEstimate(x[k + 3], q >> 24, s3);
+        }
+        return (s0 + s1) + (s2 + s3);
+    }
+
+    static void RowsByThreadKernel(Index1D i, ArrayView<float> x, ArrayView<int> w, ArrayView<float> o, int K, int N)
+    {
+        int m = i / N, n = i - m * N;
+        o[i] = RowsOfEight(x, w, m * K, n / 8, n % 8, K);
+    }
+
+    static void RowsOneInputKernel(Index1D i, ArrayView<float> x, ArrayView<int> w, ArrayView<float> o, int K, int N) =>
+        o[i] = RowsOfEight(x, w, 0, i / 8, i % 8, K);
+
+    static void RowsByGroupKernel(ArrayView<float> x, ArrayView<int> w, ArrayView<float> o, int K, int N)
+    {
+        int m = Grid.IdxX / (N / 8), group = Grid.IdxX - m * (N / 8);
+        o[Grid.IdxX * 8 + Group.IdxX] = RowsOfEight(x, w, m * K, group, Group.IdxX, K);
+    }
+
+    // ML's kernel for a matrix in rows of eight computes the number of the input row from the thread's own index, so every load of the input looks different in each lane (2026-12-28).
+    [TestMethod]
+    public async Task RowNumber_FromThreadOrGroup_Report() => await RunTest(async accelerator =>
+    {
+        const int K = 896, N = 512, M = 64;      // 448 KB of weights: they stay in a processor's own cache
+        var random = new Random(5);
+        using var x = accelerator.Allocate1D(Enumerable.Range(0, M * K).Select(_ => (float)random.Next(-8, 9)).ToArray());
+        using var w = accelerator.Allocate1D(Enumerable.Range(0, N * K / 4).Select(_ => random.Next(int.MinValue, int.MaxValue)).ToArray());
+        using var o = accelerator.Allocate1D<float>(M * N);
+        var byThread = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<int>, ArrayView<float>, int, int>(RowsByThreadKernel);
+        var oneInput = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<int>, ArrayView<float>, int, int>(RowsOneInputKernel);
+        var byGroup = accelerator.LoadStreamKernel<ArrayView<float>, ArrayView<int>, ArrayView<float>, int, int>(RowsByGroupKernel);
+        async Task<double> Best(Action launch)
+        {
+            double best = double.MaxValue;
+            for (int r = 0; r < 40; r++)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                launch(); await accelerator.SynchronizeAsync();
+                best = Math.Min(best, clock.Elapsed.TotalMilliseconds);
+            }
+            return best;
+        }
+        double thread = await Best(() => byThread(M * N, x.View, w.View, o.View, K, N));
+        var expected = await o.CopyToHostAsync();
+        double group = await Best(() => byGroup(new KernelConfig(M * N / 8, 8), x.View, w.View, o.View, K, N));
+        var got = await o.CopyToHostAsync();
+        for (int i = 0; i < got.Length; i++)
+            if (got[i] != expected[i]) throw new Exception($"output {i}: {got[i]} by group, {expected[i]} by thread");
+        double one = await Best(() => { for (int m = 0; m < M; m++) oneInput(N, x.View, w.View, o.View, K, N); });
+        double Speed(double ms) => (double)M * N * K / ms / 1e6;
+        Console.WriteLine($"[report] {accelerator.Name}, {Environment.ProcessorCount} processors, {M} x {K} times {K} x {N}, best of 40: input row from the thread's index {thread:F2} ms ({Speed(thread):F1} billion multiply-adds a second), from the group's {group:F2} ms ({Speed(group):F1}), one input row a launch {one:F2} ms ({Speed(one):F1})");
+    });
+
     // One thread in eight is long (with a warp of eight a trial's blocks are alike, with one of four every second block is empty), and every step of it is one of twelve cases, as in a parser: Velocity runs all twelve for the whole warp, the host one for one thread
     static void OneLaneInEightKernel(Index1D i, ArrayView<int> runs, ArrayView<int> output, int iterations)
     {
