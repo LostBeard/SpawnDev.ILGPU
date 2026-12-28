@@ -201,6 +201,14 @@ namespace ILGPU.Backends.Velocity
                 masks.Loops,
                 parameter => parameter.Index >= firstUniformParameter);
 
+            // The thread index of an implicitly grouped kernel is the parameter before the uniform ones (the phis below
+            // ask for it already)
+            if (firstUniformParameter == 1)
+            {
+                indexParameter = method.Parameters[0];
+                isLinearIndex = args.EntryPoint.NumFlattendedIndexParameters < 2;
+            }
+
             // Determine all blocks that never run without a lane
             activeBlocks = new(masks.EmissionOrder, masks.Loops, masks.GetFirstExit);
 

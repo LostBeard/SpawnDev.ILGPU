@@ -45,14 +45,15 @@ namespace ILGPU.Backends.Velocity
         private readonly Dictionary<Value, (ILLocal First, LineOrigin Origin)> lines = new();
 
         /// <summary>
-        /// Returns the local with the first lane's number if the value is the thread index of an implicitly grouped kernel.
+        /// The thread index of an implicitly grouped kernel: a number, or a structure with its coordinates.
         /// </summary>
-        protected virtual ILLocal? GetLinearIndex(Value value) => null;
+        private readonly Parameter? indexParameter;
+        private readonly bool isLinearIndex;
 
         /// <summary>
-        /// Returns true if the value holds the coordinates of an implicitly grouped kernel of several dimensions.
+        /// Returns the local with the first lane's number of a linear thread index.
         /// </summary>
-        protected virtual bool IsIndexStructure(Value value) => false;
+        protected virtual ILLocal LinearIndex => throw new InvalidCodeGenerationException();
 
         /// <summary>
         /// Returns true if the user reads the value in the same iteration of every loop the value is computed in.
@@ -84,12 +85,13 @@ namespace ILGPU.Backends.Velocity
             switch (value)
             {
                 case Parameter _:
-                    return GetLinearIndex(value).HasValue;
+                    return isLinearIndex && value == indexParameter;
                 case GroupIndexValue index:
                     return index.Dimension == DeviceConstantDimension3D.X;
                 case GetField field:
                     return !field.FieldSpan.HasSpan && field.FieldSpan.Index == 0 &&
-                        IsIndexStructure(field.ObjectValue);
+                        indexParameter is not null && !isLinearIndex &&
+                        field.ObjectValue.Resolve() == indexParameter;
                 case BinaryArithmeticValue binary:
                     if (binary.BasicValueType != BasicValueType.Int32)
                         return false;
@@ -183,7 +185,7 @@ namespace ILGPU.Backends.Velocity
         }
 
         private (ILLocal First, LineOrigin Origin) GetLine(Value value) =>
-            GetLinearIndex(value) is ILLocal index ? (index, LaneNumbers) : lines[value];
+            value is Parameter ? (LinearIndex, LaneNumbers) : lines[value];
 
         private void LoadFirst(Value value) =>
             Emitter.Emit(LocalOperation.Load, GetLine(value).First);
