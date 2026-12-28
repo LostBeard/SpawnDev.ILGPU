@@ -51,13 +51,15 @@ namespace ILGPU.Backends.Velocity
             bool usesGroupSynchronization,
             bool usesWarpBarriers,
             bool mayThrow,
-            bool hasOwnFunctions)
+            bool hasOwnFunctions,
+            bool callsFunctions)
             : base(context, entryPoint, null)
         {
             UsesGroupSynchronization = usesGroupSynchronization;
             UsesWarpBarriers = usesWarpBarriers;
             MayThrow = mayThrow;
             HasOwnFunctions = hasOwnFunctions;
+            CallsFunctions = callsFunctions;
             KernelMethod = kernelMethod;
             ParametersType = parametersType;
             ParameterFields = parameterFields;
@@ -116,6 +118,11 @@ namespace ILGPU.Backends.Velocity
         /// last bit, so it never runs as .NET code either: the same work would give other bits from one launch to the next.
         /// </summary>
         internal bool HasOwnFunctions { get; }
+
+        /// <summary>
+        /// True if the kernel calls functions that are methods of their own: its frame is not all the stack it needs.
+        /// </summary>
+        internal bool CallsFunctions { get; }
 
         #endregion
 

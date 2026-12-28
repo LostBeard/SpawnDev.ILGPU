@@ -441,6 +441,11 @@ namespace ILGPU.Backends.Velocity
         /// </summary>
         public bool HasOwnFunctions { get; set; }
 
+        /// <summary>
+        /// True if the kernel calls functions that are methods of their own.
+        /// </summary>
+        public bool CallsFunctions { get; set; }
+
         #endregion
 
         #region Methods

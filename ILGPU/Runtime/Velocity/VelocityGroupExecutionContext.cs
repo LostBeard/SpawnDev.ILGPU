@@ -10,6 +10,8 @@
 // ---------------------------------------------------------------------------------------
 
 using ILGPU.Util;
+using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace ILGPU.Runtime.Velocity
@@ -129,18 +131,51 @@ namespace ILGPU.Runtime.Velocity
         }
 
         /// <summary>
+        /// Where the stack ends before the kernel starts, or 0: <see cref="FrameBytes"/> is not wanted.
+        /// </summary>
+        public nint StackBeforeKernel;
+
+        /// <summary>
+        /// The stack between <see cref="StackBeforeKernel"/> and the methods the kernel calls: its frame, and a little more.
+        /// </summary>
+        public int FrameBytes;
+
+        /// <summary>
+        /// An address in the frame of a method that the calling method calls.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static unsafe nint GetStackAddress()
+        {
+            byte here;
+            return (nint)(&here);
+        }
+
+        /// <summary>
+        /// Called by the kernel once, before its first iteration. (Not inlined: its own frame has to lie behind the kernel's.)
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void NoteFrame()
+        {
+            if (StackBeforeKernel == 0)
+                return;
+            FrameBytes = (int)Math.Clamp(StackBeforeKernel - GetStackAddress(), 1, int.MaxValue);
+            StackBeforeKernel = 0;
+        }
+
+        /// <summary>
         /// Called by the kernel at the start of every iteration (one warp of a group):
         /// the local memory of the previous iteration is dead, and a new group starts
         /// with the shared memory of the previous group freed. Without this, a kernel
         /// with shared or local arrays that runs thousands of groups per chunk allocated
         /// new memory for every one of them and ran out of the pool.
         /// </summary>
-        /// <param name="globalIndex">The thread index of the first lane.</param>
+        /// <param name="leftInGroup">The threads of the group from the first lane on.</param>
         /// <param name="groupDim">The number of threads of a group.</param>
-        public void BeginIteration(int globalIndex, int groupDim)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void BeginIteration(int leftInGroup, int groupDim)
         {
             localMemoryPool?.Reset();
-            if (team == null && globalIndex % groupDim == 0)
+            if (leftInGroup == groupDim && team == null)
                 sharedMemoryPool?.ResetTo(sharedMemoryBase);
         }
 

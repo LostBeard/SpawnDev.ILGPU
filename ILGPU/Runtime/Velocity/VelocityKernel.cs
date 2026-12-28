@@ -100,6 +100,7 @@ namespace ILGPU.Runtime.Velocity
         {
             KernelEntryPoint = kernel.CreateKernelEntryPoint();
             hostEligible = !kernel.UsesGroupSynchronization && !kernel.UsesWarpBarriers && !kernel.MayThrow && !kernel.HasOwnFunctions && !kernel.EntryPoint.SharedMemory.HasSharedMemory;
+            callsFunctions = kernel.CallsFunctions;
             CustomGroupSize = 0;
         }
 
@@ -123,6 +124,44 @@ namespace ILGPU.Runtime.Velocity
         /// multiprocessor during execution.
         /// </summary>
         internal VelocityEntryPointHandler KernelEntryPoint { get; }
+
+        #endregion
+
+        #region Work on the calling thread
+
+        // Velocity's kernels run on worker threads with a large stack, as the frame of a big kernel can be larger than the whole
+        // stack of a thread. Most frames are small, and a launch that only waits for a worker to wake up costs 5 to 10 us. So
+        // the first launch of a kernel measures its frame, on a worker, and when it is small the calling thread works, too.
+
+        /// <summary>
+        /// The largest frame for the calling thread. TryEnsureSufficientExecutionStack promises 128 KB (64 KB in a 32-bit
+        /// process), and the methods that a kernel calls for single operations need some of it.
+        /// </summary>
+        private static readonly int MaxCallerFrameBytes = nint.Size == 8 ? 64 << 10 : 16 << 10;
+
+        private readonly bool callsFunctions;
+
+        /// <summary>
+        /// The bytes that the kernel needs on the stack for its own frame, or 0 before it has run (a diagnostic).
+        /// </summary>
+        public int FrameBytes { get; internal set; }
+
+        /// <summary>
+        /// True if the calling thread of a launch may run a part of it.
+        /// </summary>
+        internal bool MayRunOnCaller => FrameBytes > 0 && FrameBytes <= MaxCallerFrameBytes && !callsFunctions;
+
+        /// <summary>
+        /// What one thread of the kernel takes, in ticks: the most of the last launches, slowly forgotten, because the same kernel can have
+        /// much to do in one launch and little in the next. 0: not known yet.
+        /// </summary>
+        internal double TicksPerThread { get; private set; }
+
+        /// <summary>
+        /// Notes the time of a number of threads.
+        /// </summary>
+        internal void NoteTime(long ticks, long threads) =>
+            TicksPerThread = Math.Max((double)ticks / Math.Max(1L, threads), TicksPerThread * 0.875);
 
         #endregion
 

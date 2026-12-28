@@ -131,6 +131,11 @@ namespace ILGPU.Runtime.Velocity
             public VelocityParameters? Parameters { get; set; }
 
             /// <summary>
+            /// Gets or sets the current kernel.
+            /// </summary>
+            public VelocityKernel? Kernel { get; set; }
+
+            /// <summary>
             /// Creates a new group execution context.
             /// </summary>
             protected override VelocityGroupExecutionContext CreateIntermediate() =>
@@ -152,6 +157,13 @@ namespace ILGPU.Runtime.Velocity
                 // Invoke the actual kernel
                 int startIndex = FirstThread + index * ChunkSize;
                 int endIndex = Math.Min(startIndex + ChunkSize, UserSize);
+                var kernel = Kernel.AsNotNull();
+                bool measuresFrame = kernel.FrameBytes == 0;
+                if (measuresFrame)
+                {
+                    intermediateState.FrameBytes = 0;
+                    intermediateState.StackBeforeKernel = VelocityGroupExecutionContext.GetStackAddress();
+                }
                 EntryPointHandler.AsNotNull().Invoke(
                     intermediateState,
                     GroupDim,
@@ -159,6 +171,11 @@ namespace ILGPU.Runtime.Velocity
                     startIndex,
                     endIndex,
                     Parameters.AsNotNull());
+                if (measuresFrame)
+                {
+                    kernel.FrameBytes = intermediateState.FrameBytes;
+                    intermediateState.StackBeforeKernel = 0;
+                }
             }
 
             /// <summary>
@@ -474,6 +491,7 @@ namespace ILGPU.Runtime.Velocity
                     runtimeKernelConfig.SharedMemoryConfig.DynamicArraySize;
                 executionEngine.EntryPointHandler = entryPointHandler;
                 executionEngine.Parameters = velocityParameters;
+                executionEngine.Kernel = kernel;
 
                 // Compute chunk size
                 int chunkSize = IntrinsicMath.DivRoundUp(gridSize, NumMultiprocessors);
@@ -511,11 +529,26 @@ namespace ILGPU.Runtime.Velocity
                 Thread.MemoryBarrier();
 
                 // Launch all threads: worker threads with a large stack (see
-                // VelocityChunkRunner), not Parallel.For on the calling thread
-                chunkRunner.Run(numChunks, NumMultiprocessors, totalSize >= LargeLaunch, processChunk);
+                // VelocityChunkRunner), and the calling thread if the kernel's frame is small
+                bool withCaller = kernel.MayRunOnCaller;
+                chunkRunner.Run(
+                    numChunks,
+                    NumMultiprocessors,
+                    totalSize >= LargeLaunch,
+                    withCaller,
+                    kernel.TicksPerThread * totalSize,
+                    processChunk);
+                if (withCaller && chunkRunner.CallerChunks > 0)
+                {
+                    kernel.NoteTime(
+                        chunkRunner.CallerTicks,
+                        Math.Min(totalSize, (long)chunkRunner.CallerChunks * paddedChunkSize));
+                }
             }
             finally
             {
+                // (a kernel that nobody uses any more can be freed)
+                executionEngine.Kernel = null;
                 if (launchStart != null)
                 {
                     measurement.AsNotNull().End(
@@ -544,7 +577,7 @@ namespace ILGPU.Runtime.Velocity
             executionEngine.FirstThread = trial.Block;
             executionEngine.ChunkSize = 2 * trial.Block;
             Thread.MemoryBarrier();
-            chunkRunner.Run(1, 1, false, (chunk, context) =>
+            chunkRunner.Run(1, 1, false, false, 0, (chunk, context) =>
             {
                 // (compiling the kernel does not count)
                 long compiling = JitInfo.GetCompilationTime(currentThread: true).Ticks;

@@ -12,6 +12,7 @@
 using ILGPU.Util;
 using System;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 
@@ -33,7 +34,9 @@ namespace ILGPU.Runtime.Velocity
     /// before it sleeps, the caller wakes two workers only (four for a launch of many
     /// threads), each worker that finds work left wakes two more, and a launch is over
     /// when its chunks are done, not when every worker has come by: a small launch is over
-    /// before most workers would be awake.
+    /// before most workers would be awake. The calling thread does not only wait: when the
+    /// kernel's frame is known to be small it takes chunks like a worker, and a launch
+    /// that is over before a worker could help it runs alone.
     /// </remarks>
     sealed class VelocityChunkRunner : DisposeBase
     {
@@ -53,6 +56,17 @@ namespace ILGPU.Runtime.Velocity
         /// processor the caller is on.
         /// </summary>
         private static readonly long ShortSpinTicks = Stopwatch.Frequency / 300_000;
+
+        /// <summary>
+        /// A launch that is shorter than this runs on the calling thread alone: workers that look for a launch need about a
+        /// microsecond until they work, ...
+        /// </summary>
+        private static readonly long AloneTicks = Stopwatch.Frequency / 500_000;
+
+        /// <summary>
+        /// ... and one that sleeps needs 5 to 10.
+        /// </summary>
+        private static readonly long AloneTicksAsleep = Stopwatch.Frequency / 125_000;
 
         #region Nested types
 
@@ -90,6 +104,13 @@ namespace ILGPU.Runtime.Velocity
         private volatile Worker[] workers = Array.Empty<Worker>();
         private volatile Launch? current;
         private volatile bool shutdown;
+        private VelocityGroupExecutionContext? callerContext;
+
+        /// <summary>
+        /// The chunks that the calling thread ran in the last launch, and the time it took for them.
+        /// </summary>
+        public int CallerChunks { get; private set; }
+        public long CallerTicks { get; private set; }
 
         public VelocityChunkRunner(VelocityAccelerator accelerator)
         {
@@ -99,22 +120,41 @@ namespace ILGPU.Runtime.Velocity
         /// <summary>
         /// Runs <paramref name="chunkBody"/> for every chunk index in
         /// [0, <paramref name="chunks"/>) on at most <paramref name="maxWorkers"/>
-        /// worker threads and waits for all of them; the first exception is rethrown.
+        /// threads and waits for all of them; the first exception is rethrown.
         /// The caller makes sure that only one launch runs at a time.
         /// </summary>
         /// <param name="chunks">The number of chunks.</param>
         /// <param name="maxWorkers">The largest number of workers.</param>
         /// <param name="isLarge">True if the launch will surely need more than two workers.</param>
+        /// <param name="withCaller">True if the calling thread may run chunks, too.</param>
+        /// <param name="expectedTicks">The work of all chunks together, 0 if it is not known.</param>
         /// <param name="chunkBody">What to do with a chunk.</param>
         public void Run(
             int chunks,
             int maxWorkers,
             bool isLarge,
+            bool withCaller,
+            double expectedTicks,
             Action<int, VelocityGroupExecutionContext> chunkBody)
         {
+            CallerChunks = 0;
+            CallerTicks = 0;
             if (chunks < 1)
                 return;
             int count = Math.Max(1, Math.Min(chunks, maxWorkers));
+            int first = 0;
+            if (withCaller && RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            {
+                first = RunAlone(chunks, expectedTicks, chunkBody);
+                if (first == chunks)
+                    return;
+                // (this thread is one of them)
+                count = Math.Min(chunks - first, maxWorkers - 1);
+            }
+            else
+            {
+                withCaller = false;
+            }
             EnsureWorkers(count);
 
             var launch = new Launch
@@ -122,18 +162,60 @@ namespace ILGPU.Runtime.Velocity
                 Body = chunkBody,
                 NumChunks = chunks,
                 MaxWorkers = count,
-                Remaining = chunks,
+                NextChunk = first - 1,
+                Remaining = chunks - first,
             };
             current = launch;
             // A worker notes that it sleeps and looks for a launch again, the caller notes the launch and looks who sleeps
             Interlocked.MemoryBarrier();
             WakeWorkers(launch, isLarge ? 4 : 2);
 
+            if (withCaller)
+            {
+                long start = Stopwatch.GetTimestamp();
+                int done = RunChunks(launch, callerContext.AsNotNull(), 0);
+                if (done > 0)
+                {
+                    CallerChunks += done;
+                    CallerTicks += Stopwatch.GetTimestamp() - start;
+                }
+            }
             WaitForEnd(launch);
             launch.Body = null;
 
             if (launch.Error is Exception exception)
                 ExceptionDispatchInfo.Capture(exception).Throw();
+        }
+
+        /// <summary>
+        /// Runs a launch on the calling thread as long as it is as short as expected. Returns the number of chunks that are done.
+        /// </summary>
+        private int RunAlone(
+            int chunks,
+            double expectedTicks,
+            Action<int, VelocityGroupExecutionContext> chunkBody)
+        {
+            var context = callerContext ??= new VelocityGroupExecutionContext(accelerator);
+            long limit = 0;
+            if (chunks > 1)
+            {
+                var all = workers;
+                limit = all.Length == 0 || Volatile.Read(ref all[0].Asleep) == 1 ? AloneTicksAsleep : AloneTicks;
+                if (expectedTicks <= 0 || expectedTicks > limit)
+                    return 0;
+            }
+            long start = Stopwatch.GetTimestamp(), ticks = 0;
+            int done = 0;
+            // (an exception of the kernel ends the launch, as it does on a worker)
+            do
+            {
+                chunkBody(done++, context);
+                ticks = Stopwatch.GetTimestamp() - start;
+            }
+            while (done < chunks && ticks < limit);
+            CallerChunks = done;
+            CallerTicks = ticks;
+            return done;
         }
 
         private void WaitForEnd(Launch launch)
@@ -215,7 +297,7 @@ namespace ILGPU.Runtime.Velocity
         }
 
         /// <summary>
-        /// Waits for a launch other than the last one. Returns null at the end of the accelerator.
+        /// Waits for a launch other than the last one that has work for this worker. Returns null at the end of the accelerator.
         /// </summary>
         private Launch? WaitForLaunch(Worker worker, Launch? last)
         {
@@ -226,7 +308,13 @@ namespace ILGPU.Runtime.Velocity
                     return null;
                 var launch = current;
                 if (launch != last)
-                    return launch;
+                {
+                    if (launch.AsNotNull().MaxWorkers > worker.Index)
+                        return launch;
+                    // Not for this worker, which goes on to sleep: it would take a processor from those that have work
+                    last = launch;
+                    continue;
+                }
                 if (Stopwatch.GetTimestamp() - start < SpinTicks)
                 {
                     Pause(i);
@@ -249,29 +337,27 @@ namespace ILGPU.Runtime.Velocity
             Launch? launch = null;
             while ((launch = WaitForLaunch(worker, launch)) != null)
             {
-                if (worker.Index < launch.MaxWorkers)
-                    RunChunks(worker, launch);
+                var context = worker.Context ??= new VelocityGroupExecutionContext(accelerator);
+                RunChunks(launch, context, 2);
             }
         }
 
-        private void RunChunks(Worker worker, Launch launch)
+        /// <summary>
+        /// Runs chunks as long as there are any, and wakes a number of workers when there is a first one. Returns how many it ran.
+        /// </summary>
+        private int RunChunks(Launch launch, VelocityGroupExecutionContext context, int wakes)
         {
-            bool isFirst = true;
+            int done = 0;
             int chunk;
             while ((chunk = Interlocked.Increment(ref launch.NextChunk)) < launch.NumChunks)
             {
-                if (isFirst)
-                {
-                    WakeWorkers(launch, 2);
-                    isFirst = false;
-                }
+                if (done++ == 0 && wakes > 0)
+                    WakeWorkers(launch, wakes);
                 // (after an exception the chunks left are only counted)
                 if (Volatile.Read(ref launch.Failed) == 0)
                 {
                     try
                     {
-                        var context = worker.Context ??= new VelocityGroupExecutionContext(
-                            accelerator);
                         launch.Body.AsNotNull()(chunk, context);
                     }
                     catch (Exception exception)
@@ -286,6 +372,7 @@ namespace ILGPU.Runtime.Velocity
                     callerStart.Release();
                 }
             }
+            return done;
         }
 
         /// <summary>
@@ -310,6 +397,7 @@ namespace ILGPU.Runtime.Velocity
                     worker.Start.Dispose();
                 }
                 callerStart.Dispose();
+                callerContext?.Dispose();
             }
             base.Dispose(disposing);
         }

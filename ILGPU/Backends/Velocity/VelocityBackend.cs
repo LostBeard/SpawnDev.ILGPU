@@ -192,6 +192,7 @@ namespace ILGPU.Backends.Velocity
             }
             data.Module.MayThrow |= method.HasFlags(MethodFlags.MayThrow);
             data.Module.HasOwnFunctions |= HasOwnFunctions(method);
+            data.Module.CallsFunctions = true;
             return new VelocityFunctionGenerator<TILEmitter>(data, method, allocas);
         }
 
@@ -252,7 +253,8 @@ namespace ILGPU.Backends.Velocity
                 module.UsesGroupSynchronization,
                 module.UsesWarpBarriers,
                 module.MayThrow,
-                module.HasOwnFunctions);
+                module.HasOwnFunctions,
+                module.CallsFunctions);
         }
     }
 }

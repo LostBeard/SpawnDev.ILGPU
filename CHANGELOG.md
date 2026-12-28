@@ -18,8 +18,11 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   Tests `VelocityMath_MatchesDouble_*` and `VelocityMath_SameNumber_SameBits_*` (27 functions).
 - Velocity: while it measures whether a kernel is faster as .NET code, a launch gives that path only a slice when it is the slower one. Whole launches ran there, a hundred times slower for matrix kernels: a chat model's first prompt took
   three times as long. The first ten launches of a kernel made for vectors: 438 to 118 ms on Linux, 440 to 186 on Windows. Test `VelocityKernel_FirstLaunches_AreNotSlowedByTheTrials_Vector256`.
-- **Velocity: a short launch costs about 2 us instead of 7** (GitHub, 4 processors), also after a pause of 50 us: worker threads look for the next launch for 100 us before they sleep, and a launch wakes only as many of them as it needs.
-  Launches of a million threads after a pause of 400 us became about 5% slower on Linux, not on Windows. Tests `VelocityLaunches_*`.
+- **Velocity: a launch of a few threads costs about 0.5 us instead of 7, and also after a pause.** The calling thread works on its launch now; it only waited. A launch that is over before a worker could help runs on it alone. The stack of a calling thread can be small, so the first
+  launch of a kernel measures the kernel's frame on a worker, and only kernels with a frame of at most 64 KB (`VelocityKernel.FrameBytes`) run on the calling thread. Worker threads look for the next launch for 100 us before they sleep, and a launch wakes only as many of them as it needs.
+  GitHub, 4 processors, 72 threads after a pause of 400 us: 20 to 0.5 us on Linux, 26 to 46 before and 0.4 to 0.6 now on Windows. Tests `VelocityLaunches_*`.
+- **Velocity: kernels with little work in each thread take 33 to 61% less time.** The loop over the warps of a kernel divided two integers in each turn, 4 or 8 threads. A million threads that scale a number each, with 4 lanes (medians of 5 rounds by turns): 554 to 371 us
+  (EPYC 7763), 544 to 282 (Xeon 8573C), 433 to 223 (Xeon 6973P), 401 to 155 (EPYC 9V45).
 - **Velocity: kernels that compute their place as `row = i / n, column = i % n` read rows as one value and columns as one vector.** The quotient and the remainder are compared once, not the addresses at each read. A matrix in rows of eight, the input
   row from the thread's index (GitHub, 7 rounds by turns, Windows / Linux): 7.18 to 1.43 / 8.12 to 2.62 ms with 8 lanes and 15.07 to 2.84 / 19.14 to 5.15 with 4. Tests: `RowsAndColumns`, `RowsBefore` and `RowsInALoop` in
   `VelocityUniformValues_MatchTheCpu_*`.

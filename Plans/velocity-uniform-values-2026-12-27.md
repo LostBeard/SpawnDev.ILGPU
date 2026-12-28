@@ -175,6 +175,14 @@ Tuvok's recurrence of the Gated DeltaNet (`GatedScanKernel` in `VelocityVectorCo
   cannot use ours: it runs the kernel's own .NET method, where `MathF.Exp` is a direct call. In the same place: `sin`, `cos` and `pow` left the whole vector to .NET when one lane was out of range, so a last bit depended on the neighbours, even on
   lanes that were not active; and `sin(-0)` and `tanh(-0)` were `+0`. **For the next function: compare the bits of small, large and trial launches and with other neighbours (`SameBits`), not only the distance from the exact value.**
 
+### Eleventh result: the calling thread works, and the loop of a kernel has no divisions (12-28, `VelocityChunkRunner`, `VelocityKernelFunctionGenerator`)
+- What a launch cost after a pause was the time until a worker was awake (13 to 46 us). The caller could not work itself because of its stack (`VelocityBigFrame`: frames of more than 1 MB). `NoteFrame` measures the real frame: the distance between the stack before the kernel and
+  that of a method it calls. A kernel of one line has some hundred bytes, the test's large one 144 KB with 4 lanes. `TryEnsureSufficientExecutionStack` promises 128 KB.
+- A launch runs on the caller alone if it is expected to take less than 2 us, or 8 when the workers sleep (`TicksPerThread`, the most of the last launches, slowly forgotten); if it takes longer after all, the workers come after the first chunk.
+- **Then large launches were 8 to 20% slower, and it was not the caller**: a variant in which it only waited was as slow. The check whether to measure the frame was in `BeginIteration`, once per warp. So: nothing may be in that loop that can be outside. Two divisions were in it,
+  too (`globalIndex % groupDim`, in the loop and in `BeginIteration`); a counter of the threads that are left in the group replaces both. That is where most of the time of light kernels had gone.
+- Left: `Grid` and `Group` indices of explicitly grouped kernels still divide in each warp (`EmitGroupIndex`, `EmitGridIndex`).
+
 ### Tenth result: scattered reads and writes (12-28, `Load32` ... `Store64` in `VecOperations.ttinclude`)
 - 8 lanes. All lanes active: eight plain accesses in one expression. Not all: gather for 4 and 8 bytes, a call for the others and for writes. No branch for each lane, because .NET stops optimizing a method with more than 2,000 blocks.
 - Floats 4.36 -> 2.53 ms, doubles 4.55 -> 2.71, floats for two thirds of the lanes 7.04 -> 4.98 (EPYC 7763, Linux). A gather for all lanes was as fast on AMD; plain accesses, because gather is slow on many Intel processors (microcode against Downfall).

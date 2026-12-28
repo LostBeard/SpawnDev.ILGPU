@@ -82,6 +82,11 @@ namespace ILGPU.Backends.Velocity
                 nameof(ILGPU.Runtime.Velocity.VelocityGroupExecutionContext.BeginIteration))
             .AsNotNull();
 
+        private static readonly MethodInfo NoteFrameMethod =
+            typeof(ILGPU.Runtime.Velocity.VelocityGroupExecutionContext).GetMethod(
+                nameof(ILGPU.Runtime.Velocity.VelocityGroupExecutionContext.NoteFrame))
+            .AsNotNull();
+
         public EntryPoint EntryPoint { get; }
 
         /// <summary>
@@ -148,6 +153,20 @@ namespace ILGPU.Backends.Velocity
             var baseGroupMask = Emitter.DeclareLocal(Specializer.WarpType32);
             var iterationStep = Emitter.DeclareLocal(typeof(int));
 
+            // (once, not in the loop: a short kernel notices every nanosecond an iteration takes)
+            Emitter.Emit(OpCodes.Ldarg_0);
+            Emitter.EmitCall(NoteFrameMethod);
+
+            // The threads of the current group that no iteration has covered yet
+            // left = groupDim - startIndex % groupDim
+            var leftInGroup = Emitter.DeclareLocal(typeof(int));
+            Emitter.Emit(ArgumentOperation.Load, GlobalGroupDimIndex);
+            Emitter.Emit(ArgumentOperation.Load, GlobalStartIndex);
+            Emitter.Emit(ArgumentOperation.Load, GlobalGroupDimIndex);
+            Emitter.Emit(OpCodes.Rem);
+            Emitter.Emit(OpCodes.Sub);
+            Emitter.Emit(LocalOperation.Store, leftInGroup);
+
             // Build our execution loop header
             var iterationHeader = Emitter.DeclareLabel();
             Emitter.MarkLabel(iterationHeader);
@@ -161,15 +180,9 @@ namespace ILGPU.Backends.Velocity
             // An iteration runs one warp: the next WarpSize threads of the current group,
             // or fewer when the group ends sooner (a group is smaller than a warp, or its
             // size is not a multiple of the warp size). A group of more threads than a
-            // warp is processed by consecutive warps; a chunk always starts at the
-            // beginning of a group, so (global index % group size) is the number of
-            // threads of this group that earlier iterations covered.
-            // step = min(WarpSize, groupDim - globalIndex % groupDim)
-            Emitter.Emit(ArgumentOperation.Load, GlobalGroupDimIndex);
-            Emitter.Emit(LocalOperation.Load, globalIndex);
-            Emitter.Emit(ArgumentOperation.Load, GlobalGroupDimIndex);
-            Emitter.Emit(OpCodes.Rem);
-            Emitter.Emit(OpCodes.Sub);
+            // warp is processed by consecutive warps.
+            // step = min(WarpSize, left)
+            Emitter.Emit(LocalOperation.Load, leftInGroup);
             Emitter.EmitConstant(Specializer.WarpSize);
             Emitter.EmitCall(MathMinInt32);
             Emitter.Emit(LocalOperation.Store, iterationStep);
@@ -186,9 +199,21 @@ namespace ILGPU.Backends.Velocity
 
             // A new iteration (one warp of a group) frees the memory of the previous one
             Emitter.Emit(OpCodes.Ldarg_0);
-            Emitter.Emit(LocalOperation.Load, globalIndex);
+            Emitter.Emit(LocalOperation.Load, leftInGroup);
             Emitter.Emit(ArgumentOperation.Load, GlobalGroupDimIndex);
             Emitter.EmitCall(BeginIterationMethod);
+
+            // left -= step; if (left == 0) left = groupDim
+            var groupGoesOn = Emitter.DeclareLabel();
+            Emitter.Emit(LocalOperation.Load, leftInGroup);
+            Emitter.Emit(LocalOperation.Load, iterationStep);
+            Emitter.Emit(OpCodes.Sub);
+            Emitter.Emit(OpCodes.Dup);
+            Emitter.Emit(LocalOperation.Store, leftInGroup);
+            Emitter.Emit(OpCodes.Brtrue, groupGoesOn);
+            Emitter.Emit(ArgumentOperation.Load, GlobalGroupDimIndex);
+            Emitter.Emit(LocalOperation.Store, leftInGroup);
+            Emitter.MarkLabel(groupGoesOn);
 
             // Build our execution body
             {
