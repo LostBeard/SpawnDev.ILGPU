@@ -488,6 +488,24 @@ public class VelocityUniformValuesTests
         o[i] = r;
     }
 
+    // the lanes of one arm leave together, the others stay in the loop
+    static void LeftFromAnArm(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long r = i;
+        for (int k = 0; k < 12; k++)
+        {
+            if (i % 3 == 0)
+            {
+                r = r * 7 + b[k];
+                if (a[k] == a[m]) break;
+                r ^= a[k + 1];
+            }
+            else r += b[k + 2];
+            r = r * 3 + a[k];
+        }
+        o[i] = r;
+    }
+
     // the loop behind a loop, inside a loop that lanes leave at different times
     static void LoopAfterLoop(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
     {
@@ -544,6 +562,7 @@ public class VelocityUniformValuesTests
         (nameof(LoopsWithoutLanes), LoopsWithoutLanes),
         (nameof(TwoWaysOut), TwoWaysOut),
         (nameof(LoopAfterLoop), LoopAfterLoop),
+        (nameof(LeftFromAnArm), LeftFromAnArm),
     };
 
     static (int[] A, long[] B) Input()
