@@ -216,7 +216,8 @@ namespace ILGPU.Backends.Velocity.Analyses
         /// Every successor starts with itself as label, a block takes over the label of its predecessors, and a block that is
         /// reached with two labels is a join: it is its own label from there on. Behind the block where all paths have met
         /// there is only its label left, so the walk marks nothing more. A loop header reached over its back edge with one
-        /// label is no join: the lanes that are still in the loop come there together.
+        /// label is no join: the lanes that are still in the loop come there together. For the same reason the phis of the
+        /// source itself, if it is a header, need no mark: no lane enters a loop before the last one has left it.
         /// </remarks>
         private void MarkDivergent(BasicBlock source)
         {
@@ -263,18 +264,6 @@ namespace ILGPU.Backends.Velocity.Analyses
                 }
             }
 
-            // The source itself is a header with phis when its loop consists of one block or begins with the branch
-            BasicBlock? atSource = null;
-            foreach (var predecessor in source.Predecessors)
-            {
-                var incoming = LabelOf(predecessor, source);
-                if (incoming is null || incoming == atSource)
-                    continue;
-                if (atSource is null)
-                    atSource = incoming;
-                else
-                    MarkPhis(source);
-            }
             joins.Clear();
 
             // Lanes that do not meet before the next iteration leave the loop at different times: what a phi behind the loop

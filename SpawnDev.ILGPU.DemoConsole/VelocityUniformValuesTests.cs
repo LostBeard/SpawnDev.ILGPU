@@ -68,6 +68,33 @@ public class VelocityUniformValuesTests
         o[i] = k * 1000L + a[k & 31];
     }
 
+    // the way out of the loop leads straight to a place that others reach without it: lanes come there after different numbers of steps
+    static void SteppedOrNot(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        int k = m;
+        if (n > 3)
+        {
+            do k++;
+            while (k * 3 < i % 50);
+        }
+        o[i] = k * 1000L + a[k & 31];
+    }
+
+    // a loop of one block that lanes leave at different times, in a loop
+    static void SteppedAgain(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long s = 0;
+        int x = 1;
+        for (int row = 0; row < n; row++)
+        {
+            int k = row;
+            do { x = x * 3 + k; s += x ^ b[k & 31]; k++; }
+            while (k * 5 < i % 41);
+            s = s * 7 + k;
+        }
+        o[i] = s + x;
+    }
+
     // two ways out, each with its own value
     static void TwoExits(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
     {
@@ -331,11 +358,14 @@ public class VelocityUniformValuesTests
         long s = 0;
         for (int k = 0; k < Group.Dimension.X; k++) s = s * 3 + shared[k];
         Group.Barrier();
-        // a loop without an iteration, with a barrier in it, inside an arm only some lanes take
-        for (int k = 0; k < zero; k++)
+        // a loop without an iteration, with a barrier in it, inside an arm only one thread takes: a warp without lanes there must not come to the barrier
+        if (lane == zero)
         {
-            shared[lane] += k;
-            Group.Barrier();
+            for (int k = n; k < 5; k++)
+            {
+                shared[lane] += k;
+                Group.Barrier();
+            }
         }
         if (row % 3 == 1)
         {
@@ -358,6 +388,8 @@ public class VelocityUniformValuesTests
         (nameof(ChosenByAll), ChosenByAll),
         (nameof(ArmWithoutLanes), ArmWithoutLanes),
         (nameof(CounterAfterLoop), CounterAfterLoop),
+        (nameof(SteppedOrNot), SteppedOrNot),
+        (nameof(SteppedAgain), SteppedAgain),
         (nameof(TwoExits), TwoExits),
         (nameof(ContinueByLane), ContinueByLane),
         (nameof(LeavesTwoLoops), LeavesTwoLoops),
