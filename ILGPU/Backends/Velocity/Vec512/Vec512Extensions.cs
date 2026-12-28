@@ -13,6 +13,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 #if NET7_0_OR_GREATER
 
@@ -132,6 +133,8 @@ namespace ILGPU.Backends.Velocity.Vec512
             var lanes = MinI32(
                 MaxI32(sourceLanes, Vector512<int>.Zero),
                 WarpSizeM1Vector);
+            if (Avx512F.IsSupported)
+                return Avx512F.PermuteVar16x32(value, lanes);
 
             int value0 = value.GetElement(lanes.GetElement(0));
             int value1 = value.GetElement(lanes.GetElement(1));

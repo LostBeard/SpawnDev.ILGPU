@@ -4,6 +4,11 @@ string opsClass = "Vec" + vecBits + "Operations";
 string vecClass = "Vec" + vecBits;
 int warpSize = vecBits / 32;
 int half = warpSize / 2;
+// The one instruction that gives each lane the value of a lane of its choice
+string permuteClass = vecBits == 128 ? "Avx" : vecBits == 256 ? "Avx2" : "Avx512F";
+string permute = vecBits == 128
+    ? "Avx.PermuteVar(value.AsSingle(), lanes).AsInt32()"
+    : vecBits == 256 ? "Avx2.PermuteVar8x32(value, lanes)" : "Avx512F.PermuteVar16x32(value, lanes)";
 string Join(int from, int to, Func<int, string> f) =>
     string.Join(", ", Enumerable.Range(from, to - from).Select(f));
 #>
@@ -22,6 +27,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 #if NET7_0_OR_GREATER
 
@@ -141,6 +147,8 @@ namespace ILGPU.Backends.Velocity.<#= vecClass #>
             var lanes = MinI32(
                 MaxI32(sourceLanes, <#= vecName #><int>.Zero),
                 WarpSizeM1Vector);
+            if (<#= permuteClass #>.IsSupported)
+                return <#= permute #>;
 
 <# for (int i = 0; i < warpSize; ++i) { #>
             int value<#= i #> = value.GetElement(lanes.GetElement(<#= i #>));
