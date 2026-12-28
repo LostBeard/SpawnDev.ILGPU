@@ -507,8 +507,8 @@ public class VelocityVectorCodeTests
         for (int last = -1; last != listener.Inlined.Count + listener.Refused.Count; await Task.Delay(300)) last = listener.Inlined.Count + listener.Refused.Count;
         Console.WriteLine($"[report] {accelerator.Name}: 64 tokens of a Gated DeltaNet, best of 20 {got.Best:F2} ms, largest difference from the CPU backend {worst:G3}; {listener.Inlined.Count} calls inlined, {listener.Refused.Count} refused");
         foreach (var reason in listener.Refused.GroupBy(r => r.Reason).OrderByDescending(g => g.Count()))
-            Console.WriteLine($"[refused] {reason.Count()} x {reason.Key}: {string.Join(", ", reason.GroupBy(r => r.Method).OrderByDescending(g => g.Count()).Take(14).Select(g => $"{g.Key} {g.Count()}"))}");
-        Console.WriteLine($"[inlined] {string.Join(", ", listener.Inlined.GroupBy(m => m).OrderByDescending(g => g.Count()).Take(40).Select(g => $"{g.Key} {g.Count()}"))}");
+            Console.WriteLine($"[report] refused {reason.Count()} x {reason.Key}: {string.Join(", ", reason.GroupBy(r => r.Method).OrderByDescending(g => g.Count()).Take(14).Select(g => $"{g.Key} {g.Count()}"))}");
+        Console.WriteLine($"[report] inlined {string.Join(", ", listener.Inlined.GroupBy(m => m).OrderByDescending(g => g.Count()).Take(40).Select(g => $"{g.Key} {g.Count()}"))}");
         if (!(worst < 1e-3)) throw new Exception($"largest difference from the CPU backend {worst}");
         var full = listener.Refused.Where(r => r.Reason == "too many locals").ToArray();
         if (full.Length > 0) throw new Exception($"The JIT stopped inlining, the kernel has too many locals: {full.Length} calls stay, the first is {full[0].Method}");
