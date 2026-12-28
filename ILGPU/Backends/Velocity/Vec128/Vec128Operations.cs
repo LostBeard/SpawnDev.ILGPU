@@ -832,18 +832,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> IsNaNFF32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = Vector128.Create(IntrinsicMath.CPUOnly.IsNaN(value.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(3)) ? -1 : 0);
-            return result;
+            return (~Vector128.Equals(warp.AsSingle(), warp.AsSingle())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> IsNaNFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = Vector128.Create(IntrinsicMath.CPUOnly.IsNaN(value.Item1.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item1.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item2.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item2.GetElement(1)) ? -1 : 0);
-            return result;
+            return Vector128.Narrow((~Vector128.Equals(warp.Item1.AsDouble(), warp.Item1.AsDouble())).AsInt64(), (~Vector128.Equals(warp.Item2.AsDouble(), warp.Item2.AsDouble())).AsInt64());
         }
 
 
@@ -851,18 +847,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> IsInfFF32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = Vector128.Create(IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(3)) ? -1 : 0);
-            return result;
+            return (Vector128.Equals(Vector128.Abs(warp.AsSingle()), Vector128.Create(float.PositiveInfinity))).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> IsInfFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = Vector128.Create(IntrinsicMath.CPUOnly.IsInfinity(value.Item1.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item1.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item2.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item2.GetElement(1)) ? -1 : 0);
-            return result;
+            return Vector128.Narrow((Vector128.Equals(Vector128.Abs(warp.Item1.AsDouble()), Vector128.Create(double.PositiveInfinity))).AsInt64(), (Vector128.Equals(Vector128.Abs(warp.Item2.AsDouble()), Vector128.Create(double.PositiveInfinity))).AsInt64());
         }
 
 
@@ -870,18 +862,14 @@ namespace ILGPU.Backends.Velocity.Vec128
         internal static Vector128<int> IsFinFF32(
             Vector128<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = Vector128.Create(IntrinsicMath.CPUOnly.IsFinite(value.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(3)) ? -1 : 0);
-            return result;
+            return (Vector128.LessThan(Vector128.Abs(warp.AsSingle()), Vector128.Create(float.PositiveInfinity))).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> IsFinFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = Vector128.Create(IntrinsicMath.CPUOnly.IsFinite(value.Item1.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item1.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item2.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item2.GetElement(1)) ? -1 : 0);
-            return result;
+            return Vector128.Narrow((Vector128.LessThan(Vector128.Abs(warp.Item1.AsDouble()), Vector128.Create(double.PositiveInfinity))).AsInt64(), (Vector128.LessThan(Vector128.Abs(warp.Item2.AsDouble()), Vector128.Create(double.PositiveInfinity))).AsInt64());
         }
 
 

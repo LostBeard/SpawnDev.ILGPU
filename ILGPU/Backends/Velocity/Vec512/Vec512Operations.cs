@@ -832,18 +832,14 @@ namespace ILGPU.Backends.Velocity.Vec512
         internal static Vector512<int> IsNaNFF32(
             Vector512<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = Vector512.Create(IntrinsicMath.CPUOnly.IsNaN(value.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(3)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(4)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(5)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(6)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(7)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(8)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(9)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(10)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(11)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(12)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(13)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(14)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.GetElement(15)) ? -1 : 0);
-            return result;
+            return (~Vector512.Equals(warp.AsSingle(), warp.AsSingle())).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector512<int> IsNaNFF64(
             (Vector512<long>, Vector512<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = Vector512.Create(IntrinsicMath.CPUOnly.IsNaN(value.Item1.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item1.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item1.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item1.GetElement(3)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item1.GetElement(4)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item1.GetElement(5)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item1.GetElement(6)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item1.GetElement(7)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item2.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item2.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item2.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item2.GetElement(3)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item2.GetElement(4)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item2.GetElement(5)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item2.GetElement(6)) ? -1 : 0, IntrinsicMath.CPUOnly.IsNaN(value.Item2.GetElement(7)) ? -1 : 0);
-            return result;
+            return Vector512.Narrow((~Vector512.Equals(warp.Item1.AsDouble(), warp.Item1.AsDouble())).AsInt64(), (~Vector512.Equals(warp.Item2.AsDouble(), warp.Item2.AsDouble())).AsInt64());
         }
 
 
@@ -851,18 +847,14 @@ namespace ILGPU.Backends.Velocity.Vec512
         internal static Vector512<int> IsInfFF32(
             Vector512<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = Vector512.Create(IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(3)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(4)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(5)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(6)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(7)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(8)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(9)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(10)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(11)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(12)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(13)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(14)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.GetElement(15)) ? -1 : 0);
-            return result;
+            return (Vector512.Equals(Vector512.Abs(warp.AsSingle()), Vector512.Create(float.PositiveInfinity))).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector512<int> IsInfFF64(
             (Vector512<long>, Vector512<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = Vector512.Create(IntrinsicMath.CPUOnly.IsInfinity(value.Item1.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item1.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item1.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item1.GetElement(3)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item1.GetElement(4)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item1.GetElement(5)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item1.GetElement(6)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item1.GetElement(7)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item2.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item2.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item2.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item2.GetElement(3)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item2.GetElement(4)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item2.GetElement(5)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item2.GetElement(6)) ? -1 : 0, IntrinsicMath.CPUOnly.IsInfinity(value.Item2.GetElement(7)) ? -1 : 0);
-            return result;
+            return Vector512.Narrow((Vector512.Equals(Vector512.Abs(warp.Item1.AsDouble()), Vector512.Create(double.PositiveInfinity))).AsInt64(), (Vector512.Equals(Vector512.Abs(warp.Item2.AsDouble()), Vector512.Create(double.PositiveInfinity))).AsInt64());
         }
 
 
@@ -870,18 +862,14 @@ namespace ILGPU.Backends.Velocity.Vec512
         internal static Vector512<int> IsFinFF32(
             Vector512<int> warp)
         {
-            var value = CastIToF32(warp);
-            var result = Vector512.Create(IntrinsicMath.CPUOnly.IsFinite(value.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(3)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(4)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(5)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(6)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(7)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(8)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(9)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(10)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(11)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(12)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(13)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(14)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.GetElement(15)) ? -1 : 0);
-            return result;
+            return (Vector512.LessThan(Vector512.Abs(warp.AsSingle()), Vector512.Create(float.PositiveInfinity))).AsInt32();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector512<int> IsFinFF64(
             (Vector512<long>, Vector512<long>) warp)
         {
-            var value = CastIToF64(warp);
-            var result = Vector512.Create(IntrinsicMath.CPUOnly.IsFinite(value.Item1.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item1.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item1.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item1.GetElement(3)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item1.GetElement(4)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item1.GetElement(5)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item1.GetElement(6)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item1.GetElement(7)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item2.GetElement(0)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item2.GetElement(1)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item2.GetElement(2)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item2.GetElement(3)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item2.GetElement(4)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item2.GetElement(5)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item2.GetElement(6)) ? -1 : 0, IntrinsicMath.CPUOnly.IsFinite(value.Item2.GetElement(7)) ? -1 : 0);
-            return result;
+            return Vector512.Narrow((Vector512.LessThan(Vector512.Abs(warp.Item1.AsDouble()), Vector512.Create(double.PositiveInfinity))).AsInt64(), (Vector512.LessThan(Vector512.Abs(warp.Item2.AsDouble()), Vector512.Create(double.PositiveInfinity))).AsInt64());
         }
 
 
