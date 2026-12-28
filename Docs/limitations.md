@@ -176,6 +176,14 @@ No longer a limitation, with one condition for AOT and one exclusion:
   `LoadAutoGroupedKernel`, `LoadImplicitlyGroupedKernel`) still return the launcher delegate itself; they work
   when your own compiled code calls that delegate, which also makes the AOT compiler build its wrapper. Prefer the
   stream loaders for kernels with 6+ parameters in AOT builds.
+- **A kernel that kills the page while it loads under AOT, with `Assertion at ... loader.c:1826`** (seen in one application, .NET 10.0.16): Mono fails while it looks for the compiled method of the delegate that the stream
+  loader returns. Whether a kernel is hit depends on the whole application and can change with each build. Launch the kernel without that delegate:
+
+  ```csharp
+  Action<Index1D, ArrayView<float>, int> code = MyKernel;
+  var kernel = accelerator.LoadBoxedLaunchAutoGroupedKernel(code.Method, out _);   // null on the desktop backends: use the normal loader there
+  kernel?.LaunchBoxed(accelerator.DefaultStream, new Index1D(count), new object[] { buffer.View.AsContiguous(), 3 });
+  ```
 - **Desktop NativeAOT (`PublishAot`) is NOT supported**: ILGPU emits kernel launchers with Reflection.Emit, which
   NativeAOT cannot run. The AOT analyzer stays on in these libraries, so those sites remain visible (IL3050).
 

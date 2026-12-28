@@ -63,6 +63,10 @@ A group of up to one warp is processed as one warp. A group of more warps **with
 
 Velocity reports `MaxNumThreadsPerGroup` = **16**: the group size that algorithms and kernels pick when they ask the device. Larger groups are valid (up to 256 threads) but a barrier is only cheap while all warps of the team run at the same time, so bigger groups with barriers are slower: MEASURED radix sort of 1.4 M keys on a 12-processor PC: 16 threads 8.7 s, 32 threads 10.5 s, 64 threads 40 s, 256 threads 48 s. If you pick a group size yourself, 16 to 32 is the sweet spot for kernels with barriers; kernels without barriers can use any size.
 
+### Numbers that are the same for a whole warp
+
+Velocity runs loops and loads much faster when it knows that a number is the same in every lane of a warp: kernel arguments, loop counters that depend only on such numbers, `Grid.IdxX`. A number computed from the thread's own index counts as different in every lane, also when it is not, such as `i / rowLength`. MEASURED for a matrix product with eight outputs side by side, where each thread took its input row from `i / N`: 1.8 to 2.3 times as fast on Vector256 with a group of eight threads per launch item and the row taken from `Grid.IdxX` (test `VelocityVectorCodeTests.RowsOfEight_Report_Vector256`).
+
 ## Performance
 
 MEASURED on a PC with 12 logical processors, .NET 10 Release (full numbers and the method in `Plans/velocity-as-production-cpu-backend-2026-10-20.md`):

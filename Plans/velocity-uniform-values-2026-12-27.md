@@ -131,3 +131,17 @@ A fixed point over the blocks, starting optimistic, so that loop counters come o
 
 ## Gates
 Velocity lanes at 128, 256 and 512 bits; the random kernels (they compare with the plain CPU backend); new tests for each rule above, each seen to fail with that rule taken out; ML's processor lane with checksums; `VELGEMV` before and after. Kernels that diverge must not get slower (LocalWork, VP9 loop filter).
+
+### Fifth result: a matrix that fits in the cache (12-28, GitHub, 4 processors, `RowsOfEight_Report`, best of 40, each test alone)
+VELGEMV's matrix (16384 x 4096) gives the loop by hand and the kernel the same 30 GB/s, so it probably measures the memory. This one is 896 x 512 for 64 input rows.
+
+| ms, Windows / Linux | input row from the thread's index | from `Grid.IdxX` | by hand |
+|---|---|---|---|
+| Vector256 | 6.08 / 6.76 | 2.67 / 3.67 | 1.78 / 2.16 |
+| Vector128 | 9.08 / 13.13 | 4.13 / 6.29 | 3.47 / 4.06 |
+
+- ML's `InterleavedRows` takes the row from the thread's index (`m = i / N`): told Tuvok, the change is in the kernel.
+- 1.5 to 1.7 times are left on Vector256. In the machine code of the inner loop (Windows, AVX-512VL processor), per turn: four sums merged under the loop's mask, the test whether a lane is active, a test of the same condition before
+  each of the four loads of the input, and the sums and the loaded word kept on the stack, partly because their old values stay alive for the merge. How much each costs is not measured.
+- **Next: a loop that all its lanes leave together needs no merge.** Its mask does not change from turn to turn, so a loop value of a lane that is not active is read by nobody, unless the value is used behind an outer loop that lanes
+  leave at different times. That condition has to be worked out exactly first, with a test for each way it can be wrong.
