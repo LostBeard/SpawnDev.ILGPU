@@ -303,6 +303,26 @@ public class VelocityTests : BackendTestBase
         finally { velocity.AdaptiveTeamCount = true; }
     });
 
+    // The first launches of a kernel with barriers against the later ones: what runs between a kernel's barriers has to be compiled well from the start. .NET compiles a method quickly
+    // first and well after some 100 ms and 30 calls; ML's Q8_0 kernel with six barriers took 95 ms a launch in its first second and 55 after it (2026-12-28). In a process of its own.
+    [TestMethod]
+    public async Task BarrierWarmUp_Report() => await RunTest(async accelerator =>
+    {
+        var velocity = (VelocityAccelerator)accelerator;
+        int groupSize = Math.Min(velocity.NumMultiprocessors, 256 / velocity.WarpSize) * velocity.WarpSize, groups = 2048, n = groupSize * groups;
+        using var dData = accelerator.Allocate1D(new int[n]);
+        using var dOut = accelerator.Allocate1D<int>(n);
+        var kernel = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(TeamCountBarrierKernel);
+        var blocks = new double[20];
+        for (int block = 0; block < blocks.Length; block++)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            for (int r = 0; r < 10; r++) { kernel(new KernelConfig(groups, groupSize), dData.View, dOut.View); await accelerator.SynchronizeAsync(); }
+            blocks[block] = clock.Elapsed.TotalMilliseconds / 10;
+        }
+        Console.WriteLine($"[report] {groups} groups of {groupSize / velocity.WarpSize} warps with 3 barriers, ms a launch, ten launches each: {string.Join(" ", blocks.Select(b => b.ToString("F2")))}");
+    });
+
     // One thread in eight is long (with a warp of eight a trial's blocks are alike, with one of four every second block is empty), and every step of it is one of twelve cases, as in a parser: Velocity runs all twelve for the whole warp, the host one for one thread
     static void OneLaneInEightKernel(Index1D i, ArrayView<int> runs, ArrayView<int> output, int iterations)
     {
