@@ -13,7 +13,7 @@ jobs:
       with: { dotnet-version: 10.0.x }
     - uses: actions/setup-node@v5
       with: { node-version: 22 }
-    - run: rm -f ../../global.json; dotnet --version; dotnet workload install wasm-tools
+    - run: dotnet --version; dotnet workload install wasm-tools
     - run: dotnet publish -c Release -o out 2>&1 | tail -15
     - name: names of the compiled wrappers
       if: always()
