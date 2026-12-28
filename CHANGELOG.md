@@ -7,6 +7,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   Test `StoreAddress_OneSiteManyElements_RunsOrIsRefusedOnWebGL`.
 - Velocity: large kernels run faster. .NET compiles a method of more than 60,000 bytes of IL without any optimization, and does not say so. Kernels are up to a third smaller now: a shift by a constant is one
   instruction, and values take the short forms of IL. ML's kernel for Q8_0 matrices went from 62,420 bytes to 40,201 and runs 1.46 times as fast (63 to 43 ms).
+- Velocity: a shuffle between lanes (`Warp.Shuffle`, `ShuffleXor`, `ShuffleUp`, `ShuffleDown`) is one instruction with AVX, AVX2 and AVX-512. It took each lane out of the vector and put it back. Tests
+  `VelocityShuffle_AnyLane_MatchesHost_*`.
 - Velocity: a kernel that is still too large for .NET to optimize is named in the debug output (`Trace`), with the limit it exceeds.
 
 ## 5.4.101 (forks 2.4.57) - 2026-12-27
