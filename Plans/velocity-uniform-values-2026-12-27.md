@@ -82,8 +82,13 @@ Both help every Velocity kernel, not only those with uniform values.
   | Q8_0, median of the medians | 56.7 | 63.3 | 1.12 (1.04 to 1.66) |
   | Q8_0, median of the best | 53.6 | 54.5 | 1.02 (1.00 to 1.04) |
   Q4_0 did not get slower. Q8_0 can run as fast as before, but typically takes 61 ms and not 56. Not the JIT: it refuses no kernel in either build (the assumption written here before was wrong).
-- **Larger, and older: Q8_0 with barriers has two speeds, about 56 and about 95 ms, in both builds** (6 of 23 runs before, 11 of 23 now have the slow median; that difference can be chance). Launches of both speeds occur in one run.
-  Cause not known. First suspect: how the warps of a team wait (VelocityGroupBarrier: spin, yield, block) when there are more of them than processors. Look there next; it is worth up to 40%, for every kernel with barriers.
+- **Q8_0 with barriers has two speeds, about 56 and about 95 ms, in both builds: a warm-up** (12-28, 01:05). .NET compiles the code between a kernel's barriers (VelocityGroupBarrier and what calls it) quickly first and well only
+  later; a launch takes 95 ms until then, about the first second. With DOTNET_TieredCompilation=0 (18 runs) or 60 launches (4 runs) no median is near 95 ms. Not the choice of the team count: it chose one team in 16 of 16 runs.
+  Benchmarks of kernels with barriers: set DOTNET_TieredCompilation=0 or leave out the first second.
+- **First try against the warm-up: AggressiveOptimization on the barrier, the group loop and the context's helpers. NOT good enough, not merged** (branch data/velocity-warm). BarrierWarmUp_Report on GitHub, 4 processors, six runs each, ms a launch,
+  launches 11 to 50 and later ones: Linux 3.4 and 2.6 before, 2.2 and 2.2 with it; Windows 3.2 and 2.6 before, 3.2 and 3.2 with it in four runs of six (2.6 and 2.6 in two). Before and after ran on different machines of the same kind.
+  This kernel does not have the 1.7 times of ML's, so the methods that matter there may be others. Next: list which methods .NET compiles again during the first second of VELGEMV (runtime events MethodLoadVerbose), and try those, on Yoda with ML's kernel.
+- Without that warm-up, 12 runs of each build by turns: Q8_0 1.05 (0.99 to 1.15), Q4_0 1.04 (1.00 to 1.09) times as long with uniform values. A few percent at most; not looked into further.
 - `Docs/velocity.md` has times from before the work of 12-27. Measure its two tables again in the same quiet time.
 - Each rule of the analysis was left out once; every one is noticed by a kernel of VelocityUniformValuesTests. The rule for irregular loops never applies: VelocityLoopLatches and SingleEntryLoops leave none.
 
