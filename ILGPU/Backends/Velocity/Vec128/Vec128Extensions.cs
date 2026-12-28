@@ -64,7 +64,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             (Vector128<long>, Vector128<long>) warp) =>
             FromScalarI64(BarrierPopCount64Scalar(mask, warp));
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> BarrierAnd32(
             Vector128<int> mask,
             Vector128<int> warp,
@@ -73,7 +73,7 @@ namespace ILGPU.Backends.Velocity.Vec128
                 ? Vector128<int>.AllBitsSet
                 : Vector128<int>.Zero;
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) BarrierAnd64(
             Vector128<int> mask,
             (Vector128<long>, Vector128<long>) warp,

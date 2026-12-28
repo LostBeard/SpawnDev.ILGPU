@@ -921,7 +921,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> AsinFF32(
             Vector128<int> warp)
         {
@@ -930,7 +930,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) AsinFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -940,7 +940,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> SinFF32(
             Vector128<int> warp)
         {
@@ -951,7 +951,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) SinFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -961,7 +961,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> SinhFF32(
             Vector128<int> warp)
         {
@@ -970,7 +970,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) SinhFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -980,7 +980,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> AcosFF32(
             Vector128<int> warp)
         {
@@ -989,7 +989,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) AcosFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -999,7 +999,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> CosFF32(
             Vector128<int> warp)
         {
@@ -1010,7 +1010,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) CosFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1020,7 +1020,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> CoshFF32(
             Vector128<int> warp)
         {
@@ -1029,7 +1029,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) CoshFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1039,7 +1039,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> TanFF32(
             Vector128<int> warp)
         {
@@ -1048,7 +1048,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) TanFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1058,7 +1058,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> TanhFF32(
             Vector128<int> warp)
         {
@@ -1069,7 +1069,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) TanhFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1079,7 +1079,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> AtanFF32(
             Vector128<int> warp)
         {
@@ -1088,7 +1088,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) AtanFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1098,7 +1098,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> ExpFF32(
             Vector128<int> warp)
         {
@@ -1109,7 +1109,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) ExpFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1119,7 +1119,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> Exp2FF32(
             Vector128<int> warp)
         {
@@ -1130,7 +1130,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) Exp2FF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1176,7 +1176,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> LogFF32(
             Vector128<int> warp)
         {
@@ -1187,7 +1187,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) LogFF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1197,7 +1197,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> Log2FF32(
             Vector128<int> warp)
         {
@@ -1208,7 +1208,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) Log2FF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -1218,7 +1218,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> Log10FF32(
             Vector128<int> warp)
         {
@@ -1229,7 +1229,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) Log10FF64(
             (Vector128<long>, Vector128<long>) warp)
         {
@@ -2240,7 +2240,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return result;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> Atan2FF32(
             Vector128<int> first,
             Vector128<int> second)
@@ -2252,7 +2252,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) Atan2FF64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
@@ -2265,7 +2265,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI64(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> PowFF32(
             Vector128<int> first,
             Vector128<int> second)
@@ -2279,7 +2279,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) PowFF64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)
@@ -2292,7 +2292,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI64(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static Vector128<int> BinaryLogFF32(
             Vector128<int> first,
             Vector128<int> second)
@@ -2304,7 +2304,7 @@ namespace ILGPU.Backends.Velocity.Vec128
             return CastFToI32(result);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (Vector128<long>, Vector128<long>) BinaryLogFF64(
             (Vector128<long>, Vector128<long>) first,
             (Vector128<long>, Vector128<long>) second)

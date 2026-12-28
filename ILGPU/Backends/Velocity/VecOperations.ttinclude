@@ -106,7 +106,9 @@ var warpType64 = GetWarpTypeName64("long");
 string inliningAttribute = "AggressiveInlining";
 // The JIT inlines nothing more into a method once that has 512 locals, and a kernel is one method: from then on each addition of it is a call that passes its vectors through memory. So the operations
 // kernels are made of are single expressions, which bring no locals of their own. An access lane by lane brings two or three for each lane: with 8 lanes and more it is a method of its own.
-string lanesAttribute = warpSize >= 8 ? "NoInlining" : inliningAttribute;
+// (Optimized from the first call on: .NET would run such a method unoptimized for its first 100 ms or more, and the kernel around it is optimized at once.)
+string ownMethod = "NoInlining | MethodImplOptions.AggressiveOptimization";
+string lanesAttribute = warpSize >= 8 ? ownMethod : inliningAttribute;
 // A function of .NET for one lane at a time is a call for each lane: as a method of its own it takes no locals of the kernel. Those of vectorMath have a version for whole vectors (Try...)
 var callsForEachLane = new HashSet<string> { "ExpF", "Exp2F", "LogF", "Log2F", "Log10F", "SinF", "CosF", "TanF", "SinhF", "CoshF", "TanhF", "AsinF", "AcosF", "AtanF", "PowF", "Atan2F", "BinaryLogF" };
 var vectorMath = new HashSet<string> { "ExpF", "Exp2F", "LogF", "Log2F", "Log10F", "SinF", "CosF", "TanhF", "PowF" };
@@ -573,7 +575,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#      foreach (var (_, prefix, typeName, _) in
             ImplementationTypes32.Where(t => (t.Flags & op.Flags) != 0)) { #>
 <#          var velocity = op.Velocity.Velocity128; #>
-        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? "NoInlining" : inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? ownMethod : inliningAttribute #>)]
         internal static <#= warpType32 #> <#= op.Name #><#= prefix #>32(
             <#= warpType32 #> warp)
         {
@@ -606,7 +608,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#          bool use32BitResult = op.Velocity.ReturnAsWarp32 | op.IsPredicate; #>
 <#          var returnType = use32BitResult ? warpType32 : warpType64; #>
 <#          var velocity = op.Velocity.Velocity128; #>
-        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? "NoInlining" : inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? ownMethod : inliningAttribute #>)]
         internal static <#= returnType #> <#= op.Name #><#= prefix #>64(
             <#= warpType64 #> warp)
         {
@@ -734,7 +736,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#      foreach (var (_, prefix, typeName, _) in
             ImplementationTypes32.Where(t => (t.Flags & op.Flags) != 0)) { #>
 <#          var velocity = op.Velocity?.Velocity128; #>
-        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? "NoInlining" : inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? ownMethod : inliningAttribute #>)]
         internal static <#= warpType32 #> <#= op.Name #><#= prefix #>32(
             <#= warpType32 #> first,
             <#= warpType32 #> second)
@@ -781,7 +783,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <#      foreach (var (_, prefix, typeName, _) in
             ImplementationTypes64.Where(t => (t.Flags & op.Flags) != 0)) { #>
 <#          var velocity = op.Velocity?.Velocity128; #>
-        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? "NoInlining" : inliningAttribute #>)]
+        [MethodImpl(MethodImplOptions.<#= callsForEachLane.Contains(op.Name) ? ownMethod : inliningAttribute #>)]
         internal static <#= warpType64 #> <#= op.Name #><#= prefix #>64(
             <#= warpType64 #> first,
             <#= warpType64 #> second)
