@@ -310,7 +310,7 @@ public class VelocityMathTests
         string Show(double[] times) => string.Join(" ", times.Select(t => t.ToString("F1")));
         Console.WriteLine($"[report] first ten launches, trials off {off.Times.Sum():F1} ms, trials on {on.Times.Sum():F1} ms ({Show(off.Times)} | {Show(on.Times)})");
         for (int i = 0; i < n; i++)
-            if (Math.Abs(on.Output[i] - off.Output[i]) > 1e-4f) throw new Exception($"thread {i}: {on.Output[i]}, expected {off.Output[i]}");
+            if (BitConverter.SingleToInt32Bits(on.Output[i]) != BitConverter.SingleToInt32Bits(off.Output[i])) throw new Exception($"thread {i}: {on.Output[i]}, expected {off.Output[i]}");
         if (on.OnHost < 4) throw new Exception($"{on.OnHost} launches tried the host, expected 4");
         // (the first launch of each compiles)
         double usual = off.Times.Skip(1).Order().ElementAt(4), slowest = on.Times.Skip(2).Order().ElementAt(5);
@@ -416,6 +416,8 @@ public class VelocityMathTests
             for (int r = 0; r < 12; r++) await Launch(16 * n, r * 5, 1);        // the trials are here
             for (int r = 0; r < 12; r++) await Launch(n, r, 1021 + 2 * r);      // other neighbours
             for (int r = 0; r < 64; r++) await Launch(1 + r, r * 61, 3);        // small ones
+            if (name is "Sin" or "Tan" or "Sinh" or "Tanh" or "Asin" or "Atan" or "Sqrt" && Enumerable.Range(0, n).Any(k => BitConverter.SingleToInt32Bits(numbers[k]) == int.MinValue && bits[k] != int.MinValue))
+                wrong.Add($"{name} of -0 is not -0");
             if (differences > 0) wrong.Add($"{name} {first} ({differences} differences)");
         }
         Console.WriteLine($"[report] {type}: {accelerator.HostLaunchCount - before} launches on the host");

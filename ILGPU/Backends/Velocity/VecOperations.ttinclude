@@ -526,7 +526,13 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         private static <#= vecName #><float> KnowsCosF(<#= vecName #><float> x) => KnowsSinF(x);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool TrySinF(<#= vecName #><float> x, out <#= vecName #><float> result) => TrySine(x, 0, out result);
+        private static bool TrySinF(<#= vecName #><float> x, out <#= vecName #><float> result)
+        {
+            bool isAll = TrySine(x, 0, out result);
+            // (a zero keeps its sign)
+            result = <#= vecName #>.ConditionalSelect(<#= vecName #>.Equals(x, <#= vecName #><float>.Zero), x, result);
+            return isAll;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool TryCosF(<#= vecName #><float> x, out <#= vecName #><float> result) => TrySine(x, 1, out result);
@@ -547,7 +553,8 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         private static bool TryTanhF(<#= vecName #><float> x, out <#= vecName #><float> result)
         {
             result = <#= vecName #>.Narrow(HyperbolicTangent(<#= vecName #>.WidenLower(x)), HyperbolicTangent(<#= vecName #>.WidenUpper(x)));
-            result = <#= vecName #>.ConditionalSelect(<#= vecName #>.Equals(x, x), result, x);
+            // Not a number stays what it is, and a zero keeps its sign
+            result = <#= vecName #>.ConditionalSelect(<#= vecName #>.Equals(x, x) & ~<#= vecName #>.Equals(x, <#= vecName #><float>.Zero), result, x);
             return true;
         }
 
