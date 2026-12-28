@@ -25,21 +25,53 @@ namespace ILGPU.Backends.Velocity.Vec512
     {
         #region Low Precision Types
 
+        /// <summary>The value of the bits, exact (HalfExtensions.ConvertHalfToFloat without its tables).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector512<int> DecodeNarrowF16(Vector512<int> warp) =>
-            Vector512.Create(BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(0))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(1))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(2))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(3))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(4))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(5))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(6))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(7))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(8))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(9))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(10))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(11))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(12))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(13))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(14))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(15))));
+        internal static Vector512<int> DecodeNarrowF16(Vector512<int> warp)
+        {
+            var bits = Vector512.ShiftLeft(warp & Vector512.Create(0x7FFF), 13);
+            // The exponent of the other bias, and once more for infinity and NaN
+            var rebias = Vector512.Create(112 << 23);
+            var normal = bits + rebias + (Vector512.GreaterThan(bits, Vector512.Create(0x7BFF << 13)) & rebias);
+            // A subnormal number as the fraction behind 2^-14, which goes again
+            var first = Vector512.Create(113 << 23);
+            var tiny = ((bits + first).AsSingle() - first.AsSingle()).AsInt32();
+            return Vector512.ConditionalSelect(Vector512.LessThan(bits, Vector512.Create(0x400 << 13)), tiny, normal) |
+                Vector512.ShiftLeft(warp & Vector512.Create(0x8000), 16);
+        }
 
+        /// <summary>Rounds to nearest, ties to even, as HalfExtensions.ConvertFloatToHalf does.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector512<int> EncodeNarrowF16(Vector512<int> warp) =>
-            Vector512.Create(VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(0))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(1))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(2))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(3))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(4))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(5))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(6))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(7))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(8))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(9))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(10))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(11))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(12))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(13))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(14))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(15))));
+        internal static Vector512<int> EncodeNarrowF16(Vector512<int> warp)
+        {
+            var bits = warp & Vector512.Create(int.MaxValue);
+            // A carry out of the fraction is the next exponent, out of the last one infinity
+            var normal = Vector512.ShiftRightLogical(
+                bits - Vector512.Create((112 << 23) - 0xFFF) +
+                (Vector512.ShiftRightLogical(bits, 13) & Vector512.Create(1)), 13);
+            // Below 2^-14: the sum with 0.5 is rounded to a multiple of 2^-24
+            var tiny = (bits.AsSingle() + Vector512.Create(0.5f)).AsInt32() - Vector512.Create(0x3F000000);
+            var result = Vector512.ConditionalSelect(Vector512.LessThan(bits, Vector512.Create(113 << 23)), tiny, normal);
+            var special = Vector512.Create(0x7C00) |
+                (Vector512.GreaterThan(bits, Vector512.Create(0x7F800000)) & Vector512.Create(0x200));
+            result = Vector512.ConditionalSelect(Vector512.LessThan(bits, Vector512.Create(143 << 23)), result, special);
+            return result | (Vector512.ShiftRightLogical(warp, 16) & Vector512.Create(0x8000));
+        }
 
+        /// <summary>The upper half of a 32-bit float.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector512<int> DecodeNarrowBF16(Vector512<int> warp) =>
-            Vector512.Create(BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(0))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(1))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(2))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(3))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(4))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(5))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(6))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(7))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(8))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(9))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(10))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(11))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(12))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(13))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(14))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(15))));
+            Vector512.ShiftLeft(warp, 16);
 
+        /// <summary>Rounds to nearest, ties to even, as BFloat16Extensions.ConvertFloatToBFloat16 does.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector512<int> EncodeNarrowBF16(Vector512<int> warp) =>
-            Vector512.Create(VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(0))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(1))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(2))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(3))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(4))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(5))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(6))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(7))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(8))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(9))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(10))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(11))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(12))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(13))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(14))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(15))));
+        internal static Vector512<int> EncodeNarrowBF16(Vector512<int> warp)
+        {
+            var upper = Vector512.ShiftRightLogical(warp, 16);
+            var rounded = Vector512.ShiftRightLogical(warp + Vector512.Create(0x7FFF) + (upper & Vector512.Create(1)), 16);
+            var isNaN = Vector512.GreaterThan(warp & Vector512.Create(int.MaxValue), Vector512.Create(0x7F800000));
+            return Vector512.ConditionalSelect(isNaN, upper | Vector512.Create(0x40), rounded);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector512<int> DecodeNarrowE4M3(Vector512<int> warp) =>

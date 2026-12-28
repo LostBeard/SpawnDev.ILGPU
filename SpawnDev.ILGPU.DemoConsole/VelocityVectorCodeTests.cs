@@ -9,6 +9,7 @@ using ILGPU.Runtime;
 using ILGPU.Runtime.Velocity;
 using SpawnDev.ILGPU;
 using SpawnDev.UnitTesting;
+using Half = ILGPU.Half;
 
 /// <summary>
 /// The vector operations Velocity's kernels are made of: that they compute what C# computes for each lane, and that the JIT still puts them into the kernel instead of
@@ -167,6 +168,97 @@ public class VelocityVectorCodeTests
 
     [TestMethod]
     public Task LaneSum_Report_Vector256() => LaneSumReport(VelocityDeviceType.Vector256);
+
+    #endregion
+
+    #region 16-bit floats
+
+    // Every code of Half and BFloat16 to float, and to both formats every float next to a code or to the middle of two, NaNs, and random ones: the bits of the C# conversions
+    static void NarrowFloatsMatchHost<TVector32>(string width) where TVector32 : struct
+    {
+        var operations = typeof(Context).Assembly.GetType($"ILGPU.Backends.Velocity.Vec{width}.Vec{width}Operations", throwOnError: true)!;
+        int lanes = Unsafe.SizeOf<TVector32>() / sizeof(int);
+        void Compare(string name, int[] input, Func<int, int> expected)
+        {
+            var operation = (operations.GetMethod(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) ?? throw new Exception($"no {name}")).CreateDelegate<Func<TVector32, TVector32>>();
+            var got = new int[lanes];
+            for (int i = 0; i + lanes <= input.Length; i += lanes)
+            {
+                MemoryMarshal.Write(MemoryMarshal.AsBytes(got.AsSpan()), operation(MemoryMarshal.Read<TVector32>(MemoryMarshal.AsBytes(input.AsSpan(i, lanes)))));
+                for (int k = 0; k < lanes; k++)
+                    if (got[k] != expected(input[i + k])) throw new Exception($"{name}, {width} bits: 0x{input[i + k]:X8} gives 0x{got[k]:X8}, expected 0x{expected(input[i + k]):X8}");
+            }
+        }
+        var codes = Enumerable.Range(0, 1 << 16).ToArray();
+        Compare("DecodeNarrowF16", codes, c => BitConverter.SingleToInt32Bits((float)Half.FromRawBits((ushort)c)));
+        Compare("DecodeNarrowBF16", codes, c => BitConverter.SingleToInt32Bits((float)BFloat16.FromRawBits((ushort)c)));
+        var random = new Random(16);
+        foreach (var (name, decode, encode) in new (string, Func<int, float>, Func<int, int>)[]
+        {
+            ("EncodeNarrowF16", c => (float)Half.FromRawBits((ushort)c), x => ((Half)BitConverter.Int32BitsToSingle(x)).RawValue),
+            ("EncodeNarrowBF16", c => (float)BFloat16.FromRawBits((ushort)c), x => ((BFloat16)BitConverter.Int32BitsToSingle(x)).RawValue),
+        })
+        {
+            var floats = new List<int>();
+            foreach (int code in codes)
+            {
+                int bits = BitConverter.SingleToInt32Bits(decode(code)), next = BitConverter.SingleToInt32Bits(decode(code + 1)), middle = (int)(((uint)bits + (ulong)(uint)next) / 2);
+                for (int d = -1; d <= 1; d++) { floats.Add(bits + d); floats.Add(middle + d); }
+            }
+            for (int k = 0; k < 2_000_000; k++) floats.Add(random.Next(int.MinValue, int.MaxValue));
+            Compare(name, floats.ToArray(), encode);
+        }
+    }
+
+    [TestMethod]
+    public void VelocityNarrowFloats_EveryCode_MatchHost_Vector128() => NarrowFloatsMatchHost<Vector128<int>>("128");
+
+    [TestMethod]
+    public void VelocityNarrowFloats_EveryCode_MatchHost_Vector256() => NarrowFloatsMatchHost<Vector256<int>>("256");
+
+    [TestMethod]
+    public void VelocityNarrowFloats_EveryCode_MatchHost_Vector512() => NarrowFloatsMatchHost<Vector512<int>>("512");
+
+    // As in attention: a lane is a query of 64 numbers, and all lanes read the same key
+    static void ScoresKernel<T>(ArrayView<float> queries, ArrayView<T> keys, ArrayView<float> o) where T : unmanaged, System.Numerics.INumber<T>
+    {
+        int lanes = Group.Dimension.X, lane = Group.IdxX, key = Grid.IdxX * 64;
+        float s = 0f;
+        for (int k = 0; k < 64; k++) s = float.MultiplyAddEstimate(queries[k * lanes + lane], PrecisionConvert.ConvertToSingle(keys[key + k]), s);
+        o[Grid.IdxX * lanes + lane] = s;
+    }
+
+    static async Task<double> ScoresTime<T>(VelocityAccelerator accelerator, Func<float, T> convert) where T : unmanaged, System.Numerics.INumber<T>
+    {
+        const int keys = 1 << 12; int lanes = accelerator.WarpSize;
+        float[] q = Enumerable.Range(0, 64 * lanes).Select(k => (float)(k * 5 % 13 - 6)).ToArray(), all = Enumerable.Range(0, keys * 64).Select(k => (float)(k * 7 % 17 - 8)).ToArray();
+        using var queries = accelerator.Allocate1D(q); using var store = accelerator.Allocate1D(all.Select(convert).ToArray()); using var o = accelerator.Allocate1D<float>(keys * lanes);
+        var kernel = accelerator.LoadStreamKernel<ArrayView<float>, ArrayView<T>, ArrayView<float>>(ScoresKernel<T>);
+        double best = double.MaxValue;
+        for (int r = 0; r < 200; r++)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            kernel(new KernelConfig(keys, lanes), queries.View, store.View, o.View); await accelerator.SynchronizeAsync();
+            best = Math.Min(best, clock.Elapsed.TotalMilliseconds);
+        }
+        var got = await o.CopyToHostAsync();
+        for (int i = 0; i < got.Length; i++)
+        {
+            float want = 0; for (int k = 0; k < 64; k++) want += q[k * lanes + i % lanes] * all[i / lanes * 64 + k];
+            if (got[i] != want) throw new Exception($"{typeof(T).Name}, score {i}: {got[i]}, expected {want}");
+        }
+        return best;
+    }
+
+    [TestMethod]
+    public async Task NarrowStore_Report_Vector256()
+    {
+        using var context = Context.Create(builder => builder.Velocity(VelocityDeviceType.Vector256).EnableAlgorithms());
+        using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+        accelerator.AdaptiveHostLaunches = false;
+        double single = await ScoresTime(accelerator, x => x), brain = await ScoresTime(accelerator, x => (BFloat16)x), half = await ScoresTime(accelerator, x => (Half)x);
+        Console.WriteLine($"[report] {accelerator.Name}: 8 queries times 4096 keys of 64 numbers, best of 200, store in float {single:F3} ms, BFloat16 {brain:F3} ms, Half {half:F3} ms");
+    }
 
     #endregion
 

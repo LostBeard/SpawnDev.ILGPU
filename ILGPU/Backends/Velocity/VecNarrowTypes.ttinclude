@@ -40,7 +40,55 @@ namespace ILGPU.Backends.Velocity.Vec<#= vecBits #>
     {
         #region Low Precision Types
 
-<# foreach (var (k, basic) in kinds) { #>
+        /// <summary>The value of the bits, exact (HalfExtensions.ConvertHalfToFloat without its tables).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static <#= vecName #><int> DecodeNarrowF16(<#= vecName #><int> warp)
+        {
+            var bits = <#= vecName #>.ShiftLeft(warp & <#= vecName #>.Create(0x7FFF), 13);
+            // The exponent of the other bias, and once more for infinity and NaN
+            var rebias = <#= vecName #>.Create(112 << 23);
+            var normal = bits + rebias + (<#= vecName #>.GreaterThan(bits, <#= vecName #>.Create(0x7BFF << 13)) & rebias);
+            // A subnormal number as the fraction behind 2^-14, which goes again
+            var first = <#= vecName #>.Create(113 << 23);
+            var tiny = ((bits + first).AsSingle() - first.AsSingle()).AsInt32();
+            return <#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(bits, <#= vecName #>.Create(0x400 << 13)), tiny, normal) |
+                <#= vecName #>.ShiftLeft(warp & <#= vecName #>.Create(0x8000), 16);
+        }
+
+        /// <summary>Rounds to nearest, ties to even, as HalfExtensions.ConvertFloatToHalf does.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static <#= vecName #><int> EncodeNarrowF16(<#= vecName #><int> warp)
+        {
+            var bits = warp & <#= vecName #>.Create(int.MaxValue);
+            // A carry out of the fraction is the next exponent, out of the last one infinity
+            var normal = <#= vecName #>.ShiftRightLogical(
+                bits - <#= vecName #>.Create((112 << 23) - 0xFFF) +
+                (<#= vecName #>.ShiftRightLogical(bits, 13) & <#= vecName #>.Create(1)), 13);
+            // Below 2^-14: the sum with 0.5 is rounded to a multiple of 2^-24
+            var tiny = (bits.AsSingle() + <#= vecName #>.Create(0.5f)).AsInt32() - <#= vecName #>.Create(0x3F000000);
+            var result = <#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(bits, <#= vecName #>.Create(113 << 23)), tiny, normal);
+            var special = <#= vecName #>.Create(0x7C00) |
+                (<#= vecName #>.GreaterThan(bits, <#= vecName #>.Create(0x7F800000)) & <#= vecName #>.Create(0x200));
+            result = <#= vecName #>.ConditionalSelect(<#= vecName #>.LessThan(bits, <#= vecName #>.Create(143 << 23)), result, special);
+            return result | (<#= vecName #>.ShiftRightLogical(warp, 16) & <#= vecName #>.Create(0x8000));
+        }
+
+        /// <summary>The upper half of a 32-bit float.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static <#= vecName #><int> DecodeNarrowBF16(<#= vecName #><int> warp) =>
+            <#= vecName #>.ShiftLeft(warp, 16);
+
+        /// <summary>Rounds to nearest, ties to even, as BFloat16Extensions.ConvertFloatToBFloat16 does.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static <#= vecName #><int> EncodeNarrowBF16(<#= vecName #><int> warp)
+        {
+            var upper = <#= vecName #>.ShiftRightLogical(warp, 16);
+            var rounded = <#= vecName #>.ShiftRightLogical(warp + <#= vecName #>.Create(0x7FFF) + (upper & <#= vecName #>.Create(1)), 16);
+            var isNaN = <#= vecName #>.GreaterThan(warp & <#= vecName #>.Create(int.MaxValue), <#= vecName #>.Create(0x7F800000));
+            return <#= vecName #>.ConditionalSelect(isNaN, upper | <#= vecName #>.Create(0x40), rounded);
+        }
+
+<# foreach (var (k, basic) in kinds.Skip(2)) { #>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static <#= vecName #><int> DecodeNarrow<#= k #>(<#= vecName #><int> warp) =>
             <#= vecName #>.Create(<#= Join(0, warpSize, i => "BitConverter.SingleToInt32Bits(VelocityNarrowTypes.Decode" + k + "(warp.GetElement(" + i + ")))") #>);

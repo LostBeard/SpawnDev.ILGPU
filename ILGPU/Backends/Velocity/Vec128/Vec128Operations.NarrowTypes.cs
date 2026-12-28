@@ -25,21 +25,53 @@ namespace ILGPU.Backends.Velocity.Vec128
     {
         #region Low Precision Types
 
+        /// <summary>The value of the bits, exact (HalfExtensions.ConvertHalfToFloat without its tables).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector128<int> DecodeNarrowF16(Vector128<int> warp) =>
-            Vector128.Create(BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(0))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(1))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(2))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeF16(warp.GetElement(3))));
+        internal static Vector128<int> DecodeNarrowF16(Vector128<int> warp)
+        {
+            var bits = Vector128.ShiftLeft(warp & Vector128.Create(0x7FFF), 13);
+            // The exponent of the other bias, and once more for infinity and NaN
+            var rebias = Vector128.Create(112 << 23);
+            var normal = bits + rebias + (Vector128.GreaterThan(bits, Vector128.Create(0x7BFF << 13)) & rebias);
+            // A subnormal number as the fraction behind 2^-14, which goes again
+            var first = Vector128.Create(113 << 23);
+            var tiny = ((bits + first).AsSingle() - first.AsSingle()).AsInt32();
+            return Vector128.ConditionalSelect(Vector128.LessThan(bits, Vector128.Create(0x400 << 13)), tiny, normal) |
+                Vector128.ShiftLeft(warp & Vector128.Create(0x8000), 16);
+        }
 
+        /// <summary>Rounds to nearest, ties to even, as HalfExtensions.ConvertFloatToHalf does.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector128<int> EncodeNarrowF16(Vector128<int> warp) =>
-            Vector128.Create(VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(0))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(1))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(2))), VelocityNarrowTypes.EncodeF16(BitConverter.Int32BitsToSingle(warp.GetElement(3))));
+        internal static Vector128<int> EncodeNarrowF16(Vector128<int> warp)
+        {
+            var bits = warp & Vector128.Create(int.MaxValue);
+            // A carry out of the fraction is the next exponent, out of the last one infinity
+            var normal = Vector128.ShiftRightLogical(
+                bits - Vector128.Create((112 << 23) - 0xFFF) +
+                (Vector128.ShiftRightLogical(bits, 13) & Vector128.Create(1)), 13);
+            // Below 2^-14: the sum with 0.5 is rounded to a multiple of 2^-24
+            var tiny = (bits.AsSingle() + Vector128.Create(0.5f)).AsInt32() - Vector128.Create(0x3F000000);
+            var result = Vector128.ConditionalSelect(Vector128.LessThan(bits, Vector128.Create(113 << 23)), tiny, normal);
+            var special = Vector128.Create(0x7C00) |
+                (Vector128.GreaterThan(bits, Vector128.Create(0x7F800000)) & Vector128.Create(0x200));
+            result = Vector128.ConditionalSelect(Vector128.LessThan(bits, Vector128.Create(143 << 23)), result, special);
+            return result | (Vector128.ShiftRightLogical(warp, 16) & Vector128.Create(0x8000));
+        }
 
+        /// <summary>The upper half of a 32-bit float.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> DecodeNarrowBF16(Vector128<int> warp) =>
-            Vector128.Create(BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(0))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(1))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(2))), BitConverter.SingleToInt32Bits(VelocityNarrowTypes.DecodeBF16(warp.GetElement(3))));
+            Vector128.ShiftLeft(warp, 16);
 
+        /// <summary>Rounds to nearest, ties to even, as BFloat16Extensions.ConvertFloatToBFloat16 does.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static Vector128<int> EncodeNarrowBF16(Vector128<int> warp) =>
-            Vector128.Create(VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(0))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(1))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(2))), VelocityNarrowTypes.EncodeBF16(BitConverter.Int32BitsToSingle(warp.GetElement(3))));
+        internal static Vector128<int> EncodeNarrowBF16(Vector128<int> warp)
+        {
+            var upper = Vector128.ShiftRightLogical(warp, 16);
+            var rounded = Vector128.ShiftRightLogical(warp + Vector128.Create(0x7FFF) + (upper & Vector128.Create(1)), 16);
+            var isNaN = Vector128.GreaterThan(warp & Vector128.Create(int.MaxValue), Vector128.Create(0x7F800000));
+            return Vector128.ConditionalSelect(isNaN, upper | Vector128.Create(0x40), rounded);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Vector128<int> DecodeNarrowE4M3(Vector128<int> warp) =>
