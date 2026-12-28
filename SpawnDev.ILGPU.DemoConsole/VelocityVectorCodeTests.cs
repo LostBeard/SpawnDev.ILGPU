@@ -96,6 +96,80 @@ public class VelocityVectorCodeTests
 
     #endregion
 
+    #region Shuffles
+
+    // Every lane takes the value of a lane of its choice; a number outside the warp is the first or the last lane.
+    static void ShuffleMatchesHost<TVector32>(string width) where TVector32 : struct
+    {
+        var shuffle = typeof(Context).Assembly.GetType($"ILGPU.Backends.Velocity.Vec{width}.Vec{width}Operations", throwOnError: true)!
+            .GetMethod("Shuffle32", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) ?? throw new Exception($"Vec{width}Operations has no Shuffle32");
+        int lanes = Unsafe.SizeOf<TVector32>() / sizeof(int);
+        TVector32 Vector(int[] a) => MemoryMarshal.Read<TVector32>(MemoryMarshal.AsBytes(a.AsSpan()));
+        var random = new Random(3);
+        var value = Enumerable.Range(0, lanes).Select(k => k * -1640531527 + 77).ToArray();
+        for (int round = 0; round < 200; round++)
+        {
+            var from = Enumerable.Range(0, lanes).Select(k => round < lanes ? k ^ round : round < 150 ? random.Next(lanes) : random.Next(5) == 0 ? (random.Next(2) == 0 ? int.MinValue : int.MaxValue) : random.Next(-3, lanes + 3)).ToArray();
+            var got = new int[lanes];
+            var result = (TVector32)shuffle.Invoke(null, new object[] { Vector(Enumerable.Repeat(-1, lanes).ToArray()), Vector(value), Vector(from) })!;
+            MemoryMarshal.Write(MemoryMarshal.AsBytes(got.AsSpan()), in result);
+            for (int lane = 0; lane < lanes; lane++)
+                if (got[lane] != value[Math.Clamp(from[lane], 0, lanes - 1)])
+                    throw new Exception($"Shuffle32, {width} bits, lane {lane} from {from[lane]}: {got[lane]}, expected {value[Math.Clamp(from[lane], 0, lanes - 1)]}");
+        }
+    }
+
+    [TestMethod]
+    public void VelocityShuffle_AnyLane_MatchesHost_Vector128() => ShuffleMatchesHost<Vector128<int>>("128");
+
+    [TestMethod]
+    public void VelocityShuffle_AnyLane_MatchesHost_Vector256() => ShuffleMatchesHost<Vector256<int>>("256");
+
+    [TestMethod]
+    public void VelocityShuffle_AnyLane_MatchesHost_Vector512() => ShuffleMatchesHost<Vector512<int>>("512");
+
+    // The dot product of 64 numbers for each group of one warp, as in attention: 64 / lanes products a lane, then the lanes are added with ShuffleXor.
+    static void LaneSumKernel(ArrayView<float> a, ArrayView<float> b, ArrayView<float> o)
+    {
+        float s = 0f; int lanes = Group.Dimension.X;
+        for (int k = Group.IdxX; k < 64; k += lanes) s = float.MultiplyAddEstimate(a[Grid.IdxX * 64 + k], b[k], s);
+        for (int offset = lanes >> 1; offset > 0; offset >>= 1) s += Warp.ShuffleXor(s, offset);
+        if (Group.IdxX == 0) o[Grid.IdxX] = s;
+    }
+
+    static async Task LaneSumReport(VelocityDeviceType width)
+    {
+        const int dots = 1 << 14;
+        using var context = Context.Create(builder => builder.Velocity(width).EnableAlgorithms());
+        using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+        accelerator.AdaptiveHostLaunches = false;
+        float[] a = Enumerable.Range(0, dots * 64).Select(k => (float)(k * 7 % 17 - 8)).ToArray(), b = Enumerable.Range(0, 64).Select(k => (float)(k % 9 - 4)).ToArray();
+        using var da = accelerator.Allocate1D(a); using var db = accelerator.Allocate1D(b); using var o = accelerator.Allocate1D<float>(dots);
+        var kernel = accelerator.LoadStreamKernel<ArrayView<float>, ArrayView<float>, ArrayView<float>>(LaneSumKernel);
+        double best = double.MaxValue;
+        for (int r = 0; r < 200; r++)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            kernel(new KernelConfig(dots, accelerator.WarpSize), da.View, db.View, o.View); await accelerator.SynchronizeAsync();
+            best = Math.Min(best, clock.Elapsed.TotalMilliseconds);
+        }
+        var got = await o.CopyToHostAsync();
+        for (int i = 0; i < dots; i++)
+        {
+            float want = 0; for (int k = 0; k < 64; k++) want += a[i * 64 + k] * b[k];
+            if (got[i] != want) throw new Exception($"dot {i}: {got[i]}, expected {want}");
+        }
+        Console.WriteLine($"[report] {accelerator.Name}, {Environment.ProcessorCount} processors: {dots} dot products of 64 numbers, lanes added with ShuffleXor, best of 200: {best * 1000:F0} us, {best * 1e6 / dots:F1} ns each");
+    }
+
+    [TestMethod]
+    public Task LaneSum_Report_Vector128() => LaneSumReport(VelocityDeviceType.Vector128);
+
+    [TestMethod]
+    public Task LaneSum_Report_Vector256() => LaneSumReport(VelocityDeviceType.Vector256);
+
+    #endregion
+
     #region Inlining
 
     /// <summary>What the JIT says about each call in a method made at run time (a Velocity kernel is one): inlined, or why not.</summary>
