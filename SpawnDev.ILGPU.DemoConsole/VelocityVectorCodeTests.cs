@@ -214,11 +214,8 @@ public class VelocityVectorCodeTests
         SixteenBytes(a, i + k, x, 0.5f) + SixteenBytes(a, i + k + 4, x, 0.25f) + SixteenBytes(a, i + k + 8, x, 0.75f) + SixteenBytes(a, i + k + 12, x, 1.5f);
 
     static float SixParts(ArrayView<int> a, int i, int x) => Part(a, i, 0, x) + Part(a, i, 16, x) + Part(a, i, 32, x) + Part(a, i, 48, x) + Part(a, i, 64, x) + Part(a, i, 80, x);
-    static void Parts6Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]);
+    // 112 words: too large for the JIT before 2026-12-28, about 55,000 bytes of IL since. With 128 words it is too large still.
     static void Parts7Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]) + Part(a, i, 96, a[i]);
-    static void Parts8Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]) + Part(a, i, 96, a[i]) + Part(a, i, 112, a[i]);
-    static void Parts9Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]) + Part(a, i, 96, a[i]) + Part(a, i, 112, a[i]) + Part(a, i, 128, a[i]);
-    static void Parts11Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]) + Part(a, i, 96, a[i]) + Part(a, i, 112, a[i]) + Part(a, i, 128, a[i]) + Part(a, i, 144, a[i]) + Part(a, i, 160, a[i]);
     static void Parts18Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]) + SixParts(a, i + 96, a[i]) + SixParts(a, i + 192, a[i]);
 
     static float PartsExpected(int[] a, int i, int parts)
@@ -281,12 +278,6 @@ public class VelocityVectorCodeTests
     /// <summary>A kernel that is too large all the same says so, with its name, and computes the right numbers.</summary>
     [TestMethod]
     public Task VelocityKernel_TooLarge_SaysSo_Vector256() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts18Kernel, 18, tooLarge: true);
-
-    [TestMethod] public Task Sizes_6() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts6Kernel, 6);
-    [TestMethod] public Task Sizes_7() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts7Kernel, 7);
-    [TestMethod] public Task Sizes_8() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts8Kernel, 8);
-    [TestMethod] public Task Sizes_9() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts9Kernel, 9);
-    [TestMethod] public Task Sizes_11() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts11Kernel, 11);
 
     #endregion
 
