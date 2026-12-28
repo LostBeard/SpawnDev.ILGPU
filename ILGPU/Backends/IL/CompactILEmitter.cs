@@ -234,6 +234,7 @@ namespace ILGPU.Backends.IL
         private void RetypeLocals()
         {
             var instructions = body.Instructions;
+            var localTypes = body.Locals;
             var retyping = new (Type From, Type To)?[instructions.Count];
             var calls = new Dictionary<(Type From, Type To), Instruction>();
             for (int i = 0; i < retyping.Length; ++i)
@@ -250,7 +251,7 @@ namespace ILGPU.Backends.IL
             Type? Wanted(int i)
             {
                 var instruction = instructions[i];
-                var type = body.Locals[instruction.Index];
+                var type = localTypes[instruction.Index];
                 if ((LocalOperation)instruction.Integer == LocalOperation.Load)
                 {
                     return i + 1 < retyping.Length &&
@@ -261,7 +262,7 @@ namespace ILGPU.Backends.IL
                     : null;
             }
 
-            var accesses = new int[body.Locals.Count];
+            var accesses = new int[localTypes.Count];
             var wishes = new Dictionary<(int Local, Type Type), int>();
             for (int i = 0; i < retyping.Length; ++i)
             {
@@ -280,10 +281,10 @@ namespace ILGPU.Backends.IL
             }
 
             // An access that wants another type needs such a call from then on
-            var newTypes = new Type?[body.Locals.Count];
+            var newTypes = new Type?[localTypes.Count];
             foreach (var ((local, type), count) in wishes)
             {
-                var oldType = body.Locals[local];
+                var oldType = localTypes[local];
                 if (2L * count > accesses[local] &&
                     calls.ContainsKey((oldType, type)) &&
                     calls.ContainsKey((type, oldType)))
@@ -318,7 +319,7 @@ namespace ILGPU.Backends.IL
                 else if (instruction.Kind == Kind.Local &&
                     newTypes[instruction.Index] is { } newType)
                 {
-                    var oldType = body.Locals[instruction.Index];
+                    var oldType = localTypes[instruction.Index];
                     var operation = (LocalOperation)instruction.Integer;
                     bool fits = Fits(i, operation);
                     if (!fits && operation == LocalOperation.Store)
@@ -336,7 +337,7 @@ namespace ILGPU.Backends.IL
             instructions.Clear();
             instructions.AddRange(result);
             for (int i = 0; i < newTypes.Length; ++i)
-                body.Locals[i] = newTypes[i] ?? body.Locals[i];
+                localTypes[i] = newTypes[i] ?? localTypes[i];
         }
 
         /// <summary>
