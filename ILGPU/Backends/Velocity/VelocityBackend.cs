@@ -16,6 +16,7 @@ using ILGPU.Backends.Velocity.Transformations;
 using ILGPU.IR;
 using ILGPU.IR.Analyses;
 using ILGPU.IR.Transformations;
+using ILGPU.IR.Values;
 using ILGPU.Runtime;
 using ILGPU.Runtime.Velocity;
 using ILGPU.Util;
