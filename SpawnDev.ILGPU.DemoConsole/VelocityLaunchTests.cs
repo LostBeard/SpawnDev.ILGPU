@@ -164,6 +164,94 @@ public class VelocityLaunchTests
         }
     }
 
+    static void Where3DKernel(ArrayView<int> places, ArrayView<int> runs)
+    {
+        Index3D grid = Grid.Index, group = Group.Index, groups = Grid.Dimension, size = Group.Dimension;
+        int at = ((grid.Z * groups.Y + grid.Y) * groups.X + grid.X) * size.Size + (group.Z * size.Y + group.Y) * size.X + group.X;
+        places[at] = ((((grid.X * 10 + grid.Y) * 10 + grid.Z) * 10 + group.X) * 10 + group.Y) * 10 + group.Z;
+        runs[at]++;
+    }
+
+    /// <summary>
+    /// Grids and groups of three dimensions: each thread has the six coordinates of its place.
+    /// </summary>
+    [TestMethod]
+    public async Task VelocityGroups_OfThreeDimensions_HaveTheirCoordinates()
+    {
+        foreach (var type in new[] { VelocityDeviceType.Scalar2, VelocityDeviceType.Vector128, VelocityDeviceType.Vector256 })
+        {
+            if (type == VelocityDeviceType.Vector256 && !System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated) continue;
+            using var context = Context.Create(builder => builder.Velocity(type));
+            using var accelerator = Open(context);
+            var kernel = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(Where3DKernel);
+            foreach (var groups in new[] { new Index3D(1, 1, 1), new Index3D(9, 1, 1), new Index3D(1, 9, 1), new Index3D(1, 1, 9), new Index3D(5, 4, 3), new Index3D(2, 9, 7) })
+                foreach (var size in new[] { new Index3D(1, 1, 1), new Index3D(3, 1, 1), new Index3D(9, 1, 1), new Index3D(1, 5, 1), new Index3D(1, 1, 6), new Index3D(3, 2, 1), new Index3D(4, 3, 5), new Index3D(8, 2, 2) })
+                {
+                    int threads = groups.Size * size.Size;
+                    using var places = accelerator.Allocate1D<int>(threads); using var runs = accelerator.Allocate1D<int>(threads);
+                    runs.MemSetToZero();
+                    for (int launch = 0; launch < 2; launch++) kernel(new KernelConfig(groups, size), places.View, runs.View);
+                    await accelerator.SynchronizeAsync();
+                    var (place, ran) = (await places.CopyToHostAsync(), await runs.CopyToHostAsync());
+                    for (int i = 0; i < threads; i++)
+                    {
+                        int g = i / size.Size, t = i % size.Size, expected = 0;
+                        foreach (int c in new[] { g % groups.X, g / groups.X % groups.Y, g / groups.X / groups.Y, t % size.X, t / size.X % size.Y, t / size.X / size.Y }) expected = expected * 10 + c;
+                        if (ran[i] != 2 || place[i] != expected) throw new Exception($"{type}, grid {groups}, groups of {size}: thread {i} ran {ran[i]} times in 2 launches and is at {place[i]:D6}, expected {expected:D6}");
+                    }
+                }
+        }
+    }
+
+    static void PlaneKernel(Index2D i, ArrayView<float> v, int width) { int at = i.Y * width + i.X; v[at] = v[at] * 0.5f + 1f; }
+    static void SpaceKernel(Index3D i, ArrayView<float> v, int width, int height) { int at = (i.Z * height + i.Y) * width + i.X; v[at] = v[at] * 0.5f + 1f; }
+    static void GroupsKernel(ArrayView<float> v) { int at = Grid.IdxX * Group.Dimension.X + Group.IdxX; v[at] = v[at] * 0.5f + 1f; }
+    static void GroupPlanesKernel(ArrayView<float> v)
+    {
+        int at = (Grid.IdxY * Grid.Dimension.X + Grid.IdxX) * Group.Dimension.Size + Group.IdxY * Group.Dimension.X + Group.IdxX;
+        v[at] = v[at] * 0.5f + 1f;
+    }
+
+    /// <summary>What the indices of planes, spaces and groups cost: a million threads with next to no work.</summary>
+    [TestMethod]
+    public async Task VelocityLaunches_Indices_Report()
+    {
+        const int n = 1 << 20;
+        foreach (var type in new[] { VelocityDeviceType.Vector128, VelocityDeviceType.Vector256 })
+        {
+            if (type == VelocityDeviceType.Vector256 && !System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated) continue;
+            using var context = Context.Create(builder => builder.Velocity(type));
+            using var accelerator = Open(context);
+            accelerator.AdaptiveHostLaunches = false;
+            using var numbers = accelerator.Allocate1D<float>(n);
+            numbers.MemSetToZero();
+            var line = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>>(ScaleKernel);
+            var plane = accelerator.LoadAutoGroupedStreamKernel<Index2D, ArrayView<float>, int>(PlaneKernel);
+            var space = accelerator.LoadAutoGroupedStreamKernel<Index3D, ArrayView<float>, int, int>(SpaceKernel);
+            var groups = accelerator.LoadStreamKernel<ArrayView<float>>(GroupsKernel);
+            var groupPlanes = accelerator.LoadStreamKernel<ArrayView<float>>(GroupPlanesKernel);
+            var parts = new List<string>();
+            foreach (var (name, launch) in new (string, Action)[]
+            {
+                ("line", () => line(n, numbers.View)), ("plane", () => plane(new Index2D(1024, 1024), numbers.View, 1024)),
+                ("space", () => space(new Index3D(128, 128, 64), numbers.View, 128, 128)), ("groups of 64", () => groups(new KernelConfig(n / 64, 64), numbers.View)),
+                ("planes in groups", () => groupPlanes(new KernelConfig(new Index2D(128, 128), new Index2D(8, 8)), numbers.View)),
+            })
+            {
+                var times = new double[100];
+                for (int i = -50; i < times.Length; i++)
+                {
+                    long start = Stopwatch.GetTimestamp();
+                    launch();
+                    await accelerator.SynchronizeAsync();
+                    if (i >= 0) times[i] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+                }
+                parts.Add($"{accelerator.WarpSize} lanes {name} {times.Order().ElementAt(times.Length / 2):F0} us");
+            }
+            Console.WriteLine($"[report] a million threads, medians, {string.Join(", ", parts)}");
+        }
+    }
+
     // Threads with much work in some launches and little in others: all of it is done
     static void WorkKernel(Index1D i, ArrayView<long> o, int turns)
     {
