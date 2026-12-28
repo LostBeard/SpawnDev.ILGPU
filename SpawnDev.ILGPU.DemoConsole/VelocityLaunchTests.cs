@@ -127,6 +127,43 @@ public class VelocityLaunchTests
         return Task.CompletedTask;
     }
 
+    // Every thread writes where it is, and whether its warp is where the group says
+    static void WhereKernel(ArrayView<int> places, ArrayView<int> runs)
+    {
+        int at = Grid.IdxX * Group.Dimension.X + Group.IdxX;
+        places[at] = Grid.IdxX * 1000 + Group.IdxX;
+        runs[at]++;
+    }
+
+    /// <summary>
+    /// Groups without barriers, smaller and larger than a warp and no multiple of it: the last warp of a group has fewer threads, and the next one starts a new group.
+    /// </summary>
+    [TestMethod]
+    public async Task VelocityGroups_OfAnySize_RunEveryThreadOnce()
+    {
+        foreach (var type in new[] { VelocityDeviceType.Scalar2, VelocityDeviceType.Vector128, VelocityDeviceType.Vector256, VelocityDeviceType.Vector512 })
+        {
+            if (type == VelocityDeviceType.Vector256 && !System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated || type == VelocityDeviceType.Vector512 && !System.Runtime.Intrinsics.Vector512.IsHardwareAccelerated) continue;
+            using var context = Context.Create(builder => builder.Velocity(type));
+            using var accelerator = Open(context);
+            var kernel = accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>>(WhereKernel);
+            foreach (int size in new[] { 1, 2, 3, 5, 7, 8, 9, 12, 13, 20, 33, 100 })
+                foreach (int groups in new[] { 1, 7, 50 })
+                {
+                    using var places = accelerator.Allocate1D<int>(size * groups); using var runs = accelerator.Allocate1D<int>(size * groups);
+                    runs.MemSetToZero();
+                    for (int launch = 0; launch < 2; launch++) kernel(new KernelConfig(groups, size), places.View, runs.View);
+                    await accelerator.SynchronizeAsync();
+                    var (place, ran) = (await places.CopyToHostAsync(), await runs.CopyToHostAsync());
+                    for (int i = 0; i < place.Length; i++)
+                    {
+                        if (ran[i] != 2) throw new Exception($"{type}, {groups} groups of {size}: thread {i} ran {ran[i]} times in 2 launches");
+                        if (place[i] != i / size * 1000 + i % size) throw new Exception($"{type}, {groups} groups of {size}: thread {i} is at {place[i]}");
+                    }
+                }
+        }
+    }
+
     // Threads with much work in some launches and little in others: all of it is done
     static void WorkKernel(Index1D i, ArrayView<long> o, int turns)
     {
@@ -155,6 +192,58 @@ public class VelocityLaunchTests
         await accelerator.SynchronizeAsync();
         var got = await o.CopyToHostAsync<long>();
         for (int i = 0; i < 256; i++) if (got[i] != want[i]) throw new Exception($"thread {i}: {got[i]}, expected {want[i]}");
+    }
+
+    // Many different kernels: a type for each number
+    public interface INumber { int Value { get; } }
+    public struct Zero : INumber { public int Value => 0; }
+    public struct After<T> : INumber where T : unmanaged, INumber { public int Value => default(T).Value + 1; }
+
+    static void RowKernel<T>(Index1D i, ArrayView<float> a, ArrayView<float> b, ArrayView<float> o, int columns) where T : unmanaged, INumber
+    {
+        float s = default(T).Value;
+        for (int k = 0; k < columns; k++) s += a[i * columns + k] * b[k];
+        o[i] = s;
+    }
+
+    static void FirstLaunches<T>(VelocityAccelerator accelerator, ArrayView<float> a, ArrayView<float> b, ArrayView<float> o, int left, List<double[]> times) where T : unmanaged, INumber
+    {
+        var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>, int>(RowKernel<T>);
+        var mine = new double[8];
+        for (int launch = 0; launch < mine.Length; launch++)
+        {
+            long start = Stopwatch.GetTimestamp();
+            kernel((int)o.Length, a, b, o, (int)b.Length);
+            accelerator.Synchronize();
+            mine[launch] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        times.Add(mine);
+        if (left > 1) FirstLaunches<After<T>>(accelerator, a, b, o, left - 1, times);
+    }
+
+    /// <summary>What the first eight launches of 24 kernels take, as in the first prompt of a chat model: with the trials of the host and without.</summary>
+    [TestMethod]
+    public Task VelocityLaunches_FirstOnes_Report()
+    {
+        var parts = new List<string>();
+        foreach (bool trials in new[] { false, true })
+        {
+            using var context = Context.Create(builder => builder.Velocity(VelocityDeviceType.Vector128));
+            using var accelerator = Open(context);
+            accelerator.AdaptiveHostLaunches = trials;
+            accelerator.HostLaunchMaxThreads = 64;      // (0 would switch the trials off)
+            using var a = accelerator.Allocate1D<float>(512 * 512); using var b = accelerator.Allocate1D<float>(512); using var o = accelerator.Allocate1D<float>(512);
+            a.MemSetToZero(); b.MemSetToZero();
+            var times = new List<double[]>();
+            FirstLaunches<Zero>(accelerator, a.View, b.View, o.View, 25, times);
+            times.RemoveAt(0);      // (the first one warms up the compilers)
+            string name = trials ? "with trials" : "without";
+            if (!trials && accelerator.HostLaunchCount > 0) throw new Exception($"{name}: {accelerator.HostLaunchCount} launches on the host");
+            for (int launch = 0; launch < 8; launch++) parts.Add($"{name} launch {launch + 1} {times.Average(t => t[launch]):F2} ms");
+            parts.Add($"{name} all 24 kernels {times.Sum(t => t.Sum()):F0} ms");
+        }
+        Console.WriteLine($"[report] {string.Join(", ", parts)}");
+        return Task.CompletedTask;
     }
 
     [TestMethod]

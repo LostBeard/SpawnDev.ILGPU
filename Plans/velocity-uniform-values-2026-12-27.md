@@ -175,6 +175,13 @@ Tuvok's recurrence of the Gated DeltaNet (`GatedScanKernel` in `VelocityVectorCo
   cannot use ours: it runs the kernel's own .NET method, where `MathF.Exp` is a direct call. In the same place: `sin`, `cos` and `pow` left the whole vector to .NET when one lane was out of range, so a last bit depended on the neighbours, even on
   lanes that were not active; and `sin(-0)` and `tanh(-0)` were `+0`. **For the next function: compare the bits of small, large and trial launches and with other neighbours (`SameBits`), not only the distance from the exact value.**
 
+### Twelfth result: no second compilation for kernels that hardly run (12-28, `VelocityKernel.MakeTrial`, `HostKernelAfterSeconds`)
+- The question was why a model's first prompt is slower with trials than without. A report with 24 different kernels (`VelocityLaunches_FirstOnes_Report`) says: nearly all of it is launch 1 (4.1 against 7.9 ms), the compilation of the .NET path. The slices of the trials are the rest (0.3 to
+  0.4 against 0.13 ms in launches 2, 4, 6 and 8).
+- A launch before that begins with a probe: the two blocks Velocity runs in a trial anyway. If the rest would take long, the kernel is compiled at once and the probe is a trial. So a kernel that is a hundred times faster on the host still gets there in its first launch.
+- The accelerator keeps its kernels: two loads of the same method are one `VelocityKernel`, with its trials. A test that needs a fresh kernel needs a fresh accelerator or has to run first.
+- The counter of the threads left in a group (eleventh result) could be broken without any test failing: no test had groups without barriers that are no multiple of a warp. `VelocityGroups_OfAnySize_RunEveryThreadOnce` has them.
+
 ### Eleventh result: the calling thread works, and the loop of a kernel has no divisions (12-28, `VelocityChunkRunner`, `VelocityKernelFunctionGenerator`)
 - What a launch cost after a pause was the time until a worker was awake (13 to 46 us). The caller could not work itself because of its stack (`VelocityBigFrame`: frames of more than 1 MB). `NoteFrame` measures the real frame: the distance between the stack before the kernel and
   that of a method it calls. A kernel of one line has some hundred bytes, the test's large one 144 KB with 4 lanes. `TryEnsureSufficientExecutionStack` promises 128 KB.

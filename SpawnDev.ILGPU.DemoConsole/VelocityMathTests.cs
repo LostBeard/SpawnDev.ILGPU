@@ -293,6 +293,7 @@ public class VelocityMathTests
         {
             using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
             accelerator.AdaptiveHostLaunches = trials;
+            accelerator.HostKernelAfterSeconds = 0;
             using var x = accelerator.Allocate1D(Enumerable.Range(0, 2048).Select(k => MathF.Sin(k)).ToArray());
             using var o = accelerator.Allocate1D<float>(n);
             var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<float>>(SumsKernel);
@@ -385,6 +386,7 @@ public class VelocityMathTests
         const int n = 4096;
         using var context = Context.Create(builder => builder.Velocity(type).EnableAlgorithms());
         using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+        accelerator.HostKernelAfterSeconds = 0;
         var random = new Random(11);
         var numbers = new float[n];
         for (int i = 0; i < n; i++)

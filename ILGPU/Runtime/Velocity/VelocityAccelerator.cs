@@ -302,6 +302,19 @@ namespace ILGPU.Runtime.Velocity
         public bool AdaptiveHostLaunches { get; set; } = true;
 
         /// <summary>
+        /// How long the launches of a kernel of more than <see cref="HostLaunchMaxThreads"/> threads have to have taken together, in
+        /// seconds, before it is compiled for the host, too, to measure which path is faster (<see cref="AdaptiveHostLaunches"/>).
+        /// Null (the default): four times what such a compilation took the last time. A launch whose first threads show that it will
+        /// take long does not wait for that. 0: with the first launch.
+        /// </summary>
+        public double? HostKernelAfterSeconds { get; set; }
+
+        /// <summary>What the last compilation for the host took, in seconds.</summary>
+        private double hostKernelSeconds = 0.005;
+
+        internal double HostKernelThreshold => HostKernelAfterSeconds ?? 4 * hostKernelSeconds;
+
+        /// <summary>
         /// False (the default): a kernel on the host path runs its own method. True: it runs a copy in a dynamic method,
         /// which the JIT compiles fully optimized at once instead of starting at tier 0. OFF BY DEFAULT because the JIT
         /// does not inline callees into the copy: SpawnDev.Codecs' Vp9MotionSearchKernels.RefineKernel (8-tap convolve
@@ -352,6 +365,15 @@ namespace ILGPU.Runtime.Velocity
         /// Returns null when it cannot be compiled or loaded there; the launch then stays on Velocity.
         /// </summary>
         internal Kernel? TryLoadHostKernel(VelocityCompiledKernel kernel, int customGroupSize)
+        {
+            long start = Stopwatch.GetTimestamp();
+            var result = LoadHostKernel(kernel, customGroupSize);
+            // (the first one also creates the host, and .NET compiles the compiler)
+            hostKernelSeconds = Math.Clamp(Stopwatch.GetElapsedTime(start).TotalSeconds, 0.001, 0.010);
+            return result;
+        }
+
+        private Kernel? LoadHostKernel(VelocityCompiledKernel kernel, int customGroupSize)
         {
             try
             {
@@ -509,9 +531,22 @@ namespace ILGPU.Runtime.Velocity
                 // or a slice of it
                 if (trial != null)
                 {
-                    RunTrialBlock(trial);
+                    RunTrialBlock(trial, kernel.MayRunOnCaller);
                     int done = VelocityKernel.TrialBlocks * trial.Block;
-                    int hostThreads = kernel.GetHostThreads(trial, userSize);
+                    int hostThreads = 0;
+                    if (!trial.IsProbe || kernel.MakeTrial(trial, userSize))
+                    {
+                        hostThreads = kernel.GetHostThreads(trial, userSize);
+                    }
+                    else
+                    {
+                        // Velocity runs the block before the two as well, and goes on with the one behind them
+                        executionEngine.FirstThread = 0;
+                        executionEngine.ChunkSize = trial.Block;
+                        Thread.MemoryBarrier();
+                        chunkRunner.Run(1, 1, false, kernel.MayRunOnCaller, 0, processChunk);
+                        done = 3 * trial.Block;
+                    }
                     if (hostThreads > 0)
                     {
                         kernel.LaunchBehindTrialOnHost(trial, hostThreads);
@@ -572,12 +607,12 @@ namespace ILGPU.Runtime.Velocity
         /// Runs and times Velocity's two blocks of a trial on one worker thread (its own method: the closure would cost every
         /// launch an allocation in <see cref="Run"/>).
         /// </summary>
-        private void RunTrialBlock(VelocityKernel.Trial trial)
+        private void RunTrialBlock(VelocityKernel.Trial trial, bool withCaller)
         {
             executionEngine.FirstThread = trial.Block;
             executionEngine.ChunkSize = 2 * trial.Block;
             Thread.MemoryBarrier();
-            chunkRunner.Run(1, 1, false, false, 0, (chunk, context) =>
+            chunkRunner.Run(1, 1, false, withCaller, 0, (chunk, context) =>
             {
                 // (compiling the kernel does not count)
                 long compiling = JitInfo.GetCompilationTime(currentThread: true).Ticks;

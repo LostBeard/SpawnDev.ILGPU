@@ -177,6 +177,8 @@ namespace ILGPU.Runtime.Velocity
         {
             pendingStart = 0;
             trialRequested = false;
+            trialIsProbe = false;
+            withoutHostStart = 0;
             currentTrial = null;
             int maxThreads = VelocityAccelerator.HostLaunchMaxThreads;
             if (maxThreads <= 0 || !hostEligible || hostKernelState < 0)
@@ -185,6 +187,14 @@ namespace ILGPU.Runtime.Velocity
                 return true;
             if (!VelocityAccelerator.AdaptiveHostLaunches)
                 return false;
+            if (hostKernelState == 0 && secondsWithoutHost < VelocityAccelerator.HostKernelThreshold)
+            {
+                // Not worth it yet to compile the kernel for the host. LaunchOnHost prepares a probe, then Velocity goes on
+                withoutHostStart = Stopwatch.GetTimestamp();
+                compilingBefore = JitInfo.GetCompilationTime(currentThread: false).Ticks;
+                trialRequested = trialIsProbe = CanDivide(config, out trialBlock);
+                return trialRequested;
+            }
             bool onHost = ChooseWidePath(config.Size);
             // while the choice is open, every launch begins with a trial: LaunchOnHost prepares it, then Velocity goes on
             trialRequested = wideDecision == 0 && CanDivide(config, out trialBlock);
@@ -299,6 +309,21 @@ namespace ILGPU.Runtime.Velocity
         // MiddleKernel: 0.9 ticks per thread on the host, 197,423 on Velocity). A trial has both paths in the same launch. So
         // when the trials took long enough to say something, and say the opposite of the medians, they win.
 
+        // To measure the host, the kernel has to be compiled for it, which takes some milliseconds: most of what the trials cost the
+        // first prompt of a chat model (24 kernels: 100 of 123 ms). So a kernel first has to have used some time on Velocity
+        // (VelocityAccelerator.HostKernelAfterSeconds), after which the compilation is a small part. Until then a launch begins
+        // with a probe: Velocity's two blocks of a trial. Would the rest of this launch take long (TrialMinRestSeconds), the
+        // kernel is compiled for the host at once, and the probe becomes a trial.
+
+        /// <summary>What the launches took before the kernel was compiled for the host, in seconds.</summary>
+        private double secondsWithoutHost;
+        [ThreadStatic]
+        private static long withoutHostStart;
+        [ThreadStatic]
+        private static long compilingBefore;
+        [ThreadStatic]
+        private static bool trialIsProbe;
+
         /// <summary>How many times slower than the host Velocity's block has to be for the choice.</summary>
         private const double TrialMargin = 4.0;
         /// <summary>How many times slower it has to be for the host to run the rest of this one launch.</summary>
@@ -324,6 +349,8 @@ namespace ILGPU.Runtime.Velocity
             public object[] Arguments = null!;
             /// <summary>Threads in each of the four blocks.</summary>
             public int Block;
+            /// <summary>True if the host has not run its blocks: it does only if the launch is a long one.</summary>
+            public bool IsProbe;
             /// <summary>True if this launch measures the host: the host runs the rest, whatever the trial says.</summary>
             public bool RestOnHost;
             /// <summary>What the host needed for its two blocks together.</summary>
@@ -382,13 +409,55 @@ namespace ILGPU.Runtime.Velocity
             if (host.Accelerator is not CPU.CPUAccelerator cpu || !cpu.CanLaunchPart(host))
                 return null;
             var trial = new Trial { Dimension = dimension, Arguments = args, Block = block };
+            RunHostBlocks(trial);
+            return trial;
+        }
+
+        private void RunHostBlocks(Trial trial)
+        {
+            int block = trial.Block;
             long compiling = JitInfo.GetCompilationTime(currentThread: true).Ticks;
             long start = Stopwatch.GetTimestamp();
             LaunchPartOnHost(trial, 0, block);
             LaunchPartOnHost(trial, 3 * block, 4 * block);
             trial.HostSeconds = Stopwatch.GetElapsedTime(start).TotalSeconds -
                 (JitInfo.GetCompilationTime(currentThread: true).Ticks - compiling) / (double)TimeSpan.TicksPerSecond;
-            return trial;
+        }
+
+        /// <summary>
+        /// Decides a probe, after Velocity's two blocks: true if the rest would take long, and the host has run its blocks, so
+        /// that it is a trial now. False: Velocity runs all threads of the launch.
+        /// </summary>
+        internal bool MakeTrial(Trial probe, int numThreads)
+        {
+            double velocity = Math.Max(0.0, probe.VelocitySeconds) / 2;
+            int rest = Math.Max(0, numThreads - TrialBlocks * probe.Block);
+            if (velocity < TrialMinSeconds ||
+                velocity / probe.Block * rest / Math.Max(1, VelocityAccelerator.NumMultiprocessors) < TrialMinRestSeconds)
+            {
+                return false;
+            }
+            var host = GetHostKernel();
+            if (host?.Accelerator is not CPU.CPUAccelerator cpu || !cpu.CanLaunchPart(host))
+                return false;
+            RunHostBlocks(probe);
+            probe.IsProbe = false;
+            return true;
+        }
+
+        /// <summary>
+        /// The kernel on the host, compiled when it is first needed. Null if that is not possible.
+        /// </summary>
+        private Kernel? GetHostKernel()
+        {
+            if (hostKernel is null && hostKernelState == 0)
+            {
+                hostKernel = VelocityAccelerator.TryLoadHostKernel(
+                    CompiledKernel.AsNotNullCast<VelocityCompiledKernel>(),
+                    CustomGroupSize);
+                hostKernelState = hostKernel is null ? -1 : 1;
+            }
+            return hostKernel;
         }
 
         /// <summary>The trial of the launch that the current thread is making, once.</summary>
@@ -534,7 +603,16 @@ namespace ILGPU.Runtime.Velocity
         }
 
         /// <summary>Called by the launcher after a launch on the Velocity path.</summary>
-        internal void EndVelocityLaunch() => EndMeasuredLaunch(onHost: false);
+        internal void EndVelocityLaunch()
+        {
+            if (withoutHostStart != 0)
+            {
+                double compiling = (JitInfo.GetCompilationTime(currentThread: false).Ticks - compilingBefore) / (double)TimeSpan.TicksPerSecond;
+                secondsWithoutHost += Math.Max(0.0, Stopwatch.GetElapsedTime(withoutHostStart).TotalSeconds - compiling);
+                withoutHostStart = 0;
+            }
+            EndMeasuredLaunch(onHost: false);
+        }
 
         /// <summary>
         /// Represents the <see cref="EndVelocityLaunch"/> method.
@@ -556,22 +634,18 @@ namespace ILGPU.Runtime.Velocity
             bool isTrial = trialRequested;
             trialRequested = false;
             currentTrial = null;
-            var host = hostKernel;
+            if (isTrial && trialIsProbe)
+            {
+                currentTrial = new Trial { Dimension = dimension, Arguments = args, Block = trialBlock, IsProbe = true };
+                return false;
+            }
+            var host = GetHostKernel();
             if (host is null)
             {
-                host = VelocityAccelerator.TryLoadHostKernel(
-                    CompiledKernel.AsNotNullCast<VelocityCompiledKernel>(),
-                    CustomGroupSize);
-                if (host is null)
-                {
-                    hostKernelState = -1;
-                    // a measured launch that falls back to Velocity is timed as a Velocity launch; the choice settles on
-                    // Velocity because the host is no longer eligible (ShouldLaunchOnHost)
-                    pendingOnHost = false;
-                    return false;
-                }
-                hostKernel = host;
-                hostKernelState = 1;
+                // a measured launch that falls back to Velocity is timed as a Velocity launch; the choice settles on
+                // Velocity because the host is no longer eligible (ShouldLaunchOnHost)
+                pendingOnHost = false;
+                return false;
             }
             if (isTrial)
             {

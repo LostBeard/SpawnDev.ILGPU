@@ -441,6 +441,7 @@ public class VelocityTests : BackendTestBase
     public async Task AdaptiveHostLaunch_RoundsWithDifferentWorkDoNotMislead() => await RunTest(async accelerator =>
     {
         const int threads = 2048, full = 600_000;
+        ((VelocityAccelerator)accelerator).HostKernelAfterSeconds = 0;      // (the first launch is the first one that measures)
         using var runs = accelerator.Allocate1D<int>(threads);
         using var output = accelerator.Allocate1D<int>(threads);
         var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int>(OneLaneInEightKernel);
@@ -469,8 +470,11 @@ public class VelocityTests : BackendTestBase
     public async Task AdaptiveHostLaunch_DividedLaunchesRunEveryThreadOnce() => await RunTest(async accelerator =>
     {
         int warp = accelerator.WarpSize;
+        // with probes, which divide a launch, too, and with trials from the first launch on (in this order: the accelerator keeps its kernels)
+        foreach (double? after in new double?[] { 1000, 0, null })
         foreach (int threads in new[] { 65, 8 * warp - 1, 8 * warp, 8 * warp + 1, 1003, 4096 })
         {
+            ((VelocityAccelerator)accelerator).HostKernelAfterSeconds = after;
             if (threads <= ((VelocityAccelerator)accelerator).HostLaunchMaxThreads) continue;
             using var runs = accelerator.Allocate1D<int>(threads);
             using var output = accelerator.Allocate1D<int>(threads);
@@ -496,7 +500,7 @@ public class VelocityTests : BackendTestBase
             foreach (var (kernel, group, name) in new[] { ((Delegate)automatic, 1, "automatic groups"), (custom, 5, "groups of 5") })
             {
                 int block = (warp + group - 1) / group * group, trials = ((VelocityKernel)kernel.Target!).Trials.Count;
-                if (trials > 0 != threads >= 8 * block) throw new Exception($"{name}, {threads} threads, blocks of {block}: {trials} trials");
+                if (after != null && trials > 0 != (after == 0 && threads >= 8 * block)) throw new Exception($"{name}, {threads} threads, blocks of {block}, host after {after} s: {trials} trials");
             }
         }
         using var plane = accelerator.Allocate1D<int>(37 * 41);
@@ -534,6 +538,7 @@ public class VelocityTests : BackendTestBase
         var velocityKernel = ((Delegate)kernel).Target as VelocityKernel
             ?? throw new Exception("the launcher delegate's target is not the VelocityKernel");
         if (!velocity.AdaptiveHostLaunches) throw new Exception("AdaptiveHostLaunches is off by default");
+        velocity.HostKernelAfterSeconds = 0;        // (the first launch is the first one that measures)
         if (velocityKernel.WideLaunchesOnHost != null) throw new Exception("a fresh kernel has already chosen a path");
 
         async Task Launch(int round)
