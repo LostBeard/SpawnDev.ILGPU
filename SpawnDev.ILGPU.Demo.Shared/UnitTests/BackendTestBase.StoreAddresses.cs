@@ -57,6 +57,11 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 for (var e = ex; e != null; e = e.InnerException)
                     if (e.Message.Contains("wrote two different elements")) refused = true;
                 if (!refused) throw;
+                // It is reported at a later synchronize, when other kernels can have run: only the name tells which one it was.
+                bool named = false;
+                for (var e = ex; e != null; e = e.InnerException)
+                    if (e.Message.Contains(nameof(StoreAddress_OneSiteManyElementsKernel) + $", {n} threads]")) named = true;
+                if (!named) throw new Exception($"the message does not name the kernel: {ex.Message}");
                 // The refused dispatch must not poison the accelerator: WebGL kept the faulted task in its pending
                 // list, and every later SynchronizeAsync threw this same error again.
                 var input = new int[n];

@@ -238,6 +238,8 @@ function handleMessage(e) {
                 const result = dispatchKernel(msg);
                 self.postMessage(result.message, result.transferList);
             } catch (err) {
+                // The host hears of it at a later synchronize, often behind another kernel: say which one it was.
+                err.message += ' [kernel ' + (msg.kernelName || programNames[msg.programId] || 'program ' + msg.programId) + ', ' + msg.totalVertices + ' threads]';
                 // a failure the canary did not see coming (a compile or link with no log): what led up to it
                 if (recentOps.length > 0 && !err.message.startsWith('WebGL dispatch canary'))
                     err.message += '\nOperations before it, newest last:\n  ' + recentOps.join('\n  ');

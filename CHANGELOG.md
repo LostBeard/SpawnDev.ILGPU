@@ -1,6 +1,11 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## Next version (unreleased)
+
+- WebGL: a launch that fails names its kernel and the number of its threads. The error arrives at a later synchronize, often after other kernels, and gave only the number of the output.
+  Test `StoreAddress_OneSiteManyElements_RunsOrIsRefusedOnWebGL`.
+
 ## 5.4.101 (forks 2.4.57) - 2026-12-27
 
 - **Velocity: up to 15 times faster code for the processor.** A matrix of 16384 x 4096 packed weights times a vector, with kernels of SpawnDev.ILGPU.ML on a Ryzen with 12 logical processors: 2.3 ms instead of 36 (Q8_0) and 2.0 instead of 30 (Q4_0) with a
