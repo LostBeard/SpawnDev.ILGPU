@@ -14,6 +14,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.Intrinsics;
 
 namespace ILGPU.Backends.IL
 {
@@ -28,6 +29,9 @@ namespace ILGPU.Backends.IL
     /// <list type="bullet">
     /// <item>The locals that are used most get the first numbers. An access takes one byte for the
     /// first four, two up to number 255 and four from there on.</item>
+    /// <item>A vector local gets the type that most of its accesses want. Velocity keeps every
+    /// value of 32 bit lanes as a vector of integers, so each operation on floats came with a
+    /// call that changes nothing but the type of its operands, and one for its result.</item>
     /// <item>A value that is stored and loaded again at once, and never after that, stays on
     /// the stack.</item>
     /// <item>A local that nothing uses is not declared.</item>
@@ -192,6 +196,150 @@ namespace ILGPU.Backends.IL
             Add(new(Kind.WriteLine, Operand: message));
 
         /// <summary>
+        /// Returns true for a call like <see cref="Vector256.AsSingle{T}"/>, which changes the
+        /// type of a vector and none of its bits.
+        /// </summary>
+        private static bool IsRetyping(
+            in Instruction instruction,
+            out (Type From, Type To) types)
+        {
+            types = default;
+            if (instruction.Kind != Kind.Call ||
+                instruction.Operand is not MethodInfo { IsStatic: true } method ||
+                !method.Name.StartsWith("As", StringComparison.Ordinal) ||
+                method.DeclaringType != typeof(Vector128) &&
+                method.DeclaringType != typeof(Vector256) &&
+                method.DeclaringType != typeof(Vector512))
+            {
+                return false;
+            }
+            var parameters = method.GetParameters();
+            // As between vectors of different sizes, as in AsVector128(Vector4), is not meant
+            if (parameters.Length != 1 ||
+                !parameters[0].ParameterType.IsGenericType ||
+                !method.ReturnType.IsGenericType ||
+                parameters[0].ParameterType.GetGenericTypeDefinition() !=
+                method.ReturnType.GetGenericTypeDefinition())
+            {
+                return false;
+            }
+            types = (parameters[0].ParameterType, method.ReturnType);
+            return true;
+        }
+
+        /// <summary>
+        /// Gives a vector local the type that most of its accesses want, and leaves out the calls
+        /// that change the type of what was loaded or is to be stored.
+        /// </summary>
+        private void RetypeLocals()
+        {
+            var instructions = body.Instructions;
+            var retyping = new (Type From, Type To)?[instructions.Count];
+            var calls = new Dictionary<(Type From, Type To), Instruction>();
+            for (int i = 0; i < retyping.Length; ++i)
+            {
+                if (!IsRetyping(instructions[i], out var types))
+                    continue;
+                retyping[i] = types;
+                calls[types] = instructions[i];
+            }
+            if (calls.Count < 1)
+                return;
+
+            // The type an access wants: that of the operation behind the change of type
+            Type? Wanted(int i)
+            {
+                var instruction = instructions[i];
+                var type = body.Locals[instruction.Index];
+                if ((LocalOperation)instruction.Integer == LocalOperation.Load)
+                {
+                    return i + 1 < retyping.Length &&
+                        retyping[i + 1] is { } next && next.From == type ? next.To : null;
+                }
+                return i > 0 && retyping[i - 1] is { } last && last.To == type
+                    ? last.From
+                    : null;
+            }
+
+            var accesses = new int[body.Locals.Count];
+            var wishes = new Dictionary<(int Local, Type Type), int>();
+            for (int i = 0; i < retyping.Length; ++i)
+            {
+                var instruction = instructions[i];
+                if (instruction.Kind != Kind.Local)
+                    continue;
+                // Nobody knows what happens behind an address: such a local keeps its type
+                if ((LocalOperation)instruction.Integer == LocalOperation.LoadAddress)
+                    accesses[instruction.Index] = int.MaxValue / 2;
+                ++accesses[instruction.Index];
+                if (Wanted(i) is { } type)
+                {
+                    var wish = (instruction.Index, type);
+                    wishes[wish] = wishes.TryGetValue(wish, out int count) ? count + 1 : 1;
+                }
+            }
+
+            // An access that wants another type needs such a call from then on
+            var newTypes = new Type?[body.Locals.Count];
+            foreach (var ((local, type), count) in wishes)
+            {
+                var oldType = body.Locals[local];
+                if (2L * count > accesses[local] &&
+                    calls.ContainsKey((oldType, type)) &&
+                    calls.ContainsKey((type, oldType)))
+                {
+                    newTypes[local] = type;
+                }
+            }
+
+            // Is this an access to a local with a new type, which is the one it wants?
+            bool Fits(int i, LocalOperation operation) =>
+                i >= 0 && i < retyping.Length &&
+                instructions[i].Kind == Kind.Local &&
+                (LocalOperation)instructions[i].Integer == operation &&
+                newTypes[instructions[i].Index] is { } type &&
+                Wanted(i) == type;
+
+            var result = new List<Instruction>(instructions.Count);
+            void Change(Type from, Type to)
+            {
+                if (from != to)
+                    result.Add(calls[(from, to)]);
+            }
+            for (int i = 0; i < retyping.Length; ++i)
+            {
+                var instruction = instructions[i];
+                if (retyping[i] is { } types)
+                {
+                    Change(
+                        Fits(i - 1, LocalOperation.Load) ? types.To : types.From,
+                        Fits(i + 1, LocalOperation.Store) ? types.From : types.To);
+                }
+                else if (instruction.Kind == Kind.Local &&
+                    newTypes[instruction.Index] is { } newType)
+                {
+                    var oldType = body.Locals[instruction.Index];
+                    var operation = (LocalOperation)instruction.Integer;
+                    bool fits = Fits(i, operation);
+                    if (!fits && operation == LocalOperation.Store)
+                        Change(oldType, newType);
+                    result.Add(instruction);
+                    if (!fits && operation == LocalOperation.Load)
+                        Change(newType, oldType);
+                }
+                else
+                {
+                    result.Add(instruction);
+                }
+            }
+
+            instructions.Clear();
+            instructions.AddRange(result);
+            for (int i = 0; i < newTypes.Length; ++i)
+                body.Locals[i] = newTypes[i] ?? body.Locals[i];
+        }
+
+        /// <summary>
         /// Leaves the values on the stack that are stored, loaded at once and then never again.
         /// </summary>
         private void KeepOnStack()
@@ -292,6 +440,7 @@ namespace ILGPU.Backends.IL
         /// <summary cref="IILEmitter.Finish"/>
         public void Finish()
         {
+            RetypeLocals();
             KeepOnStack();
             var locals = DeclareLocals();
             var labels = new ILLabel[body.NumLabels];
