@@ -316,4 +316,57 @@ public class VelocityMathTests
         double usual = off.Times.Skip(1).Order().ElementAt(4), slowest = on.Times.Skip(2).Order().ElementAt(5);
         if (slowest > 4 * usual + 5) throw new Exception($"With the trials a launch takes {slowest:F1} ms, {usual:F1} ms without");
     }
+
+    // A barrier in a branch only the first warp takes. Its block has enough work to be jumped over without lanes, and must not be: every warp takes part in every barrier
+    static void BarrierInABranchKernel(ArrayView<int> input, ArrayView<int> output, int turns)
+    {
+        var shared = SharedMemory.Allocate<int>(1);
+        int i = Group.IdxX, x = input[i];
+        bool first = i < Warp.WarpSize;
+        if (first)
+        {
+            x = (x * 3 + 1) ^ (x >> 2);
+            x = (x * 5 + 7) ^ (x << 3);
+            x = (x * 9 - i) ^ (x >> 1);
+            Group.Barrier();
+            x += 11;
+        }
+        if (first)
+        {
+            // the others would long be past their barrier
+            for (int k = 0; k < turns; k++) x = x * 1664525 + 1013904223;
+            if (i == 0) shared[0] = x | 1;
+        }
+        Group.Barrier();
+        output[Grid.IdxX * Group.Dimension.X + i] = shared[0];
+    }
+
+    static async Task BarrierInABranch(VelocityDeviceType type)
+    {
+        const int groups = 6, turns = 3_000_000;
+        using var context = Context.Create(builder => builder.Velocity(type));
+        using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+        int group = 4 * accelerator.WarpSize;
+        using var input = accelerator.Allocate1D(Enumerable.Range(5, group).ToArray());
+        using var output = accelerator.Allocate1D<int>(groups * group);
+        accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<int>, int>(BarrierInABranchKernel)(new KernelConfig(groups, group), input.View, output.View, turns);
+        await accelerator.SynchronizeAsync();
+        var got = await output.CopyToHostAsync<int>();
+        int x = 5;
+        unchecked
+        {
+            x = (x * 3 + 1) ^ (x >> 2);
+            x = (x * 5 + 7) ^ (x << 3);
+            x = (x * 9) ^ (x >> 1);
+            x += 11;
+            for (int k = 0; k < turns; k++) x = x * 1664525 + 1013904223;
+        }
+        for (int i = 0; i < got.Length; i++)
+            if (got[i] != (x | 1)) throw new Exception($"thread {i} read {got[i]}, expected {x | 1}: it was past the barrier before the first warp had written");
+    }
+
+    [TestMethod]
+    public Task VelocityKernel_ABarrierInABranch_IsForEveryWarp_Vector128() => BarrierInABranch(VelocityDeviceType.Vector128);
+    [TestMethod]
+    public Task VelocityKernel_ABarrierInABranch_IsForEveryWarp_Vector256() => BarrierInABranch(VelocityDeviceType.Vector256);
 }
