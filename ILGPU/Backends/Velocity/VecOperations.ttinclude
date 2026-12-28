@@ -1740,7 +1740,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining)]
+                    MethodImplOptions.<#= lanesAttribute #>)]
         private static <#= line.Warp #> LoadLine<#= line.Bits #>Lanes(
             <#= warpType32 #> mask,
             long first,
@@ -1779,7 +1779,7 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining)]
+                    MethodImplOptions.<#= lanesAttribute #>)]
         private static void StoreLine<#= line.Bits #>Lanes(
             <#= warpType32 #> mask,
             long first,

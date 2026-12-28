@@ -6606,7 +6606,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining)]
+                    MethodImplOptions.AggressiveInlining)]
         private static Vector128<int> LoadLine8Lanes(
             Vector128<int> mask,
             long first,
@@ -6636,7 +6636,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining)]
+                    MethodImplOptions.AggressiveInlining)]
         private static void StoreLine8Lanes(
             Vector128<int> mask,
             long first,
@@ -6662,7 +6662,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining)]
+                    MethodImplOptions.AggressiveInlining)]
         private static Vector128<int> LoadLine16Lanes(
             Vector128<int> mask,
             long first,
@@ -6691,7 +6691,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining)]
+                    MethodImplOptions.AggressiveInlining)]
         private static void StoreLine16Lanes(
             Vector128<int> mask,
             long first,
@@ -6717,7 +6717,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining)]
+                    MethodImplOptions.AggressiveInlining)]
         private static Vector128<int> LoadLine32Lanes(
             Vector128<int> mask,
             long first,
@@ -6745,7 +6745,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining)]
+                    MethodImplOptions.AggressiveInlining)]
         private static void StoreLine32Lanes(
             Vector128<int> mask,
             long first,
@@ -6771,7 +6771,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining)]
+                    MethodImplOptions.AggressiveInlining)]
         private static (Vector128<long>, Vector128<long>) LoadLine64Lanes(
             Vector128<int> mask,
             long first,
@@ -6800,7 +6800,7 @@ namespace ILGPU.Backends.Velocity.Vec128
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining)]
+                    MethodImplOptions.AggressiveInlining)]
         private static void StoreLine64Lanes(
             Vector128<int> mask,
             long first,
