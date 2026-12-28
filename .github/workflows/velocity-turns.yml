@@ -16,8 +16,8 @@ jobs:
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
     env:
-      COMMITS: ${{ inputs.commits || 'origin/data/velocity-shuffle-before origin/data/velocity-shuffle origin/data/velocity-loop-phis' }}
-      TESTS: ${{ inputs.tests || 'VelocityVectorCodeTests.RowsOfEight_Report_Vector256 VelocityVectorCodeTests.RowsOfEight_Report_Vector128 VelocityVectorCodeTests.LaneSum_Report_Vector256 VelocityVectorCodeTests.LaneSum_Report_Vector128' }}
+      COMMITS: ${{ inputs.commits || 'origin/data/velocity-half-before origin/data/velocity-half' }}
+      TESTS: ${{ inputs.tests || 'VelocityVectorCodeTests.NarrowStore_Report_Vector256' }}
     steps:
     - uses: actions/checkout@v5
       with: { fetch-depth: 0 }
