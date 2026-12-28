@@ -74,9 +74,16 @@ Both help every Velocity kernel, not only those with uniform values.
 
 - 1.2 to 1.4 times are left to the loop by hand. Consecutive addresses (stage 2) can bring that at most.
 - Report tests, best of three: kernels with branches 0.99 to 1.01, sorts 0.95 to 0.99, mathematics 0.97 to 1.03 of the time before.
-- **Open:** the kernel with six barriers got about 7% slower, within its own scatter but in every number. Released so in 5.4.101. It matters: ML keeps such kernels for Q4_K, Q6_K, attention and matrices that do not fit the new layout.
-  Assumed, NOT measured: the scalar locals take this large kernel over the JIT's 512 locals again (point 5), so that it refuses to inline. To find out: count MethodJitInliningFailed "too many locals" in VELGEMV before and after
-  (`_TestStats/velbench/base` and `shapes`), and the locals of the kernel. No refusals in `shapes`: the assumption is wrong, compare the machine code (`DOTNET_JitDisasm`).
+- **The 7% of the kernel with six barriers, measured again** (12-28, Yoda alone, 23 runs of each build by turns, 15 launches a run; 95% range of the ratio by resampling):
+  | | before | with uniform values | ratio |
+  |---|---|---|---|
+  | Q4_0, median of the medians | 132.5 ms | 133.4 | 1.01 (0.96 to 1.05) |
+  | Q4_0, median of the best | 124.1 | 125.7 | 1.01 (0.98 to 1.05) |
+  | Q8_0, median of the medians | 56.7 | 63.3 | 1.12 (1.04 to 1.66) |
+  | Q8_0, median of the best | 53.6 | 54.5 | 1.02 (1.00 to 1.04) |
+  Q4_0 did not get slower. Q8_0 can run as fast as before, but typically takes 61 ms and not 56. Not the JIT: it refuses no kernel in either build (the assumption written here before was wrong).
+- **Larger, and older: Q8_0 with barriers has two speeds, about 56 and about 95 ms, in both builds** (6 of 23 runs before, 11 of 23 now have the slow median; that difference can be chance). Launches of both speeds occur in one run.
+  Cause not known. First suspect: how the warps of a team wait (VelocityGroupBarrier: spin, yield, block) when there are more of them than processors. Look there next; it is worth up to 40%, for every kernel with barriers.
 - `Docs/velocity.md` has times from before the work of 12-27. Measure its two tables again in the same quiet time.
 - Each rule of the analysis was left out once; every one is noticed by a kernel of VelocityUniformValuesTests. The rule for irregular loops never applies: VelocityLoopLatches and SingleEntryLoops leave none.
 
