@@ -19,11 +19,17 @@ jobs:
     - uses: actions/setup-node@v5
       with: { node-version: 22 }
     - run: dotnet --version; dotnet workload install wasm-tools
-    - run: python3 generate.py ${{ matrix.form }}; dotnet publish -c Release -o out > publish.log 2>&1 || { grep -vE "^\s*$|Compiling|->" publish.log | grep -iE "assert|\* |fail|cannot|llvm|error" | cut -c1-600 | sort -u | head -20 | sed "s/^/[report] publish: /"; exit 1; }; tail -2 publish.log
+    - name: publish
+      run: |
+        python3 generate.py ${{ matrix.form }}
+        if ! dotnet publish -c Release -o out > publish.log 2>&1; then
+          grep -iE "assert|\* |fail|cannot|error" publish.log | cut -c1-500 | sort -u | head -20 | sed "s/^/[report] publish says /"; exit 1
+        fi
+        tail -2 publish.log
     - name: wrappers for a View of object
       run: |
-        S=$(find obj -name "dotnet.native*.symbols" | head -1); echo "[report] $(wc -l < "$S") functions, with K7: $(grep "K7" "$S" | grep -v "K7[0-9]" | cut -d: -f2 | cut -c1-150 | head -12 | tr "\n" " ")"
+        S=$(find obj -name "dotnet.native*.symbols" | head -1)
         echo "[report] ${{ matrix.form }}: $(grep -c "delegate_invoke.*View_1_object" "$S") delegate-invoke wrappers for View<object>, $(grep -c "delegate_invoke.*View_1_int" "$S") for View<int>"
-        echo "[report] first: $(grep "View_1_object" "$S" | head -3 | cut -c1-220 | tr '\n' ' ')"
+        echo "[report] with K7: $(grep -E "K7([^0-9]|$)" "$S" | cut -d: -f2 | cut -c1-150 | head -12 | tr "\n" " ")"
     - name: run
       run: cd out/wwwroot && node main.mjs 2>&1 | head -60
