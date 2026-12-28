@@ -1,0 +1,28 @@
+name: Velocity by turns
+
+# Times of tests that print "[report] ... NUMBER ms|us" for several commits, on one machine and by turns: two runs of "Console tests" get different processors.
+on:
+  workflow_dispatch:
+    inputs:
+      commits: { description: "commits or branches, separated by spaces", required: true }
+      tests: { description: "tests, separated by spaces, each in a process of its own", required: true }
+      rounds: { default: '7' }
+  push:
+    branches: [data/velocity-turns]
+jobs:
+  turns:
+    strategy: { fail-fast: false, matrix: { os: [windows-latest, ubuntu-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    env:
+      COMMITS: ${{ inputs.commits || 'origin/data/velocity-shuffle-before origin/data/velocity-shuffle origin/data/velocity-loop-phis' }}
+      TESTS: ${{ inputs.tests || 'VelocityVectorCodeTests.RowsOfEight_Report_Vector256 VelocityVectorCodeTests.RowsOfEight_Report_Vector128 VelocityVectorCodeTests.LaneSum_Report_Vector256 VelocityVectorCodeTests.LaneSum_Report_Vector128' }}
+    steps:
+    - uses: actions/checkout@v5
+      with: { fetch-depth: 0 }
+    - uses: actions/setup-dotnet@v5
+      with: { dotnet-version: 10.0.x }
+    - run: |
+        k=0; for c in $COMMITS; do git worktree add -q --detach ../turn$k $c; (cd ../turn$k && dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly); k=$((k+1)); done
+    - run: python Scripts/ConsoleTests/turns.py ${{ inputs.rounds || 7 }} | tee -a "$GITHUB_STEP_SUMMARY"
