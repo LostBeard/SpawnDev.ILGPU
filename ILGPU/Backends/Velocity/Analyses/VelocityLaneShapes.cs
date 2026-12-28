@@ -109,7 +109,7 @@ namespace ILGPU.Backends.Velocity.Analyses
         /// <summary>
         /// A loop whose lanes can be in different iterations, also when only a loop around it is one.
         /// </summary>
-        private static bool IsIrregular(Loop loop)
+        internal static bool IsIrregular(Loop loop)
         {
             for (var current = loop; current != null; current = current.Parent)
             {

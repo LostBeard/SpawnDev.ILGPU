@@ -382,6 +382,90 @@ public class VelocityUniformValuesTests
 
     #endregion
 
+    #region Loop values without a merge
+
+    // The phis of a loop header are assigned as a whole, also for the lanes that are not in the loop (VelocityCodeGenerator.IsDeadInOtherLanes)
+
+    // lanes leave from the block that turns back: the others' new values must not reach them
+    static void LeaveFromTheLatch(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long s = i; int k = 0;
+        do { s = s * 3 + a[(i + k) & 63]; k++; } while (k < i % 11);
+        o[i] = s * 31 + k;
+    }
+
+    // the same with values that change places, and the old ones used behind the loop
+    static void SwappedAtTheLatch(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long x = i, y = -7, before = 0; int k = 0;
+        do { before = x; long t = x + k; x = y; y = t; k++; } while (k <= (i * 7) % 9);
+        o[i] = x * 1000003 + y * 31 + before;
+    }
+
+    // some lanes come to the loop over one edge and some over another
+    static void TwoWaysIntoTheLoop(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long s; int k;
+        if (i % 3 == 0) { s = 1000 + i; k = 1; goto test; }
+        if (i % 3 == 1) { s = b[i & 31]; k = 0; goto test; }
+        s = -5; k = 2;
+    test:
+        if (k < n + i % 4) { s = s * 5 + a[k & 63]; k++; goto test; }
+        o[i] = s + k;
+    }
+
+    // a loop that other lanes enter in each turn of the outer one: the ones that stay outside keep what they had
+    static void EnteredInTurns(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long s = -i, last = 0;
+        for (int k = 0; k < n; k++)
+        {
+            if ((i + k) % 3 != 0) continue;
+            s = k;
+            for (int j = 0; j < i % 5 + 1; j++) s = s * 7 + a[(j + k) & 63];
+            last = last * 3 + s;
+        }
+        o[i] = s ^ last;
+    }
+
+    // all lanes leave the inner loop together, and not the outer one
+    static void InnerTogetherOuterNot(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long s = 1, last = 0;
+        for (int k = 0; k < i % 6; k++)
+        {
+            last = 0;
+            for (int j = 0; j < n; j++) { s += a[j] * (long)(k + 1); last += s ^ i; }
+        }
+        o[i] = s * 31 + last;
+    }
+
+    // left from the middle, with the values of that turn
+    static void LeftFromTheMiddle(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long s = 0, t = i; int k = 0;
+        for (; k < 40; k++)
+        {
+            s += a[k & 63];
+            if ((s & 7) == i % 8) break;
+            t = t * 3 + s;
+            if (k > i % 13) { t = -t; break; }
+        }
+        o[i] = s * 17 + t * 31 + k;
+    }
+
+    struct Pair { public long Sum; public int Turns; }
+
+    // a structure as loop value
+    static void StructureInALoop(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        Pair p = default; p.Sum = i;
+        while (p.Turns < i % 10) p = new Pair { Sum = p.Sum * 3 + a[p.Turns], Turns = p.Turns + 1 };
+        o[i] = p.Sum * 31 + p.Turns;
+    }
+
+    #endregion
+
     static readonly (string Name, Kernel Kernel)[] Kernels =
     {
         (nameof(ChosenByLane), ChosenByLane),
@@ -402,6 +486,13 @@ public class VelocityUniformValuesTests
         (nameof(Operations32), Operations32),
         (nameof(Operations64), Operations64),
         (nameof(Loads), Loads),
+        (nameof(LeaveFromTheLatch), LeaveFromTheLatch),
+        (nameof(SwappedAtTheLatch), SwappedAtTheLatch),
+        (nameof(TwoWaysIntoTheLoop), TwoWaysIntoTheLoop),
+        (nameof(EnteredInTurns), EnteredInTurns),
+        (nameof(InnerTogetherOuterNot), InnerTogetherOuterNot),
+        (nameof(LeftFromTheMiddle), LeftFromTheMiddle),
+        (nameof(StructureInALoop), StructureInALoop),
     };
 
     static (int[] A, long[] B) Input()

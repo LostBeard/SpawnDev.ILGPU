@@ -625,6 +625,12 @@ namespace ILGPU.Backends.Velocity
                 // Move contents while merging our information (into the phi's own
                 // local, not its exit local)
                 var phiLocal = locals[phiValue];
+                if (IsDeadInOtherLanes(target))
+                {
+                    Emitter.Emit(LocalOperation.Load, sourceLocal);
+                    Emitter.Emit(LocalOperation.Store, phiLocal);
+                    continue;
+                }
                 var intermediateTempLocal = EmitMerge(phiValue,
                     () =>
                     {
@@ -659,6 +665,45 @@ namespace ILGPU.Backends.Velocity
                 }
 #endif
             }
+        }
+
+        /// <summary>
+        /// Returns true if no lane that does not take the edge from the current block to
+        /// <paramref name="target"/> reads the old value of a phi of the target again: the
+        /// phi can be assigned as a whole then, without a merge.
+        /// </summary>
+        /// <remarks>
+        /// This holds for the header of a loop. Inside of the loop only its lanes read the
+        /// phi, and behind the loop every lane reads the exit local, which got the lane's
+        /// value when it left (CollectLoopLiveOuts).
+        /// - Over the back edge come all lanes that are still in the loop, together: it has
+        ///   one header and one latch. The others have left it. But if some lanes leave from
+        ///   the latch itself while others turn back, the ones that leave still need the
+        ///   phi for their own edge.
+        /// - No lane enters a loop before the last one has left it. If all of them enter
+        ///   over one edge, nobody in the loop has a value yet. With a second edge the
+        ///   lanes of the first one have.
+        /// </remarks>
+        private bool IsDeadInOtherLanes(BasicBlock target)
+        {
+            var source = currentBlock.AsNotNull();
+            if (!masks.IsHeader(target, out var loop) ||
+                VelocityLaneShapes.IsIrregular(loop))
+            {
+                return false;
+            }
+            if (loop.Contains(source))
+            {
+                return source.Successors.Length < 2 ||
+                    source.Terminator is IfBranch && shapes.IsUniformBranch(source);
+            }
+            int entries = 0;
+            foreach (var predecessor in target.Predecessors)
+            {
+                if (!loop.Contains(predecessor))
+                    ++entries;
+            }
+            return entries == 1;
         }
 
         /// <summary>
