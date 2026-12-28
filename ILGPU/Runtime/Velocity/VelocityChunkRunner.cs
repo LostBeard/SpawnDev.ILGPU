@@ -48,6 +48,12 @@ namespace ILGPU.Runtime.Velocity
         /// </summary>
         private static readonly long SpinTicks = Stopwatch.Frequency / 10_000;
 
+        /// <summary>
+        /// How long the caller looks for the end of a launch that has a worker for every processor: one of them needs the
+        /// processor the caller is on.
+        /// </summary>
+        private static readonly long ShortSpinTicks = Stopwatch.Frequency / 100_000;
+
         #region Nested types
 
         private sealed class Worker
@@ -133,9 +139,12 @@ namespace ILGPU.Runtime.Velocity
         private void WaitForEnd(Launch launch)
         {
             long start = Stopwatch.GetTimestamp();
+            long spinTicks = launch.MaxWorkers < Environment.ProcessorCount
+                ? SpinTicks
+                : ShortSpinTicks;
             for (int i = 0; Volatile.Read(ref launch.Remaining) > 0; ++i)
             {
-                if (Stopwatch.GetTimestamp() - start < SpinTicks)
+                if (Stopwatch.GetTimestamp() - start < spinTicks)
                 {
                     Pause(i);
                     continue;
