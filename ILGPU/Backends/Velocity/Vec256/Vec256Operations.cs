@@ -8345,6 +8345,13 @@ namespace ILGPU.Backends.Velocity.Vec256
         {
             if (inLine != 0 && !Vector256.EqualsAny(mask, Vector256<int>.Zero))
                 return Vector256.Load((int*)first);
+            // (no call: with one in a loop, the JIT keeps the loop's vectors in memory)
+            if (Avx2.IsSupported)
+            {
+                return inLine != 0
+                    ? Avx2.MaskLoad((int*)first, mask)
+                    : Avx2.GatherMaskVector256(Vector256<int>.Zero, (int*)first, laneOffsets, mask, 4);
+            }
             return LoadLine32Lanes(mask, first, laneOffsets);
         }
 
@@ -8399,6 +8406,13 @@ namespace ILGPU.Backends.Velocity.Vec256
         {
             if (inLine != 0 && !Vector256.EqualsAny(mask, Vector256<int>.Zero))
                 return (Vector256.Load((long*)first), Vector256.Load((long*)first + 4));
+            // (no call: with one in a loop, the JIT keeps the loop's vectors in memory)
+            if (Avx2.IsSupported)
+            {
+                return inLine != 0
+                    ? (Avx2.MaskLoad((long*)first, Vector256.WidenLower(mask)), Avx2.MaskLoad((long*)first + 4, Vector256.WidenUpper(mask)))
+                    : (Avx2.GatherMaskVector256(Vector256<long>.Zero, (long*)first, laneOffsets.GetLower(), Vector256.WidenLower(mask), 8), Avx2.GatherMaskVector256(Vector256<long>.Zero, (long*)first, laneOffsets.GetUpper(), Vector256.WidenUpper(mask), 8));
+            }
             return LoadLine64Lanes(mask, first, laneOffsets);
         }
 

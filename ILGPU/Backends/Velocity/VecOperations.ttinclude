@@ -1736,6 +1736,15 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         {
             if (<#= line.LoadIf #>inLine != 0 && !<#= vecName #>.EqualsAny(mask, <#= vecName #><int>.Zero))
                 return <#= line.Load #>;
+<#      if (vecBits == 256 && line.Bits >= 32) { #>
+            // (no call: with one in a loop, the JIT keeps the loop's vectors in memory)
+            if (Avx2.IsSupported)
+            {
+                return inLine != 0
+                    ? <#= line.Bits == 32 ? "Avx2.MaskLoad((int*)first, mask)" : "(Avx2.MaskLoad((long*)first, Vector256.WidenLower(mask)), Avx2.MaskLoad((long*)first + 4, Vector256.WidenUpper(mask)))" #>
+                    : <#= line.Bits == 32 ? "Avx2.GatherMaskVector256(Vector256<int>.Zero, (int*)first, laneOffsets, mask, 4)" : "(Avx2.GatherMaskVector256(Vector256<long>.Zero, (long*)first, laneOffsets.GetLower(), Vector256.WidenLower(mask), 8), Avx2.GatherMaskVector256(Vector256<long>.Zero, (long*)first, laneOffsets.GetUpper(), Vector256.WidenUpper(mask), 8))" #>;
+            }
+<#      } #>
             return LoadLine<#= line.Bits #>Lanes(mask, first, laneOffsets);
         }
 
