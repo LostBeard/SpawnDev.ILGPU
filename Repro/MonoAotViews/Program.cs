@@ -2,314 +2,316 @@ using System;
 using System.Runtime.CompilerServices;
 
 struct View<T> where T : unmanaged { public int Length; public long Offset; }
-struct K0 { }
-struct K1 { }
-struct K2 { }
-struct K3 { }
-struct K4 { }
-struct K5 { }
-struct K6 { }
-struct K7 { }
-struct K8 { }
-struct K9 { }
-struct K10 { }
-struct K11 { }
-struct K12 { }
-struct K13 { }
-struct K14 { }
-struct K15 { }
-struct K16 { }
-struct K17 { }
-struct K18 { }
-struct K19 { }
-struct K20 { }
-struct K21 { }
-struct K22 { }
-struct K23 { }
-struct K24 { }
-struct K25 { }
-struct K26 { }
-struct K27 { }
-struct K28 { }
-struct K29 { }
-struct K30 { }
-struct K31 { }
-struct K32 { }
-struct K33 { }
-struct K34 { }
-struct K35 { }
-struct K36 { }
-struct K37 { }
-struct K38 { }
-struct K39 { }
-struct K40 { }
-struct K41 { }
-struct K42 { }
-struct K43 { }
-struct K44 { }
-struct K45 { }
-struct K46 { }
-struct K47 { }
-struct K48 { }
-struct K49 { }
-struct K50 { }
-struct K51 { }
-struct K52 { }
-struct K53 { }
-struct K54 { }
-struct K55 { }
-struct K56 { }
-struct K57 { }
-struct K58 { }
-struct K59 { }
-struct K60 { }
-struct K61 { }
-struct K62 { }
-struct K63 { }
-struct K64 { }
-struct K65 { }
-struct K66 { }
-struct K67 { }
-struct K68 { }
-struct K69 { }
-struct K70 { }
-struct K71 { }
-struct K72 { }
-struct K73 { }
-struct K74 { }
-struct K75 { }
-struct K76 { }
-struct K77 { }
-struct K78 { }
-struct K79 { }
-struct K80 { }
-struct K81 { }
-struct K82 { }
-struct K83 { }
-struct K84 { }
-struct K85 { }
-struct K86 { }
-struct K87 { }
-struct K88 { }
-struct K89 { }
-struct K90 { }
-struct K91 { }
-struct K92 { }
-struct K93 { }
-struct K94 { }
-struct K95 { }
-struct K96 { }
-struct K97 { }
-struct K98 { }
-struct K99 { }
-struct K100 { }
-struct K101 { }
-struct K102 { }
-struct K103 { }
-struct K104 { }
-struct K105 { }
-struct K106 { }
-struct K107 { }
-struct K108 { }
-struct K109 { }
-struct K110 { }
-struct K111 { }
-struct K112 { }
-struct K113 { }
-struct K114 { }
-struct K115 { }
-struct K116 { }
-struct K117 { }
-struct K118 { }
-struct K119 { }
-struct K120 { }
-struct K121 { }
-struct K122 { }
-struct K123 { }
-struct K124 { }
-struct K125 { }
-struct K126 { }
-struct K127 { }
-struct K128 { }
-struct K129 { }
-struct K130 { }
-struct K131 { }
-struct K132 { }
-struct K133 { }
-struct K134 { }
-struct K135 { }
-struct K136 { }
-struct K137 { }
-struct K138 { }
-struct K139 { }
-struct K140 { }
-struct K141 { }
-struct K142 { }
-struct K143 { }
-struct K144 { }
-struct K145 { }
-struct K146 { }
-struct K147 { }
-struct K148 { }
-struct K149 { }
-struct K150 { }
-struct K151 { }
-struct K152 { }
-struct K153 { }
-struct K154 { }
-struct K155 { }
-struct K156 { }
-struct K157 { }
-struct K158 { }
-struct K159 { }
-struct K160 { }
-struct K161 { }
-struct K162 { }
-struct K163 { }
-struct K164 { }
-struct K165 { }
-struct K166 { }
-struct K167 { }
-struct K168 { }
-struct K169 { }
-struct K170 { }
-struct K171 { }
-struct K172 { }
-struct K173 { }
-struct K174 { }
-struct K175 { }
-struct K176 { }
-struct K177 { }
-struct K178 { }
-struct K179 { }
-struct K180 { }
-struct K181 { }
-struct K182 { }
-struct K183 { }
-struct K184 { }
-struct K185 { }
-struct K186 { }
-struct K187 { }
-struct K188 { }
-struct K189 { }
-struct K190 { }
-struct K191 { }
-struct K192 { }
-struct K193 { }
-struct K194 { }
-struct K195 { }
-struct K196 { }
-struct K197 { }
-struct K198 { }
-struct K199 { }
-struct K200 { }
-struct K201 { }
-struct K202 { }
-struct K203 { }
-struct K204 { }
-struct K205 { }
-struct K206 { }
-struct K207 { }
-struct K208 { }
-struct K209 { }
-struct K210 { }
-struct K211 { }
-struct K212 { }
-struct K213 { }
-struct K214 { }
-struct K215 { }
-struct K216 { }
-struct K217 { }
-struct K218 { }
-struct K219 { }
-struct K220 { }
-struct K221 { }
-struct K222 { }
-struct K223 { }
-struct K224 { }
-struct K225 { }
-struct K226 { }
-struct K227 { }
-struct K228 { }
-struct K229 { }
-struct K230 { }
-struct K231 { }
-struct K232 { }
-struct K233 { }
-struct K234 { }
-struct K235 { }
-struct K236 { }
-struct K237 { }
-struct K238 { }
-struct K239 { }
-struct K240 { }
-struct K241 { }
-struct K242 { }
-struct K243 { }
-struct K244 { }
-struct K245 { }
-struct K246 { }
-struct K247 { }
-struct K248 { }
-struct K249 { }
-struct K250 { }
-struct K251 { }
-struct K252 { }
-struct K253 { }
-struct K254 { }
-struct K255 { }
-struct K256 { }
-struct K257 { }
-struct K258 { }
-struct K259 { }
-struct K260 { }
-struct K261 { }
-struct K262 { }
-struct K263 { }
-struct K264 { }
-struct K265 { }
-struct K266 { }
-struct K267 { }
-struct K268 { }
-struct K269 { }
-struct K270 { }
-struct K271 { }
-struct K272 { }
-struct K273 { }
-struct K274 { }
-struct K275 { }
-struct K276 { }
-struct K277 { }
-struct K278 { }
-struct K279 { }
-struct K280 { }
-struct K281 { }
-struct K282 { }
-struct K283 { }
-struct K284 { }
-struct K285 { }
-struct K286 { }
-struct K287 { }
-struct K288 { }
-struct K289 { }
-struct K290 { }
-struct K291 { }
-struct K292 { }
-struct K293 { }
-struct K294 { }
-struct K295 { }
-struct K296 { }
-struct K297 { }
-struct K298 { }
-struct K299 { }
+struct K0 { public int Value; }
+struct K1 { public int Value; }
+struct K2 { public int Value; }
+struct K3 { public int Value; }
+struct K4 { public int Value; }
+struct K5 { public int Value; }
+struct K6 { public int Value; }
+struct K7 { public int Value; }
+struct K8 { public int Value; }
+struct K9 { public int Value; }
+struct K10 { public int Value; }
+struct K11 { public int Value; }
+struct K12 { public int Value; }
+struct K13 { public int Value; }
+struct K14 { public int Value; }
+struct K15 { public int Value; }
+struct K16 { public int Value; }
+struct K17 { public int Value; }
+struct K18 { public int Value; }
+struct K19 { public int Value; }
+struct K20 { public int Value; }
+struct K21 { public int Value; }
+struct K22 { public int Value; }
+struct K23 { public int Value; }
+struct K24 { public int Value; }
+struct K25 { public int Value; }
+struct K26 { public int Value; }
+struct K27 { public int Value; }
+struct K28 { public int Value; }
+struct K29 { public int Value; }
+struct K30 { public int Value; }
+struct K31 { public int Value; }
+struct K32 { public int Value; }
+struct K33 { public int Value; }
+struct K34 { public int Value; }
+struct K35 { public int Value; }
+struct K36 { public int Value; }
+struct K37 { public int Value; }
+struct K38 { public int Value; }
+struct K39 { public int Value; }
+struct K40 { public int Value; }
+struct K41 { public int Value; }
+struct K42 { public int Value; }
+struct K43 { public int Value; }
+struct K44 { public int Value; }
+struct K45 { public int Value; }
+struct K46 { public int Value; }
+struct K47 { public int Value; }
+struct K48 { public int Value; }
+struct K49 { public int Value; }
+struct K50 { public int Value; }
+struct K51 { public int Value; }
+struct K52 { public int Value; }
+struct K53 { public int Value; }
+struct K54 { public int Value; }
+struct K55 { public int Value; }
+struct K56 { public int Value; }
+struct K57 { public int Value; }
+struct K58 { public int Value; }
+struct K59 { public int Value; }
+struct K60 { public int Value; }
+struct K61 { public int Value; }
+struct K62 { public int Value; }
+struct K63 { public int Value; }
+struct K64 { public int Value; }
+struct K65 { public int Value; }
+struct K66 { public int Value; }
+struct K67 { public int Value; }
+struct K68 { public int Value; }
+struct K69 { public int Value; }
+struct K70 { public int Value; }
+struct K71 { public int Value; }
+struct K72 { public int Value; }
+struct K73 { public int Value; }
+struct K74 { public int Value; }
+struct K75 { public int Value; }
+struct K76 { public int Value; }
+struct K77 { public int Value; }
+struct K78 { public int Value; }
+struct K79 { public int Value; }
+struct K80 { public int Value; }
+struct K81 { public int Value; }
+struct K82 { public int Value; }
+struct K83 { public int Value; }
+struct K84 { public int Value; }
+struct K85 { public int Value; }
+struct K86 { public int Value; }
+struct K87 { public int Value; }
+struct K88 { public int Value; }
+struct K89 { public int Value; }
+struct K90 { public int Value; }
+struct K91 { public int Value; }
+struct K92 { public int Value; }
+struct K93 { public int Value; }
+struct K94 { public int Value; }
+struct K95 { public int Value; }
+struct K96 { public int Value; }
+struct K97 { public int Value; }
+struct K98 { public int Value; }
+struct K99 { public int Value; }
+struct K100 { public int Value; }
+struct K101 { public int Value; }
+struct K102 { public int Value; }
+struct K103 { public int Value; }
+struct K104 { public int Value; }
+struct K105 { public int Value; }
+struct K106 { public int Value; }
+struct K107 { public int Value; }
+struct K108 { public int Value; }
+struct K109 { public int Value; }
+struct K110 { public int Value; }
+struct K111 { public int Value; }
+struct K112 { public int Value; }
+struct K113 { public int Value; }
+struct K114 { public int Value; }
+struct K115 { public int Value; }
+struct K116 { public int Value; }
+struct K117 { public int Value; }
+struct K118 { public int Value; }
+struct K119 { public int Value; }
+struct K120 { public int Value; }
+struct K121 { public int Value; }
+struct K122 { public int Value; }
+struct K123 { public int Value; }
+struct K124 { public int Value; }
+struct K125 { public int Value; }
+struct K126 { public int Value; }
+struct K127 { public int Value; }
+struct K128 { public int Value; }
+struct K129 { public int Value; }
+struct K130 { public int Value; }
+struct K131 { public int Value; }
+struct K132 { public int Value; }
+struct K133 { public int Value; }
+struct K134 { public int Value; }
+struct K135 { public int Value; }
+struct K136 { public int Value; }
+struct K137 { public int Value; }
+struct K138 { public int Value; }
+struct K139 { public int Value; }
+struct K140 { public int Value; }
+struct K141 { public int Value; }
+struct K142 { public int Value; }
+struct K143 { public int Value; }
+struct K144 { public int Value; }
+struct K145 { public int Value; }
+struct K146 { public int Value; }
+struct K147 { public int Value; }
+struct K148 { public int Value; }
+struct K149 { public int Value; }
+struct K150 { public int Value; }
+struct K151 { public int Value; }
+struct K152 { public int Value; }
+struct K153 { public int Value; }
+struct K154 { public int Value; }
+struct K155 { public int Value; }
+struct K156 { public int Value; }
+struct K157 { public int Value; }
+struct K158 { public int Value; }
+struct K159 { public int Value; }
+struct K160 { public int Value; }
+struct K161 { public int Value; }
+struct K162 { public int Value; }
+struct K163 { public int Value; }
+struct K164 { public int Value; }
+struct K165 { public int Value; }
+struct K166 { public int Value; }
+struct K167 { public int Value; }
+struct K168 { public int Value; }
+struct K169 { public int Value; }
+struct K170 { public int Value; }
+struct K171 { public int Value; }
+struct K172 { public int Value; }
+struct K173 { public int Value; }
+struct K174 { public int Value; }
+struct K175 { public int Value; }
+struct K176 { public int Value; }
+struct K177 { public int Value; }
+struct K178 { public int Value; }
+struct K179 { public int Value; }
+struct K180 { public int Value; }
+struct K181 { public int Value; }
+struct K182 { public int Value; }
+struct K183 { public int Value; }
+struct K184 { public int Value; }
+struct K185 { public int Value; }
+struct K186 { public int Value; }
+struct K187 { public int Value; }
+struct K188 { public int Value; }
+struct K189 { public int Value; }
+struct K190 { public int Value; }
+struct K191 { public int Value; }
+struct K192 { public int Value; }
+struct K193 { public int Value; }
+struct K194 { public int Value; }
+struct K195 { public int Value; }
+struct K196 { public int Value; }
+struct K197 { public int Value; }
+struct K198 { public int Value; }
+struct K199 { public int Value; }
+struct K200 { public int Value; }
+struct K201 { public int Value; }
+struct K202 { public int Value; }
+struct K203 { public int Value; }
+struct K204 { public int Value; }
+struct K205 { public int Value; }
+struct K206 { public int Value; }
+struct K207 { public int Value; }
+struct K208 { public int Value; }
+struct K209 { public int Value; }
+struct K210 { public int Value; }
+struct K211 { public int Value; }
+struct K212 { public int Value; }
+struct K213 { public int Value; }
+struct K214 { public int Value; }
+struct K215 { public int Value; }
+struct K216 { public int Value; }
+struct K217 { public int Value; }
+struct K218 { public int Value; }
+struct K219 { public int Value; }
+struct K220 { public int Value; }
+struct K221 { public int Value; }
+struct K222 { public int Value; }
+struct K223 { public int Value; }
+struct K224 { public int Value; }
+struct K225 { public int Value; }
+struct K226 { public int Value; }
+struct K227 { public int Value; }
+struct K228 { public int Value; }
+struct K229 { public int Value; }
+struct K230 { public int Value; }
+struct K231 { public int Value; }
+struct K232 { public int Value; }
+struct K233 { public int Value; }
+struct K234 { public int Value; }
+struct K235 { public int Value; }
+struct K236 { public int Value; }
+struct K237 { public int Value; }
+struct K238 { public int Value; }
+struct K239 { public int Value; }
+struct K240 { public int Value; }
+struct K241 { public int Value; }
+struct K242 { public int Value; }
+struct K243 { public int Value; }
+struct K244 { public int Value; }
+struct K245 { public int Value; }
+struct K246 { public int Value; }
+struct K247 { public int Value; }
+struct K248 { public int Value; }
+struct K249 { public int Value; }
+struct K250 { public int Value; }
+struct K251 { public int Value; }
+struct K252 { public int Value; }
+struct K253 { public int Value; }
+struct K254 { public int Value; }
+struct K255 { public int Value; }
+struct K256 { public int Value; }
+struct K257 { public int Value; }
+struct K258 { public int Value; }
+struct K259 { public int Value; }
+struct K260 { public int Value; }
+struct K261 { public int Value; }
+struct K262 { public int Value; }
+struct K263 { public int Value; }
+struct K264 { public int Value; }
+struct K265 { public int Value; }
+struct K266 { public int Value; }
+struct K267 { public int Value; }
+struct K268 { public int Value; }
+struct K269 { public int Value; }
+struct K270 { public int Value; }
+struct K271 { public int Value; }
+struct K272 { public int Value; }
+struct K273 { public int Value; }
+struct K274 { public int Value; }
+struct K275 { public int Value; }
+struct K276 { public int Value; }
+struct K277 { public int Value; }
+struct K278 { public int Value; }
+struct K279 { public int Value; }
+struct K280 { public int Value; }
+struct K281 { public int Value; }
+struct K282 { public int Value; }
+struct K283 { public int Value; }
+struct K284 { public int Value; }
+struct K285 { public int Value; }
+struct K286 { public int Value; }
+struct K287 { public int Value; }
+struct K288 { public int Value; }
+struct K289 { public int Value; }
+struct K290 { public int Value; }
+struct K291 { public int Value; }
+struct K292 { public int Value; }
+struct K293 { public int Value; }
+struct K294 { public int Value; }
+struct K295 { public int Value; }
+struct K296 { public int Value; }
+struct K297 { public int Value; }
+struct K298 { public int Value; }
+struct K299 { public int Value; }
+
 static class Calls
 {
     public static int Count;
     [MethodImpl(MethodImplOptions.NoInlining)] static void Done<T, K>(int i, View<T> v, K k) where T : unmanaged where K : struct => Count += i;
+    [MethodImpl(MethodImplOptions.NoInlining)] static object Load<T, K>() where T : unmanaged where K : struct => (Action<int, View<T>, K>)Done<T, K>;
     [MethodImpl(MethodImplOptions.NoInlining)] public static void Call<T, K>() where T : unmanaged where K : struct
     {
-        Action<int, View<T>, K> d = Done<T, K>;
-        d(1, default, default);
+        object kernel = Load<T, K>();
+        ((Action<int, View<T>, K>)kernel)(1, default, default);
     }
 }
 
