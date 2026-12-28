@@ -7,8 +7,6 @@ on:
       commits: { description: "commits or branches, separated by spaces", required: true }
       tests: { description: "tests, separated by spaces, each in a process of its own", required: true }
       rounds: { default: '7' }
-  push:
-    branches: [data/velocity-turns]
 jobs:
   turns:
     strategy: { fail-fast: false, matrix: { os: [windows-latest, ubuntu-latest] } }
@@ -16,8 +14,8 @@ jobs:
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
     env:
-      COMMITS: ${{ inputs.commits || 'origin/data/velocity-half-before origin/data/velocity-half' }}
-      TESTS: ${{ inputs.tests || 'VelocityVectorCodeTests.NarrowStore_Report_Vector256' }}
+      COMMITS: ${{ inputs.commits }}
+      TESTS: ${{ inputs.tests }}
     steps:
     - uses: actions/checkout@v5
       with: { fetch-depth: 0 }
@@ -25,4 +23,4 @@ jobs:
       with: { dotnet-version: 10.0.x }
     - run: |
         k=0; for c in $COMMITS; do git worktree add -q --detach ../turn$k $c; (cd ../turn$k && dotnet build SpawnDev.ILGPU.DemoConsole -c Release --nologo -v q -clp:ErrorsOnly); k=$((k+1)); done
-    - run: python Scripts/ConsoleTests/turns.py ${{ inputs.rounds || 7 }} | tee -a "$GITHUB_STEP_SUMMARY"
+    - run: python Scripts/ConsoleTests/turns.py ${{ inputs.rounds }} | tee -a "$GITHUB_STEP_SUMMARY"
