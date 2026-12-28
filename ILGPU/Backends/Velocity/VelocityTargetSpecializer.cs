@@ -247,6 +247,18 @@ namespace ILGPU.Backends.Velocity
         public abstract void LoadWarpSize64<TILEmitter>(TILEmitter emitter)
             where TILEmitter : struct, IILEmitter;
 
+        /// <summary>
+        /// Takes the integer of the first lane out of a vector of 32-bit lanes.
+        /// </summary>
+        public abstract void FirstLane32<TILEmitter>(TILEmitter emitter)
+            where TILEmitter : struct, IILEmitter;
+
+        /// <summary>
+        /// Takes the integer of the first lane out of a vector of 64-bit lanes.
+        /// </summary>
+        public abstract void FirstLane64<TILEmitter>(TILEmitter emitter)
+            where TILEmitter : struct, IILEmitter;
+
         public abstract void ConvertBoolScalar<TILEmitter>(TILEmitter emitter, bool value)
             where TILEmitter : struct, IILEmitter;
 

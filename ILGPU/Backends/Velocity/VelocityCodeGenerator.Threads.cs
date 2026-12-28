@@ -137,6 +137,15 @@ namespace ILGPU.Backends.Velocity
         /// </summary>
         protected void EmitGridIndex(DeviceConstantDimension3D dimension)
         {
+            EmitGridIndexScalar(dimension);
+            Specializer.ConvertScalarTo32(Emitter, VelocityWarpOperationMode.I);
+        }
+
+        /// <summary>
+        /// Emits the index of the current group, which all lanes have in common.
+        /// </summary>
+        protected void EmitGridIndexScalar(DeviceConstantDimension3D dimension)
+        {
             // The linear number of the group
             LoadGlobalIndexScalar();
             LoadGroupDimScalar();
@@ -161,7 +170,6 @@ namespace ILGPU.Backends.Velocity
                     Emitter.Emit(OpCodes.Div);
                     break;
             }
-            Specializer.ConvertScalarTo32(Emitter, VelocityWarpOperationMode.I);
         }
 
         /// <summary>

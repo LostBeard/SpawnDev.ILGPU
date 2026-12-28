@@ -54,7 +54,7 @@ namespace ILGPU.Backends.Velocity
             in GeneratorArgs args,
             Method method,
             Allocas allocas)
-            : base(args, method, allocas)
+            : base(args, method, allocas, args.EntryPoint.KernelIndexParameterOffset)
         {
             EntryPoint = args.EntryPoint;
             ParametersType = args.Module.ParametersType;

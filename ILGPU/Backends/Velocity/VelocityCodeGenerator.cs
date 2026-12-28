@@ -164,7 +164,8 @@ namespace ILGPU.Backends.Velocity
         protected VelocityCodeGenerator(
             in GeneratorArgs args,
             Method method,
-            Allocas allocas)
+            Allocas allocas,
+            int firstUniformParameter)
         {
             Module = args.Module;
             Specializer = args.Specializer;
@@ -187,6 +188,12 @@ namespace ILGPU.Backends.Velocity
 
             // Create a new vector masks analysis instance
             masks = new(method.Blocks, Emitter, Specializer);
+
+            // Determine all values that are the same in every lane
+            shapes = new(
+                method.Blocks,
+                masks.Loops,
+                parameter => parameter.Index >= firstUniformParameter);
 
             // Determine all phi bindings
             phiBindings = PhiBindings.Create(
@@ -359,7 +366,12 @@ namespace ILGPU.Backends.Velocity
 
             // Init all possible phi values
             foreach (var phiValue in phiBindings.PhiValues)
-                Emitter.LoadNull(GetLocal(phiValue));
+            {
+                if (scalarLocals.TryGetValue(phiValue, out var scalar))
+                    Emitter.LoadNull(scalar);
+                if (locals.TryGetValue(phiValue, out var vector))
+                    Emitter.LoadNull(vector);
+            }
 
             // Locals for the values that leave their loops
             CollectLoopLiveOuts();
@@ -388,12 +400,14 @@ namespace ILGPU.Backends.Velocity
                 int position = 0;
                 foreach (var value in block)
                 {
-                    this.GenerateCodeFor(value);
+                    if (!TryGenerateUniform(value))
+                        this.GenerateCodeFor(value);
                     ReleaseBlockLocals(position++);
                 }
 
                 // Reset all intermediate phis
                 intermediatePhis.Clear();
+                intermediateScalars.Clear();
 
                 // Build terminator
                 this.GenerateCodeFor(block.Terminator.AsNotNull());
@@ -563,6 +577,17 @@ namespace ILGPU.Backends.Velocity
                 if (phiValue.BasicBlock != target)
                     continue;
 
+                // The same argument for all lanes
+                if (shapes.IsUniform(phiValue))
+                {
+                    BindUniformPhi(
+                        phiValue,
+                        value,
+                        bindings.IsIntermediate(phiValue),
+                        passMask);
+                    continue;
+                }
+
                 // Check for an intermediate phi value
                 if (bindings.IsIntermediate(phiValue))
                 {
@@ -627,8 +652,6 @@ namespace ILGPU.Backends.Velocity
         /// <returns>The loaded variable.</returns>
         private ILLocal GetLocal(Value value)
         {
-            // Load the local
-            value.Assert(locals.ContainsKey(value));
             // After its loop, a value of the loop is each lane's value at the time the
             // lane left (see CollectLoopLiveOuts)
             if (currentBlock != null &&
@@ -637,7 +660,16 @@ namespace ILGPU.Backends.Velocity
             {
                 return exit.Local;
             }
-            return locals[value];
+            if (locals.TryGetValue(value, out var local))
+                return local;
+
+            // A uniform value without a vector (see NeedsVector)
+            value.Assert(value is PrimitiveValue || scalarLocals.ContainsKey(value));
+            local = DeclareVectorizedTemporary(value.Type);
+            LoadScalar(value);
+            Broadcast(value);
+            Emitter.Emit(LocalOperation.Store, local);
+            return local;
         }
 
         /// <summary>
@@ -691,6 +723,14 @@ namespace ILGPU.Backends.Velocity
         /// <param name="phiValue">The phi value to declare.</param>
         public void Declare(PhiValue phiValue)
         {
+            if (EmitsScalar(phiValue))
+            {
+                scalarLocals.Add(
+                    phiValue,
+                    Emitter.DeclareLocal(GetScalarType(phiValue.PhiType).AsNotNull()));
+                if (!NeedsVector(phiValue))
+                    return;
+            }
             var local = DeclareVectorizedTemporary(phiValue.PhiType);
             locals.Add(phiValue, local);
         }
@@ -717,7 +757,7 @@ namespace ILGPU.Backends.Velocity
                 return;
             }
 
-            var local = DeclareValueLocal(value);
+            var local = DeclareValueLocal(value, GetVectorizedType(value.Type));
             locals.Add(value, local);
             Emitter.Emit(LocalOperation.Store, local);
         }
@@ -783,6 +823,11 @@ namespace ILGPU.Backends.Velocity
                 return;
             foreach (var value in released)
             {
+                if (scalarLocals.TryGetValue(value, out var scalar) &&
+                    blockLocalHolders.Remove(scalar.Index))
+                {
+                    freeBlockLocals[scalar.VariableType].Push(scalar);
+                }
                 // Not stored, or not holding a shared local (a local of its own, a shared
                 // null, an alias of a value living past the block)
                 if (!locals.TryGetValue(value, out var local) ||
@@ -805,9 +850,8 @@ namespace ILGPU.Backends.Velocity
         /// of the value is in its own block (<see cref="BeginBlockLocals"/>), otherwise a
         /// local of its own.
         /// </summary>
-        private ILLocal DeclareValueLocal(Value value)
+        private ILLocal DeclareValueLocal(Value value, Type type)
         {
-            var type = GetVectorizedType(value.Type);
             if (currentBlock == null || value.BasicBlock != currentBlock ||
                 !blockLocalLastUse.ContainsKey(value))
             {

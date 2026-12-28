@@ -321,6 +321,12 @@ namespace ILGPU.Backends.Velocity
         /// <inheritdoc />
         public void GenerateCode(IfBranch branch)
         {
+            if (shapes.IsUniformBranch(branch.BasicBlock))
+            {
+                GenerateUniformBranch(branch);
+                return;
+            }
+
             // Get current mask
             var currentMask = GetBlockMask(branch.BasicBlock);
 

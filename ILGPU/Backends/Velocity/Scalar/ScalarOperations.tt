@@ -131,6 +131,17 @@ namespace ILGPU.Backends.Velocity.Scalar
             return result;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int FirstLane32(<#= warpType32 #> value) => value.Item1;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static long FirstLane64(<#= warpType64 #> value) => value.Item1;
+
+        public static readonly MethodInfo FirstLane32Method =
+            GetMethod(nameof(FirstLane32));
+        public static readonly MethodInfo FirstLane64Method =
+            GetMethod(nameof(FirstLane64));
+
         public static readonly MethodInfo CheckForAnyActiveLaneMethod =
             GetMethod(nameof(CheckForAnyActiveLane));
         public static readonly MethodInfo CheckForNoActiveLaneMethod =

@@ -137,6 +137,12 @@ namespace ILGPU.Backends.Velocity.Vec256
         public override void LoadWarpSize64<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitConstant((long)WarpSize);
 
+        public override void FirstLane32<TILEmitter>(TILEmitter emitter) =>
+            emitter.EmitCall(Vec256Operations.FirstLane32Method);
+
+        public override void FirstLane64<TILEmitter>(TILEmitter emitter) =>
+            emitter.EmitCall(Vec256Operations.FirstLane64Method);
+
         public override void ConvertBoolScalar<TILEmitter>(TILEmitter emitter, bool value)
         {
             emitter.Emit(value ? OpCodes.Ldc_I4_M1 : OpCodes.Ldc_I4_0);
