@@ -413,6 +413,108 @@ public class VelocityVectorCodeTests
 
     #endregion
 
+    #region Many locals
+
+    // SpawnDev.ILGPU.ML's recurrence of the Gated DeltaNet as it was on 12-28 (commit 08e343d7): a loop unrolled four times with a branch of four exp(log(1 + exp)) that these numbers never take. 103 of its operations stayed calls
+    const int GatedLanes = 8, GatedMostKeys = 512;
+
+    static float GatedSigmoid(float x) => x < -80f ? 0f : 1f / (1f + MathF.Exp(-x));
+
+    static float Left(float x, float coefficient, float forget)
+    {
+        float g = forget < 0f ? forget * GatedSigmoid(coefficient * x) : coefficient * (x > 20f ? x : MathF.Log(1f + MathF.Exp(x)));
+        return MathF.Exp(g);
+    }
+
+    static void GatedScanKernel(ArrayView<float> qkv, ArrayView<float> a, ArrayView<float> b, ArrayView<float> ssmA, ArrayView<float> ssmDt, ArrayView<float> outp, ArrayView<float> state, int seq, int numKHeads, int headKDim, int numVHeads, int headVDim, int sideBySide, float forget)
+    {
+        int steps = (sideBySide >> 16) + 1; sideBySide &= 0xFFFF;
+        int perHead = (headVDim + GatedLanes - 1) / GatedLanes, lane = Group.IdxX, hv = Grid.IdxX / perHead, first = (Grid.IdxX - hv * perHead) * GatedLanes, kh = hv / sideBySide % numKHeads;
+        bool active = first + lane < headVDim; int vd = active ? first + lane : first;       // lanes past the last value do the first one's work again and store nothing
+        int sBase = (hv * headVDim + vd) * headKDim, qDim = numKHeads * headKDim, vFrom = (1 + steps) * qDim, width = vFrom + steps * numVHeads * headVDim, paces = forget == 0f ? 1 : headKDim;
+        float aCoeff = ssmA[hv], qScale = 1f / MathF.Sqrt(headKDim);
+        var s = SharedMemory.Allocate<float>(GatedMostKeys * GatedLanes);
+        for (int k = 0; k < headKDim; k++) s[k * GatedLanes + lane] = state[sBase + k];
+        float learned = 0f; int kBefore = 0;       // of the step before: what its key adds to the state
+        for (int n = 0; n < seq * steps; n++)
+        {
+            int t = n / steps, step = n - t * steps, pTok = (t * numVHeads + hv) * paces, qTok = t * width + kh * headKDim, kTok = qTok + (1 + step) * qDim;
+            float left = step == 0 && paces == 1 ? Left(a[pTok] + ssmDt[hv], aCoeff, forget) : 1f, beta = 1f / (1f + MathF.Exp(-b[n * numVHeads + hv]));
+            float kv0 = 0f, kv1 = 0f, kv2 = 0f, kv3 = 0f, sq0 = 0f, sq1 = 0f, sq2 = 0f, sq3 = 0f, kq0 = 0f, kq1 = 0f, kq2 = 0f, kq3 = 0f;
+            for (int k = 0; k < headKDim; k += 4)
+            {
+                float s0 = float.MultiplyAddEstimate(qkv[kBefore + k], learned, s[k * GatedLanes + lane]) * left, s1 = float.MultiplyAddEstimate(qkv[kBefore + k + 1], learned, s[(k + 1) * GatedLanes + lane]) * left, s2 = float.MultiplyAddEstimate(qkv[kBefore + k + 2], learned, s[(k + 2) * GatedLanes + lane]) * left, s3 = float.MultiplyAddEstimate(qkv[kBefore + k + 3], learned, s[(k + 3) * GatedLanes + lane]) * left;
+                if (paces > 1 && step == 0) { s0 *= Left(a[pTok + k] + ssmDt[hv * paces + k], aCoeff, forget); s1 *= Left(a[pTok + k + 1] + ssmDt[hv * paces + k + 1], aCoeff, forget); s2 *= Left(a[pTok + k + 2] + ssmDt[hv * paces + k + 2], aCoeff, forget); s3 *= Left(a[pTok + k + 3] + ssmDt[hv * paces + k + 3], aCoeff, forget); }
+                s[k * GatedLanes + lane] = s0; s[(k + 1) * GatedLanes + lane] = s1; s[(k + 2) * GatedLanes + lane] = s2; s[(k + 3) * GatedLanes + lane] = s3;
+                float k0 = qkv[kTok + k], k1 = qkv[kTok + k + 1], k2 = qkv[kTok + k + 2], k3 = qkv[kTok + k + 3], q0 = qkv[qTok + k], q1 = qkv[qTok + k + 1], q2 = qkv[qTok + k + 2], q3 = qkv[qTok + k + 3];
+                kv0 = float.MultiplyAddEstimate(s0, k0, kv0); sq0 = float.MultiplyAddEstimate(s0, q0, sq0); kq0 = float.MultiplyAddEstimate(k0, q0, kq0);
+                kv1 = float.MultiplyAddEstimate(s1, k1, kv1); sq1 = float.MultiplyAddEstimate(s1, q1, sq1); kq1 = float.MultiplyAddEstimate(k1, q1, kq1);
+                kv2 = float.MultiplyAddEstimate(s2, k2, kv2); sq2 = float.MultiplyAddEstimate(s2, q2, sq2); kq2 = float.MultiplyAddEstimate(k2, q2, kq2);
+                kv3 = float.MultiplyAddEstimate(s3, k3, kv3); sq3 = float.MultiplyAddEstimate(s3, q3, sq3); kq3 = float.MultiplyAddEstimate(k3, q3, kq3);
+            }
+            float kv = (kv0 + kv1) + (kv2 + kv3), sq = (sq0 + sq1) + (sq2 + sq3), kq = (kq0 + kq1) + (kq2 + kq3);
+            learned = (qkv[t * width + vFrom + (step * numVHeads + hv) * headVDim + vd] - kv) * beta; kBefore = kTok;
+            if (step == steps - 1 && active) outp[(t * numVHeads + hv) * headVDim + vd] = float.MultiplyAddEstimate(learned, kq, sq) * qScale;
+        }
+        if (active) for (int k = 0; k < headKDim; k++) state[sBase + k] = float.MultiplyAddEstimate(qkv[kBefore + k], learned, s[k * GatedLanes + lane]);
+    }
+
+    static async Task<(float[] Out, float[] State, double Best)> GatedScan(Accelerator accelerator, int rounds)
+    {
+        const int seq = 64, kHeads = 8, keys = 64, vHeads = 96, values = 32;
+        const int steps = 3, side = 12 | ((steps - 1) << 16), row = (1 + steps) * kHeads * keys + steps * vHeads * values;
+        var random = new Random(5);
+        float[] Numbers(int n, float low, float high) { var x = new float[n]; for (int i = 0; i < n; i++) x[i] = low + (high - low) * random.NextSingle(); return x; }
+        using var qkv = accelerator.Allocate1D(Numbers(seq * row, -0.1f, 0.1f));
+        using var a = accelerator.Allocate1D(Numbers(seq * vHeads, -1, 1));
+        using var b = accelerator.Allocate1D(Numbers(seq * steps * vHeads, -1, 1));
+        using var ssmA = accelerator.Allocate1D(Numbers(vHeads, -0.5f, -0.1f));
+        using var ssmDt = accelerator.Allocate1D(Numbers(vHeads, -1, 1));
+        using var output = accelerator.Allocate1D<float>(seq * vHeads * values);
+        using var state = accelerator.Allocate1D(Numbers(vHeads * values * keys, -0.1f, 0.1f));
+        var start = await state.CopyToHostAsync<float>();
+        var kernel = accelerator.LoadStreamKernel<ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, int, int, int, int, float>(GatedScanKernel);
+        double best = double.MaxValue;
+        for (int r = 0; r < rounds; r++)
+        {
+            state.CopyFromCPU(start);
+            await accelerator.SynchronizeAsync();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            kernel(new KernelConfig(vHeads * values / GatedLanes, GatedLanes), qkv.View, a.View, b.View, ssmA.View, ssmDt.View, output.View, state.View, seq, kHeads, keys, vHeads, values, side, 0f);
+            await accelerator.SynchronizeAsync();
+            best = Math.Min(best, clock.Elapsed.TotalMilliseconds);
+        }
+        return (await output.CopyToHostAsync<float>(), await state.CopyToHostAsync<float>(), best);
+    }
+
+    [TestMethod]
+    public async Task VelocityKernel_ManyLocals_JitStillInlinesTheOperations_Vector256()
+    {
+        using var listener = new InliningListener();
+        using var context = Context.Create(builder => builder.Velocity(VelocityDeviceType.Vector256).CPU().EnableAlgorithms());
+        using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+        accelerator.HostLaunchMaxThreads = 0;
+        accelerator.AdaptiveHostLaunches = false;
+        var got = await GatedScan(accelerator, 20);
+        using var host = context.GetCPUDevice(0).CreateAccelerator(context);
+        var want = await GatedScan(host, 1);
+        double worst = 0;
+        for (int i = 0; i < want.Out.Length; i++) worst = Math.Max(worst, Math.Abs(got.Out[i] - want.Out[i]));
+        for (int i = 0; i < want.State.Length; i++) worst = Math.Max(worst, Math.Abs(got.State[i] - want.State[i]));
+
+        // The runtime hands its events over on a thread of its own
+        for (int last = -1; last != listener.Inlined.Count + listener.Refused.Count; await Task.Delay(300)) last = listener.Inlined.Count + listener.Refused.Count;
+        Console.WriteLine($"[report] {accelerator.Name}: 64 tokens of a Gated DeltaNet, best of 20 {got.Best:F2} ms, largest difference from the CPU backend {worst:G3}; {listener.Inlined.Count} calls inlined, {listener.Refused.Count} refused");
+        foreach (var reason in listener.Refused.GroupBy(r => r.Reason).OrderByDescending(g => g.Count()))
+            Console.WriteLine($"[refused] {reason.Count()} x {reason.Key}: {string.Join(", ", reason.GroupBy(r => r.Method).OrderByDescending(g => g.Count()).Take(14).Select(g => $"{g.Key} {g.Count()}"))}");
+        Console.WriteLine($"[inlined] {string.Join(", ", listener.Inlined.GroupBy(m => m).OrderByDescending(g => g.Count()).Take(40).Select(g => $"{g.Key} {g.Count()}"))}");
+        if (!(worst < 1e-3)) throw new Exception($"largest difference from the CPU backend {worst}");
+        var full = listener.Refused.Where(r => r.Reason == "too many locals").ToArray();
+        if (full.Length > 0) throw new Exception($"The JIT stopped inlining, the kernel has too many locals: {full.Length} calls stay, the first is {full[0].Method}");
+    }
+
+    #endregion
+
     #region Size
 
     /// <summary>How the JIT compiled the Velocity kernels of this process: "MinOptJitted" is without any optimization.</summary>
