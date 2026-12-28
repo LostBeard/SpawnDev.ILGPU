@@ -343,7 +343,7 @@ public class VelocityMathTests
     static void SameMinMax(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = MathF.Max(x[k], x[l]) + MathF.Min(x[k], 3f); }
     static void SameExp64(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = (float)Math.Exp(x[k]); }
     static void SameSin64(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = (float)Math.Sin(x[k]); }
-    static void SameExpHalf(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = (float)(Half)MathF.Exp((float)(Half)x[k]); }
+    static void SameExpHalf(Index1D i, ArrayView<float> x, ArrayView<float> o, int first, int step) { int k = (first + i * step) & 4095, l = (k * 7 + 3) & 4095; o[i] = (float)(ILGPU.Half)MathF.Exp((float)(ILGPU.Half)x[k]); }
 
     static readonly (string Name, Action<Index1D, ArrayView<float>, ArrayView<float>, int, int> Kernel)[] SameBitsFunctions =
     {
