@@ -146,4 +146,13 @@ VELGEMV's matrix (16384 x 4096) gives the loop by hand and the kernel the same 3
 - ~~Next: a loop that all its lanes leave together needs no merge.~~ Done on 12-28, and it holds for every loop with one header and one latch: a lane that does not take the back edge has left the loop, and behind the loop it reads
   its exit local (`VelocityCodeGenerator.IsDeadInOtherLanes`). By turns on one machine (7 rounds, medians, `velocity-turns.yml`), from `Grid.IdxX`: Vector256 2.96 -> 2.65 ms on Linux, 3.42 -> 3.59 on Windows (3.17 to 4.22, noise);
   Vector128 4.44 -> 4.28 and 5.72 -> 5.44. By hand 1.9 / 2.6 and 3.1 / 4.4. So the merge was only a small part of what is left.
-- Next: read the machine code of the inner loop again; left are the test whether a lane is active and the same test before each uniform load.
+- ~~Next: read the machine code of the inner loop again; left are the test whether a lane is active and the same test before each uniform load.~~ Done on 12-28 (`VelocityActiveBlocks`): 17% less with 8 lanes, 26% with 4.
+
+### Sixth result: stage 2, consecutive values (12-28, `VelocityCodeGenerator.Lines.cs`)
+- A value "first lane's number + lane" keeps the first number as a scalar. No fixed point over the phis: the thread index, `Group.IdxX`, the X coordinate of an implicit index, plus and minus uniform values, and element addresses.
+- No check for an index that wraps around: an active lane's index is inside the view. A 32-bit index converted to 64 bits counts only as an index itself, and never from `uint`: `(uint)(i - 3)` wraps in lanes that are not active.
+- A row of a group can end within a warp: `first + lanes <= Group.Dimension.X` is tested once for each warp, so the rows of 8 x 8 groups are vectors too.
+- **The slow way must not be a call.** It almost never ran, but the JIT kept the loop's vectors in memory because of it. With 4 lanes it is inlined, with 8 it is `MaskLoad`, or a gather where a row ends. That gave more than the
+  addresses: RowsOfEight from the group's index, 8 lanes, Linux: 4.06 ms before, 2.95 without comparing addresses, 1.51 without the call; Windows 1.98, 1.63, 0.87. The loop by hand takes 1.9 and 3.0, so it is no lower limit.
+- Left: with 16 lanes, for bytes and shorts with 8 lanes, and for stores the slow way is still a call. The general `Load32`, for places that do not follow each other, still ends in one as well. Indices that go through a phi
+  (`p += n` in a loop) and `2 * i` are no lines yet.

@@ -10,6 +10,10 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   Test `StoreAddress_OneSiteManyElements_RunsOrIsRefusedOnWebGL`.
 - Velocity: large kernels run faster. .NET compiles a method of more than 60,000 bytes of IL without any optimization, and does not say so. Kernels are up to a third smaller now: a shift by a constant is one
   instruction, and values take the short forms of IL. ML's kernel for Q8_0 matrices went from 62,420 bytes to 40,201 and runs 1.46 times as fast (63 to 43 ms).
+- **Velocity: elements that follow each other are read and written as one vector, without comparing their addresses**: `a[i]`, `a[i + n]`, the rows of groups with one and more dimensions, all sizes from bytes to doubles (bytes and
+  shorts were read lane by lane). A read by some of the lanes is one instruction with AVX2 instead of a call, which had kept the vectors of a loop in memory. GitHub, medians of rounds by turns, Windows / Linux: a matrix of 896 x 512
+  times 64 vectors 1.98 to 0.87 / 4.06 to 1.51 ms with 8 lanes and 4.37 to 2.39 / 5.77 to 3.32 with 4, the scores of 8 queries with 4096 keys 0.32 to 0.14 / 0.52 to 0.23 ms. The index has to be an `int` that is the thread's index
+  plus or minus something all lanes have in common. Tests `VelocityUniformValues_MatchTheCpu_*`.
 - Velocity: the values of a loop are assigned as a whole in each turn, not merged with those of the lanes that have left the loop. A matrix of 896 x 512 times 64 rows takes 5% less time with 4 lanes, and
   with 8 lanes 10% less on one machine and the same on another. Tests `VelocityUniformValues_MatchTheCpu_*`.
 - Velocity: conversions between 8, 16 and 32 bit integers, and between the narrow ones and `float`, are vector code. They took every lane out of the vector and put it back. A byte or short that all lanes read is widened before it
