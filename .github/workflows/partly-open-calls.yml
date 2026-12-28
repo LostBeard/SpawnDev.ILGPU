@@ -1,0 +1,25 @@
+name: Partly open calls
+on:
+  push:
+    branches: [data/mono-aot-repro]
+    paths: [Repro/PartlyOpenCalls/**, .github/workflows/partly-open-calls.yml]
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults: { run: { shell: bash, working-directory: Repro/PartlyOpenCalls } }
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
+      with: { dotnet-version: 10.0.x }
+    - run: dotnet build -c Release -o /tmp/scan --nologo -v q -clp:ErrorsOnly
+    - name: control, 300 in one form and none in the other
+      run: |
+        for form in partly-open class; do mkdir -p /tmp/$form; (cd ../MonoAotViews && python3 generate.py $form && cp Program.cs global.json Directory.Build.props Directory.Build.targets /tmp/$form)
+        printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><Nullable>enable</Nullable></PropertyGroup></Project>' > /tmp/$form/$form.csproj
+        (cd /tmp/$form && dotnet build -c Release -o /tmp/$form/out --nologo -v q -clp:ErrorsOnly); echo "[report] control $form"; /tmp/scan/PartlyOpenCalls /tmp/$form/out/$form.dll | tail -1; done
+    - name: the packages
+      run: |
+        mkdir /tmp/p; cd /tmp/p
+        for p in spawndev.ilgpu.fork/2.4.57 spawndev.ilgpu.algorithms.fork/2.4.57 spawndev.ilgpu/5.4.101 spawndev.ilgpu.ml/5.8.87; do n=${p%/*}; v=${p#*/}; curl -sSfL -o $n.zip https://api.nuget.org/v3-flatcontainer/$n/$v/$n.$v.nupkg; mkdir $n; unzip -q $n.zip -d $n; done
+        /tmp/scan/PartlyOpenCalls $(find . -path "*lib/net10.0/*.dll" | sort) | sed 's/^/[scan] /'
