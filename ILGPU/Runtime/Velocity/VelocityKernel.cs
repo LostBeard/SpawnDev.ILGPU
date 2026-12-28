@@ -152,16 +152,50 @@ namespace ILGPU.Runtime.Velocity
         internal bool MayRunOnCaller => FrameBytes > 0 && FrameBytes <= MaxCallerFrameBytes && !callsFunctions;
 
         /// <summary>
-        /// What one thread of the kernel takes, in ticks: the most of the last launches, slowly forgotten, because the same kernel can have
-        /// much to do in one launch and little in the next. 0: not known yet.
+        /// What one thread of the kernel takes when the calling thread works alone, in ticks. 0: not known yet.
         /// </summary>
         internal double TicksPerThread { get; private set; }
 
+        /// <summary>After so many launches with workers one begins alone, to measure what that takes.</summary>
+        private const int LaunchesPerProbe = 32;
+
+        private int launchesWithWorkers;
+
         /// <summary>
-        /// Notes the time of a number of threads.
+        /// What a launch would take on the calling thread alone, in ticks. 0: a launch that finds that out.
         /// </summary>
-        internal void NoteTime(long ticks, long threads) =>
-            TicksPerThread = Math.Max((double)ticks / Math.Max(1L, threads), TicksPerThread * 0.875);
+        internal double GetExpectedTicks(long threads) =>
+            launchesWithWorkers < LaunchesPerProbe ? TicksPerThread * threads : 0.0;
+
+        /// <summary>
+        /// Notes the time that the calling thread took for a number of threads.
+        /// </summary>
+        /// <remarks>
+        /// Alone: a shorter time brings the number halfway down, because the same kernel can have much to do in one launch and little
+        /// in the next, a longer one up, but to four times at most, because the system can interrupt a launch. Too low a number costs
+        /// little: workers join a launch that takes longer. Beside workers a few threads take up to ten times as long, because all of
+        /// them write to the same places: such a time is only the most that it can be. Taken for more, it kept launches of 72
+        /// threads on the workers, 1.3 us instead of 0.6.
+        /// </remarks>
+        internal void NoteTime(long ticks, long threads, bool alone)
+        {
+            double now = (double)ticks / Math.Max(1L, threads), known = TicksPerThread;
+            if (alone)
+            {
+                launchesWithWorkers = 0;
+                TicksPerThread = known <= 0.0
+                    ? now
+                    : now > known ? Math.Min(now, 4 * known) : 0.5 * (now + known);
+                return;
+            }
+            if (known > 0.0 && now < known)
+                TicksPerThread = now;
+        }
+
+        /// <summary>
+        /// Notes a launch that the workers began.
+        /// </summary>
+        internal void NoteWorkers() => ++launchesWithWorkers;
 
         #endregion
 

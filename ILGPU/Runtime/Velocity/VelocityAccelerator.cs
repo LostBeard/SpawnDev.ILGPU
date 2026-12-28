@@ -571,13 +571,16 @@ namespace ILGPU.Runtime.Velocity
                     NumMultiprocessors,
                     totalSize >= LargeLaunch,
                     withCaller,
-                    kernel.TicksPerThread * totalSize,
+                    kernel.GetExpectedTicks(totalSize),
                     processChunk);
+                if (withCaller && !chunkRunner.WasAlone)
+                    kernel.NoteWorkers();
                 if (withCaller && chunkRunner.CallerChunks > 0)
                 {
                     kernel.NoteTime(
                         chunkRunner.CallerTicks,
-                        Math.Min(totalSize, (long)chunkRunner.CallerChunks * paddedChunkSize));
+                        Math.Min(totalSize, (long)chunkRunner.CallerChunks * paddedChunkSize),
+                        chunkRunner.WasAlone);
                 }
             }
             finally

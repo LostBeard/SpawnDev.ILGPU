@@ -64,7 +64,8 @@ namespace ILGPU.Runtime.Velocity
         private static readonly long AloneTicks = Stopwatch.Frequency / 500_000;
 
         /// <summary>
-        /// ... and one that sleeps needs 5 to 10.
+        /// ... and one that sleeps needs 5 to 10. That counts only if the last launch was some time ago. When launches follow each
+        /// other, the workers are woken once and then stay awake: else a launch between the two would always run alone.
         /// </summary>
         private static readonly long AloneTicksAsleep = Stopwatch.Frequency / 125_000;
 
@@ -105,12 +106,17 @@ namespace ILGPU.Runtime.Velocity
         private volatile Launch? current;
         private volatile bool shutdown;
         private VelocityGroupExecutionContext? callerContext;
+        /// <summary>When the last launch was over.</summary>
+        private long lastEnd;
 
         /// <summary>
-        /// The chunks that the calling thread ran in the last launch, and the time it took for them.
+        /// The chunks that the calling thread ran in the last launch, and the time it took for them: before the workers joined, if it
+        /// began alone.
         /// </summary>
         public int CallerChunks { get; private set; }
         public long CallerTicks { get; private set; }
+        /// <summary>True if the calling thread began the last launch alone.</summary>
+        public bool WasAlone { get; private set; }
 
         public VelocityChunkRunner(VelocityAccelerator accelerator)
         {
@@ -127,7 +133,7 @@ namespace ILGPU.Runtime.Velocity
         /// <param name="maxWorkers">The largest number of workers.</param>
         /// <param name="isLarge">True if the launch will surely need more than two workers.</param>
         /// <param name="withCaller">True if the calling thread may run chunks, too.</param>
-        /// <param name="expectedTicks">The work of all chunks together, 0 if it is not known.</param>
+        /// <param name="expectedTicks">The work of all chunks together on one thread. 0 to find that out: the calling thread begins alone.</param>
         /// <param name="chunkBody">What to do with a chunk.</param>
         public void Run(
             int chunks,
@@ -139,6 +145,7 @@ namespace ILGPU.Runtime.Velocity
         {
             CallerChunks = 0;
             CallerTicks = 0;
+            WasAlone = false;
             if (chunks < 1)
                 return;
             int count = Math.Max(1, Math.Min(chunks, maxWorkers));
@@ -174,14 +181,15 @@ namespace ILGPU.Runtime.Velocity
             {
                 long start = Stopwatch.GetTimestamp();
                 int done = RunChunks(launch, callerContext.AsNotNull(), 0);
-                if (done > 0)
+                if (done > 0 && !WasAlone)
                 {
-                    CallerChunks += done;
-                    CallerTicks += Stopwatch.GetTimestamp() - start;
+                    CallerChunks = done;
+                    CallerTicks = Stopwatch.GetTimestamp() - start;
                 }
             }
             WaitForEnd(launch);
             launch.Body = null;
+            lastEnd = Stopwatch.GetTimestamp();
 
             if (launch.Error is Exception exception)
                 ExceptionDispatchInfo.Capture(exception).Throw();
@@ -196,15 +204,15 @@ namespace ILGPU.Runtime.Velocity
             Action<int, VelocityGroupExecutionContext> chunkBody)
         {
             var context = callerContext ??= new VelocityGroupExecutionContext(accelerator);
-            long limit = 0;
+            long limit = 0, start = Stopwatch.GetTimestamp(), ticks = 0;
             if (chunks > 1)
             {
                 var all = workers;
-                limit = all.Length == 0 || Volatile.Read(ref all[0].Asleep) == 1 ? AloneTicksAsleep : AloneTicks;
-                if (expectedTicks <= 0 || expectedTicks > limit)
+                limit = start - lastEnd > SpinTicks &&
+                    (all.Length == 0 || Volatile.Read(ref all[0].Asleep) == 1) ? AloneTicksAsleep : AloneTicks;
+                if (expectedTicks > limit)
                     return 0;
             }
-            long start = Stopwatch.GetTimestamp(), ticks = 0;
             int done = 0;
             // (an exception of the kernel ends the launch, as it does on a worker)
             do
@@ -215,6 +223,8 @@ namespace ILGPU.Runtime.Velocity
             while (done < chunks && ticks < limit);
             CallerChunks = done;
             CallerTicks = ticks;
+            WasAlone = true;
+            lastEnd = start + ticks;
             return done;
         }
 
