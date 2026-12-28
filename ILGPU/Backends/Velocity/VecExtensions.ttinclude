@@ -78,7 +78,7 @@ namespace ILGPU.Backends.Velocity.<#= vecClass #>
             (<#= vecName #><long>, <#= vecName #><long>) warp) =>
             FromScalarI64(BarrierPopCount64Scalar(mask, warp));
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static <#= vecName #><int> BarrierAnd32(
             <#= vecName #><int> mask,
             <#= vecName #><int> warp,
@@ -87,7 +87,7 @@ namespace ILGPU.Backends.Velocity.<#= vecClass #>
                 ? <#= vecName #><int>.AllBitsSet
                 : <#= vecName #><int>.Zero;
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         internal static (<#= vecName #><long>, <#= vecName #><long>) BarrierAnd64(
             <#= vecName #><int> mask,
             (<#= vecName #><long>, <#= vecName #><long>) warp,
