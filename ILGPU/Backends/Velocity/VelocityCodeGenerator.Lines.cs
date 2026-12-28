@@ -353,6 +353,15 @@ namespace ILGPU.Backends.Velocity
             Emitter.Emit(OpCodes.Ceq);
             Emitter.Emit(LocalOperation.Store, inLine);
 
+            // In a group of one dimension each lane adds its number
+            var hasRows = Emitter.DeclareLabel();
+            var done = Emitter.DeclareLabel();
+            LoadContextField(IsLinearField);
+            Emitter.Emit(OpCodes.Brfalse, hasRows);
+            Specializer.LoadLaneIndexVector32(Emitter);
+            Emitter.Emit(LocalOperation.Store, laneOffsets);
+            Emitter.Emit(OpCodes.Br, done);
+            Emitter.MarkLabel(hasRows);
             EmitGroupIndex(DeviceConstantDimension3D.X);
             Emitter.Emit(LocalOperation.Load, first);
             Specializer.ConvertScalarTo32(Emitter, VelocityWarpOperationMode.I);
@@ -361,6 +370,7 @@ namespace ILGPU.Backends.Velocity
                 BinaryArithmeticKind.Sub,
                 VelocityWarpOperationMode.I);
             Emitter.Emit(LocalOperation.Store, laneOffsets);
+            Emitter.MarkLabel(done);
 
             Emitter.Emit(LocalOperation.Load, first);
             return new LineOrigin(inLine, laneOffsets);
