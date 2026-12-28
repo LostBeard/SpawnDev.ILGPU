@@ -165,3 +165,12 @@ Tuvok's recurrence of the Gated DeltaNet (`GatedScanKernel` in `VelocityVectorCo
 - `exp`, `log` and so on were eight scalar calls. The vector versions compute in `double` (`VecOperations.ttinclude`, region Math). .NET's own ones were no choice: `exp(0)` is 1.0000001 there.
 - A method of its own starts unoptimized (tier 0) and stays so for 100 ms and more, while the kernel around it is optimized at once: with the vector versions as plain methods, `exp` was slower than before. `AggressiveOptimization`.
 - Left: a jump over a whole branch with several blocks, or with a loop, is still one test for each block.
+
+### Eighth result: launches (12-28)
+- Host trials: a launch that measures the slower path gives it a slice (1 ms, or a quarter of the time Velocity needs), not everything. First ten launches of a vector kernel 438 -> 118 ms on Linux. First prompt of chat models on Yoda (Tuvok,
+  tokens/s): Gemma 4 E2B 30.6 -> 64.8, Qwen2.5 0.5B 50 -> 165, Dory 4B 6.8 -> 17.5; without any trials 73, 199 and 19.
+- Workers look for the next launch for 100 us before they sleep, and a launch wakes only as many as it needs. Yoda, 256 threads: 4.6 -> 1.8 us, after a pause of 50 us 22.6 -> 1.8. Slower there: 65,536 threads without a pause 8.5 -> 10.0 us,
+  twelve busy workers without a pause 8.7 -> 10.9. Open.
+- **The vector functions broke repeatable results** (Tuvok found it with two identical runs of a language model): a trial gave some threads to .NET's `exp`, which rounds differently. A kernel with one of the nine functions never runs on the host now. The host
+  cannot use ours: it runs the kernel's own .NET method, where `MathF.Exp` is a direct call. In the same place: `sin`, `cos` and `pow` left the whole vector to .NET when one lane was out of range, so a last bit depended on the neighbours, even on
+  lanes that were not active; and `sin(-0)` and `tanh(-0)` were `+0`. **For the next function: compare the bits of small, large and trial launches and with other neighbours (`SameBits`), not only the distance from the exact value.**

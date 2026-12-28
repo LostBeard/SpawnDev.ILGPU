@@ -14,7 +14,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   DeltaNet with such a branch: 298 to about 35 ms on Linux, 325 to about 20 on Windows (GitHub, 4 processors). Test `VelocityKernel_AnArmNoLaneTakes_CostsNoTime_Vector256`.
 - **Velocity: `Exp`, `Exp2`, `Log`, `Log2`, `Log10`, `Sin`, `Cos`, `Tanh` and `Pow` of `float` are computed for whole vectors**, 1.5 to 4.6 times faster than one lane at a time, and closer to the exact value: of 7.3 million numbers from the
   whole range of `float`, each result of `Exp`, `Log` and `Tanh` is the nearest `float`, which .NET's `MathF` misses for 29 to 6,802 of them. **Results can differ in the last bit from earlier versions and from the CPU backend.** Large angles and
-  powers of negative numbers still go lane by lane. Tests `VelocityMath_MatchesDouble_*`.
+  powers of negative numbers still go lane by lane. A kernel with one of these functions always runs as vector code, also in a small launch: as .NET code it would give other last bits. So the same number has the same result in every launch.
+  Tests `VelocityMath_MatchesDouble_*` and `VelocityMath_SameNumber_SameBits_*` (27 functions).
 - Velocity: while it measures whether a kernel is faster as .NET code, a launch gives that path only a slice when it is the slower one. Whole launches ran there, a hundred times slower for matrix kernels: a chat model's first prompt took
   three times as long. The first ten launches of a kernel made for vectors: 438 to 118 ms on Linux, 440 to 186 on Windows. Test `VelocityKernel_FirstLaunches_AreNotSlowedByTheTrials_Vector256`.
 - **Velocity: a short launch costs about 2 us instead of 7** (GitHub, 4 processors), also after a pause of 50 us: worker threads look for the next launch for 100 us before they sleep, and a launch wakes only as many of them as it needs.
