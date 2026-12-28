@@ -30,9 +30,10 @@ namespace ILGPU.Runtime.Velocity
     /// <remarks>
     /// Most launches of a neural network take some microseconds, and to wake a sleeping
     /// thread takes some, too. So a worker looks for the next launch for a short time
-    /// before it sleeps, the caller wakes two workers only, each worker that finds work
-    /// left wakes two more, and a launch is over when its chunks are done, not when every
-    /// worker has come by: a small launch is over before most workers would be awake.
+    /// before it sleeps, the caller wakes two workers only (four for a launch of many
+    /// threads), each worker that finds work left wakes two more, and a launch is over
+    /// when its chunks are done, not when every worker has come by: a small launch is over
+    /// before most workers would be awake.
     /// </remarks>
     sealed class VelocityChunkRunner : DisposeBase
     {
@@ -95,9 +96,14 @@ namespace ILGPU.Runtime.Velocity
         /// worker threads and waits for all of them; the first exception is rethrown.
         /// The caller makes sure that only one launch runs at a time.
         /// </summary>
+        /// <param name="chunks">The number of chunks.</param>
+        /// <param name="maxWorkers">The largest number of workers.</param>
+        /// <param name="isLarge">True if the launch will surely need more than two workers.</param>
+        /// <param name="chunkBody">What to do with a chunk.</param>
         public void Run(
             int chunks,
             int maxWorkers,
+            bool isLarge,
             Action<int, VelocityGroupExecutionContext> chunkBody)
         {
             if (chunks < 1)
@@ -115,7 +121,7 @@ namespace ILGPU.Runtime.Velocity
             current = launch;
             // A worker notes that it sleeps and looks for a launch again, the caller notes the launch and looks who sleeps
             Interlocked.MemoryBarrier();
-            WakeWorkers(launch, 2);
+            WakeWorkers(launch, isLarge ? 4 : 2);
 
             WaitForEnd(launch);
             launch.Body = null;

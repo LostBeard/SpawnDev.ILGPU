@@ -510,7 +510,7 @@ namespace ILGPU.Runtime.Velocity
 
                 // Launch all threads: worker threads with a large stack (see
                 // VelocityChunkRunner), not Parallel.For on the calling thread
-                chunkRunner.Run(numChunks, NumMultiprocessors, processChunk);
+                chunkRunner.Run(numChunks, NumMultiprocessors, totalSize >= LargeLaunch, processChunk);
             }
             finally
             {
@@ -529,6 +529,11 @@ namespace ILGPU.Runtime.Velocity
         }
 
         /// <summary>
+        /// The number of threads from which on a launch wakes more workers at once.
+        /// </summary>
+        private const int LargeLaunch = 16384;
+
+        /// <summary>
         /// Runs and times Velocity's two blocks of a trial on one worker thread (its own method: the closure would cost every
         /// launch an allocation in <see cref="Run"/>).
         /// </summary>
@@ -537,7 +542,7 @@ namespace ILGPU.Runtime.Velocity
             executionEngine.FirstThread = trial.Block;
             executionEngine.ChunkSize = 2 * trial.Block;
             Thread.MemoryBarrier();
-            chunkRunner.Run(1, 1, (chunk, context) =>
+            chunkRunner.Run(1, 1, false, (chunk, context) =>
             {
                 // (compiling the kernel does not count)
                 long compiling = JitInfo.GetCompilationTime(currentThread: true).Ticks;

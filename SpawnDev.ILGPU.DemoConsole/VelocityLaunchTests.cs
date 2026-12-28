@@ -95,7 +95,7 @@ public class VelocityLaunchTests
                     await accelerator.SynchronizeAsync();
                     if (i >= 0) times[i] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
                 }
-                parts.Add($"{threads} threads after {pause} us {times.Order().ElementAt(times.Length / 2):F1} us");
+                parts.Add($"{threads switch { 72 => "tiny", 1536 => "small", 65536 => "middle", _ => "large" }} {pause switch { 0 => "at once", 50 => "after a pause", _ => "after a long pause" }} {times.Order().ElementAt(times.Length / 2):F1} us");
             }
         Console.WriteLine($"[report] launch and Synchronize, medians, {Environment.ProcessorCount} processors, {string.Join(", ", parts)}");
     }
