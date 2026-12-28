@@ -317,309 +317,37 @@ static class Calls
 
 static class Program
 {
-    static void All<T>() where T : unmanaged
-    {
-        Calls.Call<T, K0>();
-        Calls.Call<T, K1>();
-        Calls.Call<T, K2>();
-        Calls.Call<T, K3>();
-        Calls.Call<T, K4>();
-        Calls.Call<T, K5>();
-        Calls.Call<T, K6>();
-        Calls.Call<T, K7>();
-        Calls.Call<T, K8>();
-        Calls.Call<T, K9>();
-        Calls.Call<T, K10>();
-        Calls.Call<T, K11>();
-        Calls.Call<T, K12>();
-        Calls.Call<T, K13>();
-        Calls.Call<T, K14>();
-        Calls.Call<T, K15>();
-        Calls.Call<T, K16>();
-        Calls.Call<T, K17>();
-        Calls.Call<T, K18>();
-        Calls.Call<T, K19>();
-        Calls.Call<T, K20>();
-        Calls.Call<T, K21>();
-        Calls.Call<T, K22>();
-        Calls.Call<T, K23>();
-        Calls.Call<T, K24>();
-        Calls.Call<T, K25>();
-        Calls.Call<T, K26>();
-        Calls.Call<T, K27>();
-        Calls.Call<T, K28>();
-        Calls.Call<T, K29>();
-        Calls.Call<T, K30>();
-        Calls.Call<T, K31>();
-        Calls.Call<T, K32>();
-        Calls.Call<T, K33>();
-        Calls.Call<T, K34>();
-        Calls.Call<T, K35>();
-        Calls.Call<T, K36>();
-        Calls.Call<T, K37>();
-        Calls.Call<T, K38>();
-        Calls.Call<T, K39>();
-        Calls.Call<T, K40>();
-        Calls.Call<T, K41>();
-        Calls.Call<T, K42>();
-        Calls.Call<T, K43>();
-        Calls.Call<T, K44>();
-        Calls.Call<T, K45>();
-        Calls.Call<T, K46>();
-        Calls.Call<T, K47>();
-        Calls.Call<T, K48>();
-        Calls.Call<T, K49>();
-        Calls.Call<T, K50>();
-        Calls.Call<T, K51>();
-        Calls.Call<T, K52>();
-        Calls.Call<T, K53>();
-        Calls.Call<T, K54>();
-        Calls.Call<T, K55>();
-        Calls.Call<T, K56>();
-        Calls.Call<T, K57>();
-        Calls.Call<T, K58>();
-        Calls.Call<T, K59>();
-        Calls.Call<T, K60>();
-        Calls.Call<T, K61>();
-        Calls.Call<T, K62>();
-        Calls.Call<T, K63>();
-        Calls.Call<T, K64>();
-        Calls.Call<T, K65>();
-        Calls.Call<T, K66>();
-        Calls.Call<T, K67>();
-        Calls.Call<T, K68>();
-        Calls.Call<T, K69>();
-        Calls.Call<T, K70>();
-        Calls.Call<T, K71>();
-        Calls.Call<T, K72>();
-        Calls.Call<T, K73>();
-        Calls.Call<T, K74>();
-        Calls.Call<T, K75>();
-        Calls.Call<T, K76>();
-        Calls.Call<T, K77>();
-        Calls.Call<T, K78>();
-        Calls.Call<T, K79>();
-        Calls.Call<T, K80>();
-        Calls.Call<T, K81>();
-        Calls.Call<T, K82>();
-        Calls.Call<T, K83>();
-        Calls.Call<T, K84>();
-        Calls.Call<T, K85>();
-        Calls.Call<T, K86>();
-        Calls.Call<T, K87>();
-        Calls.Call<T, K88>();
-        Calls.Call<T, K89>();
-        Calls.Call<T, K90>();
-        Calls.Call<T, K91>();
-        Calls.Call<T, K92>();
-        Calls.Call<T, K93>();
-        Calls.Call<T, K94>();
-        Calls.Call<T, K95>();
-        Calls.Call<T, K96>();
-        Calls.Call<T, K97>();
-        Calls.Call<T, K98>();
-        Calls.Call<T, K99>();
-        Calls.Call<T, K100>();
-        Calls.Call<T, K101>();
-        Calls.Call<T, K102>();
-        Calls.Call<T, K103>();
-        Calls.Call<T, K104>();
-        Calls.Call<T, K105>();
-        Calls.Call<T, K106>();
-        Calls.Call<T, K107>();
-        Calls.Call<T, K108>();
-        Calls.Call<T, K109>();
-        Calls.Call<T, K110>();
-        Calls.Call<T, K111>();
-        Calls.Call<T, K112>();
-        Calls.Call<T, K113>();
-        Calls.Call<T, K114>();
-        Calls.Call<T, K115>();
-        Calls.Call<T, K116>();
-        Calls.Call<T, K117>();
-        Calls.Call<T, K118>();
-        Calls.Call<T, K119>();
-        Calls.Call<T, K120>();
-        Calls.Call<T, K121>();
-        Calls.Call<T, K122>();
-        Calls.Call<T, K123>();
-        Calls.Call<T, K124>();
-        Calls.Call<T, K125>();
-        Calls.Call<T, K126>();
-        Calls.Call<T, K127>();
-        Calls.Call<T, K128>();
-        Calls.Call<T, K129>();
-        Calls.Call<T, K130>();
-        Calls.Call<T, K131>();
-        Calls.Call<T, K132>();
-        Calls.Call<T, K133>();
-        Calls.Call<T, K134>();
-        Calls.Call<T, K135>();
-        Calls.Call<T, K136>();
-        Calls.Call<T, K137>();
-        Calls.Call<T, K138>();
-        Calls.Call<T, K139>();
-        Calls.Call<T, K140>();
-        Calls.Call<T, K141>();
-        Calls.Call<T, K142>();
-        Calls.Call<T, K143>();
-        Calls.Call<T, K144>();
-        Calls.Call<T, K145>();
-        Calls.Call<T, K146>();
-        Calls.Call<T, K147>();
-        Calls.Call<T, K148>();
-        Calls.Call<T, K149>();
-        Calls.Call<T, K150>();
-        Calls.Call<T, K151>();
-        Calls.Call<T, K152>();
-        Calls.Call<T, K153>();
-        Calls.Call<T, K154>();
-        Calls.Call<T, K155>();
-        Calls.Call<T, K156>();
-        Calls.Call<T, K157>();
-        Calls.Call<T, K158>();
-        Calls.Call<T, K159>();
-        Calls.Call<T, K160>();
-        Calls.Call<T, K161>();
-        Calls.Call<T, K162>();
-        Calls.Call<T, K163>();
-        Calls.Call<T, K164>();
-        Calls.Call<T, K165>();
-        Calls.Call<T, K166>();
-        Calls.Call<T, K167>();
-        Calls.Call<T, K168>();
-        Calls.Call<T, K169>();
-        Calls.Call<T, K170>();
-        Calls.Call<T, K171>();
-        Calls.Call<T, K172>();
-        Calls.Call<T, K173>();
-        Calls.Call<T, K174>();
-        Calls.Call<T, K175>();
-        Calls.Call<T, K176>();
-        Calls.Call<T, K177>();
-        Calls.Call<T, K178>();
-        Calls.Call<T, K179>();
-        Calls.Call<T, K180>();
-        Calls.Call<T, K181>();
-        Calls.Call<T, K182>();
-        Calls.Call<T, K183>();
-        Calls.Call<T, K184>();
-        Calls.Call<T, K185>();
-        Calls.Call<T, K186>();
-        Calls.Call<T, K187>();
-        Calls.Call<T, K188>();
-        Calls.Call<T, K189>();
-        Calls.Call<T, K190>();
-        Calls.Call<T, K191>();
-        Calls.Call<T, K192>();
-        Calls.Call<T, K193>();
-        Calls.Call<T, K194>();
-        Calls.Call<T, K195>();
-        Calls.Call<T, K196>();
-        Calls.Call<T, K197>();
-        Calls.Call<T, K198>();
-        Calls.Call<T, K199>();
-        Calls.Call<T, K200>();
-        Calls.Call<T, K201>();
-        Calls.Call<T, K202>();
-        Calls.Call<T, K203>();
-        Calls.Call<T, K204>();
-        Calls.Call<T, K205>();
-        Calls.Call<T, K206>();
-        Calls.Call<T, K207>();
-        Calls.Call<T, K208>();
-        Calls.Call<T, K209>();
-        Calls.Call<T, K210>();
-        Calls.Call<T, K211>();
-        Calls.Call<T, K212>();
-        Calls.Call<T, K213>();
-        Calls.Call<T, K214>();
-        Calls.Call<T, K215>();
-        Calls.Call<T, K216>();
-        Calls.Call<T, K217>();
-        Calls.Call<T, K218>();
-        Calls.Call<T, K219>();
-        Calls.Call<T, K220>();
-        Calls.Call<T, K221>();
-        Calls.Call<T, K222>();
-        Calls.Call<T, K223>();
-        Calls.Call<T, K224>();
-        Calls.Call<T, K225>();
-        Calls.Call<T, K226>();
-        Calls.Call<T, K227>();
-        Calls.Call<T, K228>();
-        Calls.Call<T, K229>();
-        Calls.Call<T, K230>();
-        Calls.Call<T, K231>();
-        Calls.Call<T, K232>();
-        Calls.Call<T, K233>();
-        Calls.Call<T, K234>();
-        Calls.Call<T, K235>();
-        Calls.Call<T, K236>();
-        Calls.Call<T, K237>();
-        Calls.Call<T, K238>();
-        Calls.Call<T, K239>();
-        Calls.Call<T, K240>();
-        Calls.Call<T, K241>();
-        Calls.Call<T, K242>();
-        Calls.Call<T, K243>();
-        Calls.Call<T, K244>();
-        Calls.Call<T, K245>();
-        Calls.Call<T, K246>();
-        Calls.Call<T, K247>();
-        Calls.Call<T, K248>();
-        Calls.Call<T, K249>();
-        Calls.Call<T, K250>();
-        Calls.Call<T, K251>();
-        Calls.Call<T, K252>();
-        Calls.Call<T, K253>();
-        Calls.Call<T, K254>();
-        Calls.Call<T, K255>();
-        Calls.Call<T, K256>();
-        Calls.Call<T, K257>();
-        Calls.Call<T, K258>();
-        Calls.Call<T, K259>();
-        Calls.Call<T, K260>();
-        Calls.Call<T, K261>();
-        Calls.Call<T, K262>();
-        Calls.Call<T, K263>();
-        Calls.Call<T, K264>();
-        Calls.Call<T, K265>();
-        Calls.Call<T, K266>();
-        Calls.Call<T, K267>();
-        Calls.Call<T, K268>();
-        Calls.Call<T, K269>();
-        Calls.Call<T, K270>();
-        Calls.Call<T, K271>();
-        Calls.Call<T, K272>();
-        Calls.Call<T, K273>();
-        Calls.Call<T, K274>();
-        Calls.Call<T, K275>();
-        Calls.Call<T, K276>();
-        Calls.Call<T, K277>();
-        Calls.Call<T, K278>();
-        Calls.Call<T, K279>();
-        Calls.Call<T, K280>();
-        Calls.Call<T, K281>();
-        Calls.Call<T, K282>();
-        Calls.Call<T, K283>();
-        Calls.Call<T, K284>();
-        Calls.Call<T, K285>();
-        Calls.Call<T, K286>();
-        Calls.Call<T, K287>();
-        Calls.Call<T, K288>();
-        Calls.Call<T, K289>();
-        Calls.Call<T, K290>();
-        Calls.Call<T, K291>();
-        Calls.Call<T, K292>();
-        Calls.Call<T, K293>();
-        Calls.Call<T, K294>();
-        Calls.Call<T, K295>();
-        Calls.Call<T, K296>();
-        Calls.Call<T, K297>();
-        Calls.Call<T, K298>();
-        Calls.Call<T, K299>();
-    }
+    static void Ten0<T>() where T : unmanaged { Calls.Call<T, K0>(); Calls.Call<T, K1>(); Calls.Call<T, K2>(); Calls.Call<T, K3>(); Calls.Call<T, K4>(); Calls.Call<T, K5>(); Calls.Call<T, K6>(); Calls.Call<T, K7>(); Calls.Call<T, K8>(); Calls.Call<T, K9>(); }
+    static void Ten1<T>() where T : unmanaged { Calls.Call<T, K10>(); Calls.Call<T, K11>(); Calls.Call<T, K12>(); Calls.Call<T, K13>(); Calls.Call<T, K14>(); Calls.Call<T, K15>(); Calls.Call<T, K16>(); Calls.Call<T, K17>(); Calls.Call<T, K18>(); Calls.Call<T, K19>(); }
+    static void Ten2<T>() where T : unmanaged { Calls.Call<T, K20>(); Calls.Call<T, K21>(); Calls.Call<T, K22>(); Calls.Call<T, K23>(); Calls.Call<T, K24>(); Calls.Call<T, K25>(); Calls.Call<T, K26>(); Calls.Call<T, K27>(); Calls.Call<T, K28>(); Calls.Call<T, K29>(); }
+    static void Ten3<T>() where T : unmanaged { Calls.Call<T, K30>(); Calls.Call<T, K31>(); Calls.Call<T, K32>(); Calls.Call<T, K33>(); Calls.Call<T, K34>(); Calls.Call<T, K35>(); Calls.Call<T, K36>(); Calls.Call<T, K37>(); Calls.Call<T, K38>(); Calls.Call<T, K39>(); }
+    static void Ten4<T>() where T : unmanaged { Calls.Call<T, K40>(); Calls.Call<T, K41>(); Calls.Call<T, K42>(); Calls.Call<T, K43>(); Calls.Call<T, K44>(); Calls.Call<T, K45>(); Calls.Call<T, K46>(); Calls.Call<T, K47>(); Calls.Call<T, K48>(); Calls.Call<T, K49>(); }
+    static void Ten5<T>() where T : unmanaged { Calls.Call<T, K50>(); Calls.Call<T, K51>(); Calls.Call<T, K52>(); Calls.Call<T, K53>(); Calls.Call<T, K54>(); Calls.Call<T, K55>(); Calls.Call<T, K56>(); Calls.Call<T, K57>(); Calls.Call<T, K58>(); Calls.Call<T, K59>(); }
+    static void Ten6<T>() where T : unmanaged { Calls.Call<T, K60>(); Calls.Call<T, K61>(); Calls.Call<T, K62>(); Calls.Call<T, K63>(); Calls.Call<T, K64>(); Calls.Call<T, K65>(); Calls.Call<T, K66>(); Calls.Call<T, K67>(); Calls.Call<T, K68>(); Calls.Call<T, K69>(); }
+    static void Ten7<T>() where T : unmanaged { Calls.Call<T, K70>(); Calls.Call<T, K71>(); Calls.Call<T, K72>(); Calls.Call<T, K73>(); Calls.Call<T, K74>(); Calls.Call<T, K75>(); Calls.Call<T, K76>(); Calls.Call<T, K77>(); Calls.Call<T, K78>(); Calls.Call<T, K79>(); }
+    static void Ten8<T>() where T : unmanaged { Calls.Call<T, K80>(); Calls.Call<T, K81>(); Calls.Call<T, K82>(); Calls.Call<T, K83>(); Calls.Call<T, K84>(); Calls.Call<T, K85>(); Calls.Call<T, K86>(); Calls.Call<T, K87>(); Calls.Call<T, K88>(); Calls.Call<T, K89>(); }
+    static void Ten9<T>() where T : unmanaged { Calls.Call<T, K90>(); Calls.Call<T, K91>(); Calls.Call<T, K92>(); Calls.Call<T, K93>(); Calls.Call<T, K94>(); Calls.Call<T, K95>(); Calls.Call<T, K96>(); Calls.Call<T, K97>(); Calls.Call<T, K98>(); Calls.Call<T, K99>(); }
+    static void Ten10<T>() where T : unmanaged { Calls.Call<T, K100>(); Calls.Call<T, K101>(); Calls.Call<T, K102>(); Calls.Call<T, K103>(); Calls.Call<T, K104>(); Calls.Call<T, K105>(); Calls.Call<T, K106>(); Calls.Call<T, K107>(); Calls.Call<T, K108>(); Calls.Call<T, K109>(); }
+    static void Ten11<T>() where T : unmanaged { Calls.Call<T, K110>(); Calls.Call<T, K111>(); Calls.Call<T, K112>(); Calls.Call<T, K113>(); Calls.Call<T, K114>(); Calls.Call<T, K115>(); Calls.Call<T, K116>(); Calls.Call<T, K117>(); Calls.Call<T, K118>(); Calls.Call<T, K119>(); }
+    static void Ten12<T>() where T : unmanaged { Calls.Call<T, K120>(); Calls.Call<T, K121>(); Calls.Call<T, K122>(); Calls.Call<T, K123>(); Calls.Call<T, K124>(); Calls.Call<T, K125>(); Calls.Call<T, K126>(); Calls.Call<T, K127>(); Calls.Call<T, K128>(); Calls.Call<T, K129>(); }
+    static void Ten13<T>() where T : unmanaged { Calls.Call<T, K130>(); Calls.Call<T, K131>(); Calls.Call<T, K132>(); Calls.Call<T, K133>(); Calls.Call<T, K134>(); Calls.Call<T, K135>(); Calls.Call<T, K136>(); Calls.Call<T, K137>(); Calls.Call<T, K138>(); Calls.Call<T, K139>(); }
+    static void Ten14<T>() where T : unmanaged { Calls.Call<T, K140>(); Calls.Call<T, K141>(); Calls.Call<T, K142>(); Calls.Call<T, K143>(); Calls.Call<T, K144>(); Calls.Call<T, K145>(); Calls.Call<T, K146>(); Calls.Call<T, K147>(); Calls.Call<T, K148>(); Calls.Call<T, K149>(); }
+    static void Ten15<T>() where T : unmanaged { Calls.Call<T, K150>(); Calls.Call<T, K151>(); Calls.Call<T, K152>(); Calls.Call<T, K153>(); Calls.Call<T, K154>(); Calls.Call<T, K155>(); Calls.Call<T, K156>(); Calls.Call<T, K157>(); Calls.Call<T, K158>(); Calls.Call<T, K159>(); }
+    static void Ten16<T>() where T : unmanaged { Calls.Call<T, K160>(); Calls.Call<T, K161>(); Calls.Call<T, K162>(); Calls.Call<T, K163>(); Calls.Call<T, K164>(); Calls.Call<T, K165>(); Calls.Call<T, K166>(); Calls.Call<T, K167>(); Calls.Call<T, K168>(); Calls.Call<T, K169>(); }
+    static void Ten17<T>() where T : unmanaged { Calls.Call<T, K170>(); Calls.Call<T, K171>(); Calls.Call<T, K172>(); Calls.Call<T, K173>(); Calls.Call<T, K174>(); Calls.Call<T, K175>(); Calls.Call<T, K176>(); Calls.Call<T, K177>(); Calls.Call<T, K178>(); Calls.Call<T, K179>(); }
+    static void Ten18<T>() where T : unmanaged { Calls.Call<T, K180>(); Calls.Call<T, K181>(); Calls.Call<T, K182>(); Calls.Call<T, K183>(); Calls.Call<T, K184>(); Calls.Call<T, K185>(); Calls.Call<T, K186>(); Calls.Call<T, K187>(); Calls.Call<T, K188>(); Calls.Call<T, K189>(); }
+    static void Ten19<T>() where T : unmanaged { Calls.Call<T, K190>(); Calls.Call<T, K191>(); Calls.Call<T, K192>(); Calls.Call<T, K193>(); Calls.Call<T, K194>(); Calls.Call<T, K195>(); Calls.Call<T, K196>(); Calls.Call<T, K197>(); Calls.Call<T, K198>(); Calls.Call<T, K199>(); }
+    static void Ten20<T>() where T : unmanaged { Calls.Call<T, K200>(); Calls.Call<T, K201>(); Calls.Call<T, K202>(); Calls.Call<T, K203>(); Calls.Call<T, K204>(); Calls.Call<T, K205>(); Calls.Call<T, K206>(); Calls.Call<T, K207>(); Calls.Call<T, K208>(); Calls.Call<T, K209>(); }
+    static void Ten21<T>() where T : unmanaged { Calls.Call<T, K210>(); Calls.Call<T, K211>(); Calls.Call<T, K212>(); Calls.Call<T, K213>(); Calls.Call<T, K214>(); Calls.Call<T, K215>(); Calls.Call<T, K216>(); Calls.Call<T, K217>(); Calls.Call<T, K218>(); Calls.Call<T, K219>(); }
+    static void Ten22<T>() where T : unmanaged { Calls.Call<T, K220>(); Calls.Call<T, K221>(); Calls.Call<T, K222>(); Calls.Call<T, K223>(); Calls.Call<T, K224>(); Calls.Call<T, K225>(); Calls.Call<T, K226>(); Calls.Call<T, K227>(); Calls.Call<T, K228>(); Calls.Call<T, K229>(); }
+    static void Ten23<T>() where T : unmanaged { Calls.Call<T, K230>(); Calls.Call<T, K231>(); Calls.Call<T, K232>(); Calls.Call<T, K233>(); Calls.Call<T, K234>(); Calls.Call<T, K235>(); Calls.Call<T, K236>(); Calls.Call<T, K237>(); Calls.Call<T, K238>(); Calls.Call<T, K239>(); }
+    static void Ten24<T>() where T : unmanaged { Calls.Call<T, K240>(); Calls.Call<T, K241>(); Calls.Call<T, K242>(); Calls.Call<T, K243>(); Calls.Call<T, K244>(); Calls.Call<T, K245>(); Calls.Call<T, K246>(); Calls.Call<T, K247>(); Calls.Call<T, K248>(); Calls.Call<T, K249>(); }
+    static void Ten25<T>() where T : unmanaged { Calls.Call<T, K250>(); Calls.Call<T, K251>(); Calls.Call<T, K252>(); Calls.Call<T, K253>(); Calls.Call<T, K254>(); Calls.Call<T, K255>(); Calls.Call<T, K256>(); Calls.Call<T, K257>(); Calls.Call<T, K258>(); Calls.Call<T, K259>(); }
+    static void Ten26<T>() where T : unmanaged { Calls.Call<T, K260>(); Calls.Call<T, K261>(); Calls.Call<T, K262>(); Calls.Call<T, K263>(); Calls.Call<T, K264>(); Calls.Call<T, K265>(); Calls.Call<T, K266>(); Calls.Call<T, K267>(); Calls.Call<T, K268>(); Calls.Call<T, K269>(); }
+    static void Ten27<T>() where T : unmanaged { Calls.Call<T, K270>(); Calls.Call<T, K271>(); Calls.Call<T, K272>(); Calls.Call<T, K273>(); Calls.Call<T, K274>(); Calls.Call<T, K275>(); Calls.Call<T, K276>(); Calls.Call<T, K277>(); Calls.Call<T, K278>(); Calls.Call<T, K279>(); }
+    static void Ten28<T>() where T : unmanaged { Calls.Call<T, K280>(); Calls.Call<T, K281>(); Calls.Call<T, K282>(); Calls.Call<T, K283>(); Calls.Call<T, K284>(); Calls.Call<T, K285>(); Calls.Call<T, K286>(); Calls.Call<T, K287>(); Calls.Call<T, K288>(); Calls.Call<T, K289>(); }
+    static void Ten29<T>() where T : unmanaged { Calls.Call<T, K290>(); Calls.Call<T, K291>(); Calls.Call<T, K292>(); Calls.Call<T, K293>(); Calls.Call<T, K294>(); Calls.Call<T, K295>(); Calls.Call<T, K296>(); Calls.Call<T, K297>(); Calls.Call<T, K298>(); Calls.Call<T, K299>(); }
+    static void All<T>() where T : unmanaged { Ten0<T>(); Ten1<T>(); Ten2<T>(); Ten3<T>(); Ten4<T>(); Ten5<T>(); Ten6<T>(); Ten7<T>(); Ten8<T>(); Ten9<T>(); Ten10<T>(); Ten11<T>(); Ten12<T>(); Ten13<T>(); Ten14<T>(); Ten15<T>(); Ten16<T>(); Ten17<T>(); Ten18<T>(); Ten19<T>(); Ten20<T>(); Ten21<T>(); Ten22<T>(); Ten23<T>(); Ten24<T>(); Ten25<T>(); Ten26<T>(); Ten27<T>(); Ten28<T>(); Ten29<T>(); }
 
     static int Main()
     {

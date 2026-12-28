@@ -1,5 +1,6 @@
 """generate.py <partly-open|class|both-on-class>: writes Program.cs. 300 calls through a delegate taken from an object (as from a cache of kernels), in one of three forms:
-partly-open: Calls.Call<T, K0>() from a method of T: one type argument open, one fixed. class: CallsOf<T>.Call<K0>(). both-on-class: CallsOf<T, K0>.Call()."""
+partly-open: Calls.Call<T, K0>() from a method of T: one type argument open, one fixed. class: CallsOf<T>.Call<K0>(). both-on-class: CallsOf<T, K0>.Call().
+Ten calls a method: 300 in one method overflow a buffer of the AOT compiler in the forms with a class (aot-compiler.c:11967, .NET 10.0.16)."""
 import sys
 form, n = sys.argv[1], 300
 cls, args, call = {"partly-open": ("", "<T, K>", "Calls.Call<T, {k}>()"), "class": ("CallsOf<T>", "<K>", "CallsOf<T>.Call<{k}>()"), "both-on-class": ("CallsOf<T, K>", "", "CallsOf<T, {k}>.Call()")}[form]
@@ -29,10 +30,8 @@ struct View<T> where T : unmanaged {{ public int Length; public long Offset; }}
 
 static class Program
 {{
-    static void All<T>() where T : unmanaged
-    {{
-{nl.join("        " + call.replace("{k}", f"K{i}") + ";" for i in range(n))}
-    }}
+{nl.join(f"    static void Ten{t}<T>() where T : unmanaged {{ " + " ".join(call.replace("{k}", f"K{i}") + ";" for i in range(t * 10, t * 10 + 10)) + " }" for t in range(n // 10))}
+    static void All<T>() where T : unmanaged {{ {" ".join(f"Ten{t}<T>();" for t in range(n // 10))} }}
 
     static int Main()
     {{
