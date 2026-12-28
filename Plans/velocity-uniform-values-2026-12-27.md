@@ -175,6 +175,18 @@ Tuvok's recurrence of the Gated DeltaNet (`GatedScanKernel` in `VelocityVectorCo
   cannot use ours: it runs the kernel's own .NET method, where `MathF.Exp` is a direct call. In the same place: `sin`, `cos` and `pow` left the whole vector to .NET when one lane was out of range, so a last bit depended on the neighbours, even on
   lanes that were not active; and `sin(-0)` and `tanh(-0)` were `+0`. **For the next function: compare the bits of small, large and trial launches and with other neighbours (`SameBits`), not only the distance from the exact value.**
 
+### Thirteenth result: planes and spaces (12-28, `EmitNextGroup`, `EmitFlatCoordinate`)
+- `Grid` and `Group` indices divided in each warp, for a kernel over `Index2D` ten times, half of them as vectors, which means lane by lane. Now the kernel's loop counts: the index of the group in each dimension, and the threads of the group that are done. Only kernels that ask for them have the
+  counters. In a group of one dimension, which every implicitly grouped kernel has, `Y` and `Z` are the same in all lanes.
+- So `Y` and `Z` are flat values (fifth result) whose flag costs nothing: the launch knows it. `y * width + x` is a line. A store is enough to make that worthwhile here; where lanes have to be compared (`i / n`), it still takes a load.
+- Left: groups with rows (`Index2D` groups, 2.7 ms for a million threads) divide vectors lane by lane.
+
+### Fourteenth result: which launches run alone (12-28, `VelocityKernel.NoteTime`)
+- Tuvok found launches of 1,536 threads at 6.5 instead of 4.0 us. While the workers sleep, a launch of up to 8 us runs alone. Launches that follow each other then never woke them. Now 8 us count only after a pause.
+- The estimate was the most of the last launches, also of those with workers. Beside them the caller measures up to ten times too much, and a launch that belongs on the caller (72 threads, 0.6 us) stayed with the workers (1.3). Now only times measured alone count, and after 32 launches with
+  workers one begins alone.
+- **Measure launches with .NET warmed up.** The first loops of the report took twice as long as later ones with four times the threads, because .NET had not optimized the launch code yet: three explanations and two changes were wrong before `DOTNET_TieredCompilation=0` showed it.
+
 ### Twelfth result: no second compilation for kernels that hardly run (12-28, `VelocityKernel.MakeTrial`, `HostKernelAfterSeconds`)
 - The question was why a model's first prompt is slower with trials than without. A report with 24 different kernels (`VelocityLaunches_FirstOnes_Report`) says: nearly all of it is launch 1 (4.1 against 7.9 ms), the compilation of the .NET path. The slices of the trials are the rest (0.3 to
   0.4 against 0.13 ms in launches 2, 4, 6 and 8).
