@@ -55,6 +55,10 @@ sum, once per output row (4,096 groups a launch in VELGEMV). After the JIT optim
 - A group of one warp needs no meeting at all: where a kernel can choose its group size, 8 threads on Vector256 instead of 64 is a change of one number in the library, without a second execution model. Try that first.
 - Needed for a decision on B: the share of a whole model's time on Velocity that its kernels with barriers take (asked Tuvok 12-28). The November plan for the JIT limits shows why: chunking was built before its use was measured.
 
+- **Answer (Tuvok, 12-28, Qwen2.5 0.5B Q8_0, Vector256, a wait after every node): option B is not justified by ML.** Of 397 ms for one written token 350 are the output matrix, which was still on the kernel with barriers only
+  because it is the word table too; it moves to the layout without barriers. Attention is 14.7 ms, FusedLinear 3.3, the rest about 2.5. Whether attention has barriers on Velocity was not checked. Q4_K, Q5_K and Q6_K: Tuvok tries
+  groups of one warp.
+
 ## Recommendation
 
 C first (largest: ~45x the scalar work), then A (cheap, kernel-local), and decide B only after both are measured. If
