@@ -143,5 +143,7 @@ VELGEMV's matrix (16384 x 4096) gives the loop by hand and the kernel the same 3
 - ML's `InterleavedRows` takes the row from the thread's index (`m = i / N`): told Tuvok, the change is in the kernel.
 - 1.5 to 1.7 times are left on Vector256. In the machine code of the inner loop (Windows, AVX-512VL processor), per turn: four sums merged under the loop's mask, the test whether a lane is active, a test of the same condition before
   each of the four loads of the input, and the sums and the loaded word kept on the stack, partly because their old values stay alive for the merge. How much each costs is not measured.
-- **Next: a loop that all its lanes leave together needs no merge.** Its mask does not change from turn to turn, so a loop value of a lane that is not active is read by nobody, unless the value is used behind an outer loop that lanes
-  leave at different times. That condition has to be worked out exactly first, with a test for each way it can be wrong.
+- ~~Next: a loop that all its lanes leave together needs no merge.~~ Done on 12-28, and it holds for every loop with one header and one latch: a lane that does not take the back edge has left the loop, and behind the loop it reads
+  its exit local (`VelocityCodeGenerator.IsDeadInOtherLanes`). By turns on one machine (7 rounds, medians, `velocity-turns.yml`), from `Grid.IdxX`: Vector256 2.96 -> 2.65 ms on Linux, 3.42 -> 3.59 on Windows (3.17 to 4.22, noise);
+  Vector128 4.44 -> 4.28 and 5.72 -> 5.44. By hand 1.9 / 2.6 and 3.1 / 4.4. So the merge was only a small part of what is left.
+- Next: read the machine code of the inner loop again; left are the test whether a lane is active and the same test before each uniform load.
