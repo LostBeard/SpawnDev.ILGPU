@@ -95,6 +95,11 @@ Both help every Velocity kernel, not only those with uniform values.
 - What the 62,420 bytes were: 547 shifts by a constant at 24 bytes (a vector of counts, masked, then the shift lane by lane), 5,057 accesses to locals above number 255 at 4 bytes, 2,467 calls that only change a vector's type at 5.
   Branch data/velocity-small-il: a constant shift is one instruction (7 bytes), `CompactILEmitter` gives the most used locals the short numbers and leaves a value on the stack that is stored and loaded once at once.
   The JIT has five such limits (compiler.h of .NET 10, DEFAULT_MIN_OPTS_*): 60,000 bytes, 20,000 instructions, 2,000 blocks, 2,000 locals, 8,000 uses of locals. This kernel had 15,728 instructions and about 7,300 uses.
+- **Measured with the shorter code** (12-28, 06:05, Yoda, seven runs of each by turns, median of the medians): the kernel has 40,201 bytes and is optimized. Q8_0 63.1 -> 43.2 ms (60 launches), 99.7 -> 68.8 (the first 8);
+  Q4_0 135.1 -> 128.7 and 153.5 -> 145.4. So the missing optimization was a third of Q8_0's time and not the reason for the 20 times to the kernel without barriers. A sampling profile shows the threads of this kernel nearly
+  only in SignalAndWait (the sampler prefers such places). Next: what the barriers cost, and a group that needs no threads to meet.
+- Locals of the type their accesses want (branch data/velocity-typed-locals, all tests green): 960 bytes less, the same machine code. Not merged. Block-local values share their locals between integers and floats, so most have no
+  type that fits.
 - Without that warm-up, 12 runs of each build by turns: Q8_0 1.05 (0.99 to 1.15), Q4_0 1.04 (1.00 to 1.09) times as long with uniform values. A few percent at most; not looked into further.
 - `Docs/velocity.md` has times from before the work of 12-27. Measure its two tables again in the same quiet time.
 - Each rule of the analysis was left out once; every one is noticed by a kernel of VelocityUniformValuesTests. The rule for irregular loops never applies: VelocityLoopLatches and SingleEntryLoops leave none.

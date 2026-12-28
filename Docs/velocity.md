@@ -92,6 +92,8 @@ Arithmetic scales with the width (2.2x from 128 to 512 bits); memory-bound kerne
 
 ## Limits and known gaps
 
+- .NET optimizes a kernel only up to a certain size: 60,000 bytes of IL, 20,000 instructions, 8,000 uses of local values. A larger one computes the same but runs much slower, because every operation in it is a call.
+  Velocity then writes "ILGPU: Velocity kernel '...' is too large for .NET's JIT to optimize" to `System.Diagnostics.Trace`, with the limit. Unroll fewer loops in such a kernel, or split it.
 - A method without a body (an internal call nothing implements) fails to compile instead of returning a wrong value.
 - Groups above 256 threads are rejected at launch.
 - The CPU backend's debugger-friendly behavior (stepping through the original IL) does not exist here: the kernel is compiled to different IL. Debug a kernel on the CPU backend, then run it on Velocity.
