@@ -424,7 +424,7 @@ namespace ILGPU.Backends.Velocity
                 int position = 0;
                 foreach (var value in block)
                 {
-                    if (!TryGenerateUniform(value))
+                    if (!TryGenerateUniform(value) && !TryGenerateLine(value))
                         this.GenerateCodeFor(value);
                     ReleaseBlockLocals(position++);
                 }
@@ -906,6 +906,11 @@ namespace ILGPU.Backends.Velocity
                     blockLocalHolders.Remove(scalar.Index))
                 {
                     freeBlockLocals[scalar.VariableType].Push(scalar);
+                }
+                if (lines.TryGetValue(value, out var line) &&
+                    blockLocalHolders.Remove(line.First.Index))
+                {
+                    freeBlockLocals[line.First.VariableType].Push(line.First);
                 }
                 // Not stored, or not holding a shared local (a local of its own, a shared
                 // null, an alias of a value living past the block)

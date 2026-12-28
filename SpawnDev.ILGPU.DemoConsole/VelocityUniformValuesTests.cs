@@ -540,6 +540,77 @@ public class VelocityUniformValuesTests
         o[i] = r;
     }
 
+    // what follows each other in memory, of every size, read and written by all lanes and by some; the last warp is not full
+    static void Neighbours(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        var bytes = a.Cast<byte>(); var shorts = b.Cast<short>(); var signed = b.Cast<sbyte>(); var ints = b.Cast<int>(); var halves = b.Cast<BFloat16>();
+        long r = bytes[i + n] + 1000L * shorts[i + m] + signed[n + i] * 5000000L + signed.SubView(m, 230)[i];
+        if (i < 100) r += ints[i + n] ^ (long)ints[(long)i + 1];
+        if (i < 50) r ^= b[i + m] + a[i];
+        if (i >= 3) r += bytes[i - 3] + shorts[(uint)(i - 3)];
+        if (i % 3 != 1) { r = r * 3 + bytes[i]; if (i < 60) r ^= b[i]; }
+        for (int k = 0; k < n; k++)
+        {
+            r = r * 3 + bytes[i + k] - shorts[k + i];
+            if (i % 5 == k) r += signed[i + 2 * k + 1];
+            if (i < 40 && i > k) r ^= b[i - k] + a[i + k];
+        }
+        o[i] = r + (Interop.FloatAsInt((float)halves[i + m]) >> 16);
+    }
+
+    // stores of every size: two in turns at the same place, some lanes only, and a reversed one that is no line
+    static void NeighbourStores(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        var bytes = o.Cast<byte>(); var shorts = o.Cast<short>(); var ints = o.Cast<int>();
+        int v = a[i & 63] ^ i * 77;
+        bytes[i] = (byte)v; bytes[i + 208] = (byte)(v >> 9); if (i % 3 == 0) bytes[i + 208] = (byte)i;
+        shorts[i + 208] = (short)(v >> 3); if (i > n) shorts[i + 208] = (short)i;
+        if ((v & 1) == 0) ints[i + 208] = v; else ints[i + 208] = -i;
+        for (int k = 0; k < 3; k++) if (i < 60) o[i + 260] = b[i] + v + k;
+        bytes[2000 - i] = (byte)(v >> 5);
+    }
+
+    // the lanes leave the loop in different turns: behind it their indices are no line any more
+    static void NeighboursAfterLoop(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        var bytes = a.Cast<byte>(); var shorts = b.Cast<short>();
+        int at = i, last = 0, k = 0; long r = 0;
+        do { at = i + k; last = k; r = r * 3 + bytes[at]; k++; } while (k < 2 + i % 6);
+        r = r * 5 + bytes[at] + shorts[i + last] + shorts[at + 1];
+        if (i % 2 == 0) at += 4;
+        o[i] = r * 7 + shorts[at];
+    }
+
+    // an index that wraps around on its way, and the number of each lane beside the address
+    static void NeighbourNumbers(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        int far = i + (int.MaxValue - 100);
+        long wide = far, sum = i + n;
+        var bytes = a.Cast<byte>();
+        o[i] = wide * 3 + sum * bytes[i + n] + (uint)(i - 7) + bytes[(far - (int.MaxValue - 100)) & 127] + (i + m) * (i - m);
+    }
+
+    // the rows of groups with one and with two dimensions: a warp can hold the end of a row and the start of the next
+    static void GroupRows(ArrayView<int> a, ArrayView<long> o, int n, int m)
+    {
+        int x = Group.IdxX, w = Group.Dimension.X, first = Grid.IdxX * w;
+        var bytes = a.Cast<byte>();
+        long r = bytes[x + n] + 1000L * a[x + m];
+        for (int k = 0; k < 3; k++) r = r * 3 + bytes[first + x + k];
+        o[Group.IdxY * (Grid.Dimension.X * w) + first + x] = r;
+        // (every row of the group writes the same number there)
+        o[Group.Dimension.Y * (Grid.Dimension.X * w) + first + x] = r * 5;
+    }
+
+    // the coordinates of a thread index with two dimensions
+    static void Plane(Index2D i, ArrayView<int> a, ArrayView<long> o, int width, int height)
+    {
+        var bytes = a.Cast<byte>();
+        long r = bytes[i.X + 9] + 1000L * a[i.X + 3] + 77L * bytes[i.Y + i.X];
+        o[i.Y * width + i.X] = r + i.X;
+        if (i.Y == 2) o[width * height + i.X] = r - bytes[i.Y];
+    }
+
     struct Pair { public long Sum; public int Turns; }
 
     // a structure as loop value
@@ -584,6 +655,10 @@ public class VelocityUniformValuesTests
         (nameof(LoopAfterLoop), LoopAfterLoop),
         (nameof(LeftFromAnArm), LeftFromAnArm),
         (nameof(NarrowLoads), NarrowLoads),
+        (nameof(Neighbours), Neighbours),
+        (nameof(NeighbourStores), NeighbourStores),
+        (nameof(NeighboursAfterLoop), NeighboursAfterLoop),
+        (nameof(NeighbourNumbers), NeighbourNumbers),
     };
 
     static (int[] A, long[] B) Input()
@@ -612,7 +687,7 @@ public class VelocityUniformValuesTests
             {
                 using var bufferA = accelerator.Allocate1D(a);
                 using var bufferB = accelerator.Allocate1D(b);
-                using var output = accelerator.Allocate1D<long>(Threads);
+                using var output = accelerator.Allocate1D<long>(3 * Threads);
                 output.MemSetToZero();
                 try
                 {
@@ -624,7 +699,7 @@ public class VelocityUniformValuesTests
                 catch (Exception e)
                 {
                     errors.Add($"{name}({n}, {m}): {e.GetBaseException().GetType().Name}: {e.GetBaseException().Message}");
-                    results.Add(($"{name}({n}, {m})", new long[Threads]));
+                    results.Add(($"{name}({n}, {m})", new long[3 * Threads]));
                 }
             }
         }
@@ -636,6 +711,24 @@ public class VelocityUniformValuesTests
             accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<long>, int, int>(GroupKernel)((7, size), bufferA.View, output.View, 7, 0);
             await accelerator.SynchronizeAsync();
             results.Add(($"{nameof(GroupKernel)}, groups of {size}", await output.CopyToHostAsync<long>()));
+        }
+        foreach (var (x, y) in new[] { (1, 1), (5, 1), (8, 1), (20, 1), (32, 1), (8, 4), (4, 4), (3, 5), (16, 2), (12, 2), (5, 6) })
+        {
+            using var bufferA = accelerator.Allocate1D(a);
+            using var output = accelerator.Allocate1D<long>(5 * x * (y + 1));
+            output.MemSetToZero();
+            accelerator.LoadStreamKernel<ArrayView<int>, ArrayView<long>, int, int>(GroupRows)(new KernelConfig(new Index3D(5, 1, 1), new Index3D(x, y, 1)), bufferA.View, output.View, 7, 2);
+            await accelerator.SynchronizeAsync();
+            results.Add(($"{nameof(GroupRows)}, groups of {x} x {y}", await output.CopyToHostAsync<long>()));
+        }
+        foreach (var (x, y) in new[] { (37, 11), (8, 5), (3, 9), (16, 4), (1, 3) })
+        {
+            using var bufferA = accelerator.Allocate1D(a);
+            using var output = accelerator.Allocate1D<long>(x * (y + 1));
+            output.MemSetToZero();
+            accelerator.LoadAutoGroupedStreamKernel<Index2D, ArrayView<int>, ArrayView<long>, int, int>(Plane)(new Index2D(x, y), bufferA.View, output.View, x, y);
+            await accelerator.SynchronizeAsync();
+            results.Add(($"{nameof(Plane)} {x} x {y}", await output.CopyToHostAsync<long>()));
         }
         return errors.ToArray();
     }

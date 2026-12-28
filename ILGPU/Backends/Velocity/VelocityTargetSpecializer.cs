@@ -532,6 +532,24 @@ namespace ILGPU.Backends.Velocity
             where TILEmitter : struct, IILEmitter;
 
         /// <summary>
+        /// Returns true if <see cref="LoadLine{TILEmitter}"/> and <see cref="StoreLine{TILEmitter}"/> are implemented.
+        /// </summary>
+        public virtual bool SupportsLines => false;
+
+        /// <summary>
+        /// Loads elements of 1, 2, 4 or 8 bytes that follow each other in memory. On the stack: the mask, the first lane's
+        /// address, an int that is 0 if the lanes do not follow each other, and what each lane adds to the index.
+        /// </summary>
+        public virtual void LoadLine<TILEmitter>(TILEmitter emitter, int size)
+            where TILEmitter : struct, IILEmitter => throw new NotSupportedException();
+
+        /// <summary>
+        /// Stores elements that follow each other in memory (as <see cref="LoadLine{TILEmitter}"/>, and the values).
+        /// </summary>
+        public virtual void StoreLine<TILEmitter>(TILEmitter emitter, int size)
+            where TILEmitter : struct, IILEmitter => throw new NotSupportedException();
+
+        /// <summary>
         /// Converts the bits of a low precision float (Half, BFloat16, FP8, FP4) on the
         /// stack into the float lanes it is computed with.
         /// </summary>
@@ -605,12 +623,30 @@ namespace ILGPU.Backends.Velocity
         /// views), false if it is the address of a byte holding the nibble (the field of
         /// a structure).
         /// </param>
+        /// <param name="line">
+        /// True for elements that follow each other (see <see cref="LoadLine{TILEmitter}"/> for the stack).
+        /// </param>
         public void Load<TILEmitter>(
             TILEmitter emitter,
             BasicValueType basicValueType,
-            bool nibbleAddress = true)
+            bool nibbleAddress = true,
+            bool line = false)
             where TILEmitter : struct, IILEmitter
         {
+            void LoadBytes(int size)
+            {
+                if (line)
+                    LoadLine(emitter, size);
+                else if (size == 1)
+                    Load8(emitter);
+                else if (size == 2)
+                    Load16(emitter);
+                else if (size == 4)
+                    Load32(emitter);
+                else
+                    Load64(emitter);
+            }
+
             switch (basicValueType)
             {
                 case BasicValueType.Int1:
@@ -618,25 +654,25 @@ namespace ILGPU.Backends.Velocity
                     // lane on the SIMD warps, 1 on Scalar): a raw byte 1 - what IL stores for `true` through a byte
                     // pointer, e.g. a `ref bool` written by an inlined helper - read as FALSE in every select
                     // (RefBool_ThroughHelper_SetsAndReadsTheLocal, 2026-10-26). Normalize: byte != 0.
-                    Load8(emitter);
+                    LoadBytes(1);
                     emitter.Emit(OpCodes.Ldc_I4_0);
                     ConvertScalarTo32(emitter, VelocityWarpOperationMode.I);
                     Compare32(emitter, CompareKind.NotEqual, VelocityWarpOperationMode.I);
                     break;
                 case BasicValueType.Int8:
-                    Load8(emitter);
+                    LoadBytes(1);
                     break;
                 case BasicValueType.Int16:
-                    Load16(emitter);
+                    LoadBytes(2);
                     break;
                 case BasicValueType.Float16:
                 case BasicValueType.BFloat16:
-                    Load16(emitter);
+                    LoadBytes(2);
                     DecodeNarrow(emitter, basicValueType);
                     break;
                 case BasicValueType.Float8E4M3:
                 case BasicValueType.Float8E5M2:
-                    Load8(emitter);
+                    LoadBytes(1);
                     DecodeNarrow(emitter, basicValueType);
                     break;
                 case BasicValueType.QInt4:
@@ -646,7 +682,7 @@ namespace ILGPU.Backends.Velocity
                     }
                     else
                     {
-                        Load8(emitter);
+                        LoadBytes(1);
                         MaskNibble(emitter);
                     }
                     break;
@@ -657,18 +693,18 @@ namespace ILGPU.Backends.Velocity
                     }
                     else
                     {
-                        Load8(emitter);
+                        LoadBytes(1);
                         MaskNibble(emitter);
                     }
                     DecodeNarrow(emitter, basicValueType);
                     break;
                 case BasicValueType.Int32:
                 case BasicValueType.Float32:
-                    Load32(emitter);
+                    LoadBytes(4);
                     break;
                 case BasicValueType.Int64:
                 case BasicValueType.Float64:
-                    Load64(emitter);
+                    LoadBytes(8);
                     break;
             }
         }
@@ -692,9 +728,24 @@ namespace ILGPU.Backends.Velocity
         public void Store<TILEmitter>(
             TILEmitter emitter,
             BasicValueType basicValueType,
-            bool nibbleAddress = true)
+            bool nibbleAddress = true,
+            bool line = false)
             where TILEmitter : struct, IILEmitter
         {
+            void StoreBytes(int size)
+            {
+                if (line)
+                    StoreLine(emitter, size);
+                else if (size == 1)
+                    Store8(emitter);
+                else if (size == 2)
+                    Store16(emitter);
+                else if (size == 4)
+                    Store32(emitter);
+                else
+                    Store64(emitter);
+            }
+
             switch (basicValueType)
             {
                 case BasicValueType.Int1:
@@ -702,44 +753,44 @@ namespace ILGPU.Backends.Velocity
                     emitter.Emit(OpCodes.Ldc_I4_1);
                     ConvertScalarTo32(emitter, VelocityWarpOperationMode.I);
                     BinaryOperation32(emitter, BinaryArithmeticKind.And, VelocityWarpOperationMode.U);
-                    Store8(emitter);
+                    StoreBytes(1);
                     break;
                 case BasicValueType.Int8:
-                    Store8(emitter);
+                    StoreBytes(1);
                     break;
                 case BasicValueType.Int16:
-                    Store16(emitter);
+                    StoreBytes(2);
                     break;
                 case BasicValueType.Float16:
                 case BasicValueType.BFloat16:
                     EncodeNarrow(emitter, basicValueType);
-                    Store16(emitter);
+                    StoreBytes(2);
                     break;
                 case BasicValueType.Float8E4M3:
                 case BasicValueType.Float8E5M2:
                     EncodeNarrow(emitter, basicValueType);
-                    Store8(emitter);
+                    StoreBytes(1);
                     break;
                 case BasicValueType.QInt4:
                     if (nibbleAddress)
                         StoreNibble(emitter);
                     else
-                        Store8(emitter);
+                        StoreBytes(1);
                     break;
                 case BasicValueType.Float4E2M1:
                     EncodeNarrow(emitter, basicValueType);
                     if (nibbleAddress)
                         StoreNibble(emitter);
                     else
-                        Store8(emitter);
+                        StoreBytes(1);
                     break;
                 case BasicValueType.Int32:
                 case BasicValueType.Float32:
-                    Store32(emitter);
+                    StoreBytes(4);
                     break;
                 case BasicValueType.Int64:
                 case BasicValueType.Float64:
-                    Store64(emitter);
+                    StoreBytes(8);
                     break;
             }
         }

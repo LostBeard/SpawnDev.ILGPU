@@ -486,6 +486,14 @@ namespace ILGPU.Backends.Velocity.<#= vecClass #>
         public override void Load64<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(<#= opsClass #>.Load64Method);
 
+        public override bool SupportsLines => true;
+
+        public override void LoadLine<TILEmitter>(TILEmitter emitter, int size) =>
+            emitter.EmitCall(<#= opsClass #>.GetLoadLineMethod(size));
+
+        public override void StoreLine<TILEmitter>(TILEmitter emitter, int size) =>
+            emitter.EmitCall(<#= opsClass #>.GetStoreLineMethod(size));
+
         public override void Store8<TILEmitter>(TILEmitter emitter) =>
             emitter.EmitCall(<#= opsClass #>.Store8Method);
 

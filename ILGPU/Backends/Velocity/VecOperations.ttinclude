@@ -1707,6 +1707,111 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <# } #>
         }
 
+<# var lineTypes = new (int Bits, string Warp, string Load, string LoadIf, string Store)[]
+{
+    (8, warpType32,
+        vecBits == 128 ? "Vector128.WidenLower(Vector128.WidenLower(Vector128.CreateScalarUnsafe(*(uint*)first).AsByte())).AsInt32()"
+            : vecBits == 256 ? "Avx2.ConvertToVector256Int32((byte*)first)" : "Avx512F.ConvertToVector512Int32(Vector128.Load((byte*)first))",
+        vecBits == 128 ? "" : vecBits == 256 ? "Avx2.IsSupported && " : "Avx512F.IsSupported && ",
+        vecBits == 128 ? "*(uint*)first = bytes.AsUInt32().ToScalar()" : vecBits == 256 ? "*(ulong*)first = bytes.AsUInt64().ToScalar()" : "bytes.GetLower().GetLower().Store((byte*)first)"),
+    (16, warpType32,
+        vecBits == 128 ? "Vector128.WidenLower(Vector128.CreateScalarUnsafe(*(ulong*)first).AsUInt16()).AsInt32()"
+            : vecBits == 256 ? "Avx2.ConvertToVector256Int32((ushort*)first)" : "Avx512F.ConvertToVector512Int32(Vector256.Load((ushort*)first))",
+        vecBits == 128 ? "" : vecBits == 256 ? "Avx2.IsSupported && " : "Avx512F.IsSupported && ",
+        vecBits == 128 ? "*(ulong*)first = words.AsUInt64().ToScalar()" : "words.GetLower().Store((ushort*)first)"),
+    (32, warpType32, vecName + ".Load((int*)first)", "", "value.Store((int*)first)"),
+    (64, warpType64, $"({vecName}.Load((long*)first), {vecName}.Load((long*)first + {half}))", "", ""),
+}; #>
+<# foreach (var line in lineTypes) { #>
+<#      string lanes = warpSize >= 8 && line.Bits >= 32 ? "Lanes" : ""; #>
+<#      int log2 = line.Bits == 8 ? 0 : line.Bits == 16 ? 1 : line.Bits == 32 ? 2 : 3; #>
+        // Elements of <#= line.Bits #> bits that follow each other from the first lane's address on: one access if all lanes are active
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= inliningAttribute #>)]
+        internal static unsafe <#= line.Warp #> LoadLine<#= line.Bits #>(
+            <#= warpType32 #> mask,
+            long first,
+            int inLine,
+            <#= warpType32 #> laneOffsets)
+        {
+            if (<#= line.LoadIf #>inLine != 0 && !<#= vecName #>.EqualsAny(mask, <#= vecName #><int>.Zero))
+                return <#= line.Load #>;
+            return LoadLine<#= line.Bits #>Lanes(mask, first, laneOffsets);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static <#= line.Warp #> LoadLine<#= line.Bits #>Lanes(
+            <#= warpType32 #> mask,
+            long first,
+            <#= warpType32 #> laneOffsets)
+        {
+            var source = <#= vecName #>.Create(first);
+            return Load<#= line.Bits #><#= lanes #>(mask, ElementAddress32((source, source), laneOffsets, <#= log2 #>));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= inliningAttribute #>)]
+        internal static unsafe void StoreLine<#= line.Bits #>(
+            <#= warpType32 #> mask,
+            long first,
+            int inLine,
+            <#= warpType32 #> laneOffsets,
+            <#= line.Warp #> value)
+        {
+            if (inLine != 0 && !<#= vecName #>.EqualsAny(mask, <#= vecName #><int>.Zero))
+            {
+<#      if (line.Bits <= 16) { #>
+                var words = <#= vecName #>.Narrow(value.AsUInt32(), value.AsUInt32());
+<#      } #>
+<#      if (line.Bits == 8) { #>
+                var bytes = <#= vecName #>.Narrow(words, words);
+<#      } #>
+<#      if (line.Bits == 64) { #>
+                value.Item1.Store((long*)first);
+                value.Item2.Store((long*)first + <#= half #>);
+<#      } else { #>
+                <#= line.Store #>;
+<#      } #>
+                return;
+            }
+            StoreLine<#= line.Bits #>Lanes(mask, first, laneOffsets, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining)]
+        private static void StoreLine<#= line.Bits #>Lanes(
+            <#= warpType32 #> mask,
+            long first,
+            <#= warpType32 #> laneOffsets,
+            <#= line.Warp #> value)
+        {
+            var source = <#= vecName #>.Create(first);
+            Store<#= line.Bits #><#= lanes #>(mask, ElementAddress32((source, source), laneOffsets, <#= log2 #>), value);
+        }
+
+<# } #>
+        private static readonly MethodInfo[] LoadLineMethods =
+        {
+            GetMethod(nameof(LoadLine8)),
+            GetMethod(nameof(LoadLine16)),
+            GetMethod(nameof(LoadLine32)),
+            GetMethod(nameof(LoadLine64)),
+        };
+        private static readonly MethodInfo[] StoreLineMethods =
+        {
+            GetMethod(nameof(StoreLine8)),
+            GetMethod(nameof(StoreLine16)),
+            GetMethod(nameof(StoreLine32)),
+            GetMethod(nameof(StoreLine64)),
+        };
+
+        // For elements of 1, 2, 4 or 8 bytes
+        public static MethodInfo GetLoadLineMethod(int size) =>
+            LoadLineMethods[BitOperations.Log2((uint)size)];
+        public static MethodInfo GetStoreLineMethod(int size) =>
+            StoreLineMethods[BitOperations.Log2((uint)size)];
+
         public static readonly MethodInfo Load8Method =
             GetMethod(nameof(Load8));
         public static readonly MethodInfo Load16Method =

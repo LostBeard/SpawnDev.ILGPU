@@ -107,6 +107,20 @@ namespace ILGPU.Backends.Velocity
         protected override void LoadGridDimScalar() =>
             Emitter.Emit(ArgumentOperation.Load, GlobalGridDimIndex);
 
+        /// <inheritdoc/>
+        protected override ILLocal? GetLinearIndex(Value value) =>
+            EntryPoint.IsImplicitlyGrouped &&
+            EntryPoint.NumFlattendedIndexParameters < 2 &&
+            value is Parameter && value == Method.Parameters[0]
+            ? globalIndex
+            : null;
+
+        /// <inheritdoc/>
+        protected override bool IsIndexStructure(Value value) =>
+            EntryPoint.IsImplicitlyGrouped &&
+            EntryPoint.NumFlattendedIndexParameters > 1 &&
+            value is Parameter && value == Method.Parameters[0];
+
         /// <summary>
         /// Generates Velocity code for this kernel.
         /// </summary>
