@@ -444,19 +444,28 @@ namespace ILGPU.Backends.Velocity
                 BasicValueType.Float64 => (typeof(double), OpCodes.Ldind_R8),
                 _ => throw new InvalidCodeGenerationException(),
             };
-            if (!loadedLocals.TryGetValue(type, out var loaded))
-                loadedLocals.Add(type, loaded = Emitter.DeclareLocal(type));
+            if (activeBlocks.IsActive(load.BasicBlock))
+            {
+                LoadScalar(load.Source);
+                Emitter.Emit(OpCodes.Conv_U);
+                Emitter.Emit(operation);
+            }
+            else
+            {
+                if (!loadedLocals.TryGetValue(type, out var loaded))
+                    loadedLocals.Add(type, loaded = Emitter.DeclareLocal(type));
 
-            var noLanes = Emitter.DeclareLabel();
-            Emitter.Emit(LocalOperation.Load, GetBlockMask(load.BasicBlock));
-            Specializer.CheckForAnyActiveLaneMask(Emitter);
-            Emitter.Emit(OpCodes.Brfalse, noLanes);
-            LoadScalar(load.Source);
-            Emitter.Emit(OpCodes.Conv_U);
-            Emitter.Emit(operation);
-            Emitter.Emit(LocalOperation.Store, loaded);
-            Emitter.MarkLabel(noLanes);
-            Emitter.Emit(LocalOperation.Load, loaded);
+                var noLanes = Emitter.DeclareLabel();
+                Emitter.Emit(LocalOperation.Load, GetBlockMask(load.BasicBlock));
+                Specializer.CheckForAnyActiveLaneMask(Emitter);
+                Emitter.Emit(OpCodes.Brfalse, noLanes);
+                LoadScalar(load.Source);
+                Emitter.Emit(OpCodes.Conv_U);
+                Emitter.Emit(operation);
+                Emitter.Emit(LocalOperation.Store, loaded);
+                Emitter.MarkLabel(noLanes);
+                Emitter.Emit(LocalOperation.Load, loaded);
+            }
 
             if (HasScalarType(load))
             {
@@ -499,10 +508,15 @@ namespace ILGPU.Backends.Velocity
                 Emitter.Emit(LocalOperation.Store, intermediate);
             }
 
+            var source = currentBlock.AsNotNull();
+            bool hasLanes = activeBlocks.IsActive(source) && LeavesAsAWhole(source);
             var noLanes = Emitter.DeclareLabel();
-            passMask();
-            Specializer.CheckForAnyActiveLaneMask(Emitter);
-            Emitter.Emit(OpCodes.Brfalse, noLanes);
+            if (!hasLanes)
+            {
+                passMask();
+                Specializer.CheckForAnyActiveLaneMask(Emitter);
+                Emitter.Emit(OpCodes.Brfalse, noLanes);
+            }
             if ((isScalar ? intermediateScalars : intermediatePhis).TryGetValue(value, out var old))
                 Emitter.Emit(LocalOperation.Load, old);
             else if (isScalar)
@@ -547,9 +561,12 @@ namespace ILGPU.Backends.Velocity
                     Emitter.EmitConstant(0);
                     Emitter.Emit(OpCodes.Ceq);
                 }
-                Emitter.Emit(LocalOperation.Load, mask);
-                Specializer.CheckForNoActiveLaneMask(Emitter);
-                Emitter.Emit(OpCodes.Or);
+                if (!activeBlocks.IsActive(block))
+                {
+                    Emitter.Emit(LocalOperation.Load, mask);
+                    Specializer.CheckForNoActiveLaneMask(Emitter);
+                    Emitter.Emit(OpCodes.Or);
+                }
             }
 
             var firstLabel = Emitter.DeclareLabel();

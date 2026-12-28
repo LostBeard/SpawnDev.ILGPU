@@ -99,6 +99,14 @@ namespace ILGPU.Backends.Velocity
 
                         targets.Add((target, () =>
                         {
+                            // The block has lanes, and all of them turn back
+                            if (codeGenerator.activeBlocks.IsActive(current) &&
+                                codeGenerator.LeavesAsAWhole(current))
+                            {
+                                Emitter.EmitConstant(1);
+                                return;
+                            }
+
                             Emitter.Emit(LocalOperation.Load, currentMask);
                             var loopMask = Masks.GetLoopMask(targetLoop);
                             Emitter.Emit(LocalOperation.Load, loopMask);
@@ -164,6 +172,14 @@ namespace ILGPU.Backends.Velocity
                         // (an early return and the normal exit) wait in that block's mask
                         targets.Add((Masks.GetFirstExit(currentLoop.AsNotNull()), () =>
                         {
+                            // All lanes of the loop are here and leave it
+                            if (codeGenerator.activeBlocks.IsComplete(current) &&
+                                codeGenerator.LeavesAsAWhole(current))
+                            {
+                                Emitter.EmitConstant(1);
+                                return;
+                            }
+
                             // Load loop mask to see whether we have any lanes left
                             Emitter.Emit(LocalOperation.Load, loopMask);
 

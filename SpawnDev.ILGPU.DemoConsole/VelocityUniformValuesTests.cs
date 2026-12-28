@@ -454,6 +454,54 @@ public class VelocityUniformValuesTests
         o[i] = s * 17 + t * 31 + k;
     }
 
+    // addresses that point nowhere: a turn without lanes must not read them. Inner loops no lane enters, behind branches the lanes take and leave
+    static void LoopsWithoutLanes(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long r = i;
+        for (int k = 0; k < n; k++)
+        {
+            if (i > 100000)
+                for (int j = 0; j < n; j++) r += a[(j + 1) * 300000000L] + b[(k + 1) * 300000000L];
+            r += a[k];
+            if (i % 2 == 0 && i % 4 == 1)
+            {
+                r += b[(k + 1) * 400000000L];
+                for (int j = 0; j < 3; j++) { r += a[(j + 1) * 500000000L]; if (r == 12345) break; }
+                r += b[(k + 1) * 600000000L];
+            }
+            r = r * 3 + b[k & 31];
+        }
+        o[i] = r;
+    }
+
+    // the last turns have no lanes left behind the middle of the loop, and the loop has two ways out
+    static void TwoWaysOut(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long r = 0;
+        for (int k = 0; ; k++)
+        {
+            if (k >= 5 + i % 3) { r += a[k & 63]; break; }
+            r += k < 7 ? a[k] : a[k * 300000000L];
+            if (k >= 2 + i % 4) { r -= b[k & 31]; break; }
+            r = r * 3 + (k < 5 ? b[k] : b[k * 300000000L]);
+        }
+        o[i] = r;
+    }
+
+    // the loop behind a loop, inside a loop that lanes leave at different times
+    static void LoopAfterLoop(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long r = i;
+        for (int k = 0; k < i % 7; k++)
+        {
+            for (int j = 0; j < n; j++) r += a[j] ^ k;
+            r = r * 5 + a[k < 6 ? k : 100000000];
+            for (int j = 0; j < i % 3; j++) r = r * 3 + b[j < 2 ? j : 100000000];
+            r += b[k < 6 ? k : 100000000];
+        }
+        o[i] = r;
+    }
+
     struct Pair { public long Sum; public int Turns; }
 
     // a structure as loop value
@@ -493,6 +541,9 @@ public class VelocityUniformValuesTests
         (nameof(InnerTogetherOuterNot), InnerTogetherOuterNot),
         (nameof(LeftFromTheMiddle), LeftFromTheMiddle),
         (nameof(StructureInALoop), StructureInALoop),
+        (nameof(LoopsWithoutLanes), LoopsWithoutLanes),
+        (nameof(TwoWaysOut), TwoWaysOut),
+        (nameof(LoopAfterLoop), LoopAfterLoop),
     };
 
     static (int[] A, long[] B) Input()

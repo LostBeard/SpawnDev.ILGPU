@@ -153,6 +153,11 @@ namespace ILGPU.Backends.Velocity
         /// </summary>
         private readonly Dictionary<TypeNode, ILLocal> nullLocals = new();
 
+        /// <summary>
+        /// The blocks whose code never runs without an active lane.
+        /// </summary>
+        private readonly VelocityActiveBlocks activeBlocks;
+
         private readonly PhiBindings phiBindings;
         private readonly Dictionary<Value, ILLocal> intermediatePhis;
 
@@ -195,6 +200,9 @@ namespace ILGPU.Backends.Velocity
                 method.Blocks,
                 masks.Loops,
                 parameter => parameter.Index >= firstUniformParameter);
+
+            // Determine all blocks that never run without a lane
+            activeBlocks = new(masks.EmissionOrder, masks.Loops, masks.GetFirstExit);
 
             // Determine all phi bindings
             phiBindings = PhiBindings.Create(
@@ -707,6 +715,14 @@ namespace ILGPU.Backends.Velocity
             }
             return entries == 1;
         }
+
+        /// <summary>
+        /// Returns true if all lanes of the given block leave it over one edge, and the
+        /// code of its other edges does not run.
+        /// </summary>
+        private bool LeavesAsAWhole(BasicBlock block) =>
+            block.Successors.Length < 2 ||
+            block.Terminator is IfBranch && shapes.IsUniformBranch(block);
 
         /// <summary>
         /// Loads a local variable that has been associated with the given value.
