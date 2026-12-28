@@ -4,6 +4,10 @@ on:
     branches: [data/mono-aot-repro]
 jobs:
   repro:
+    strategy:
+      fail-fast: false
+      matrix: { form: [partly-open, class] }
+    name: ${{ matrix.form }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults: { run: { shell: bash, working-directory: Repro/MonoAotViews } }
@@ -14,13 +18,11 @@ jobs:
     - uses: actions/setup-node@v5
       with: { node-version: 22 }
     - run: dotnet --version; dotnet workload install wasm-tools
-    - run: dotnet publish -c Release -o out 2>&1 | tail -15
-    - name: names of the compiled wrappers
-      if: always()
+    - run: python3 generate.py ${{ matrix.form }}; dotnet publish -c Release -o out 2>&1 | tail -5
+    - name: wrappers for a View of object
       run: |
-        find . -name "*.symbols" | head; S=$(find . -name "dotnet.native*.symbols" | head -1)
-        for m in One Two Mixed Closure Created Instance GenericClass Uncalled; do echo "[report] Mark$m: $(grep -i "delegate_invoke" "$S" | grep "Mark$m" | grep -vE "View_1_(int|single|half|long)|View_1_System_(Half|Single|Int)" | cut -c1-260 | tr '\n' ' ')"; done
-        echo "[report] sample: $(grep "MarkOne" "$S" | head -12 | cut -c1-200 | tr '\n' ' ')"
+        S=$(find obj -name "dotnet.native*.symbols" | head -1)
+        echo "[report] ${{ matrix.form }}: $(grep -c "delegate_invoke.*View_1_object" "$S") delegate-invoke wrappers for View<object>, $(grep -c "delegate_invoke.*View_1_int" "$S") for View<int>"
+        echo "[report] first: $(grep "View_1_object" "$S" | head -3 | cut -c1-220 | tr '\n' ' ')"
     - name: run
-      if: always()
-      run: cd out/wwwroot && node main.mjs 2>&1 | tail -20
+      run: cd out/wwwroot && node main.mjs 2>&1 | head -60
