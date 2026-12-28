@@ -611,6 +611,28 @@ public class VelocityUniformValuesTests
         if (i.Y == 2) o[width * height + i.X] = r - bytes[i.Y];
     }
 
+    // elements of planes: read and written where the thread is, upside down, in a view of two dimensions, by some lanes, by the row alone, and the coordinates as numbers
+    static void PlaneElements(Index2D i, ArrayView<int> p, ArrayView2D<long, Stride2D.DenseX> plane, ArrayView<long> o, int width, int height)
+    {
+        int at = i.Y * width + i.X, turned = (height - 1 - i.Y) * width + i.X;
+        plane[i] = p[at] * 3L + i.Y;
+        o[turned] = p[i.Y] + 10L * p[turned] + i.Y * 1000L;
+        if ((i.X & 1) == 0) o[width * height + at] = p[at] - 7L * p[i.Y * width] + i.X;
+        long sum = 0;
+        for (int k = 0; k < 3; k++) sum = sum * 5 + p[(i.Y * width + i.X + k * width) % (width * height)] + p[(i.Y << 1) >> 1];
+        o[2 * width * height + at] = sum;
+        // a column of the turned plane: neighbours are not neighbours there
+        o[3 * width * height + i.X * height + i.Y] = at;
+    }
+
+    static void SpaceElements(Index3D i, ArrayView<int> p, ArrayView<long> o, int width, int height, int depth)
+    {
+        int at = (i.Z * height + i.Y) * width + i.X, size = width * height * depth;
+        o[at] = p[at] * 5L + i.Z;
+        o[size + (i.Y * depth + i.Z) * width + i.X] = p[i.Z * width + i.Y] + 3L * p[(i.Z * height + (height - 1 - i.Y)) * width + i.X];
+        if (i.Z == 1) o[2 * size + at] = i.X + 10L * i.Y;
+    }
+
     // elements at an index plus or minus constants, near and far, of all lanes and of neighbours, in the loop and behind it
     static void IndexAndConstant(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
     {
@@ -815,6 +837,32 @@ public class VelocityUniformValuesTests
             accelerator.LoadAutoGroupedStreamKernel<Index2D, ArrayView<int>, ArrayView<long>, int, int>(Plane)(new Index2D(x, y), bufferA.View, output.View, x, y);
             await accelerator.SynchronizeAsync();
             results.Add(($"{nameof(Plane)} {x} x {y}", await output.CopyToHostAsync<long>()));
+        }
+        // (0: groups of the accelerator's choice)
+        foreach (int group in new[] { 0, 5, 8 })
+        {
+            foreach (var (x, y) in new[] { (37, 11), (8, 5), (3, 9), (16, 4), (1, 3) })
+            {
+                using var bufferP = accelerator.Allocate1D(Enumerable.Range(0, x * y).Select(k => k * 7919 - 1000).ToArray());
+                using var output = accelerator.Allocate1D<long>(5 * x * y);
+                output.MemSetToZero();
+                var kernel = group == 0 ? accelerator.LoadAutoGroupedStreamKernel<Index2D, ArrayView<int>, ArrayView2D<long, Stride2D.DenseX>, ArrayView<long>, int, int>(PlaneElements)
+                    : accelerator.LoadImplicitlyGroupedStreamKernel<Index2D, ArrayView<int>, ArrayView2D<long, Stride2D.DenseX>, ArrayView<long>, int, int>(PlaneElements, group);
+                kernel(new Index2D(x, y), bufferP.View, output.View.SubView(0, x * y).As2DDenseXView(new LongIndex2D(x, y)), output.View.SubView(x * y, 4 * x * y), x, y);
+                await accelerator.SynchronizeAsync();
+                results.Add(($"{nameof(PlaneElements)} {x} x {y}, groups of {group}", await output.CopyToHostAsync<long>()));
+            }
+            foreach (var (x, y, z) in new[] { (13, 4, 3), (8, 3, 2), (3, 5, 4), (1, 2, 9) })
+            {
+                using var bufferP = accelerator.Allocate1D(Enumerable.Range(0, x * y * z + x * z + y).Select(k => k * 7919 - 1000).ToArray());
+                using var output = accelerator.Allocate1D<long>(3 * x * y * z);
+                output.MemSetToZero();
+                var kernel = group == 0 ? accelerator.LoadAutoGroupedStreamKernel<Index3D, ArrayView<int>, ArrayView<long>, int, int, int>(SpaceElements)
+                    : accelerator.LoadImplicitlyGroupedStreamKernel<Index3D, ArrayView<int>, ArrayView<long>, int, int, int>(SpaceElements, group);
+                kernel(new Index3D(x, y, z), bufferP.View, output.View, x, y, z);
+                await accelerator.SynchronizeAsync();
+                results.Add(($"{nameof(SpaceElements)} {x} x {y} x {z}, groups of {group}", await output.CopyToHostAsync<long>()));
+            }
         }
         return errors.ToArray();
     }

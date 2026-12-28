@@ -31,6 +31,9 @@ namespace ILGPU.Backends.Velocity
     // that gives the flag of an origin. Sums, differences and products of them with uniform values, such as row * n + k, have
     // the first lane's number as a scalar, and what each lane adds as a vector that does not change in a loop over k. A load at
     // a flat address is one scalar load if the flag is set. If it is not, each lane reads at its own place.
+    //
+    // The Y and Z coordinates of a thread's index are flat, too, when the group has one dimension: the launch says so, and
+    // nothing has to be compared. So an element of a plane at y * width + x is on a line.
     partial class VelocityCodeGenerator<TILEmitter>
     {
         /// <summary>
@@ -52,6 +55,7 @@ namespace ILGPU.Backends.Velocity
 
         private readonly Dictionary<Value, bool> isLine = new();
         private readonly Dictionary<Value, bool> leadsToLoad = new();
+        private readonly Dictionary<Value, bool> hasQuotient = new();
         private readonly Dictionary<Value, (ILLocal First, LineOrigin Origin)> lines = new();
 
         /// <summary>
@@ -74,6 +78,13 @@ namespace ILGPU.Backends.Velocity
             loop.Contains(user.BasicBlock);
 
         /// <summary>
+        /// Returns true if the value is a coordinate of the thread index of an implicitly grouped kernel.
+        /// </summary>
+        private bool IsCoordinate(GetField field) =>
+            !field.FieldSpan.HasSpan && indexParameter is not null && !isLinearIndex &&
+            field.ObjectValue.Resolve() == indexParameter;
+
+        /// <summary>
         /// Returns true if the lanes of a line have the same number and do not follow each other.
         /// </summary>
         private bool IsFlat(Value value) =>
@@ -91,6 +102,7 @@ namespace ILGPU.Backends.Velocity
                 ConvertValue convert => IsFlat(convert.Value),
                 LoadElementAddress address => IsFlat(address.Offset),
                 AddressSpaceCast cast => IsFlat(cast.Value),
+                GetField field => IsCoordinate(field) && field.FieldSpan.Index > 0,
                 _ => false,
             };
 
@@ -98,7 +110,7 @@ namespace ILGPU.Backends.Velocity
 
         /// <summary>
         /// Returns true if something is loaded from a place that is computed from the value: only then it is worth the test
-        /// whether the lanes have the same number or follow each other.
+        /// whether the lanes have the same number or follow each other. Where nothing has to be tested, a store is enough.
         /// </summary>
         private bool LeadsToLoad(Value value)
         {
@@ -110,6 +122,7 @@ namespace ILGPU.Backends.Velocity
                 result |= use.Target switch
                 {
                     Load _ => value is LoadElementAddress || value is AddressSpaceCast,
+                    Store store => store.Target.Resolve() == value && !HasQuotient(value),
                     BinaryArithmeticValue binary => binary.BasicValueType == BasicValueType.Int32 &&
                         binary.Kind is BinaryArithmeticKind.Add or BinaryArithmeticKind.Sub or
                             BinaryArithmeticKind.Mul or BinaryArithmeticKind.Shl or
@@ -124,6 +137,28 @@ namespace ILGPU.Backends.Velocity
                     break;
             }
             return leadsToLoad[value] = result;
+        }
+
+        /// <summary>
+        /// Returns true if an address or an index is computed with a quotient or a remainder, whose lanes have to be compared.
+        /// </summary>
+        private bool HasQuotient(Value value)
+        {
+            if (shapes.IsUniform(value))
+                return false;
+            if (hasQuotient.TryGetValue(value, out bool result))
+                return result;
+            result = value switch
+            {
+                BinaryArithmeticValue binary => IsQuotientOrRemainder(binary) ||
+                    HasQuotient(binary.Left) || HasQuotient(binary.Right),
+                ConvertValue convert => HasQuotient(convert.Value),
+                LoadElementAddress address => HasQuotient(address.Offset),
+                AddressSpaceCast cast => HasQuotient(cast.Value),
+                _ => false,
+            };
+            hasQuotient.Add(value, result);
+            return result;
         }
 
         private static bool IsQuotientOrRemainder(Value value) =>
@@ -158,9 +193,8 @@ namespace ILGPU.Backends.Velocity
                 case GroupIndexValue index:
                     return index.Dimension == DeviceConstantDimension3D.X;
                 case GetField field:
-                    return !field.FieldSpan.HasSpan && field.FieldSpan.Index == 0 &&
-                        indexParameter is not null && !isLinearIndex &&
-                        field.ObjectValue.Resolve() == indexParameter;
+                    return IsCoordinate(field) &&
+                        (field.FieldSpan.Index == 0 || LeadsToLoad(field));
                 case BinaryArithmeticValue binary:
                     if (binary.BasicValueType != BasicValueType.Int32)
                         return false;
@@ -335,6 +369,9 @@ namespace ILGPU.Backends.Velocity
             {
                 case GroupIndexValue _:
                     origin = EmitGroupLine();
+                    break;
+                case GetField field when field.FieldSpan.Index > 0:
+                    origin = EmitFlatCoordinate((DeviceConstantDimension3D)field.FieldSpan.Index);
                     break;
                 case GetField _:
                     EmitGridIndexScalar(DeviceConstantDimension3D.X);
@@ -535,6 +572,50 @@ namespace ILGPU.Backends.Velocity
             else
                 Emitter.EmitConstant(1);
             LoadLaneOffsets(origin);
+        }
+
+        /// <summary>
+        /// Emits the first lane's coordinate in the Y or Z dimension. All lanes have it in common in a group of one dimension.
+        /// </summary>
+        private LineOrigin EmitFlatCoordinate(DeviceConstantDimension3D dimension)
+        {
+            var first = Emitter.DeclareLocal(typeof(int));
+            var isFlat = Emitter.DeclareLocal(typeof(int));
+            var laneOffsets = Emitter.DeclareLocal(Specializer.WarpType32);
+
+            LoadContextField(IsLinearField);
+            Emitter.Emit(LocalOperation.Store, isFlat);
+            Emitter.EmitConstant(0);
+            Emitter.Emit(LocalOperation.Store, first);
+            Emitter.EmitConstant(0);
+            Specializer.ConvertScalarTo32(Emitter, VelocityWarpOperationMode.I);
+            Emitter.Emit(LocalOperation.Store, laneOffsets);
+
+            // In a group with rows each lane has its own
+            var done = Emitter.DeclareLabel();
+            Emitter.Emit(LocalOperation.Load, isFlat);
+            Emitter.Emit(OpCodes.Brtrue, done);
+            EmitGroupIndexByDivision(dimension);
+            Emitter.Emit(LocalOperation.Store, laneOffsets);
+            Emitter.Emit(LocalOperation.Load, laneOffsets);
+            Specializer.FirstLane32(Emitter);
+            Emitter.Emit(LocalOperation.Store, first);
+            Emitter.Emit(LocalOperation.Load, laneOffsets);
+            Emitter.Emit(LocalOperation.Load, first);
+            Specializer.ConvertScalarTo32(Emitter, VelocityWarpOperationMode.I);
+            Specializer.BinaryOperation32(
+                Emitter,
+                BinaryArithmeticKind.Sub,
+                VelocityWarpOperationMode.I);
+            Emitter.Emit(LocalOperation.Store, laneOffsets);
+            Emitter.MarkLabel(done);
+
+            EmitGridIndexScalar(dimension);
+            LoadContextField(GetGroupDimField(dimension));
+            Emitter.Emit(OpCodes.Mul);
+            Emitter.Emit(LocalOperation.Load, first);
+            Emitter.Emit(OpCodes.Add);
+            return new LineOrigin(isFlat, laneOffsets);
         }
 
         /// <summary>
