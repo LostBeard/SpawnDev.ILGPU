@@ -3,6 +3,7 @@ using System.Runtime.Intrinsics;
 using ILGPU;
 using ILGPU.Algorithms;
 using ILGPU.Runtime;
+using ILGPU.Runtime.CPU;
 using ILGPU.Runtime.Velocity;
 using SpawnDev.ILGPU;
 using SpawnDev.UnitTesting;
@@ -192,4 +193,84 @@ public class VelocityMathTests
         // Computed and thrown away, its functions take some hundred times as long as the rest
         if (with > 10 * without + 0.2) throw new Exception($"An arm no lane takes is computed: {with:F3} ms, {without:F3} ms without it");
     }
+
+    static int CompareSingle(int i, ArrayView<float> x, ArrayView<int> y)
+    {
+        float a = x[i / 16], b = x[i % 16]; int r = 0;
+        if (a < b) r |= 1; if (a <= b) r |= 2; if (a > b) r |= 4; if (a >= b) r |= 8; if (a == b) r |= 16; if (a != b) r |= 32;
+        if (!(a < b)) r |= 64; if (!(a <= b)) r |= 128; if (!(a > b)) r |= 256; if (!(a >= b)) r |= 512; if (!(a == b)) r |= 1024; if (!(a != b)) r |= 2048;
+        if (float.IsNaN(a)) r |= 4096; if (float.IsInfinity(a)) r |= 8192; if (float.IsFinite(a)) r |= 16384;
+        // A branch with a read stays a branch, and is taken for the lanes the condition holds for
+        if (!(a < b)) r += y[i % 16] << 16;
+        if (a >= b) r += y[i / 16] << 20;
+        return r;
+    }
+
+    static int CompareDouble(int i, ArrayView<double> x, ArrayView<int> y)
+    {
+        double a = x[i / 16], b = x[i % 16]; int r = 0;
+        if (a < b) r |= 1; if (a <= b) r |= 2; if (a > b) r |= 4; if (a >= b) r |= 8; if (a == b) r |= 16; if (a != b) r |= 32;
+        if (!(a < b)) r |= 64; if (!(a <= b)) r |= 128; if (!(a > b)) r |= 256; if (!(a >= b)) r |= 512; if (!(a == b)) r |= 1024; if (!(a != b)) r |= 2048;
+        if (double.IsNaN(a)) r |= 4096; if (double.IsInfinity(a)) r |= 8192; if (double.IsFinite(a)) r |= 16384;
+        // A branch with a read stays a branch, and is taken for the lanes the condition holds for
+        if (!(a < b)) r += y[i % 16] << 16;
+        if (a >= b) r += y[i / 16] << 20;
+        return r;
+    }
+
+    static void CompareKernel(Index1D i, ArrayView<float> x, ArrayView<double> d, ArrayView<int> y, ArrayView<int> o, ArrayView<int> p)
+    {
+        o[i] = CompareSingle(i, x, y);
+        p[i] = CompareDouble(i, d, y);
+    }
+
+    static async Task ComparisonsMatchTheHost(VelocityDeviceType type)
+    {
+        if (type == VelocityDeviceType.Vector512 && !Vector512.IsHardwareAccelerated || type == VelocityDeviceType.Vector256 && !Vector256.IsHardwareAccelerated)
+            throw new UnsupportedTestException($"This processor has no {type}");
+        float[] x = { float.NaN, -float.NaN, float.PositiveInfinity, float.NegativeInfinity, 0f, -0f, 1f, -1f, float.Epsilon, -float.Epsilon, float.MaxValue, float.MinValue, 1.0000001f, 2f, -2f, BitConverter.UInt32BitsToSingle(0x7F800001) };
+        var d = x.Select(v => (double)v).ToArray(); d[8] = double.Epsilon; d[10] = double.MaxValue; d[12] = 1.0000000000000002;
+        var y = Enumerable.Range(0, 16).ToArray();
+        using var context = Context.Create(builder => builder.Velocity(type).CPU());
+        async Task<(int[], int[])> Run(Accelerator accelerator)
+        {
+            using var bx = accelerator.Allocate1D(x); using var bd = accelerator.Allocate1D(d); using var by = accelerator.Allocate1D(y);
+            using var o = accelerator.Allocate1D<int>(256); using var p = accelerator.Allocate1D<int>(256);
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<float>, ArrayView<double>, ArrayView<int>, ArrayView<int>, ArrayView<int>>(CompareKernel)(256, bx.View, bd.View, by.View, o.View, p.View);
+            await accelerator.SynchronizeAsync();
+            return (await o.CopyToHostAsync<int>(), await p.CopyToHostAsync<int>());
+        }
+        using var velocity = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+        velocity.HostLaunchMaxThreads = 0;
+        velocity.AdaptiveHostLaunches = false;
+        using var cpu = context.GetCPUDevice(0).CreateAccelerator(context);
+        var (single, twice) = await Run(velocity); var (singleCpu, twiceCpu) = await Run(cpu);
+        for (int i = 0; i < 256; i++)
+        {
+            int host = CompareOnHost(x[i / 16], x[i % 16], y[i / 16], y[i % 16]), hostTwice = CompareOnHost(d[i / 16], d[i % 16], y[i / 16], y[i % 16]);
+            if (single[i] != host || singleCpu[i] != host) throw new Exception($"float {x[i / 16]:G9} and {x[i % 16]:G9}: {single[i]:X}, CPU backend {singleCpu[i]:X}, expected {host:X}");
+            if (twice[i] != hostTwice || twiceCpu[i] != hostTwice) throw new Exception($"double {d[i / 16]:G17} and {d[i % 16]:G17}: {twice[i]:X}, CPU backend {twiceCpu[i]:X}, expected {hostTwice:X}");
+        }
+    }
+
+    // The same in plain C#
+    static int CompareOnHost(double a, double b, int first, int second)
+    {
+        int r = (a < b ? 1 : 0) | (a <= b ? 2 : 0) | (a > b ? 4 : 0) | (a >= b ? 8 : 0) | (a == b ? 16 : 0) | (a != b ? 32 : 0)
+            | (a < b ? 0 : 64) | (a <= b ? 0 : 128) | (a > b ? 0 : 256) | (a >= b ? 0 : 512) | (a == b ? 0 : 1024) | (a != b ? 0 : 2048)
+            | (double.IsNaN(a) ? 4096 : 0) | (double.IsInfinity(a) ? 8192 : 0) | (double.IsFinite(a) ? 16384 : 0);
+        return r + (a < b ? 0 : second << 16) + (a >= b ? first << 20 : 0);
+    }
+
+    [TestMethod]
+    public Task VelocityComparisons_WithNaNs_MatchTheHost_Scalar2() => ComparisonsMatchTheHost(VelocityDeviceType.Scalar2);
+
+    [TestMethod]
+    public Task VelocityComparisons_WithNaNs_MatchTheHost_Vector128() => ComparisonsMatchTheHost(VelocityDeviceType.Vector128);
+
+    [TestMethod]
+    public Task VelocityComparisons_WithNaNs_MatchTheHost_Vector256() => ComparisonsMatchTheHost(VelocityDeviceType.Vector256);
+
+    [TestMethod]
+    public Task VelocityComparisons_WithNaNs_MatchTheHost_Vector512() => ComparisonsMatchTheHost(VelocityDeviceType.Vector512);
 }

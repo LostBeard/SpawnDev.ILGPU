@@ -214,9 +214,25 @@ namespace ILGPU.Backends.Velocity
         {
             // Determine the current warp mode and its bitness
             var warpMode = value.GetWarpMode();
-            bool direct = warpMode == VelocityWarpOperationMode.F &&
-                value.CompareType.GetBasicValueType().IsTreatedAs32Bit() &&
-                Specializer.HasDirectFloat32(value.Kind);
+            bool is32Bit = value.CompareType.GetBasicValueType().IsTreatedAs32Bit();
+
+            // An unordered float comparison (the negation of an ordered one, which is
+            // what an inverted branch condition is) is also true when either operand is
+            // NaN: `if (x < y)` was taken for NaN once the condition was inverted. So it
+            // is the opposite comparison, negated
+            bool isUnordered = value.IsUnsignedOrUnordered &&
+                warpMode == VelocityWarpOperationMode.F;
+            CompareKind? opposite = !isUnordered ? null : value.Kind switch
+            {
+                CompareKind.LessThan => CompareKind.GreaterEqual,
+                CompareKind.LessEqual => CompareKind.GreaterThan,
+                CompareKind.GreaterThan => CompareKind.LessEqual,
+                CompareKind.GreaterEqual => CompareKind.LessThan,
+                _ => null,
+            };
+            var kind = opposite ?? value.Kind;
+            bool direct = warpMode == VelocityWarpOperationMode.F && is32Bit &&
+                Specializer.HasDirectFloat32(kind);
             if (direct)
             {
                 LoadFloat32(value.Left);
@@ -229,21 +245,22 @@ namespace ILGPU.Backends.Velocity
             }
 
             if (direct)
-                Specializer.DirectFloat32(Emitter, value.Kind);
-            else if (value.CompareType.GetBasicValueType().IsTreatedAs32Bit())
-                Specializer.Compare32(Emitter, value.Kind, warpMode);
+                Specializer.DirectFloat32(Emitter, kind);
+            else if (is32Bit)
+                Specializer.Compare32(Emitter, kind, warpMode);
             else
-                Specializer.Compare64(Emitter, value.Kind, warpMode);
+                Specializer.Compare64(Emitter, kind, warpMode);
 
-            // An unordered float comparison (the negation of an ordered one, which is
-            // what an inverted branch condition is) is also true when either operand is
-            // NaN: `if (x < y)` was taken for NaN once the condition was inverted
-            if (value.IsUnsignedOrUnordered && warpMode == VelocityWarpOperationMode.F)
+            if (opposite.HasValue)
+            {
+                Specializer.NegateMask32(Emitter);
+            }
+            else if (isUnordered && kind == CompareKind.Equal)
             {
                 foreach (var operand in new[] { value.Left, value.Right })
                 {
                     Load(operand);
-                    if (value.CompareType.GetBasicValueType().IsTreatedAs32Bit())
+                    if (is32Bit)
                     {
                         Specializer.UnaryOperation32(
                             Emitter,

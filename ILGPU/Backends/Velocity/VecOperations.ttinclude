@@ -109,6 +109,14 @@ string inliningAttribute = "AggressiveInlining";
 // (Optimized from the first call on: .NET would run such a method unoptimized for its first 100 ms or more, and the kernel around it is optimized at once.)
 string ownMethod = "NoInlining | MethodImplOptions.AggressiveOptimization";
 string lanesAttribute = warpSize >= 8 ? ownMethod : inliningAttribute;
+// What kind of number a float is, for whole vectors. Null: another operation
+string FloatClass(string opName, string typeName, string x) => opName switch
+{
+    "IsNaNF" => $"~{vecName}.Equals({x}, {x})",
+    "IsInfF" => $"{vecName}.Equals({vecName}.Abs({x}), {vecName}.Create({typeName}.PositiveInfinity))",
+    "IsFinF" => $"{vecName}.LessThan({vecName}.Abs({x}), {vecName}.Create({typeName}.PositiveInfinity))",
+    _ => null,
+};
 // A function of .NET for one lane at a time is a call for each lane: as a method of its own it takes no locals of the kernel. Those of vectorMath have a version for whole vectors (Try...)
 var callsForEachLane = new HashSet<string> { "ExpF", "Exp2F", "LogF", "Log2F", "Log10F", "SinF", "CosF", "TanF", "SinhF", "CoshF", "TanhF", "AsinF", "AcosF", "AtanF", "PowF", "Atan2F", "BinaryLogF" };
 var vectorMath = new HashSet<string> { "ExpF", "Exp2F", "LogF", "Log2F", "Log10F", "SinF", "CosF", "TanhF", "PowF" };
@@ -579,6 +587,12 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         internal static <#= warpType32 #> <#= op.Name #><#= prefix #>32(
             <#= warpType32 #> warp)
         {
+<#              if (FloatClass(op.Name, "float", "warp.AsSingle()") is string class32) { #>
+            return (<#= class32 #>).AsInt32();
+        }
+
+<#                  continue; #>
+<#              } #>
 <#              if (!velocity.SoftwareEmulation && !op.IsPredicate && !op.Velocity.ReturnAsWarp32) { #>
             return <#= Write32(prefix, velocity.GetImplementation(op, variables: Read32(prefix, "warp"))) #>;
         }
@@ -612,6 +626,12 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         internal static <#= returnType #> <#= op.Name #><#= prefix #>64(
             <#= warpType64 #> warp)
         {
+<#              if (FloatClass(op.Name, "double", "warp.Item1.AsDouble()") is string lower) { #>
+            return <#= vecName #>.Narrow((<#= lower #>).AsInt64(), (<#= FloatClass(op.Name, "double", "warp.Item2.AsDouble()") #>).AsInt64());
+        }
+
+<#                  continue; #>
+<#              } #>
 <#              if (!velocity.SoftwareEmulation && !use32BitResult) { #>
             <#= pair64 #>
             <#= Write64(prefix, n => velocity.GetImplementation(op, variables: Read64(prefix, "warp", n))) #>
