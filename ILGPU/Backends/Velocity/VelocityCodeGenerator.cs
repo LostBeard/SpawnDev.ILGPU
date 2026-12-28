@@ -677,9 +677,10 @@ namespace ILGPU.Backends.Velocity
         /// phi, and behind the loop every lane reads the exit local, which got the lane's
         /// value when it left (CollectLoopLiveOuts).
         /// - Over the back edge come all lanes that are still in the loop, together: it has
-        ///   one header and one latch. The others have left it. But if some lanes leave from
-        ///   the latch itself while others turn back, the ones that leave still need the
-        ///   phi for their own edge.
+        ///   one header and one latch. The others have left it. If some lanes leave from
+        ///   the latch itself while others turn back, the ones that leave need the phi for
+        ///   their own edge, so that one has to come first: an if branch does its true
+        ///   edge first, and VelocityBlockScheduling makes that the exit.
         /// - No lane enters a loop before the last one has left it. If all of them enter
         ///   over one edge, nobody in the loop has a value yet. With a second edge the
         ///   lanes of the first one have.
@@ -695,7 +696,8 @@ namespace ILGPU.Backends.Velocity
             if (loop.Contains(source))
             {
                 return source.Successors.Length < 2 ||
-                    source.Terminator is IfBranch && shapes.IsUniformBranch(source);
+                    source.Terminator is IfBranch branch &&
+                    (branch.TrueTarget != target || shapes.IsUniformBranch(source));
             }
             int entries = 0;
             foreach (var predecessor in target.Predecessors)
