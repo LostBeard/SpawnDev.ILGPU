@@ -278,6 +278,7 @@ try
         typeof(UnsupportedKernelFeatureExceptionTests),
         typeof(OptimizationLevelO2Tests),
         typeof(VelocityVectorCodeTests),   // shifts lane by lane, and that the JIT inlines the operations into a kernel
+        typeof(VelocityMathTests),   // exp, log, sin, tanh and pow against double, over all of float
         typeof(VelocityUniformValuesTests),   // what is the same in every lane is computed once
         typeof(VelocityStructValuesTests),
         typeof(ShaderGenerationDepthTests),   // shader generation on a small stack (a long kernel overflowed the browser's stack)   // kernels at OptimizationLevel.O2 (every lane runs at the default O1); the OpenCL one is in OpenCLTests
