@@ -176,7 +176,7 @@ No longer a limitation, with one condition for AOT and one exclusion:
   `LoadAutoGroupedKernel`, `LoadImplicitlyGroupedKernel`) still return the launcher delegate itself; they work
   when your own compiled code calls that delegate, which also makes the AOT compiler build its wrapper. Prefer the
   stream loaders for kernels with 6+ parameters in AOT builds.
-- **A page that dies under AOT with `Assertion at ... loader.c:1826`** (.NET 10.0.16): a fault of Mono that a certain form of generic call brings out. When a generic method calls another one with one of its own type
+- **A page that dies under AOT with `Assertion at ... loader.c:1826`** (.NET 10.0.16 and 11.0.1): a fault of Mono that a certain form of generic call brings out. When a generic method calls another one with one of its own type
   parameters and one fixed type, Mono's AOT compiler makes an instance for `object` as well, even where the constraint says `unmanaged` or `struct`. If that instance uses a delegate over a type that cannot exist with
   `object`, such as `Action<Index1D, ArrayView1D<T, Stride1D.Dense>>`, any later search for a compiled method can end the runtime. Which kernel is hit changes with each build. Put the open type parameter on a class:
 
