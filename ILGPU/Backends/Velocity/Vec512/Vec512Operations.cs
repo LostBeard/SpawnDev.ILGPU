@@ -387,7 +387,13 @@ namespace ILGPU.Backends.Velocity.Vec512
         #region Math
 
         // exp, log, sin and their relatives of 32 bit lanes. .NET's own vector versions stop at an error of about one unit in the last place, exp(0) is 1.0000001 there. These compute in 64 bit floats
-        // with terms enough for the result to be the nearest float but for one input in many thousands. What one of them does not know it leaves to the function for one lane (false).
+        // with terms enough for the result to be the nearest float but for one input in many thousands. What one of them does not know it leaves to the function for one lane (false),
+        // for that lane only: a lane's result must not depend on what its neighbours have. .NET's functions round differently, so a kernel with one of these never runs as .NET code (HasOwnFunction).
+        internal static bool HasOwnFunction(UnaryArithmeticKind kind) =>
+            kind is UnaryArithmeticKind.ExpF or UnaryArithmeticKind.Exp2F or UnaryArithmeticKind.LogF or UnaryArithmeticKind.Log2F or UnaryArithmeticKind.Log10F or UnaryArithmeticKind.SinF or UnaryArithmeticKind.CosF or UnaryArithmeticKind.TanhF;
+
+        internal static bool HasOwnFunction(BinaryArithmeticKind kind) =>
+            kind is BinaryArithmeticKind.PowF;
 
         // 2^z, |z| < 1000: z = n + f, |f| <= 1/2, 2^f by its series
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -488,14 +494,15 @@ namespace ILGPU.Backends.Velocity.Vec512
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool TrySine(Vector512<float> x, long turn, out Vector512<float> result)
         {
-            if (!Vector512.LessThanAll(Vector512.Abs(x), Vector512.Create(1048576f)))
-            {
-                result = default;
-                return false;
-            }
             result = Vector512.Narrow(SineOf(Vector512.WidenLower(x), turn), SineOf(Vector512.WidenUpper(x), turn));
-            return true;
+            return Vector512.LessThanAll(Vector512.Abs(x), Vector512.Create(1048576f));
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<float> KnowsSinF(Vector512<float> x) => Vector512.LessThan(Vector512.Abs(x), Vector512.Create(1048576f));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<float> KnowsCosF(Vector512<float> x) => KnowsSinF(x);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool TrySinF(Vector512<float> x, out Vector512<float> result) => TrySine(x, 0, out result);
@@ -537,24 +544,23 @@ namespace ILGPU.Backends.Velocity.Vec512
         private static bool TryPowF(Vector512<float> x, Vector512<float> y, out Vector512<float> result)
         {
             var infinity = Vector512.Create(float.PositiveInfinity);
-            if (!(Vector512.GreaterThanOrEqualAll(x, Vector512<float>.Zero) && Vector512.LessThanAll(x, infinity) && Vector512.LessThanAll(Vector512.Abs(y), infinity)))
-            {
-                result = default;
-                return false;
-            }
             result = Vector512.Narrow(
                 PowerOf(Vector512.WidenLower(x), Vector512.WidenLower(y)),
                 PowerOf(Vector512.WidenUpper(x), Vector512.WidenUpper(y)));
             if (Vector512.EqualsAny(x, Vector512<float>.Zero))
             {
-                // A zero with a sign gives a result with a sign for odd y
-                if (Vector512.EqualsAny(x.AsInt32(), Vector512.Create(int.MinValue)))
-                    return false;
                 var ofZero = Vector512.ConditionalSelect(Vector512.LessThan(y, Vector512<float>.Zero), infinity, Vector512.ConditionalSelect(Vector512.Equals(y, Vector512<float>.Zero), Vector512<float>.One, Vector512<float>.Zero));
                 result = Vector512.ConditionalSelect(Vector512.Equals(x, Vector512<float>.Zero), ofZero, result);
             }
-            return true;
+            return Vector512.EqualsAll(KnowsPowF(x, y).AsInt32(), Vector512<int>.AllBitsSet);
         }
+
+        // (a zero with a sign gives a result with a sign for odd y: as a whole number a float without a sign is not negative)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<float> KnowsPowF(Vector512<float> x, Vector512<float> y) =>
+            Vector512.GreaterThanOrEqual(x.AsInt32(), Vector512<int>.Zero).AsSingle() &
+            Vector512.LessThan(x, Vector512.Create(float.PositiveInfinity)) &
+            Vector512.LessThan(Vector512.Abs(y), Vector512.Create(float.PositiveInfinity));
 
         #endregion
 
@@ -936,6 +942,7 @@ namespace ILGPU.Backends.Velocity.Vec512
                 return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector512.Create(IntrinsicMath.CPUOnly.Sin(value.GetElement(0)), IntrinsicMath.CPUOnly.Sin(value.GetElement(1)), IntrinsicMath.CPUOnly.Sin(value.GetElement(2)), IntrinsicMath.CPUOnly.Sin(value.GetElement(3)), IntrinsicMath.CPUOnly.Sin(value.GetElement(4)), IntrinsicMath.CPUOnly.Sin(value.GetElement(5)), IntrinsicMath.CPUOnly.Sin(value.GetElement(6)), IntrinsicMath.CPUOnly.Sin(value.GetElement(7)), IntrinsicMath.CPUOnly.Sin(value.GetElement(8)), IntrinsicMath.CPUOnly.Sin(value.GetElement(9)), IntrinsicMath.CPUOnly.Sin(value.GetElement(10)), IntrinsicMath.CPUOnly.Sin(value.GetElement(11)), IntrinsicMath.CPUOnly.Sin(value.GetElement(12)), IntrinsicMath.CPUOnly.Sin(value.GetElement(13)), IntrinsicMath.CPUOnly.Sin(value.GetElement(14)), IntrinsicMath.CPUOnly.Sin(value.GetElement(15)));
+            result = Vector512.ConditionalSelect(KnowsSinF(warp.AsSingle()), results, result);
             return CastFToI32(result);
         }
 
@@ -995,6 +1002,7 @@ namespace ILGPU.Backends.Velocity.Vec512
                 return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector512.Create(IntrinsicMath.CPUOnly.Cos(value.GetElement(0)), IntrinsicMath.CPUOnly.Cos(value.GetElement(1)), IntrinsicMath.CPUOnly.Cos(value.GetElement(2)), IntrinsicMath.CPUOnly.Cos(value.GetElement(3)), IntrinsicMath.CPUOnly.Cos(value.GetElement(4)), IntrinsicMath.CPUOnly.Cos(value.GetElement(5)), IntrinsicMath.CPUOnly.Cos(value.GetElement(6)), IntrinsicMath.CPUOnly.Cos(value.GetElement(7)), IntrinsicMath.CPUOnly.Cos(value.GetElement(8)), IntrinsicMath.CPUOnly.Cos(value.GetElement(9)), IntrinsicMath.CPUOnly.Cos(value.GetElement(10)), IntrinsicMath.CPUOnly.Cos(value.GetElement(11)), IntrinsicMath.CPUOnly.Cos(value.GetElement(12)), IntrinsicMath.CPUOnly.Cos(value.GetElement(13)), IntrinsicMath.CPUOnly.Cos(value.GetElement(14)), IntrinsicMath.CPUOnly.Cos(value.GetElement(15)));
+            result = Vector512.ConditionalSelect(KnowsCosF(warp.AsSingle()), results, result);
             return CastFToI32(result);
         }
 
@@ -2263,6 +2271,7 @@ namespace ILGPU.Backends.Velocity.Vec512
             var right = CastIToF32(second);
 
             var result = Vector512.Create(IntrinsicMath.CPUOnly.Pow(left.GetElement(0), right.GetElement(0)), IntrinsicMath.CPUOnly.Pow(left.GetElement(1), right.GetElement(1)), IntrinsicMath.CPUOnly.Pow(left.GetElement(2), right.GetElement(2)), IntrinsicMath.CPUOnly.Pow(left.GetElement(3), right.GetElement(3)), IntrinsicMath.CPUOnly.Pow(left.GetElement(4), right.GetElement(4)), IntrinsicMath.CPUOnly.Pow(left.GetElement(5), right.GetElement(5)), IntrinsicMath.CPUOnly.Pow(left.GetElement(6), right.GetElement(6)), IntrinsicMath.CPUOnly.Pow(left.GetElement(7), right.GetElement(7)), IntrinsicMath.CPUOnly.Pow(left.GetElement(8), right.GetElement(8)), IntrinsicMath.CPUOnly.Pow(left.GetElement(9), right.GetElement(9)), IntrinsicMath.CPUOnly.Pow(left.GetElement(10), right.GetElement(10)), IntrinsicMath.CPUOnly.Pow(left.GetElement(11), right.GetElement(11)), IntrinsicMath.CPUOnly.Pow(left.GetElement(12), right.GetElement(12)), IntrinsicMath.CPUOnly.Pow(left.GetElement(13), right.GetElement(13)), IntrinsicMath.CPUOnly.Pow(left.GetElement(14), right.GetElement(14)), IntrinsicMath.CPUOnly.Pow(left.GetElement(15), right.GetElement(15)));
+            result = Vector512.ConditionalSelect(KnowsPowF(first.AsSingle(), second.AsSingle()), results, result);
             return CastFToI32(result);
         }
 

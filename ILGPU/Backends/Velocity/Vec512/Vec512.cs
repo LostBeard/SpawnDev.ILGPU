@@ -478,6 +478,10 @@ namespace ILGPU.Backends.Velocity.Vec512
 
         public override bool SupportsLines => true;
 
+        public override bool HasOwnFunction(UnaryArithmeticKind kind) => Vec512Operations.HasOwnFunction(kind);
+
+        public override bool HasOwnFunction(BinaryArithmeticKind kind) => Vec512Operations.HasOwnFunction(kind);
+
         public override void LoadLine<TILEmitter>(TILEmitter emitter, int size) =>
             emitter.EmitCall(Vec512Operations.GetLoadLineMethod(size));
 

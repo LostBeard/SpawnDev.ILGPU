@@ -387,7 +387,13 @@ namespace ILGPU.Backends.Velocity.Vec256
         #region Math
 
         // exp, log, sin and their relatives of 32 bit lanes. .NET's own vector versions stop at an error of about one unit in the last place, exp(0) is 1.0000001 there. These compute in 64 bit floats
-        // with terms enough for the result to be the nearest float but for one input in many thousands. What one of them does not know it leaves to the function for one lane (false).
+        // with terms enough for the result to be the nearest float but for one input in many thousands. What one of them does not know it leaves to the function for one lane (false),
+        // for that lane only: a lane's result must not depend on what its neighbours have. .NET's functions round differently, so a kernel with one of these never runs as .NET code (HasOwnFunction).
+        internal static bool HasOwnFunction(UnaryArithmeticKind kind) =>
+            kind is UnaryArithmeticKind.ExpF or UnaryArithmeticKind.Exp2F or UnaryArithmeticKind.LogF or UnaryArithmeticKind.Log2F or UnaryArithmeticKind.Log10F or UnaryArithmeticKind.SinF or UnaryArithmeticKind.CosF or UnaryArithmeticKind.TanhF;
+
+        internal static bool HasOwnFunction(BinaryArithmeticKind kind) =>
+            kind is BinaryArithmeticKind.PowF;
 
         // 2^z, |z| < 1000: z = n + f, |f| <= 1/2, 2^f by its series
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -488,14 +494,15 @@ namespace ILGPU.Backends.Velocity.Vec256
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool TrySine(Vector256<float> x, long turn, out Vector256<float> result)
         {
-            if (!Vector256.LessThanAll(Vector256.Abs(x), Vector256.Create(1048576f)))
-            {
-                result = default;
-                return false;
-            }
             result = Vector256.Narrow(SineOf(Vector256.WidenLower(x), turn), SineOf(Vector256.WidenUpper(x), turn));
-            return true;
+            return Vector256.LessThanAll(Vector256.Abs(x), Vector256.Create(1048576f));
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> KnowsSinF(Vector256<float> x) => Vector256.LessThan(Vector256.Abs(x), Vector256.Create(1048576f));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> KnowsCosF(Vector256<float> x) => KnowsSinF(x);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool TrySinF(Vector256<float> x, out Vector256<float> result) => TrySine(x, 0, out result);
@@ -537,24 +544,23 @@ namespace ILGPU.Backends.Velocity.Vec256
         private static bool TryPowF(Vector256<float> x, Vector256<float> y, out Vector256<float> result)
         {
             var infinity = Vector256.Create(float.PositiveInfinity);
-            if (!(Vector256.GreaterThanOrEqualAll(x, Vector256<float>.Zero) && Vector256.LessThanAll(x, infinity) && Vector256.LessThanAll(Vector256.Abs(y), infinity)))
-            {
-                result = default;
-                return false;
-            }
             result = Vector256.Narrow(
                 PowerOf(Vector256.WidenLower(x), Vector256.WidenLower(y)),
                 PowerOf(Vector256.WidenUpper(x), Vector256.WidenUpper(y)));
             if (Vector256.EqualsAny(x, Vector256<float>.Zero))
             {
-                // A zero with a sign gives a result with a sign for odd y
-                if (Vector256.EqualsAny(x.AsInt32(), Vector256.Create(int.MinValue)))
-                    return false;
                 var ofZero = Vector256.ConditionalSelect(Vector256.LessThan(y, Vector256<float>.Zero), infinity, Vector256.ConditionalSelect(Vector256.Equals(y, Vector256<float>.Zero), Vector256<float>.One, Vector256<float>.Zero));
                 result = Vector256.ConditionalSelect(Vector256.Equals(x, Vector256<float>.Zero), ofZero, result);
             }
-            return true;
+            return Vector256.EqualsAll(KnowsPowF(x, y).AsInt32(), Vector256<int>.AllBitsSet);
         }
+
+        // (a zero with a sign gives a result with a sign for odd y: as a whole number a float without a sign is not negative)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> KnowsPowF(Vector256<float> x, Vector256<float> y) =>
+            Vector256.GreaterThanOrEqual(x.AsInt32(), Vector256<int>.Zero).AsSingle() &
+            Vector256.LessThan(x, Vector256.Create(float.PositiveInfinity)) &
+            Vector256.LessThan(Vector256.Abs(y), Vector256.Create(float.PositiveInfinity));
 
         #endregion
 
@@ -936,6 +942,7 @@ namespace ILGPU.Backends.Velocity.Vec256
                 return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector256.Create(IntrinsicMath.CPUOnly.Sin(value.GetElement(0)), IntrinsicMath.CPUOnly.Sin(value.GetElement(1)), IntrinsicMath.CPUOnly.Sin(value.GetElement(2)), IntrinsicMath.CPUOnly.Sin(value.GetElement(3)), IntrinsicMath.CPUOnly.Sin(value.GetElement(4)), IntrinsicMath.CPUOnly.Sin(value.GetElement(5)), IntrinsicMath.CPUOnly.Sin(value.GetElement(6)), IntrinsicMath.CPUOnly.Sin(value.GetElement(7)));
+            result = Vector256.ConditionalSelect(KnowsSinF(warp.AsSingle()), results, result);
             return CastFToI32(result);
         }
 
@@ -995,6 +1002,7 @@ namespace ILGPU.Backends.Velocity.Vec256
                 return results.AsInt32();
             var value = CastIToF32(warp);
             var result = Vector256.Create(IntrinsicMath.CPUOnly.Cos(value.GetElement(0)), IntrinsicMath.CPUOnly.Cos(value.GetElement(1)), IntrinsicMath.CPUOnly.Cos(value.GetElement(2)), IntrinsicMath.CPUOnly.Cos(value.GetElement(3)), IntrinsicMath.CPUOnly.Cos(value.GetElement(4)), IntrinsicMath.CPUOnly.Cos(value.GetElement(5)), IntrinsicMath.CPUOnly.Cos(value.GetElement(6)), IntrinsicMath.CPUOnly.Cos(value.GetElement(7)));
+            result = Vector256.ConditionalSelect(KnowsCosF(warp.AsSingle()), results, result);
             return CastFToI32(result);
         }
 
@@ -2264,6 +2272,7 @@ namespace ILGPU.Backends.Velocity.Vec256
             var right = CastIToF32(second);
 
             var result = Vector256.Create(IntrinsicMath.CPUOnly.Pow(left.GetElement(0), right.GetElement(0)), IntrinsicMath.CPUOnly.Pow(left.GetElement(1), right.GetElement(1)), IntrinsicMath.CPUOnly.Pow(left.GetElement(2), right.GetElement(2)), IntrinsicMath.CPUOnly.Pow(left.GetElement(3), right.GetElement(3)), IntrinsicMath.CPUOnly.Pow(left.GetElement(4), right.GetElement(4)), IntrinsicMath.CPUOnly.Pow(left.GetElement(5), right.GetElement(5)), IntrinsicMath.CPUOnly.Pow(left.GetElement(6), right.GetElement(6)), IntrinsicMath.CPUOnly.Pow(left.GetElement(7), right.GetElement(7)));
+            result = Vector256.ConditionalSelect(KnowsPowF(first.AsSingle(), second.AsSingle()), results, result);
             return CastFToI32(result);
         }
 
