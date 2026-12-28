@@ -12,6 +12,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   instruction, and values take the short forms of IL. ML's kernel for Q8_0 matrices went from 62,420 bytes to 40,201 and runs 1.46 times as fast (63 to 43 ms).
 - Velocity: the values of a loop are assigned as a whole in each turn, not merged with those of the lanes that have left the loop. A matrix of 896 x 512 times 64 rows takes 5% less time with 4 lanes, and
   with 8 lanes 10% less on one machine and the same on another. Tests `VelocityUniformValues_MatchTheCpu_*`.
+- Velocity: conversions between 8, 16 and 32 bit integers, and between the narrow ones and `float`, are vector code. They took every lane out of the vector and put it back. A byte or short that all lanes read is widened before it
+  becomes a vector. Attention scores with BFloat16 keys read as `ushort` take as long as with `float` keys: 0.81 to 0.39 ms on Windows, 0.59 to 0.32 ms on Linux (GitHub, 7 rounds by turns). All 32 conversions are compared with C#'s casts.
 - Velocity: a block of a kernel asks whether it has an active lane only where it can run without one, before it reads memory for all lanes and before it turns back in a loop. Most loop bodies cannot. The same matrix takes 17% less
   time again with 8 lanes and 26% with 4 (Windows on GitHub, 7 rounds by turns). The same tests, with kernels whose addresses point nowhere when there is no lane.
 - Velocity: `Half` and `BFloat16` are converted with vector instructions, when read, written and rounded. Every lane was taken out of the vector and put back. Scores of 8 queries with 4,096 keys of 64 numbers, keys in `BFloat16`:
