@@ -23,6 +23,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 - **Velocity: kernels that compute their place as `row = i / n, column = i % n` read rows as one value and columns as one vector.** The quotient and the remainder are compared once, not the addresses at each read. A matrix in rows of eight, the input
   row from the thread's index (GitHub, 7 rounds by turns, Windows / Linux): 7.18 to 1.43 / 8.12 to 2.62 ms with 8 lanes and 15.07 to 2.84 / 19.14 to 5.15 with 4. Tests: `RowsAndColumns`, `RowsBefore` and `RowsInALoop` in
   `VelocityUniformValues_MatchTheCpu_*`.
+- **Velocity: with 8 lanes, reads and writes in places that do not follow each other need no call any more**, which had kept the vectors of a loop in memory. When all lanes are active they are plain accesses in line, when some are not, a read of 4 or 8 bytes is AVX2's
+  gather. GitHub, medians of rounds by turns: floats, doubles and floats for some of the lanes take 18 to 43% less time (three AMD processors), bytes 16 to 31% (two AMD, one Intel), writes 31 and 40% (two AMD). Tests: `ScatteredPlaces_*`, where a lane that is not active points far outside the memory.
 - Velocity: the constant in `x[k + 3]` with an `int` index goes into the address of the element. A matrix in rows of eight: 6 to 12% faster on one of GitHub's machines, no difference on another. Test: `IndexAndConstant` in
   `VelocityUniformValues_MatchTheCpu_*`.
 - Velocity: comparisons that are true for NaN (every negated condition is one), `IsNaN`, `IsInfinity` and `IsFinite` are vector instructions, no longer one lane at a time. Tests `VelocityComparisons_WithNaNs_MatchTheHost_*`.

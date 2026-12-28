@@ -7993,8 +7993,20 @@ namespace ILGPU.Backends.Velocity.Vec256
             Vector256.EqualsAll(address.Item2, first);
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+                    MethodImplOptions.AggressiveInlining)]
         internal static unsafe Vector256<int> Load8(
+            Vector256<int> mask,
+            (Vector256<long>, Vector256<long>) address)
+        {
+            // (as in Load32: no call if all lanes are active)
+            if (!Vector256.EqualsAny(mask, Vector256<int>.Zero))
+                return Vector256.Create(*(byte*)address.Item1.GetElement(0), *(byte*)address.Item1.GetElement(1), *(byte*)address.Item1.GetElement(2), *(byte*)address.Item1.GetElement(3), *(byte*)address.Item2.GetElement(0), *(byte*)address.Item2.GetElement(1), *(byte*)address.Item2.GetElement(2), *(byte*)address.Item2.GetElement(3));
+            return Load8Lanes(mask, address);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        private static unsafe Vector256<int> Load8Lanes(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) address)
         {
@@ -8034,8 +8046,20 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+                    MethodImplOptions.AggressiveInlining)]
         internal static unsafe Vector256<int> Load16(
+            Vector256<int> mask,
+            (Vector256<long>, Vector256<long>) address)
+        {
+            // (as in Load32: no call if all lanes are active)
+            if (!Vector256.EqualsAny(mask, Vector256<int>.Zero))
+                return Vector256.Create(*(ushort*)address.Item1.GetElement(0), *(ushort*)address.Item1.GetElement(1), *(ushort*)address.Item1.GetElement(2), *(ushort*)address.Item1.GetElement(3), *(ushort*)address.Item2.GetElement(0), *(ushort*)address.Item2.GetElement(1), *(ushort*)address.Item2.GetElement(2), *(ushort*)address.Item2.GetElement(3));
+            return Load16Lanes(mask, address);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        private static unsafe Vector256<int> Load16Lanes(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) address)
         {
@@ -8091,6 +8115,15 @@ namespace ILGPU.Backends.Velocity.Vec256
                 }
                 if (Vector256.EqualsAll(address.Item1, first) && Vector256.EqualsAll(address.Item2, first))
                     return Vector256.Create(*(int*)first.ToScalar());
+                // (no gather if all lanes are active: this is as fast on AMD, and gather is slow on many Intel processors)
+                return Vector256.Create(*(int*)address.Item1.GetElement(0), *(int*)address.Item1.GetElement(1), *(int*)address.Item1.GetElement(2), *(int*)address.Item1.GetElement(3), *(int*)address.Item2.GetElement(0), *(int*)address.Item2.GetElement(1), *(int*)address.Item2.GetElement(2), *(int*)address.Item2.GetElement(3));
+            }
+            // (no call, as in LoadLine32, and no branch for each lane: .NET does not optimize a kernel with more than 2,000 blocks)
+            if (Avx2.IsSupported)
+            {
+                return Vector256.Create(
+                    Avx2.GatherMaskVector128(Vector128<int>.Zero, (int*)0, address.Item1, mask.GetLower(), 1),
+                    Avx2.GatherMaskVector128(Vector128<int>.Zero, (int*)0, address.Item2, mask.GetUpper(), 1));
             }
             return Load32Lanes(mask, address);
         }
@@ -8152,6 +8185,13 @@ namespace ILGPU.Backends.Velocity.Vec256
                     var value = Vector256.Create(*(long*)first.ToScalar());
                     return (value, value);
                 }
+                return (Vector256.Create(*(long*)address.Item1.GetElement(0), *(long*)address.Item1.GetElement(1), *(long*)address.Item1.GetElement(2), *(long*)address.Item1.GetElement(3)), Vector256.Create(*(long*)address.Item2.GetElement(0), *(long*)address.Item2.GetElement(1), *(long*)address.Item2.GetElement(2), *(long*)address.Item2.GetElement(3)));
+            }
+            if (Avx2.IsSupported)
+            {
+                return (
+                    Avx2.GatherMaskVector256(Vector256<long>.Zero, (long*)0, address.Item1, Vector256.WidenLower(mask), 1),
+                    Avx2.GatherMaskVector256(Vector256<long>.Zero, (long*)0, address.Item2, Vector256.WidenUpper(mask), 1));
             }
             return Load64Lanes(mask, address);
         }
@@ -8198,8 +8238,30 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+                    MethodImplOptions.AggressiveInlining)]
         internal static unsafe void Store8(
+            Vector256<int> mask,
+            (Vector256<long>, Vector256<long>) address,
+            Vector256<int> value)
+        {
+            if (!Vector256.EqualsAny(mask, Vector256<int>.Zero))
+            {
+                *(byte*)address.Item1.GetElement(0) = (byte)value.GetElement(0);
+                *(byte*)address.Item1.GetElement(1) = (byte)value.GetElement(1);
+                *(byte*)address.Item1.GetElement(2) = (byte)value.GetElement(2);
+                *(byte*)address.Item1.GetElement(3) = (byte)value.GetElement(3);
+                *(byte*)address.Item2.GetElement(0) = (byte)value.GetElement(4);
+                *(byte*)address.Item2.GetElement(1) = (byte)value.GetElement(5);
+                *(byte*)address.Item2.GetElement(2) = (byte)value.GetElement(6);
+                *(byte*)address.Item2.GetElement(3) = (byte)value.GetElement(7);
+                return;
+            }
+            Store8Lanes(mask, address, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void Store8Lanes(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) address,
             Vector256<int> value)
@@ -8247,8 +8309,30 @@ namespace ILGPU.Backends.Velocity.Vec256
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
-                    MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+                    MethodImplOptions.AggressiveInlining)]
         internal static unsafe void Store16(
+            Vector256<int> mask,
+            (Vector256<long>, Vector256<long>) address,
+            Vector256<int> value)
+        {
+            if (!Vector256.EqualsAny(mask, Vector256<int>.Zero))
+            {
+                *(short*)address.Item1.GetElement(0) = (short)value.GetElement(0);
+                *(short*)address.Item1.GetElement(1) = (short)value.GetElement(1);
+                *(short*)address.Item1.GetElement(2) = (short)value.GetElement(2);
+                *(short*)address.Item1.GetElement(3) = (short)value.GetElement(3);
+                *(short*)address.Item2.GetElement(0) = (short)value.GetElement(4);
+                *(short*)address.Item2.GetElement(1) = (short)value.GetElement(5);
+                *(short*)address.Item2.GetElement(2) = (short)value.GetElement(6);
+                *(short*)address.Item2.GetElement(3) = (short)value.GetElement(7);
+                return;
+            }
+            Store16Lanes(mask, address, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void Store16Lanes(
             Vector256<int> mask,
             (Vector256<long>, Vector256<long>) address,
             Vector256<int> value)
@@ -8305,6 +8389,18 @@ namespace ILGPU.Backends.Velocity.Vec256
             if (!Vector256.EqualsAny(mask, Vector256<int>.Zero) && IsContiguous4(Vector256.Create(address.Item1.ToScalar()), address))
             {
                 value.Store((int*)address.Item1.ToScalar());
+                return;
+            }
+            if (!Vector256.EqualsAny(mask, Vector256<int>.Zero))
+            {
+                *(int*)address.Item1.GetElement(0) = value.GetElement(0);
+                *(int*)address.Item1.GetElement(1) = value.GetElement(1);
+                *(int*)address.Item1.GetElement(2) = value.GetElement(2);
+                *(int*)address.Item1.GetElement(3) = value.GetElement(3);
+                *(int*)address.Item2.GetElement(0) = value.GetElement(4);
+                *(int*)address.Item2.GetElement(1) = value.GetElement(5);
+                *(int*)address.Item2.GetElement(2) = value.GetElement(6);
+                *(int*)address.Item2.GetElement(3) = value.GetElement(7);
                 return;
             }
             Store32Lanes(mask, address, value);
@@ -8370,6 +8466,18 @@ namespace ILGPU.Backends.Velocity.Vec256
             {
                 value.Item1.Store((long*)address.Item1.ToScalar());
                 value.Item2.Store((long*)address.Item1.ToScalar() + 4);
+                return;
+            }
+            if (!Vector256.EqualsAny(mask, Vector256<int>.Zero))
+            {
+                *(long*)address.Item1.GetElement(0) = value.Item1.GetElement(0);
+                *(long*)address.Item1.GetElement(1) = value.Item1.GetElement(1);
+                *(long*)address.Item1.GetElement(2) = value.Item1.GetElement(2);
+                *(long*)address.Item1.GetElement(3) = value.Item1.GetElement(3);
+                *(long*)address.Item2.GetElement(0) = value.Item2.GetElement(0);
+                *(long*)address.Item2.GetElement(1) = value.Item2.GetElement(1);
+                *(long*)address.Item2.GetElement(2) = value.Item2.GetElement(2);
+                *(long*)address.Item2.GetElement(3) = value.Item2.GetElement(3);
                 return;
             }
             Store64Lanes(mask, address, value);

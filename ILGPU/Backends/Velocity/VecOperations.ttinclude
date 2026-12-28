@@ -1704,9 +1704,23 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
             <#= vecName #>.EqualsAll(address.Item1, first) &&
             <#= vecName #>.EqualsAll(address.Item2, first);
 
+<# if (vecBits == 256) { #>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= inliningAttribute #>)]
+        internal static unsafe <#= warpType32 #> Load8(
+            <#= warpType32 #> mask,
+            <#= warpType64 #> address)
+        {
+            // (as in Load32: no call if all lanes are active)
+            if (!<#= vecName #>.EqualsAny(mask, <#= vecName #><int>.Zero))
+                return <#= Create32(i => "*(byte*)" + GetItemRef64("address", i)) #>;
+            return Load8Lanes(mask, address);
+        }
+
+<# } #>
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
                     MethodImplOptions.<#= lanesAttribute #>)]
-        internal static unsafe <#= warpType32 #> Load8(
+        <#= vecBits == 256 ? "private" : "internal" #> static unsafe <#= warpType32 #> Load8<#= vecBits == 256 ? "Lanes" : "" #>(
             <#= warpType32 #> mask,
             <#= warpType64 #> address)
         {
@@ -1721,9 +1735,23 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
             return <#= Create32(i => "result" + i) #>.AsInt32();
         }
 
+<# if (vecBits == 256) { #>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= inliningAttribute #>)]
+        internal static unsafe <#= warpType32 #> Load16(
+            <#= warpType32 #> mask,
+            <#= warpType64 #> address)
+        {
+            // (as in Load32: no call if all lanes are active)
+            if (!<#= vecName #>.EqualsAny(mask, <#= vecName #><int>.Zero))
+                return <#= Create32(i => "*(ushort*)" + GetItemRef64("address", i)) #>;
+            return Load16Lanes(mask, address);
+        }
+
+<# } #>
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
                     MethodImplOptions.<#= lanesAttribute #>)]
-        internal static unsafe <#= warpType32 #> Load16(
+        <#= vecBits == 256 ? "private" : "internal" #> static unsafe <#= warpType32 #> Load16<#= vecBits == 256 ? "Lanes" : "" #>(
             <#= warpType32 #> mask,
             <#= warpType64 #> address)
         {
@@ -1756,7 +1784,20 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
                 }
                 if (<#= vecName #>.EqualsAll(address.Item1, first) && <#= vecName #>.EqualsAll(address.Item2, first))
                     return <#= vecName #>.Create(*(int*)first.ToScalar());
+<#      if (vecBits == 256) { #>
+                // (no gather if all lanes are active: this is as fast on AMD, and gather is slow on many Intel processors)
+                return <#= Create32(i => "*(int*)" + GetItemRef64("address", i)) #>;
+<#      } #>
             }
+<#      if (vecBits == 256) { #>
+            // (no call, as in LoadLine32, and no branch for each lane: .NET does not optimize a kernel with more than 2,000 blocks)
+            if (Avx2.IsSupported)
+            {
+                return Vector256.Create(
+                    Avx2.GatherMaskVector128(Vector128<int>.Zero, (int*)0, address.Item1, mask.GetLower(), 1),
+                    Avx2.GatherMaskVector128(Vector128<int>.Zero, (int*)0, address.Item2, mask.GetUpper(), 1));
+            }
+<#      } #>
             return Load32Lanes(mask, address);
         }
 
@@ -1795,7 +1836,18 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
                     var value = <#= vecName #>.Create(*(long*)first.ToScalar());
                     return (value, value);
                 }
+<#      if (vecBits == 256) { #>
+                return <#= Create64(i => "*(long*)" + GetItemRef64("address", i)) #>;
+<#      } #>
             }
+<#      if (vecBits == 256) { #>
+            if (Avx2.IsSupported)
+            {
+                return (
+                    Avx2.GatherMaskVector256(Vector256<long>.Zero, (long*)0, address.Item1, Vector256.WidenLower(mask), 1),
+                    Avx2.GatherMaskVector256(Vector256<long>.Zero, (long*)0, address.Item2, Vector256.WidenUpper(mask), 1));
+            }
+<#      } #>
             return Load64Lanes(mask, address);
         }
 
@@ -1817,9 +1869,28 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
             return <#= Create64(i => "result" + i) #>;
         }
 
+<# if (vecBits == 256) { #>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= inliningAttribute #>)]
+        internal static unsafe void Store8(
+            <#= warpType32 #> mask,
+            <#= warpType64 #> address,
+            <#= warpType32 #> value)
+        {
+            if (!<#= vecName #>.EqualsAny(mask, <#= vecName #><int>.Zero))
+            {
+<# for (int i = 0; i < warpSize; ++i) { #>
+                *(byte*)<#= GetItemRef64("address", i) #> = (byte)value.GetElement(<#= i #>);
+<# } #>
+                return;
+            }
+            Store8Lanes(mask, address, value);
+        }
+
+<# } #>
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
                     MethodImplOptions.<#= lanesAttribute #>)]
-        internal static unsafe void Store8(
+        <#= vecBits == 256 ? "private" : "internal" #> static unsafe void Store8<#= vecBits == 256 ? "Lanes" : "" #>(
             <#= warpType32 #> mask,
             <#= warpType64 #> address,
             <#= warpType32 #> value)
@@ -1839,9 +1910,28 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
 <# } #>
         }
 
+<# if (vecBits == 256) { #>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= inliningAttribute #>)]
+        internal static unsafe void Store16(
+            <#= warpType32 #> mask,
+            <#= warpType64 #> address,
+            <#= warpType32 #> value)
+        {
+            if (!<#= vecName #>.EqualsAny(mask, <#= vecName #><int>.Zero))
+            {
+<# for (int i = 0; i < warpSize; ++i) { #>
+                *(short*)<#= GetItemRef64("address", i) #> = (short)value.GetElement(<#= i #>);
+<# } #>
+                return;
+            }
+            Store16Lanes(mask, address, value);
+        }
+
+<# } #>
         [MethodImpl(MethodImplOptions.AggressiveOptimization |
                     MethodImplOptions.<#= lanesAttribute #>)]
-        internal static unsafe void Store16(
+        <#= vecBits == 256 ? "private" : "internal" #> static unsafe void Store16<#= vecBits == 256 ? "Lanes" : "" #>(
             <#= warpType32 #> mask,
             <#= warpType64 #> address,
             <#= warpType32 #> value)
@@ -1874,6 +1964,15 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
                 value.Store((int*)address.Item1.ToScalar());
                 return;
             }
+<#      if (vecBits == 256) { #>
+            if (!<#= vecName #>.EqualsAny(mask, <#= vecName #><int>.Zero))
+            {
+<#          for (int i = 0; i < warpSize; ++i) { #>
+                *(int*)<#= GetItemRef64("address", i) #> = value.GetElement(<#= i #>);
+<#          } #>
+                return;
+            }
+<#      } #>
             Store32Lanes(mask, address, value);
         }
 
@@ -1914,6 +2013,15 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
                 value.Item2.Store((long*)address.Item1.ToScalar() + <#= half #>);
                 return;
             }
+<#      if (vecBits == 256) { #>
+            if (!<#= vecName #>.EqualsAny(mask, <#= vecName #><int>.Zero))
+            {
+<#          for (int i = 0; i < warpSize; ++i) { #>
+                *(long*)<#= GetItemRef64("address", i) #> = <#= GetItemRef64("value", i) #>;
+<#          } #>
+                return;
+            }
+<#      } #>
             Store64Lanes(mask, address, value);
         }
 

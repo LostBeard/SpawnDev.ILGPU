@@ -164,6 +164,132 @@ public class VelocityVectorCodeTests
         Console.WriteLine($"[report] {accelerator.Name}, {Environment.ProcessorCount} processors: {dots} dot products of 64 numbers, lanes added with ShuffleXor, best of 200: {best * 1000:F0} us, {best * 1e6 / dots:F1} ns each");
     }
 
+    // Every lane reads somewhere else: a table that numbers point into
+    static void ScatteredKernel(Index1D i, ArrayView<int> places, ArrayView<float> table, ArrayView<float> o, int n)
+    {
+        float s = 0f;
+        for (int k = 0; k < n; k++) s = s * 0.5f + table[places[(i + k * 61) & 16383]];
+        o[i] = s;
+    }
+
+    static void ScatteredLongKernel(Index1D i, ArrayView<int> places, ArrayView<double> table, ArrayView<double> o, int n)
+    {
+        double s = 0;
+        for (int k = 0; k < n; k++) s = s * 0.5 + table[places[(i + k * 61) & 16383]];
+        o[i] = s;
+    }
+
+    // Two thirds of the lanes read
+    static void ScatteredMaskKernel(Index1D i, ArrayView<int> places, ArrayView<float> table, ArrayView<float> o, int n)
+    {
+        float s = 0f;
+        for (int k = 0; k < n; k++)
+            if ((i + k) % 3 != 0) s = s * 0.5f + table[places[(i + k * 61) & 16383]];
+        o[i] = s;
+    }
+
+    static async Task ScatteredReport(VelocityDeviceType type)
+    {
+        const int threads = 1 << 16, n = 64;
+        using var context = Context.Create(builder => builder.Velocity(type));
+        using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
+        accelerator.AdaptiveHostLaunches = false;
+        var random = new Random(3);
+        using var places = accelerator.Allocate1D(Enumerable.Range(0, 16384).Select(_ => random.Next(4096)).ToArray());
+        async Task Time<T>(string name, Action<Index1D, ArrayView<int>, ArrayView<T>, ArrayView<T>, int> function, T[] values) where T : unmanaged
+        {
+            using var table = accelerator.Allocate1D(values); using var o = accelerator.Allocate1D<T>(threads);
+            var kernel = accelerator.LoadAutoGroupedStreamKernel(function);
+            double best = double.MaxValue;
+            for (int r = 0; r < 40; r++)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                kernel(threads, places.View, table.View, o.View, n);
+                await accelerator.SynchronizeAsync();
+                best = Math.Min(best, clock.Elapsed.TotalMilliseconds);
+            }
+            Console.WriteLine($"[report] {name} {best:F2} ms");
+        }
+        await Time("scattered floats", ScatteredKernel, Enumerable.Range(0, 4096).Select(k => k * 0.25f).ToArray());
+        await Time("scattered doubles", ScatteredLongKernel, Enumerable.Range(0, 4096).Select(k => k * 0.25).ToArray());
+        await Time("scattered bytes", ScatteredBytesKernel, Enumerable.Range(0, 4096).Select(k => (byte)(k * 37)).ToArray());
+        await Time<float>("scattered writes", (i, places, _, o, n) => ScatteredWriteKernel(i, places, o, n), new float[4096]);
+        await Time("scattered floats for some lanes", ScatteredMaskKernel, Enumerable.Range(0, 4096).Select(k => k * 0.25f).ToArray());
+    }
+
+    static void ScatteredWriteKernel(Index1D i, ArrayView<int> places, ArrayView<float> o, int n)
+    {
+        // (4096 threads that follow each other have a part of their own: processors that write to the same places wait for each other)
+        int part = i & ~4095;
+        for (int k = 0; k < n; k++) o[part + places[(i + k * 61) & 16383]] = i;
+    }
+
+    static void ScatteredBytesKernel(Index1D i, ArrayView<int> places, ArrayView<byte> table, ArrayView<byte> o, int n)
+    {
+        int s = 0;
+        for (int k = 0; k < n; k++) s = (s >> 1) + table[places[(i + k * 61) & 16383]];
+        o[i] = (byte)s;
+    }
+
+    // Reads and writes in places of their own. A thread that must do neither has a place far outside the memory: whoever touches it for an inactive lane ends the process.
+    static void ScatteredPlacesKernel<T>(Index1D i, ArrayView<int> places, ArrayView<T> table, ArrayView<T> all, ArrayView<T> some) where T : unmanaged
+    {
+        int at = places[i];
+        all[at] = table[at ^ 5];
+        long far = (i & 3) == 1 ? at * 2_000_000_000L + 4_000_000_000L : at;
+        if ((i & 3) != 1) some[far] = table[far];
+    }
+
+    static async Task ScatteredPlaces(VelocityDeviceType type)
+    {
+        if (type == VelocityDeviceType.Vector512 && !System.Runtime.Intrinsics.Vector512.IsHardwareAccelerated || type == VelocityDeviceType.Vector256 && !System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated)
+            throw new UnsupportedTestException($"This processor has no {type}");
+        const int count = 4096;
+        using var context = Context.Create(builder => builder.Velocity(type));
+        using var accelerator = context.GetVelocityDevice(0).CreateAccelerator(context);
+        if (accelerator is VelocityAccelerator velocity) velocity.AdaptiveHostLaunches = false;
+        var random = new Random(5);
+        var order = Enumerable.Range(0, count).ToArray();
+        random.Shuffle(order);
+        using var places = accelerator.Allocate1D(order);
+        async Task Check<T>(Func<int, T> number) where T : unmanaged
+        {
+            var values = Enumerable.Range(0, count).Select(number).ToArray();
+            using var table = accelerator.Allocate1D(values);
+            using var all = accelerator.Allocate1D<T>(count); using var some = accelerator.Allocate1D<T>(count);
+            some.MemSetToZero();
+            accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<T>, ArrayView<T>, ArrayView<T>>(ScatteredPlacesKernel)(count, places.View, table.View, all.View, some.View);
+            await accelerator.SynchronizeAsync();
+            var (gotAll, gotSome) = (await all.CopyToHostAsync(), await some.CopyToHostAsync());
+            for (int i = 0; i < count; i++)
+            {
+                int at = order[i];
+                T want = (i & 3) != 1 ? values[at] : default;
+                if (!gotAll[at].Equals(values[at ^ 5])) throw new Exception($"{type}, {typeof(T).Name}, thread {i}, all lanes: {gotAll[at]}, expected {values[at ^ 5]}");
+                if (!gotSome[at].Equals(want)) throw new Exception($"{type}, {typeof(T).Name}, thread {i}, some lanes: {gotSome[at]}, expected {want}");
+            }
+        }
+        await Check(k => (byte)(k * 37 + 200)); await Check(k => (sbyte)(k * 37 + 200));
+        await Check(k => (short)(k * 7919 + 40000)); await Check(k => (ushort)(k * 7919 + 40000));
+        await Check(k => k * 1_000_003); await Check(k => k * 0.5f - 700);
+        await Check(k => k * 1_000_000_000_039L); await Check(k => k * 0.25 - 300);
+    }
+
+    [TestMethod]
+    public Task ScatteredPlaces_Scalar2() => ScatteredPlaces(VelocityDeviceType.Scalar2);
+
+    [TestMethod]
+    public Task ScatteredPlaces_Vector128() => ScatteredPlaces(VelocityDeviceType.Vector128);
+
+    [TestMethod]
+    public Task ScatteredPlaces_Vector256() => ScatteredPlaces(VelocityDeviceType.Vector256);
+
+    [TestMethod]
+    public Task ScatteredPlaces_Vector512() => ScatteredPlaces(VelocityDeviceType.Vector512);
+
+    [TestMethod]
+    public Task Scattered_Report_Vector256() => ScatteredReport(VelocityDeviceType.Vector256);
+
     [TestMethod]
     public Task LaneSum_Report_Vector128() => LaneSumReport(VelocityDeviceType.Vector128);
 
