@@ -3,6 +3,15 @@
 What TJ asked for, with date and state. Read it at the start of a session, add a new wish the same day, go through it before each release.
 Collected on 2026-12-28 from TJ's messages to Data since 2026-10-13. Older wishes may be missing: add them when they turn up.
 
+## Priority (TJ, 2026-12-28)
+
+**BrainSpawn and the stack it runs on come first, then SpawnGen, then everything else.** These two can show how powerful and useful the SpawnDev stack is, if we do it right.
+
+- Full support for the popular models, with the best performance we can give them. Only quality comes before performance.
+- User interface, ML and P2P: professional and jaw-droppingly powerful. Nothing sloppy.
+- What makes the stack unique: no Python, and no native dependencies like llama.cpp.
+- Some of the older wishes may still apply, but they wait behind this.
+
 ## Open
 
 | Date | Wish | State |
