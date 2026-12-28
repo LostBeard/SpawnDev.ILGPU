@@ -24,6 +24,7 @@ using ILGPU.IR.Values;
 using ILGPU.Util;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Reflection.Emit;
 
 namespace ILGPU.Backends.Velocity
@@ -257,6 +258,21 @@ namespace ILGPU.Backends.Velocity
         /// Generates an MSIL runtime method.
         /// </summary>
         public abstract void GenerateCode();
+
+        /// <summary>
+        /// Completes the method, and says so when it is too large for .NET's JIT to optimize:
+        /// the results stay right, but everything in it runs many times slower.
+        /// </summary>
+        protected void FinishCode()
+        {
+            Emitter.Finish();
+            if (Emitter is CompactILEmitter { JitLimit: { } limit })
+            {
+                Trace.WriteLine(
+                    $"ILGPU: Velocity kernel '{Method.Name}' is too large for .NET's JIT to " +
+                    $"optimize ({limit}), it will be slow. Unroll less in it, or split it.");
+            }
+        }
 
         /// <summary>
         /// Perform no operation.

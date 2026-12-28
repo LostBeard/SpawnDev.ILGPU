@@ -72,6 +72,7 @@ namespace ILGPU.Backends.IL
             public readonly List<Instruction> Instructions = new();
             public readonly List<Type> Locals = new();
             public int NumLabels;
+            public string? JitLimit;
         }
 
         #endregion
@@ -90,6 +91,16 @@ namespace ILGPU.Backends.IL
             target = new ILEmitter(generator);
             body = new Body();
         }
+
+        #endregion
+
+        #region Properties
+
+        /// <summary>
+        /// The limit of .NET's JIT that the finished method exceeds, in words; null when the JIT
+        /// optimizes it. (DEFAULT_MIN_OPTS_* in compiler.h of .NET 10.)
+        /// </summary>
+        public string? JitLimit => body.JitLimit;
 
         #endregion
 
@@ -348,6 +359,26 @@ namespace ILGPU.Backends.IL
                 }
             }
             target.Finish();
+
+            int size = target.Generator.ILOffset;
+            int count = 0, uses = 0, blocks = 1;
+            foreach (var instruction in body.Instructions)
+            {
+                if (instruction.Kind is not (Kind.Mark or Kind.Removed))
+                    ++count;
+                if (instruction.Kind is Kind.Local or Kind.Argument)
+                    ++uses;
+                if (instruction.Kind is Kind.Mark or Kind.Branch or Kind.Switch)
+                    ++blocks;
+            }
+            int numLocals = body.Locals.Count;
+            body.JitLimit =
+                size > 60_000 ? $"{size:N0} bytes of IL, 60,000 at most" :
+                count > 20_000 ? $"{count:N0} instructions, 20,000 at most" :
+                uses > 8_000 ? $"{uses:N0} uses of locals, 8,000 at most" :
+                numLocals > 2_000 ? $"{numLocals:N0} locals, 2,000 at most" :
+                blocks > 2_000 ? $"{blocks:N0} blocks, 2,000 at most" :
+                null;
         }
 
         #endregion

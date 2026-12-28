@@ -94,7 +94,7 @@ Both help every Velocity kernel, not only those with uniform values.
   AggressiveOptimization on the barrier does nothing for it (8 launches: 101 and 98 ms, six runs each): data/velocity-warm is dropped.
 - What the 62,420 bytes were: 547 shifts by a constant at 24 bytes (a vector of counts, masked, then the shift lane by lane), 5,057 accesses to locals above number 255 at 4 bytes, 2,467 calls that only change a vector's type at 5.
   Branch data/velocity-small-il: a constant shift is one instruction (7 bytes), `CompactILEmitter` gives the most used locals the short numbers and leaves a value on the stack that is stored and loaded once at once.
-  The JIT has more such limits, from memory of its source (20,000 instructions, 2,000 blocks, 2,000 locals, 8,000 uses of locals; to be checked): this kernel had 15,728 instructions.
+  The JIT has five such limits (compiler.h of .NET 10, DEFAULT_MIN_OPTS_*): 60,000 bytes, 20,000 instructions, 2,000 blocks, 2,000 locals, 8,000 uses of locals. This kernel had 15,728 instructions and about 7,300 uses.
 - Without that warm-up, 12 runs of each build by turns: Q8_0 1.05 (0.99 to 1.15), Q4_0 1.04 (1.00 to 1.09) times as long with uniform values. A few percent at most; not looked into further.
 - `Docs/velocity.md` has times from before the work of 12-27. Measure its two tables again in the same quiet time.
 - Each rule of the analysis was left out once; every one is noticed by a kernel of VelocityUniformValuesTests. The rule for irregular loops never applies: VelocityLoopLatches and SingleEntryLoops leave none.

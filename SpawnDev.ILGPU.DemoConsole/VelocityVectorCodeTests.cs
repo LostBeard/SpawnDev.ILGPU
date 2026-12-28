@@ -209,36 +209,41 @@ public class VelocityVectorCodeTests
     static float SixteenBytes(ArrayView<int> a, int i, int x, float scale) =>
         FourBytes(a[i], x, scale) + FourBytes(a[i + 1], x, scale) * 3f + FourBytes(a[i + 2], x, scale) * 5f + FourBytes(a[i + 3], x, scale) * 7f;
 
-    // 80 words of packed bytes, unpacked by shifts, in one go: as large as ML's kernel for Q8_0 rows
-    static void PackedBytesKernel(Index1D i, ArrayView<int> a, ArrayView<float> o)
-    {
-        int x = a[i];
-        float s = SixteenBytes(a, i, x, 0.5f) + SixteenBytes(a, i + 4, x, 0.25f) + SixteenBytes(a, i + 8, x, 0.75f) + SixteenBytes(a, i + 12, x, 1.5f);
-        s += SixteenBytes(a, i + 16, x, 2.5f) + SixteenBytes(a, i + 20, x, 3.5f) + SixteenBytes(a, i + 24, x, 4.5f) + SixteenBytes(a, i + 28, x, 5.5f);
-        s += SixteenBytes(a, i + 32, x, 6.5f) + SixteenBytes(a, i + 36, x, 7.5f) + SixteenBytes(a, i + 40, x, 8.5f) + SixteenBytes(a, i + 44, x, 9.5f);
-        s += SixteenBytes(a, i + 48, x, 0.125f) + SixteenBytes(a, i + 52, x, 0.375f) + SixteenBytes(a, i + 56, x, 0.625f) + SixteenBytes(a, i + 60, x, 0.875f);
-        s += SixteenBytes(a, i + 64, x, 1.125f) + SixteenBytes(a, i + 68, x, 1.375f) + SixteenBytes(a, i + 72, x, 1.625f) + SixteenBytes(a, i + 76, x, 1.875f);
-        o[i] = s;
-    }
+    // 16 words of packed bytes, unpacked by shifts
+    static float Part(ArrayView<int> a, int i, int k, int x) =>
+        SixteenBytes(a, i + k, x, 0.5f) + SixteenBytes(a, i + k + 4, x, 0.25f) + SixteenBytes(a, i + k + 8, x, 0.75f) + SixteenBytes(a, i + k + 12, x, 1.5f);
 
-    static float PackedBytesExpected(int[] a, int i)
+    static float SixParts(ArrayView<int> a, int i, int x) => Part(a, i, 0, x) + Part(a, i, 16, x) + Part(a, i, 32, x) + Part(a, i, 48, x) + Part(a, i, 64, x) + Part(a, i, 80, x);
+    static void Parts6Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]);
+    static void Parts7Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]) + Part(a, i, 96, a[i]);
+    static void Parts8Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]) + Part(a, i, 96, a[i]) + Part(a, i, 112, a[i]);
+    static void Parts9Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]) + Part(a, i, 96, a[i]) + Part(a, i, 112, a[i]) + Part(a, i, 128, a[i]);
+    static void Parts11Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]) + Part(a, i, 96, a[i]) + Part(a, i, 112, a[i]) + Part(a, i, 128, a[i]) + Part(a, i, 144, a[i]) + Part(a, i, 160, a[i]);
+    static void Parts18Kernel(Index1D i, ArrayView<int> a, ArrayView<float> o) => o[i] = SixParts(a, i, a[i]) + SixParts(a, i + 96, a[i]) + SixParts(a, i + 192, a[i]);
+
+    static float PartsExpected(int[] a, int i, int parts)
     {
         float Sixteen(int k, float scale) => FourBytes(a[k], a[i], scale) + FourBytes(a[k + 1], a[i], scale) * 3f + FourBytes(a[k + 2], a[i], scale) * 5f + FourBytes(a[k + 3], a[i], scale) * 7f;
-        float[] scales = { 0.5f, 0.25f, 0.75f, 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f, 8.5f, 9.5f, 0.125f, 0.375f, 0.625f, 0.875f, 1.125f, 1.375f, 1.625f, 1.875f };
-        float s = 0;
-        for (int part = 0; part < 5; part++) s += Sixteen(i + 16 * part, scales[4 * part]) + Sixteen(i + 16 * part + 4, scales[4 * part + 1]) + Sixteen(i + 16 * part + 8, scales[4 * part + 2]) + Sixteen(i + 16 * part + 12, scales[4 * part + 3]);
+        float One(int k) => Sixteen(i + k, 0.5f) + Sixteen(i + k + 4, 0.25f) + Sixteen(i + k + 8, 0.75f) + Sixteen(i + k + 12, 1.5f);
+        float Six(int k) => One(k) + One(k + 16) + One(k + 32) + One(k + 48) + One(k + 64) + One(k + 80);
+        float s = Six(0);
+        if (parts == 18) return s + Six(96) + Six(192);
+        for (int part = 6; part < parts; part++) s += One(16 * part);
         return s;
     }
 
     /// <summary>
     /// .NET's JIT compiles a method of more than 60,000 bytes of IL without any optimization and says nothing. ML's kernel for Q8_0 rows was such a method until 2026-12-28.
     /// </summary>
-    static async Task LargeKernelIsOptimized(VelocityDeviceType width)
+    static async Task LargeKernelIsOptimized(VelocityDeviceType width, Action<Index1D, ArrayView<int>, ArrayView<float>> kernel, int parts, bool tooLarge = false)
     {
         const int n = 1000;
-        var a = new int[n + 80];
+        var a = new int[n + 16 * parts];
         for (int k = 0; k < a.Length; k++) a[k] = k * -1640531527 + 12345;
 
+        var said = new StringWriter();
+        using var trace = new System.Diagnostics.TextWriterTraceListener(said);
+        System.Diagnostics.Trace.Listeners.Add(trace);
         using var listener = new KernelTierListener();
         using var context = Context.Create(builder => builder.Velocity(width));
         using var accelerator = (VelocityAccelerator)context.GetVelocityDevice(0).CreateAccelerator(context);
@@ -246,28 +251,42 @@ public class VelocityVectorCodeTests
         accelerator.AdaptiveHostLaunches = false;
         using var input = accelerator.Allocate1D(a);
         using var output = accelerator.Allocate1D<float>(n);
-        accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<float>>(PackedBytesKernel)(n, input.View, output.View);
+        accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<float>>(kernel)(n, input.View, output.View);
         await accelerator.SynchronizeAsync();
         var got = await output.CopyToHostAsync<float>();
         for (int i = 0; i < n; i++)
         {
-            float want = PackedBytesExpected(a, i);
+            float want = PartsExpected(a, i, parts);
             if (!(Math.Abs(got[i] - want) <= 1e-4f * Math.Abs(want) + 1f)) throw new Exception($"thread {i}: {got[i]}, expected {want}");
         }
 
         // The kernel is by far the largest; the others are launchers
         for (int wait = 0; wait < 100 && !listener.Kernels.Any(k => k.Bytes > 10_000); wait++) await Task.Delay(50);
         string all = string.Join("; ", listener.Kernels.Select(k => $"tier {k.Tier}, {k.Bytes:N0} bytes"));
-        Console.WriteLine($"[report] {width}: {all}");
+        Console.WriteLine($"[report] {width}, {parts} parts: {all}");
         if (!listener.Kernels.Any(k => k.Bytes > 10_000)) throw new Exception($"the runtime did not say how it compiled the kernel ({all})");
-        if (listener.Kernels.Any(k => k.Tier == MinOptJitted)) throw new Exception($"the kernel is compiled without optimization: {all}");
+        System.Diagnostics.Trace.Listeners.Remove(trace);
+        bool warned = said.ToString().Contains("is too large for .NET's JIT");
+        Console.WriteLine($"[report] {width}: {said.ToString().Trim()}");
+        if (listener.Kernels.Any(k => k.Tier == MinOptJitted) != tooLarge) throw new Exception($"{(tooLarge ? "the JIT optimized a kernel that was to be too large for it" : "the kernel is compiled without optimization")}: {all}");
+        if (warned != tooLarge) throw new Exception(tooLarge ? "nothing said that the kernel is too large" : $"a warning about a kernel that the JIT optimizes: {said}");
     }
 
     [TestMethod]
-    public Task VelocityKernel_Large_JitStillOptimizes_Vector128() => LargeKernelIsOptimized(VelocityDeviceType.Vector128);
+    public Task VelocityKernel_Large_JitStillOptimizes_Vector128() => LargeKernelIsOptimized(VelocityDeviceType.Vector128, Parts7Kernel, 7);
 
     [TestMethod]
-    public Task VelocityKernel_Large_JitStillOptimizes_Vector256() => LargeKernelIsOptimized(VelocityDeviceType.Vector256);
+    public Task VelocityKernel_Large_JitStillOptimizes_Vector256() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts7Kernel, 7);
+
+    /// <summary>A kernel that is too large all the same says so, with its name, and computes the right numbers.</summary>
+    [TestMethod]
+    public Task VelocityKernel_TooLarge_SaysSo_Vector256() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts18Kernel, 18, tooLarge: true);
+
+    [TestMethod] public Task Sizes_6() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts6Kernel, 6);
+    [TestMethod] public Task Sizes_7() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts7Kernel, 7);
+    [TestMethod] public Task Sizes_8() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts8Kernel, 8);
+    [TestMethod] public Task Sizes_9() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts9Kernel, 9);
+    [TestMethod] public Task Sizes_11() => LargeKernelIsOptimized(VelocityDeviceType.Vector256, Parts11Kernel, 11);
 
     #endregion
 
