@@ -156,3 +156,12 @@ VELGEMV's matrix (16384 x 4096) gives the loop by hand and the kernel the same 3
   addresses: RowsOfEight from the group's index, 8 lanes, Linux: 4.06 ms before, 2.95 without comparing addresses, 1.51 without the call; Windows 1.98, 1.63, 0.87. The loop by hand takes 1.9 and 3.0, so it is no lower limit.
 - Left: with 16 lanes, for bytes and shorts with 8 lanes, and for stores the slow way is still a call. The general `Load32`, for places that do not follow each other, still ends in one as well. Indices that go through a phi
   (`p += n` in a loop) and `2 * i` are no lines yet.
+
+### Seventh result: what a slow kernel of ML showed (12-28)
+Tuvok's recurrence of the Gated DeltaNet (`GatedScanKernel` in `VelocityVectorCodeTests`) had 103 of its operations left as calls. What was behind it:
+- The JIT's reason is "too many locals", not its budget: it inlines nothing more into a method with 0.9 * 1,024 locals (`lvaHaveManyLocals`; the 512 above are from an older .NET), and a forced inline at the top level is allowed over the budget.
+- That was the smaller part. **The code fell through every block, also without lanes**, so the `exp` and `log` of a branch nobody takes were computed each time. Now a block that can run without lanes and has 8 operations or more
+  asks first (`VelocityCodeGenerator.EmptyBlocks.cs`), except where it enters, leaves or repeats a loop, or has a barrier or a call: those have to run without lanes, too.
+- `exp`, `log` and so on were eight scalar calls. The vector versions compute in `double` (`VecOperations.ttinclude`, region Math). .NET's own ones were no choice: `exp(0)` is 1.0000001 there.
+- A method of its own starts unoptimized (tier 0) and stays so for 100 ms and more, while the kernel around it is optimized at once: with the vector versions as plain methods, `exp` was slower than before. `AggressiveOptimization`.
+- Left: a jump over a whole branch with several blocks, or with a loop, is still one test for each block.
