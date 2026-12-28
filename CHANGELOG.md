@@ -3,12 +3,17 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## Next version (unreleased)
 
+- **Fixed (Blazor WebAssembly with AOT): `Reduce` of `Half` could end the page of an application that never calls it,** with `Assertion at ... loader.c:1826`. Mono's AOT compiler makes an instance for `object` of a generic
+  call with one open and one fixed type argument, and the delegates of such an instance can end the runtime at any later search for a method. Three calls had that form. How to avoid it in your own code is in
+  [Limitations](Docs/limitations.md), and `Scripts/PartlyOpenCalls` finds such calls in a compiled library.
 - WebGL: a launch that fails names its kernel and the number of its threads. The error arrives at a later synchronize, often after other kernels, and gave only the number of the output.
   Test `StoreAddress_OneSiteManyElements_RunsOrIsRefusedOnWebGL`.
 - Velocity: large kernels run faster. .NET compiles a method of more than 60,000 bytes of IL without any optimization, and does not say so. Kernels are up to a third smaller now: a shift by a constant is one
   instruction, and values take the short forms of IL. ML's kernel for Q8_0 matrices went from 62,420 bytes to 40,201 and runs 1.46 times as fast (63 to 43 ms).
 - Velocity: the values of a loop are assigned as a whole in each turn, not merged with those of the lanes that have left the loop. A matrix of 896 x 512 times 64 rows takes 10% less time. Tests
   `VelocityUniformValues_MatchTheCpu_*`.
+- Velocity: a shuffle between lanes (`Warp.Shuffle`, `ShuffleXor`, `ShuffleUp`, `ShuffleDown`) is one instruction with AVX, AVX2 and AVX-512. It took each lane out of the vector and put it back. Tests
+  `VelocityShuffle_AnyLane_MatchesHost_*`.
 - Velocity: a kernel that is still too large for .NET to optimize is named in the debug output (`Trace`), with the limit it exceeds.
 
 ## 5.4.101 (forks 2.4.57) - 2026-12-27

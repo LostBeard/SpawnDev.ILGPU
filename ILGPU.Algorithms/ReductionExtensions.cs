@@ -284,80 +284,92 @@ namespace ILGPU.Algorithms
             where TStride : struct, IStride1D
         {
             if (typeof(TReduction) == typeof(AddHalf))
-                return CreateWidenedReduction<TStride, AddFloat>(accelerator, default(AddHalf).Identity);
+                return WidenedReduction<TStride>.Create<AddFloat>(accelerator, default(AddHalf).Identity);
             if (typeof(TReduction) == typeof(MaxHalf))
-                return CreateWidenedReduction<TStride, MaxFloat>(accelerator, default(MaxHalf).Identity);
+                return WidenedReduction<TStride>.Create<MaxFloat>(accelerator, default(MaxHalf).Identity);
             if (typeof(TReduction) == typeof(MinHalf))
-                return CreateWidenedReduction<TStride, MinFloat>(accelerator, default(MinHalf).Identity);
+                return WidenedReduction<TStride>.Create<MinFloat>(accelerator, default(MinHalf).Identity);
             throw new NotSupportedException(
                 $"Reduce<Half, {typeof(TReduction).Name}> is not supported. " +
                 "Half reductions widen to f32 internally and currently support " +
                 "AddHalf, MaxHalf, and MinHalf only.");
         }
 
-        private static Reduction<Half, TStride> CreateWidenedReduction<TStride, TReduction>(
-            Accelerator accelerator,
-            Half identity)
+        /// <summary>
+        /// Creates reductions of 16-bit floats that add up in 32 bits.
+        /// </summary>
+        /// <remarks>
+        /// The stride belongs to the class and not to the method: for a call with one
+        /// type argument open and another one fixed, Mono's AOT compiler makes an
+        /// instance for object, whatever the constraints say, and the delegates of such
+        /// an instance can end the runtime (loader.c:1826, Docs/limitations.md).
+        /// </remarks>
+        private static class WidenedReduction<TStride>
             where TStride : struct, IStride1D
-            where TReduction : struct, IScanReduceOperation<float>
         {
-            var initializer = accelerator.CreateInitializer<Half, Stride1D.Dense>();
-            var round = accelerator.LoadAutoGroupedKernel<
-                Index1D, ArrayView<float>, ArrayView<Half>>(FloatToHalfKernel);
-
-            Action<AcceleratorStream, ArrayView1D<Half, TStride>, ArrayView<float>> reduce;
-            if (accelerator.AcceleratorType == AcceleratorType.WebGL)
+            internal static Reduction<Half, TStride> Create<TReduction>(
+                Accelerator accelerator,
+                Half identity)
+                where TReduction : struct, IScanReduceOperation<float>
             {
-                // No kernel of its own for the first of many passes: a copy in 32 bits
-                var widen = accelerator.LoadAutoGroupedKernel<
-                    Index1D, ArrayView1D<Half, TStride>, ArrayView<float>>(
-                    HalfToFloatKernel<TStride>);
-                var reduction = CreateWebGLMultiPassReduction<
-                    float, Stride1D.Dense, TReduction>(accelerator);
-                reduce = (stream, input, result) =>
-                {
-                    using var widened = accelerator.Allocate1D<float>(input.Extent.X);
-                    widen(stream, input.IntExtent.X, input, widened.View);
-                    reduction(stream, widened.View, result);
-                };
-            }
-            else
-            {
-                var start = accelerator.CreateInitializer<float, Stride1D.Dense>();
-                var kernel = accelerator.LoadGridStrideKernel<
-                    HalfReductionImplementation<TStride, TReduction>>();
-                reduce = (stream, input, result) =>
-                {
-                    start(stream, result, default(TReduction).Identity);
-                    kernel(
-                        stream,
-                        input.Extent,
-                        new HalfReductionImplementation<TStride, TReduction>(
-                            input,
-                            result));
-                };
-            }
+                var initializer = accelerator.CreateInitializer<Half, Stride1D.Dense>();
+                var round = accelerator.LoadAutoGroupedKernel<
+                    Index1D, ArrayView<float>, ArrayView<Half>>(FloatToHalfKernel);
 
-            return (stream, input, output) =>
-            {
-                bool isEmpty = input.IsEmpty(nameof(input));
-                if (!output.IsValid)
-                    throw new ArgumentNullException(nameof(output));
-                if (output.Length < 1)
-                    throw new ArgumentOutOfRangeException(nameof(output));
-
-                output = output.SubView(0, 1);
-                if (isEmpty)
+                Action<AcceleratorStream, ArrayView1D<Half, TStride>, ArrayView<float>> reduce;
+                if (accelerator.AcceleratorType == AcceleratorType.WebGL)
                 {
-                    initializer(stream, output, identity);
-                    return;
+                    // No kernel of its own for the first of many passes: a copy in 32 bits
+                    var widen = accelerator.LoadAutoGroupedKernel<
+                        Index1D, ArrayView1D<Half, TStride>, ArrayView<float>>(
+                        HalfToFloatKernel<TStride>);
+                    var reduction = CreateWebGLMultiPassReduction<
+                        float, Stride1D.Dense, TReduction>(accelerator);
+                    reduce = (stream, input, result) =>
+                    {
+                        using var widened = accelerator.Allocate1D<float>(input.Extent.X);
+                        widen(stream, input.IntExtent.X, input, widened.View);
+                        reduction(stream, widened.View, result);
+                    };
                 }
-                var result = HalfResults.GetValue(
-                    stream,
-                    _ => accelerator.Allocate1D<float>(1));
-                reduce(stream, input, result.View);
-                round(stream, 1, result.View, output);
-            };
+                else
+                {
+                    var start = accelerator.CreateInitializer<float, Stride1D.Dense>();
+                    var kernel = accelerator.LoadGridStrideKernel<
+                        HalfReductionImplementation<TStride, TReduction>>();
+                    reduce = (stream, input, result) =>
+                    {
+                        start(stream, result, default(TReduction).Identity);
+                        kernel(
+                            stream,
+                            input.Extent,
+                            new HalfReductionImplementation<TStride, TReduction>(
+                                input,
+                                result));
+                    };
+                }
+
+                return (stream, input, output) =>
+                {
+                    bool isEmpty = input.IsEmpty(nameof(input));
+                    if (!output.IsValid)
+                        throw new ArgumentNullException(nameof(output));
+                    if (output.Length < 1)
+                        throw new ArgumentOutOfRangeException(nameof(output));
+
+                    output = output.SubView(0, 1);
+                    if (isEmpty)
+                    {
+                        initializer(stream, output, identity);
+                        return;
+                    }
+                    var result = HalfResults.GetValue(
+                        stream,
+                        _ => accelerator.Allocate1D<float>(1));
+                    reduce(stream, input, result.View);
+                    round(stream, 1, result.View, output);
+                };
+            }
         }
 
         #endregion
