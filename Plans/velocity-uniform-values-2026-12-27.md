@@ -174,3 +174,10 @@ Tuvok's recurrence of the Gated DeltaNet (`GatedScanKernel` in `VelocityVectorCo
 - **The vector functions broke repeatable results** (Tuvok found it with two identical runs of a language model): a trial gave some threads to .NET's `exp`, which rounds differently. A kernel with one of the nine functions never runs on the host now. The host
   cannot use ours: it runs the kernel's own .NET method, where `MathF.Exp` is a direct call. In the same place: `sin`, `cos` and `pow` left the whole vector to .NET when one lane was out of range, so a last bit depended on the neighbours, even on
   lanes that were not active; and `sin(-0)` and `tanh(-0)` were `+0`. **For the next function: compare the bits of small, large and trial launches and with other neighbours (`SameBits`), not only the distance from the exact value.**
+
+### Ninth result: `i / n` and `i % n` (12-28, `VelocityCodeGenerator.Lines.cs`)
+- "This can wait" above is over, and no aligned warps are needed: the quotient and the remainder are computed as vectors and compared once. *Flat* (all lanes have the first one's number) is a flag, like "the row does not end within the warp".
+  Sums, differences and products of flat values with uniform ones stay flat; what each lane adds is a vector that does not change in an inner loop. A flat read is one scalar read and a broadcast if the flag is set, else a gather.
+- RowsOfEight with the row from the thread's index: 7.18 -> 1.43 ms (Windows, 8 lanes), from the group's index 1.09. Medians in the changelog.
+- Only values that lead to a read get the comparison (`LeadsToLoad`), so a remainder used for a condition costs nothing more.
+- Left: `(t + e) * C + c` with `t = i / C, c = i % C` is `i + e * C` and could be a line without a flag; stores to flat places; 16 lanes and bytes with 8 lanes still end in a call when the flag is not set.

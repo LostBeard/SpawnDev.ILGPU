@@ -25,6 +25,12 @@ namespace ILGPU.Backends.Velocity
     // have in common, and the addresses of elements with such an index. The first lane's number is a scalar. A load or store
     // at such an address is one vector access when all lanes are active, without computing or comparing the lanes' addresses
     // (stage 2 of Plans/velocity-uniform-values-2026-12-27.md).
+    //
+    // Flat values: a kernel that computes "row = i / n, column = i % n" has the same row in all lanes and columns that follow
+    // each other, unless a row ends within the warp. The quotient and the remainder are computed as vectors, once, and compared:
+    // that gives the flag of an origin. Sums, differences and products of them with uniform values, such as row * n + k, have
+    // the first lane's number as a scalar, and what each lane adds as a vector that does not change in a loop over k. A load at
+    // a flat address is one scalar load if the flag is set. If it is not, each lane reads at its own place.
     partial class VelocityCodeGenerator<TILEmitter>
     {
         /// <summary>
@@ -37,11 +43,15 @@ namespace ILGPU.Backends.Velocity
         /// <param name="LaneOffsets">
         /// What each lane adds to the number of the first one. Null: the number of the lane.
         /// </param>
+        /// <remarks>
+        /// For a flat value the flag says that all lanes have the number of the first one.
+        /// </remarks>
         private sealed record LineOrigin(ILLocal? InLine, ILLocal? LaneOffsets);
 
         private static readonly LineOrigin LaneNumbers = new(null, null);
 
         private readonly Dictionary<Value, bool> isLine = new();
+        private readonly Dictionary<Value, bool> leadsToLoad = new();
         private readonly Dictionary<Value, (ILLocal First, LineOrigin Origin)> lines = new();
 
         /// <summary>
@@ -62,6 +72,65 @@ namespace ILGPU.Backends.Velocity
             value is Parameter || value is PrimitiveValue ||
             !masks.TryGetLoop(value.BasicBlock, out var loop) ||
             loop.Contains(user.BasicBlock);
+
+        /// <summary>
+        /// Returns true if the lanes of a line have the same number and do not follow each other.
+        /// </summary>
+        private bool IsFlat(Value value) =>
+            value switch
+            {
+                BinaryArithmeticValue binary => binary.Kind switch
+                {
+                    BinaryArithmeticKind.Rem => IsFlat(binary.Left),
+                    BinaryArithmeticKind.Add =>
+                        IsFlatOrUniform(binary.Left) && IsFlatOrUniform(binary.Right),
+                    BinaryArithmeticKind.Sub =>
+                        IsFlatOrUniform(binary.Left) == IsFlatOrUniform(binary.Right),
+                    _ => true,
+                },
+                ConvertValue convert => IsFlat(convert.Value),
+                LoadElementAddress address => IsFlat(address.Offset),
+                AddressSpaceCast cast => IsFlat(cast.Value),
+                _ => false,
+            };
+
+        private bool IsFlatOrUniform(Value value) => shapes.IsUniform(value) || IsFlat(value);
+
+        /// <summary>
+        /// Returns true if something is loaded from a place that is computed from the value: only then it is worth the test
+        /// whether the lanes have the same number or follow each other.
+        /// </summary>
+        private bool LeadsToLoad(Value value)
+        {
+            if (leadsToLoad.TryGetValue(value, out bool result))
+                return result;
+            leadsToLoad.Add(value, false);
+            foreach (var use in value.Uses)
+            {
+                result |= use.Target switch
+                {
+                    Load _ => value is LoadElementAddress || value is AddressSpaceCast,
+                    BinaryArithmeticValue binary => binary.BasicValueType == BasicValueType.Int32 &&
+                        binary.Kind is BinaryArithmeticKind.Add or BinaryArithmeticKind.Sub or
+                            BinaryArithmeticKind.Mul or BinaryArithmeticKind.Shl or
+                            BinaryArithmeticKind.Div or BinaryArithmeticKind.Rem &&
+                        LeadsToLoad(binary),
+                    ConvertValue convert => LeadsToLoad(convert),
+                    LoadElementAddress address => address.Offset.Resolve() == value && LeadsToLoad(address),
+                    AddressSpaceCast cast => LeadsToLoad(cast),
+                    _ => false,
+                };
+                if (result)
+                    break;
+            }
+            return leadsToLoad[value] = result;
+        }
+
+        private static bool IsQuotientOrRemainder(Value value) =>
+            value is BinaryArithmeticValue
+            {
+                Kind: BinaryArithmeticKind.Div or BinaryArithmeticKind.Rem
+            };
 
         /// <summary>
         /// Returns true if the value is a line (see above).
@@ -95,13 +164,28 @@ namespace ILGPU.Backends.Velocity
                 case BinaryArithmeticValue binary:
                     if (binary.BasicValueType != BasicValueType.Int32)
                         return false;
+                    bool isLeftLine = IsLineOperand(binary.Left);
+                    bool isRightLine = IsLineOperand(binary.Right);
                     return binary.Kind switch
                     {
                         BinaryArithmeticKind.Add =>
-                            IsLineOperand(binary.Left) && IsUniformOperand(binary.Right) ||
-                            IsUniformOperand(binary.Left) && IsLineOperand(binary.Right),
+                            isLeftLine && IsUniformOperand(binary.Right) ||
+                            IsUniformOperand(binary.Left) && isRightLine ||
+                            isLeftLine && isRightLine && LeadsToLoad(binary) &&
+                                (IsFlat(binary.Left) || IsFlat(binary.Right)),
                         BinaryArithmeticKind.Sub =>
-                            IsLineOperand(binary.Left) && IsUniformOperand(binary.Right),
+                            isLeftLine && IsUniformOperand(binary.Right) ||
+                            isRightLine && LeadsToLoad(binary) && (isLeftLine
+                                ? IsFlat(binary.Right) || !IsFlat(binary.Left)
+                                : IsUniformOperand(binary.Left) && IsFlat(binary.Right)),
+                        BinaryArithmeticKind.Mul => LeadsToLoad(binary) &&
+                            (isLeftLine && IsFlat(binary.Left) && IsUniformOperand(binary.Right) ||
+                            isRightLine && IsFlat(binary.Right) && IsUniformOperand(binary.Left)),
+                        BinaryArithmeticKind.Shl => LeadsToLoad(binary) &&
+                            isLeftLine && IsFlat(binary.Left) && IsUniformOperand(binary.Right) &&
+                            IsInteger(binary.Right),
+                        BinaryArithmeticKind.Div or BinaryArithmeticKind.Rem =>
+                            LeadsToLoad(binary) && isLeftLine && IsUniformOperand(binary.Right),
                         _ => false,
                     };
                 case ConvertValue convert:
@@ -157,6 +241,15 @@ namespace ILGPU.Backends.Velocity
         /// Returns true if all lanes together read or write a piece of memory without gaps.
         /// </summary>
         private bool IsLineAccess(Value address, Value access, TypeNode type) =>
+            IsAccess(address, access, type) && !IsFlat(address);
+
+        /// <summary>
+        /// Returns true if all lanes read the same place.
+        /// </summary>
+        private bool IsFlatAccess(Value address, Value access, TypeNode type) =>
+            IsAccess(address, access, type) && IsFlat(address);
+
+        private bool IsAccess(Value address, Value access, TypeNode type) =>
             (type is PointerType ||
             type is PrimitiveType primitive && !primitive.BasicValueType.IsPackedNibble()) &&
             IsLine(address) && IsReadInItsLoop(address, access) &&
@@ -173,10 +266,10 @@ namespace ILGPU.Backends.Velocity
             {
                 bool takesFirst = use.Target switch
                 {
-                    Load load => IsLineAccess(value, load, load.Type),
+                    Load load => IsAccess(value, load, load.Type),
                     Store store => store.Value.Resolve() != value &&
                         IsLineAccess(value, store, store.Value.Type),
-                    _ => IsLine(use.Target),
+                    _ => IsLine(use.Target) && !IsQuotientOrRemainder(use.Target),
                 };
                 if (!takesFirst)
                     return true;
@@ -207,6 +300,14 @@ namespace ILGPU.Backends.Velocity
             switch (value)
             {
                 case Load load:
+                    if (IsFlatAccess(load.Source, load, load.Type))
+                    {
+                        LoadLineAccess(load.BasicBlock, load.Source);
+                        Emitter.EmitConstant(activeBlocks.IsActive(load.BasicBlock) ? 1 : 0);
+                        Specializer.Load(Emitter, GetAccessType(load.Type), flat: true);
+                        Store(load);
+                        return true;
+                    }
                     if (!IsLineAccess(load.Source, load, load.Type))
                         return false;
                     LoadLineAccess(load.BasicBlock, load.Source);
@@ -223,6 +324,11 @@ namespace ILGPU.Backends.Velocity
             }
             if (!IsLine(value))
                 return false;
+            if (IsQuotientOrRemainder(value))
+            {
+                GenerateQuotientOrRemainder(value);
+                return true;
+            }
 
             LineOrigin origin;
             switch (value)
@@ -236,6 +342,12 @@ namespace ILGPU.Backends.Velocity
                     Emitter.Emit(OpCodes.Mul);
                     origin = EmitGroupLine();
                     Emitter.Emit(OpCodes.Add);
+                    break;
+                case BinaryArithmeticValue binary when
+                    IsLine(binary.Left) && IsLine(binary.Right) ||
+                    binary.Kind is BinaryArithmeticKind.Mul or BinaryArithmeticKind.Shl ||
+                    binary.Kind == BinaryArithmeticKind.Sub && IsLine(binary.Right):
+                    origin = EmitCombinedLine(binary);
                     break;
                 case BinaryArithmeticValue binary:
                     bool isLeft = IsLine(binary.Left);
@@ -296,6 +408,114 @@ namespace ILGPU.Backends.Velocity
             }
             Store(value);
             return true;
+        }
+
+        /// <summary>
+        /// Generates a quotient or a remainder as a vector, and finds out whether its lanes have the same number, or numbers
+        /// that follow each other.
+        /// </summary>
+        private void GenerateQuotientOrRemainder(Value value)
+        {
+            this.GenerateCodeFor(value);
+
+            var first = DeclareValueLocal(value, typeof(int));
+            Load(value);
+            Specializer.FirstLane32(Emitter);
+            Emitter.Emit(LocalOperation.Store, first);
+
+            var laneOffsets = Emitter.DeclareLocal(Specializer.WarpType32);
+            Load(value);
+            Emitter.Emit(LocalOperation.Load, first);
+            Specializer.ConvertScalarTo32(Emitter, VelocityWarpOperationMode.I);
+            Specializer.BinaryOperation32(
+                Emitter,
+                BinaryArithmeticKind.Sub,
+                VelocityWarpOperationMode.I);
+            Emitter.Emit(LocalOperation.Store, laneOffsets);
+
+            var inLine = Emitter.DeclareLocal(typeof(int));
+            Emitter.Emit(LocalOperation.Load, laneOffsets);
+            Specializer.TestLaneOffsets(Emitter, IsFlat(value));
+            Emitter.Emit(LocalOperation.Store, inLine);
+            lines.Add(value, (first, new LineOrigin(inLine, laneOffsets)));
+        }
+
+        /// <summary>
+        /// Emits the first lane's number of a sum or difference of two lines, or of a flat value and a uniform one, and what
+        /// each lane adds to it.
+        /// </summary>
+        private LineOrigin EmitCombinedLine(BinaryArithmeticValue value)
+        {
+            LineOrigin? left = IsLine(value.Left) ? GetLine(value.Left).Origin : null;
+            LineOrigin? right = IsLine(value.Right) ? GetLine(value.Right).Origin : null;
+            bool isProduct = value.Kind is BinaryArithmeticKind.Mul or BinaryArithmeticKind.Shl;
+
+            // What the lanes add: in a sum a uniform value has nothing, in a product it is the factor
+            void LoadOffsets(Value operand, LineOrigin? origin)
+            {
+                if (origin is not null)
+                {
+                    LoadLaneOffsets(origin);
+                    return;
+                }
+                if (!isProduct)
+                {
+                    Emitter.EmitConstant(0);
+                }
+                else
+                {
+                    LoadScalar(operand);
+                    if (GetScalarType(operand.Type) == typeof(long))
+                        Emitter.Emit(OpCodes.Conv_I4);
+                }
+                Specializer.ConvertScalarTo32(Emitter, VelocityWarpOperationMode.I);
+            }
+            LoadOffsets(value.Left, left);
+            LoadOffsets(value.Right, right);
+            Specializer.BinaryOperation32(Emitter, value.Kind, VelocityWarpOperationMode.I);
+            var laneOffsets = Emitter.DeclareLocal(Specializer.WarpType32);
+            Emitter.Emit(LocalOperation.Store, laneOffsets);
+
+            var inLine = left?.InLine ?? right?.InLine;
+            if (left?.InLine is ILLocal leftInLine && right?.InLine is ILLocal rightInLine &&
+                leftInLine.Index != rightInLine.Index)
+            {
+                inLine = Emitter.DeclareLocal(typeof(int));
+                Emitter.Emit(LocalOperation.Load, leftInLine);
+                Emitter.Emit(LocalOperation.Load, rightInLine);
+                Emitter.Emit(OpCodes.And);
+                Emitter.Emit(LocalOperation.Store, inLine.Value);
+            }
+
+            void LoadNumber(Value operand, LineOrigin? origin)
+            {
+                if (origin is null)
+                    LoadScalar(operand);
+                else
+                    LoadFirst(operand);
+            }
+            LoadNumber(value.Left, left);
+            LoadNumber(value.Right, right);
+            switch (value.Kind)
+            {
+                case BinaryArithmeticKind.Add:
+                    Emitter.Emit(OpCodes.Add);
+                    break;
+                case BinaryArithmeticKind.Sub:
+                    Emitter.Emit(OpCodes.Sub);
+                    break;
+                case BinaryArithmeticKind.Mul:
+                    Emitter.Emit(OpCodes.Mul);
+                    break;
+                default:
+                    if (GetScalarType(value.Right.Type) == typeof(long))
+                        Emitter.Emit(OpCodes.Conv_I4);
+                    Emitter.EmitConstant(31);
+                    Emitter.Emit(OpCodes.And);
+                    Emitter.Emit(OpCodes.Shl);
+                    break;
+            }
+            return new LineOrigin(inLine, laneOffsets);
         }
 
         private static BasicValueType GetAccessType(TypeNode type) =>

@@ -8658,6 +8658,95 @@ namespace ILGPU.Backends.Velocity.Vec256
             Store64Lanes(mask, ElementAddress32((source, source), laneOffsets, 3), value);
         }
 
+        // One element for all lanes if isFlat is not 0, otherwise each lane's own. (A place no active lane reads may be anywhere.)
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe Vector256<int> LoadFlat8(
+            Vector256<int> mask,
+            long first,
+            int isFlat,
+            Vector256<int> laneOffsets,
+            int hasLanes)
+        {
+            if (isFlat != 0 && (hasLanes != 0 || !Vector256.EqualsAll(mask, Vector256<int>.Zero)))
+            {
+                return Vector256.Create((int)*(byte*)first);
+            }
+            return LoadLine8(mask, first, 0, laneOffsets);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe Vector256<int> LoadFlat16(
+            Vector256<int> mask,
+            long first,
+            int isFlat,
+            Vector256<int> laneOffsets,
+            int hasLanes)
+        {
+            if (isFlat != 0 && (hasLanes != 0 || !Vector256.EqualsAll(mask, Vector256<int>.Zero)))
+            {
+                return Vector256.Create((int)*(ushort*)first);
+            }
+            return LoadLine16(mask, first, 0, laneOffsets);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe Vector256<int> LoadFlat32(
+            Vector256<int> mask,
+            long first,
+            int isFlat,
+            Vector256<int> laneOffsets,
+            int hasLanes)
+        {
+            if (isFlat != 0 && (hasLanes != 0 || !Vector256.EqualsAll(mask, Vector256<int>.Zero)))
+            {
+                return Vector256.Create(*(int*)first);
+            }
+            return LoadLine32(mask, first, 0, laneOffsets);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.AggressiveInlining)]
+        internal static unsafe (Vector256<long>, Vector256<long>) LoadFlat64(
+            Vector256<int> mask,
+            long first,
+            int isFlat,
+            Vector256<int> laneOffsets,
+            int hasLanes)
+        {
+            if (isFlat != 0 && (hasLanes != 0 || !Vector256.EqualsAll(mask, Vector256<int>.Zero)))
+            {
+                var value = Vector256.Create(*(long*)first);
+                return (value, value);
+            }
+            return LoadLine64(mask, first, 0, laneOffsets);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int AreZero(Vector256<int> laneOffsets) =>
+            Vector256.EqualsAll(laneOffsets, Vector256<int>.Zero) ? 1 : 0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int AreLaneNumbers(Vector256<int> laneOffsets) =>
+            Vector256.EqualsAll(laneOffsets, Vector256.Create(0, 1, 2, 3, 4, 5, 6, 7)) ? 1 : 0;
+
+        public static readonly MethodInfo AreZeroMethod =
+            GetMethod(nameof(AreZero));
+        public static readonly MethodInfo AreLaneNumbersMethod =
+            GetMethod(nameof(AreLaneNumbers));
+
+        private static readonly MethodInfo[] LoadFlatMethods =
+        {
+            GetMethod(nameof(LoadFlat8)),
+            GetMethod(nameof(LoadFlat16)),
+            GetMethod(nameof(LoadFlat32)),
+            GetMethod(nameof(LoadFlat64)),
+        };
+        public static MethodInfo GetLoadFlatMethod(int size) =>
+            LoadFlatMethods[BitOperations.Log2((uint)size)];
+
         private static readonly MethodInfo[] LoadLineMethods =
         {
             GetMethod(nameof(LoadLine8)),

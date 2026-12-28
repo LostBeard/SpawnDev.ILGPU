@@ -20,6 +20,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   three times as long. The first ten launches of a kernel made for vectors: 438 to 118 ms on Linux, 440 to 186 on Windows. Test `VelocityKernel_FirstLaunches_AreNotSlowedByTheTrials_Vector256`.
 - **Velocity: a short launch costs about 2 us instead of 7** (GitHub, 4 processors), also after a pause of 50 us: worker threads look for the next launch for 100 us before they sleep, and a launch wakes only as many of them as it needs.
   Launches of a million threads after a pause of 400 us became about 5% slower on Linux, not on Windows. Tests `VelocityLaunches_*`.
+- **Velocity: kernels that compute their place as `row = i / n, column = i % n` read rows as one value and columns as one vector.** The quotient and the remainder are compared once, not the addresses at each read. A matrix in rows of eight, the input
+  row from the thread's index (GitHub, 7 rounds by turns, Windows / Linux): 7.18 to 1.43 / 8.12 to 2.62 ms with 8 lanes and 15.07 to 2.84 / 19.14 to 5.15 with 4. Tests: `RowsAndColumns`, `RowsBefore` and `RowsInALoop` in
+  `VelocityUniformValues_MatchTheCpu_*`.
 - Velocity: the constant in `x[k + 3]` with an `int` index goes into the address of the element. A matrix in rows of eight: 6 to 12% faster on one of GitHub's machines, no difference on another. Test: `IndexAndConstant` in
   `VelocityUniformValues_MatchTheCpu_*`.
 - Velocity: comparisons that are true for NaN (every negated condition is one), `IsNaN`, `IsInfinity` and `IsFinite` are vector instructions, no longer one lane at a time. Tests `VelocityComparisons_WithNaNs_MatchTheHost_*`.

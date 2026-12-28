@@ -634,6 +634,65 @@ public class VelocityUniformValuesTests
         o[i + 3] = r; o[i + 300] = r ^ i;
     }
 
+    // the row and the column of a thread: rows that end within a warp, with it and long ones, elements of every size
+    static void RowsAndColumns(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        var bytes = a.Cast<byte>(); var shorts = b.Cast<short>(); var ints = b.Cast<int>();
+        int width = n == 12 ? 32 : n == 3 ? 13 : 203;
+        int row = i / width, column = i % width, start = row * 3;
+        long r = 0;
+        for (int k = 0; k < 7; k++)
+        {
+            r = r * 3 + a[start + k] + 5L * a[row * 2 + k + 1] + b[k + row] + bytes[row * 7 + k] + shorts[(row << 2) + k];
+            r = r * 5 + bytes[k + column] + a[(column & 31) + k] + shorts[column + 2 * k] + ints[row + k];
+            if ((column + k) % 3 == 0) r ^= a[start + k + 2] - bytes[start - k + 9];
+        }
+        int back = i - row * width;                     // the column again
+        r = r * 7 + bytes[back + m] + a[(40 - row) - (row + 1)] + bytes[(i - back) + 3 - row * width];
+        o[i] = r;
+        o[row * width + column + 203] = r ^ row;        // the thread's number again
+        o[width == 13 ? 406 + (int)i : 406 + row] = width == 13 ? r : 9;
+    }
+
+    // rows that some lanes only read, or none: a row before the first one is outside, and no lane may read there
+    static void RowsBefore(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        int width = n == 12 ? 16 : n == 3 ? 7 : 1;
+        int t = i / width, c = i % width, w = 0; long r = 0;
+        for (int j = 0; j < 4; j++)
+        {
+            int at = t - 3 + j;
+            r = r * 3 + (at >= 0 ? a[(at * width + c) & 63] + b[at & 63] : -a[j]);
+            if (at >= 0 && at < 9) r += a[at * 7 + j] * 5L;
+            int far = at * 50_000_000;
+            if (at > 1000) w += a[far];     // far outside: with a read by no lane the test would crash (the block has too little work to be jumped over)
+            if (at >= 0 && at * width + c < 64) r -= b[at * width + c];
+        }
+        r += w;
+        // quotients and remainders of negative numbers and of quotients, unsigned ones
+        int low = i - 50, q = low / 9, p = low % 9;
+        r = r * 5 + a[q + 7] + a[p + 11] + a[(t % 5) * 3 + Hundreds(t)] + a[(int)((uint)(int)i / 9u) + 2] + a[(int)((uint)(int)i % 9u) + 2];
+        // one of the two rows ends within a warp of 4 or 8 lanes, the other one never does
+        r = r * 3 + a[i / 16 + i / 13] + a[i / 13 * 2 + i / 16] + a[i % 16 + i / 13] + a[i % 13 + i / 16] + a[20 - i / 13] + a[20 - i / 16] + a[(i / 13 << 1) + 3];
+        o[i] = r;
+    }
+
+    static int Hundreds(int t) => t / 100;
+
+    // rows that change in a loop, and what is left of them behind it
+    static void RowsInALoop(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        long r = 0; int last = 0;
+        for (int width = 4; width < 4 + n * 2 + i % 3; width += 5)
+        {
+            int row = (i + width) / width, column = (i + width) % width;
+            last = row;
+            r = r * 3 + a[(row & 7) * 2] + a[column + 3];
+            if (row < 20) r += a[row * 3 + 1] + b[row + column];
+        }
+        o[i] = r * 5 + (last < 60 ? a[last + 1] : 7) + last;
+    }
+
     struct Pair { public long Sum; public int Turns; }
 
     // a structure as loop value
@@ -683,6 +742,9 @@ public class VelocityUniformValuesTests
         (nameof(NeighboursAfterLoop), NeighboursAfterLoop),
         (nameof(NeighbourNumbers), NeighbourNumbers),
         (nameof(IndexAndConstant), IndexAndConstant),
+        (nameof(RowsAndColumns), RowsAndColumns),
+        (nameof(RowsBefore), RowsBefore),
+        (nameof(RowsInALoop), RowsInALoop),
     };
 
     static (int[] A, long[] B) Input()

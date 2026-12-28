@@ -478,6 +478,12 @@ namespace ILGPU.Backends.Velocity.Vec128
 
         public override bool SupportsLines => true;
 
+        public override void TestLaneOffsets<TILEmitter>(TILEmitter emitter, bool flat) =>
+            emitter.EmitCall(flat ? Vec128Operations.AreZeroMethod : Vec128Operations.AreLaneNumbersMethod);
+
+        public override void LoadFlat<TILEmitter>(TILEmitter emitter, int size) =>
+            emitter.EmitCall(Vec128Operations.GetLoadFlatMethod(size));
+
         public override bool HasOwnFunction(UnaryArithmeticKind kind) => Vec128Operations.HasOwnFunction(kind);
 
         public override bool HasOwnFunction(BinaryArithmeticKind kind) => Vec128Operations.HasOwnFunction(kind);

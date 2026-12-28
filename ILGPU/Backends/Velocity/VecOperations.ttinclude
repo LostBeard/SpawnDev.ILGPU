@@ -2033,6 +2033,59 @@ namespace ILGPU.Backends.Velocity.<#= vecNamespace #>
         }
 
 <# } #>
+        // One element for all lanes if isFlat is not 0, otherwise each lane's own. (A place no active lane reads may be anywhere.)
+<# foreach (var (bits, warp, value) in new[]
+{
+    (8, warpType32, $"{vecName}.Create((int)*(byte*)first)"),
+    (16, warpType32, $"{vecName}.Create((int)*(ushort*)first)"),
+    (32, warpType32, $"{vecName}.Create(*(int*)first)"),
+    (64, warpType64, ""),
+}) { #>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization |
+                    MethodImplOptions.<#= inliningAttribute #>)]
+        internal static unsafe <#= warp #> LoadFlat<#= bits #>(
+            <#= warpType32 #> mask,
+            long first,
+            int isFlat,
+            <#= warpType32 #> laneOffsets,
+            int hasLanes)
+        {
+            if (isFlat != 0 && (hasLanes != 0 || !<#= vecName #>.EqualsAll(mask, <#= vecName #><int>.Zero)))
+            {
+<#      if (bits == 64) { #>
+                var value = <#= vecName #>.Create(*(long*)first);
+                return (value, value);
+<#      } else { #>
+                return <#= value #>;
+<#      } #>
+            }
+            return LoadLine<#= bits #>(mask, first, 0, laneOffsets);
+        }
+
+<# } #>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int AreZero(<#= warpType32 #> laneOffsets) =>
+            <#= vecName #>.EqualsAll(laneOffsets, <#= vecName #><int>.Zero) ? 1 : 0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int AreLaneNumbers(<#= warpType32 #> laneOffsets) =>
+            <#= vecName #>.EqualsAll(laneOffsets, <#= vecName #>.Create(<#= Join(0, warpSize, i => i.ToString()) #>)) ? 1 : 0;
+
+        public static readonly MethodInfo AreZeroMethod =
+            GetMethod(nameof(AreZero));
+        public static readonly MethodInfo AreLaneNumbersMethod =
+            GetMethod(nameof(AreLaneNumbers));
+
+        private static readonly MethodInfo[] LoadFlatMethods =
+        {
+            GetMethod(nameof(LoadFlat8)),
+            GetMethod(nameof(LoadFlat16)),
+            GetMethod(nameof(LoadFlat32)),
+            GetMethod(nameof(LoadFlat64)),
+        };
+        public static MethodInfo GetLoadFlatMethod(int size) =>
+            LoadFlatMethods[BitOperations.Log2((uint)size)];
+
         private static readonly MethodInfo[] LoadLineMethods =
         {
             GetMethod(nameof(LoadLine8)),

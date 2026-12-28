@@ -155,7 +155,7 @@ namespace ILGPU.Backends.Velocity
                     IfBranch _ => shapes.IsUniformBranch(user.BasicBlock),
                     Load _ => shapes.IsUniform(user),
                     TerminatorValue _ => false,
-                    _ => EmitsScalar(user) || IsLine(user),
+                    _ => EmitsScalar(user) || IsLine(user) && !IsQuotientOrRemainder(user),
                 };
                 if (!takesScalar)
                     return true;

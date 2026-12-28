@@ -537,6 +537,22 @@ namespace ILGPU.Backends.Velocity
         public virtual bool SupportsLines => false;
 
         /// <summary>
+        /// Turns what each lane adds to the first one's number into an int that is not 0 if that is nothing (flat), or the
+        /// lane's number.
+        /// </summary>
+        public virtual void TestLaneOffsets<TILEmitter>(TILEmitter emitter, bool flat)
+            where TILEmitter : struct, IILEmitter =>
+            throw new NotSupportedException();
+
+        /// <summary>
+        /// Loads one element for all lanes. On the stack are the same values as for <see cref="LoadLine{TILEmitter}"/>, and an
+        /// int that is not 0 if there surely is an active lane.
+        /// </summary>
+        public virtual void LoadFlat<TILEmitter>(TILEmitter emitter, int size)
+            where TILEmitter : struct, IILEmitter =>
+            throw new NotSupportedException();
+
+        /// <summary>
         /// Returns true if a function of 32 bit floats is computed here and not by .NET, whose result can differ in the last bit.
         /// </summary>
         public virtual bool HasOwnFunction(UnaryArithmeticKind kind) => false;
@@ -637,16 +653,22 @@ namespace ILGPU.Backends.Velocity
         /// <param name="line">
         /// True for elements that follow each other (see <see cref="LoadLine{TILEmitter}"/> for the stack).
         /// </param>
+        /// <param name="flat">
+        /// True for one element for all lanes (see <see cref="LoadFlat{TILEmitter}"/> for the stack).
+        /// </param>
         public void Load<TILEmitter>(
             TILEmitter emitter,
             BasicValueType basicValueType,
             bool nibbleAddress = true,
-            bool line = false)
+            bool line = false,
+            bool flat = false)
             where TILEmitter : struct, IILEmitter
         {
             void LoadBytes(int size)
             {
-                if (line)
+                if (flat)
+                    LoadFlat(emitter, size);
+                else if (line)
                     LoadLine(emitter, size);
                 else if (size == 1)
                     Load8(emitter);
