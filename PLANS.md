@@ -9,9 +9,18 @@ Collected on 2026-12-28 from TJ's messages to Data since 2026-10-13. Older wishe
 |---|---|---|
 | 12-26, 12-27 | Vulkan as a backend at some point: Quest 3, perhaps better than OpenCL in places, AV1 on the RX 590 | "Not to get into deeply now." Nothing begins without TJ's word |
 | 12-28 | Processor speed for ML from Velocity, not from code written by hand | Runs; released in part (5.4.101), more in 5.4.102. What is left: end of `velocity-uniform-values-2026-12-27.md` |
+
+## From older sessions: may no longer apply
+
+Found on 2026-12-28 while going through old sessions. Plans change: ask TJ before starting on one, then move it up or delete it.
+
+| Date | Wish | State |
+|---|---|---|
 | before 04-04 | The same buffer for two parameters of a WebGPU kernel, one of them only read | To check: from the old list beside this repository (April), where it was blocked. Everything else on that list is done, lambdas as kernels too |
 | 10-20 | Velocity in 32-bit processes | "Not something we are working on any time soon (as in maybe never)". Notes: `Plans/velocity-as-production-cpu-backend-2026-10-20.md` |
 | 10-20 | The core libraries (ILGPU, ILGPU.Algorithms) merged into ours: "not far from just merging those libs by end of year anyways" | Not done: they are still two packages. A remark, not an order |
+| 09-16 | `SpawnDev.ILGPU.P2P` also arranges work over several accelerators | Not checked |
+| 09-21 | A full plan for mining a coin with SpawnDev.ILGPU, as a test and a proof | No such plan in `Plans/` |
 
 ## Holds for all work
 
