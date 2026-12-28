@@ -55,6 +55,35 @@ public class VelocityLaunchTests
         }
     }
 
+    // Launches of thousands of short threads, at once after each other: a thread takes several chunks at a time then, as many as are half a
+    // microsecond of work, and the last ones may be fewer.
+    [TestMethod]
+    public async Task VelocityLaunches_SeveralChunksAtATime_RunEveryThreadOnce()
+    {
+        using var context = Context.Create(builder => builder.Velocity(VelocityDeviceType.Vector128));
+        using var accelerator = Open(context);
+        const int most = 9000;
+        using var runs = accelerator.Allocate1D<int>(most);
+        runs.MemSetToZero();
+        var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(CountKernel);
+        var expected = new int[most];
+        var random = new Random(5);
+        for (int round = 0; round < 30; round++)
+        {
+            for (int launch = 0; launch < 400; launch++)
+            {
+                int threads = random.Next(900, most + 1);
+                kernel(threads, runs.View);
+                for (int i = 0; i < threads; i++) expected[i]++;
+                if ((launch & 31) == 0) WaitMicroseconds(random.Next(0, 240));
+            }
+            await accelerator.SynchronizeAsync();
+            var got = await runs.CopyToHostAsync<int>();
+            for (int i = 0; i < most; i++)
+                if (got[i] != expected[i]) throw new Exception($"after {(round + 1) * 400} launches thread {i} ran {got[i]} times, expected {expected[i]}");
+        }
+    }
+
     // Accelerators are opened, used and closed while their workers wait, sleep or have never run
     [TestMethod]
     public async Task VelocityLaunches_AcceleratorsCloseAtAnyTime()

@@ -544,7 +544,7 @@ namespace ILGPU.Runtime.Velocity
                         executionEngine.FirstThread = 0;
                         executionEngine.ChunkSize = trial.Block;
                         Thread.MemoryBarrier();
-                        chunkRunner.Run(1, 1, false, kernel.MayRunOnCaller, 0, processChunk);
+                        chunkRunner.Run(1, 1, false, kernel.MayRunOnCaller, 0, 0, processChunk);
                         done = 3 * trial.Block;
                     }
                     if (hostThreads > 0)
@@ -572,6 +572,7 @@ namespace ILGPU.Runtime.Velocity
                     totalSize >= LargeLaunch,
                     withCaller,
                     kernel.GetExpectedTicks(totalSize),
+                    kernel.TicksPerThread * totalSize,
                     processChunk);
                 if (withCaller && !chunkRunner.WasAlone)
                     kernel.NoteWorkers();
@@ -615,7 +616,7 @@ namespace ILGPU.Runtime.Velocity
             executionEngine.FirstThread = trial.Block;
             executionEngine.ChunkSize = 2 * trial.Block;
             Thread.MemoryBarrier();
-            chunkRunner.Run(1, 1, false, withCaller, 0, (chunk, context) =>
+            chunkRunner.Run(1, 1, false, withCaller, 0, 0, (chunk, context) =>
             {
                 // (compiling the kernel does not count)
                 long compiling = JitInfo.GetCompilationTime(currentThread: true).Ticks;

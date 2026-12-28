@@ -69,6 +69,14 @@ namespace ILGPU.Runtime.Velocity
         /// </summary>
         private static readonly long AloneTicksAsleep = Stopwatch.Frequency / 125_000;
 
+        /// <summary>
+        /// What a thread takes from a launch at a time, at least: so many chunks that they are this much work together. All threads
+        /// take their chunks from one counter, and wait for each other there when a chunk is shorter than that takes: 96 chunks of
+        /// 0.07 us each took 0.3 to 0.5 us each on 12 threads. Half a microsecond: 1,536 threads of a small kernel 3.9 -> 2.0 us.
+        /// A whole one is not faster, and spreads threads with different work less evenly.
+        /// </summary>
+        private static readonly double StepTicks = Stopwatch.Frequency / 2_000_000.0;
+
         #region Nested types
 
         private sealed class Worker
@@ -89,7 +97,10 @@ namespace ILGPU.Runtime.Velocity
             public Action<int, VelocityGroupExecutionContext>? Body;
             public int NumChunks;
             public int MaxWorkers;
-            public int NextChunk = -1;
+            /// <summary>The first chunk that nobody has taken.</summary>
+            public int NextChunk;
+            /// <summary>The chunks that a thread takes at a time.</summary>
+            public int Step = 1;
             /// <summary>The chunks that are not done yet.</summary>
             public int Remaining;
             /// <summary>1 while the caller sleeps. Who sets it back to 0 wakes it.</summary>
@@ -134,6 +145,7 @@ namespace ILGPU.Runtime.Velocity
         /// <param name="isLarge">True if the launch will surely need more than two workers.</param>
         /// <param name="withCaller">True if the calling thread may run chunks, too.</param>
         /// <param name="expectedTicks">The work of all chunks together on one thread. 0 to find that out: the calling thread begins alone.</param>
+        /// <param name="workTicks">The same, but as far as it is known. 0: not at all.</param>
         /// <param name="chunkBody">What to do with a chunk.</param>
         public void Run(
             int chunks,
@@ -141,6 +153,7 @@ namespace ILGPU.Runtime.Velocity
             bool isLarge,
             bool withCaller,
             double expectedTicks,
+            double workTicks,
             Action<int, VelocityGroupExecutionContext> chunkBody)
         {
             CallerChunks = 0;
@@ -169,8 +182,9 @@ namespace ILGPU.Runtime.Velocity
                 Body = chunkBody,
                 NumChunks = chunks,
                 MaxWorkers = count,
-                NextChunk = first - 1,
+                NextChunk = first,
                 Remaining = chunks - first,
+                Step = GetStep(chunks, count, workTicks),
             };
             current = launch;
             // A worker notes that it sleeps and looks for a launch again, the caller notes the launch and looks who sleeps
@@ -228,6 +242,14 @@ namespace ILGPU.Runtime.Velocity
             return done;
         }
 
+        /// <summary>
+        /// The chunks that a thread takes at a time: one, unless they are very short, and never so many that a thread would have none.
+        /// </summary>
+        private static int GetStep(int chunks, int workers, double workTicks) =>
+            workTicks <= 0.0 || workTicks >= StepTicks * chunks
+                ? 1
+                : (int)Math.Min(Math.Max(1, chunks / (workers + 1)), Math.Ceiling(StepTicks * chunks / workTicks));
+
         private void WaitForEnd(Launch launch)
         {
             long start = Stopwatch.GetTimestamp();
@@ -273,7 +295,7 @@ namespace ILGPU.Runtime.Velocity
             int end = Math.Min(all.Length, launch.MaxWorkers);
             for (int i = 0; i < end && count > 0; ++i)
             {
-                if (Volatile.Read(ref launch.NextChunk) + 1 >= launch.NumChunks)
+                if (Volatile.Read(ref launch.NextChunk) >= launch.NumChunks)
                     return;
                 var worker = all[i];
                 if (Volatile.Read(ref worker.Asleep) == 1 &&
@@ -358,13 +380,16 @@ namespace ILGPU.Runtime.Velocity
         private int RunChunks(Launch launch, VelocityGroupExecutionContext context, int wakes)
         {
             int done = 0;
+            int step = launch.Step;
             int chunk;
-            while ((chunk = Interlocked.Increment(ref launch.NextChunk)) < launch.NumChunks)
+            while ((chunk = Interlocked.Add(ref launch.NextChunk, step) - step) < launch.NumChunks)
             {
-                if (done++ == 0 && wakes > 0)
+                int end = Math.Min(launch.NumChunks, chunk + step), taken = end - chunk;
+                if (done == 0 && wakes > 0)
                     WakeWorkers(launch, wakes);
+                done += taken;
                 // (after an exception the chunks left are only counted)
-                if (Volatile.Read(ref launch.Failed) == 0)
+                for (; chunk < end && Volatile.Read(ref launch.Failed) == 0; ++chunk)
                 {
                     try
                     {
@@ -376,7 +401,7 @@ namespace ILGPU.Runtime.Velocity
                             launch.Error = exception;
                     }
                 }
-                if (Interlocked.Decrement(ref launch.Remaining) == 0 &&
+                if (Interlocked.Add(ref launch.Remaining, -taken) == 0 &&
                     Interlocked.Exchange(ref launch.CallerAsleep, 0) == 1)
                 {
                     callerStart.Release();
