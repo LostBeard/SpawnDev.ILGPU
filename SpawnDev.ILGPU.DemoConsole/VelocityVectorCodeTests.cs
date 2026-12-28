@@ -349,7 +349,7 @@ public class VelocityVectorCodeTests
     }
 
     // 24 reads at addresses of their own, with shifts and sums between them: what a kernel over packed weights looks like
-    static void ManyReadsKernel(Index1D i, ArrayView<int> a, ArrayView<int> b, ArrayView<int> o)
+    static int ManyReads(int i, ArrayView<int> a, ArrayView<int> b)
     {
         int s = a[i] + (b[i] << 3);
         s += a[i + 1] ^ (b[i + 1] >> 2);
@@ -363,11 +363,21 @@ public class VelocityVectorCodeTests
         s += a[i + 9] ^ (b[i + 9] >> 10);
         s += a[i + 10] ^ (b[i + 10] >> 11);
         s += a[i + 11] ^ (b[i + 11] >> 12);
-        o[i] = s;
+        return s;
     }
 
+    static void ManyReadsKernel(Index1D i, ArrayView<int> a, ArrayView<int> b, ArrayView<int> o) => o[i] = ManyReads(i, a, b);
+
+    // the same at places that do not follow each other
+    static void ScatteredReadsKernel(Index1D i, ArrayView<int> a, ArrayView<int> b, ArrayView<int> o) => o[i] = ManyReads(i ^ 1, a, b);
+
     [TestMethod]
-    public async Task VelocityKernel_ManyReads_JitStillInlinesTheOperations_Vector256()
+    public Task VelocityKernel_ManyReads_JitStillInlinesTheOperations_Vector256() => ReadsAreInlined(ManyReadsKernel, "LoadLine32", i => i);
+
+    [TestMethod]
+    public Task VelocityKernel_ScatteredReads_JitStillInlinesTheOperations_Vector256() => ReadsAreInlined(ScatteredReadsKernel, "Load32", i => i ^ 1);
+
+    static async Task ReadsAreInlined(Action<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>> kernel, string read, Func<int, int> place)
     {
         const int n = 1000;
         var a = new int[n + 16];
@@ -382,23 +392,23 @@ public class VelocityVectorCodeTests
         using var bufferA = accelerator.Allocate1D(a);
         using var bufferB = accelerator.Allocate1D(b);
         using var output = accelerator.Allocate1D<int>(n);
-        accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>>(ManyReadsKernel)(n, bufferA.View, bufferB.View, output.View);
+        accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, ArrayView<int>, ArrayView<int>>(kernel)(n, bufferA.View, bufferB.View, output.View);
         await accelerator.SynchronizeAsync();
         var got = await output.CopyToHostAsync<int>();
         for (int i = 0; i < n; i++)
         {
-            int want = a[i] + (b[i] << 3);
-            for (int k = 1; k < 12; k++) want += a[i + k] ^ (b[i + k] >> (k + 1));
+            int at = place(i), want = a[at] + (b[at] << 3);
+            for (int k = 1; k < 12; k++) want += a[at + k] ^ (b[at + k] >> (k + 1));
             if (got[i] != want) throw new Exception($"thread {i}: {got[i]}, expected {want}");
         }
 
         // The runtime hands its events over on a thread of its own
-        for (int wait = 0; wait < 100 && listener.Inlined.Count(m => m == "Load32") < 24; wait++) await Task.Delay(50);
-        int loads = listener.Inlined.Count(m => m == "Load32");
+        for (int wait = 0; wait < 100 && listener.Inlined.Count(m => m == read) < 24; wait++) await Task.Delay(50);
+        int loads = listener.Inlined.Count(m => m == read);
         var full = listener.Refused.Where(r => r.Reason == "too many locals").ToArray();
         if (full.Length > 0)
             throw new Exception($"The JIT stopped inlining, the kernel has too many locals: {full.Length} calls stay, the first is {full[0].Method}; {loads} of 24 reads are inlined");
-        if (loads < 24) throw new Exception($"{loads} of 24 reads are inlined ({listener.Inlined.Count} calls inlined, {listener.Refused.Count} refused)");
+        if (loads < 24) throw new Exception($"{loads} of 24 reads are inlined as {read} ({listener.Inlined.Count} calls inlined, {listener.Refused.Count} refused)");
     }
 
     #endregion
