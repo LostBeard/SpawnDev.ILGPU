@@ -330,6 +330,7 @@ public class VelocityUniformValuesTests
         Group.Barrier();
         long s = 0;
         for (int k = 0; k < Group.Dimension.X; k++) s = s * 3 + shared[k];
+        Group.Barrier();
         // a loop without an iteration, with a barrier in it, inside an arm only some lanes take
         for (int k = 0; k < zero; k++)
         {
