@@ -304,14 +304,8 @@ namespace ILGPU.Backends.Velocity
                     Emitter.Emit(OpCodes.Add);
                     break;
                 case LoadElementAddress address:
-                    LoadScalar(address.Source);
-                    LoadScalar(address.Offset);
-                    if (GetScalarType(address.Offset.Type) == typeof(int))
-                        Emitter.Emit(OpCodes.Conv_I8);
-                    Emitter.EmitConstant((long)address.Source.Type
+                    EmitElementAddress(address, address.Source.Type
                         .As<AddressSpaceType>(address).ElementType.Size);
-                    Emitter.Emit(OpCodes.Mul);
-                    Emitter.Emit(OpCodes.Add);
                     break;
                 case GetField field:
                     LoadRefAndType(field.ObjectValue, out var objectType);

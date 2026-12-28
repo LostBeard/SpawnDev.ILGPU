@@ -611,6 +611,29 @@ public class VelocityUniformValuesTests
         if (i.Y == 2) o[width * height + i.X] = r - bytes[i.Y];
     }
 
+    // elements at an index plus or minus constants, near and far, of all lanes and of neighbours, in the loop and behind it
+    static void IndexAndConstant(Index1D i, ArrayView<int> a, ArrayView<long> b, ArrayView<long> o, int n, int m)
+    {
+        var bytes = a.Cast<byte>(); var shorts = b.Cast<short>();
+        long r = 0; int last = 0;
+        for (int k = 4; k < 4 + n * 3; k += 3)
+        {
+            int next = k + 1;
+            r = r * 3 + a[k] + 5L * a[next] - a[k + 2] + a[k - 4] * 7L + b[next + 1] + b[(long)k + 3];
+            r = r * 5 + bytes[i + 2] + bytes[i - n + 14] + shorts[i + 5] * shorts[2 + i];
+            r ^= bytes[(i + k) + 1] + 256L * bytes[(3 + k) + 9];
+            last = next;
+            if (last > 25) break;
+        }
+        // far apart, so other values take the locals in the meantime
+        int at = a[7] & 15, at3 = at + 3;
+        long x = at * 3L ^ r, y = x * 5 + n, z = y ^ x * 9, w = z * 7 - y;
+        r += x * y + z * w + a[at3] + b[at3 + 2] * 3;
+        int far = n + 3_000_000;
+        r = r * 3 + a[last + 1] + a[far - 3_000_000] + a[far - 2_999_999] + a[(m - 1_000_000) + 1_000_002];
+        o[i + 3] = r; o[i + 300] = r ^ i;
+    }
+
     struct Pair { public long Sum; public int Turns; }
 
     // a structure as loop value
@@ -659,6 +682,7 @@ public class VelocityUniformValuesTests
         (nameof(NeighbourStores), NeighbourStores),
         (nameof(NeighboursAfterLoop), NeighboursAfterLoop),
         (nameof(NeighbourNumbers), NeighbourNumbers),
+        (nameof(IndexAndConstant), IndexAndConstant),
     };
 
     static (int[] A, long[] B) Input()

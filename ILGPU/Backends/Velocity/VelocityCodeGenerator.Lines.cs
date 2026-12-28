@@ -258,12 +258,7 @@ namespace ILGPU.Backends.Velocity
                     break;
                 case LoadElementAddress address:
                     origin = GetLine(address.Offset).Origin;
-                    LoadScalar(address.Source);
-                    LoadFirst(address.Offset);
-                    Emitter.Emit(OpCodes.Conv_I8);
-                    Emitter.EmitConstant((long)GetLineElementSize(address));
-                    Emitter.Emit(OpCodes.Mul);
-                    Emitter.Emit(OpCodes.Add);
+                    EmitElementAddress(address, GetLineElementSize(address));
                     break;
                 case AddressSpaceCast cast:
                     origin = GetLine(cast.Value).Origin;

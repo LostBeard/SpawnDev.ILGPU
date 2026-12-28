@@ -408,6 +408,9 @@ namespace ILGPU.Backends.Velocity
             // Locals for the values that leave their loops
             CollectLoopLiveOuts();
 
+            // Elements at "an index + a constant"
+            CollectIndexParts();
+
             // Init all allocations
             BindAllocations();
 
@@ -896,6 +899,18 @@ namespace ILGPU.Backends.Velocity
                         break;
                     }
                     last = Math.Max(last, at);
+                }
+                if (last >= 0 && indexBaseUsers.TryGetValue(value, out var addresses))
+                {
+                    foreach (var address in addresses)
+                    {
+                        if (!positions.TryGetValue(address, out int at))
+                        {
+                            last = -2;
+                            break;
+                        }
+                        last = Math.Max(last, at);
+                    }
                 }
                 if (last < 0)
                     continue;
