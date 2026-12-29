@@ -498,6 +498,166 @@ public class CudaTests : BackendTestBase
         await Task.CompletedTask;
     });
 
+    static void StepRowKernel(Index1D i, ArrayView<int> state, ArrayView<int> row, byte add, int position, double factor) =>
+        row[i] = state[i] * 31 + position * 7 + i + add + (int)(factor * position);
+
+    static void StepReadKernel(Index1D i, ArrayView<int> store, ArrayView<int> state, int width, int rows)
+    {
+        int x = state[i] + rows;
+        for (int r = 0; r < rows; r++) x = (x ^ store[r * width + i]) * 16777619 + r;
+        state[i] = x;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static unsafe int DirtyStack(int seed) { byte* p = stackalloc byte[4096]; for (int i = 0; i < 4096; i++) p[i] = (byte)(seed + i * 13); int s = 0; for (int i = 0; i < 4096; i += 97) s += p[i]; return s; }
+
+    // A step as a language model writes a token: a kernel that takes the position, a copy of the new row into the store, a kernel that reads all rows so far. Recorded at two neighbouring positions; what differs
+    // between the two is continued for all further ones. Every replay has to leave the bits of the ordinary launches, also when several are launched before the first has run.
+    [TestMethod]
+    public async Task CudaGraph_ChangedOperations_MatchOrdinaryLaunches() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture || !CudaGraphExec.SupportsChanges)
+            throw new UnsupportedTestException("The CUDA driver cannot change operations of a graph");
+        const int width = 5000, positions = 40, first = 3;
+        using var stream = (CudaStream)accelerator.CreateStream();
+        using var state = accelerator.Allocate1D<int>(width);
+        using var row = accelerator.Allocate1D<int>(width);
+        using var store = accelerator.Allocate1D<int>(width * positions);
+        var write = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, byte, int, double>(StepRowKernel);
+        var read = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, ArrayView<int>, int, int>(StepReadKernel);
+        void Step(int position)
+        {
+            write(stream, width, state.View, row.View, 5, position, 1.5);
+            row.View.CopyTo(stream, store.View.SubView(position * width, width));
+            read(stream, width, store.View, state.View, width, position + 1);
+        }
+        void Start() { state.MemSetToZero(stream); row.MemSetToZero(stream); store.MemSetToZero(stream); for (int p = 0; p < first; p++) Step(p); stream.Synchronize(); }
+        int[] Result() { stream.Synchronize(); return state.GetAsArray1D().Concat(store.GetAsArray1D()).ToArray(); }
+
+        Start();
+        for (int p = first; p < positions; p++) Step(p);
+        var expected = Result();
+
+        CudaGraph Record(int position)
+        {
+            stream.BeginCapture(CudaStreamCaptureMode.ThreadLocal, true);
+            DirtyStack(position);
+            Step(position);
+            return stream.EndCapture();
+        }
+        using var graph = Record(first);
+        using var next = Record(first + 1);
+        var a = graph.Operations; var b = next.Operations;
+        var kinds = string.Join(", ", a.Select(o => o.Kind));
+        if (kinds != "Launch, Copy, Launch") throw new Exception($"recorded: {kinds}");
+        long rowBytes = width * sizeof(int), storeAddress = store.NativePtr.ToInt64();
+        if (a[1].Target != storeAddress + first * rowBytes || b[1].Target != a[1].Target + rowBytes || a[1].Source != row.NativePtr.ToInt64() || a[1].LengthInBytes != rowBytes)
+            throw new Exception($"the copy: {a[1].Source} -> {a[1].Target}, {a[1].LengthInBytes} bytes");
+
+        // the 32 bit words that differ, and by how much a step
+        var changes = new List<(int Operation, int Offset, int Value, int Slope)>();
+        foreach (int k in new[] { 0, 2 })
+        {
+            byte[] x = a[k].Arguments.ToArray(), y = b[k].Arguments.ToArray();
+            if (x.Length != y.Length || a[k].GridDim != b[k].GridDim || a[k].Kernel != b[k].Kernel) throw new Exception($"operation {k} is not the same launch in both recordings");
+            for (int o = 0; o + 4 <= x.Length; o += 4)
+                if (BitConverter.ToInt32(x, o) is var v && BitConverter.ToInt32(y, o) is var w && v != w) changes.Add((k, o, v, w - v));
+        }
+        if (changes.Count != 2 || changes.Any(c => c.Slope != 1) || changes[0].Value != first || changes[1].Value != first + 1)
+            throw new Exception($"changed words: {string.Join(", ", changes)}; expected the position and the number of rows");
+
+        using var exec = graph.Instantiate();
+        foreach (bool wait in new[] { true, false })
+        {
+            Start();
+            for (int p = first; p < positions; p++)
+            {
+                foreach (var (k, offset, value, slope) in changes)
+                {
+                    var bytes = a[k].Arguments.ToArray();
+                    BitConverter.TryWriteBytes(bytes.AsSpan(offset), value + slope * (p - first));
+                    exec.SetLaunch(a[k], bytes);
+                }
+                exec.SetCopy(a[1], storeAddress + p * rowBytes, a[1].Source, rowBytes);
+                exec.Launch(stream);
+                if (wait) stream.Synchronize();
+            }
+            var got = Result();
+            for (int i = 0; i < got.Length; i++)
+                if (got[i] != expected[i]) throw new Exception($"{(wait ? "one by one" : "all launched at once")}: value {i} = {got[i]}, expected {expected[i]}");
+        }
+        await Task.CompletedTask;
+    });
+
+    static void GroupMarkKernel(ArrayView<int> output, int mark) => output[Grid.GlobalIndex.X] = mark + Grid.IdxX;
+
+    // Another number of groups, a changed fill's neighbour, a forked stream, and what has to be refused.
+    [TestMethod]
+    public async Task CudaGraph_Operations_AreListedAndGuarded() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture || !CudaGraphExec.SupportsChanges)
+            throw new UnsupportedTestException("The CUDA driver cannot change operations of a graph");
+        const int group = 64, most = 16;
+        using var main = (CudaStream)accelerator.CreateStream();
+        using var side = (CudaStream)accelerator.CreateStream();
+        using var one = accelerator.Allocate1D<int>(group * most);
+        using var two = accelerator.Allocate1D<int>(group * most);
+        var mark = accelerator.LoadKernel<ArrayView<int>, int>(GroupMarkKernel);
+        mark(main, new KernelConfig(1, group), one.View, 0); mark(side, new KernelConfig(1, group), two.View, 0); side.Synchronize();
+        one.MemSetToZero(main); two.MemSetToZero(main); main.Synchronize();
+
+        main.BeginCapture(CudaStreamCaptureMode.Global, true);
+        one.MemSetToZero(main);
+        side.WaitFor(main);
+        mark(main, new KernelConfig(4, group), one.View, 100);
+        mark(side, new KernelConfig(4, group), two.View, 200);
+        main.WaitFor(side);
+        two.View.SubView(0, group).CopyTo(main, one.View.SubView(group * (most - 1), group));
+        using var graph = main.EndCapture();
+        var list = graph.Operations;
+        var kinds = string.Join(", ", list.Select(o => o.Kind));
+        if (kinds != "Fill, Launch, Launch, Copy") throw new Exception($"recorded: {kinds}");
+        if (list.Select(o => o.NodePtr).Distinct().Count() != 4 || list.Any(o => o.NodePtr == IntPtr.Zero)) throw new Exception("operations share a node");
+        if (list[1].GridDim != new Index3D(4, 1, 1) || list[1].GroupDim != new Index3D(group, 1, 1)) throw new Exception($"{list[1].GridDim} groups of {list[1].GroupDim}");
+        mark(side, new KernelConfig(1, group), two.View, 0);      // the recording is over for the other stream, too
+        side.Synchronize();
+        if (graph.Operations.Count != 4) throw new Exception("a launch after the end was added");
+
+        using var exec = graph.Instantiate();
+        exec.SetLaunch(list[1], new Index3D(9, 1, 1), list[1].Arguments.Span);
+        exec.Launch(main);
+        main.Synchronize();
+        var got = one.GetAsArray1D(); var other = two.GetAsArray1D();
+        for (int i = 0; i < got.Length; i++)
+        {
+            int expected = i < 9 * group ? 100 + i / group : i >= group * (most - 1) ? 200 : 0;
+            if (got[i] != expected) throw new Exception($"value {i} = {got[i]}, expected {expected}");
+            if (i < 4 * group && other[i] != 200 + i / group) throw new Exception($"the forked launch: value {i} = {other[i]}");
+        }
+
+        main.BeginCapture();
+        mark(main, new KernelConfig(1, group), one.View, 1);
+        using var plain = main.EndCapture();
+        if (plain.Operations.Count != 0) throw new Exception("operations were kept without being asked for");
+        using var plainExec = plain.Instantiate();
+        static void Refused<T>(string what, Action action) where T : Exception
+        {
+            try { action(); } catch (T) { return; }
+            throw new Exception($"not refused: {what}");
+        }
+        long target = list[3].Target, source = list[3].Source, length = list[3].LengthInBytes;
+        Refused<ArgumentException>("an operation of another graph", () => plainExec.SetLaunch(list[1], list[1].Arguments.Span));
+        Refused<ArgumentException>("too few bytes", () => exec.SetLaunch(list[1], list[1].Arguments.Span[..^4]));
+        Refused<ArgumentException>("a copy as a launch", () => exec.SetLaunch(list[3], default));
+        Refused<ArgumentException>("a fill as a copy", () => exec.SetCopy(list[0], target, source, length));
+        Refused<ArgumentException>("overlapping ranges", () => exec.SetCopy(list[3], source + 4, source, length));
+        Refused<ArgumentOutOfRangeException>("an empty copy", () => exec.SetCopy(list[3], target, source, 0));
+        Refused<ArgumentOutOfRangeException>("no groups", () => exec.SetLaunch(list[1], new Index3D(0, 1, 1), list[1].Arguments.Span));
+        graph.Dispose();
+        Refused<ObjectDisposedException>("a graph that is gone", () => exec.SetLaunch(list[1], list[1].Arguments.Span));
+        await Task.CompletedTask;
+    });
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     static void AbandonBuffers(Accelerator accelerator) { for (int i = 0; i < 4; i++) accelerator.Allocate1D<byte>(1 << 20); }
 

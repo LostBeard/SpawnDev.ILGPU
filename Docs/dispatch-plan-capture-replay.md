@@ -152,6 +152,30 @@ kernel can bind, as those of `Allocate1D` are.
 
 The desktop equivalent lives in the forked `ILGPU.Runtime.Cuda` surface: `CudaStream.BeginCapture()` records a sequence of kernel launches into a `CudaGraph` (`EndCapture()`), which `Instantiate()`s to a `CudaGraphExec` that `Launch(stream)`s with a single `cuGraphLaunch`, collapsing per-kernel host dispatch overhead. `Accelerator.WithDefaultStream(stream)` reroutes `*StreamKernel` launches onto a capturable stream so they get captured without any per-call-site change. The proof (`SpawnDev.ILGPU.DemoConsole/CudaGraphCaptureProof.cs`) shows the same validity model as the WebGPU plan: capture records but does *not* execute, only the replays count; the captured kernel reads its per-step value (token id / KV position) from a stable-pointer device buffer whose address is fixed at capture time, and the host mutates that buffer's contents between replays. WebGPU's `PatchScalarInt` / `PatchCopyDstOffsetsAsync` fill the same per-replay-update role on the browser side.
 
+### Changing single operations between replays
+
+A step that is the same every time except for a position, a length or the place it writes to can still be replayed. Record it with its operations and give the ones that change something else before each replay:
+
+```csharp
+stream.BeginCapture(CudaStreamCaptureMode.ThreadLocal, keepOperations: true);
+RunStep(stream, position);
+using CudaGraph graph = stream.EndCapture();
+using CudaGraphExec exec = graph.Instantiate();
+
+CudaGraphOperation launch = graph.Operations[0], copy = graph.Operations[1];   // in the order they were issued
+byte[] arguments = launch.Arguments.ToArray();
+BitConverter.TryWriteBytes(arguments.AsSpan(offset), position + 1);
+exec.SetLaunch(launch, arguments);                                            // or SetLaunch(launch, gridDim, arguments)
+exec.SetCopy(copy, copy.Target + rowBytes, copy.Source, copy.LengthInBytes);
+exec.Launch(stream);
+```
+
+- To find `offset`, record the step twice with two values of what changes, and compare the arguments of the operations at the same place of both lists. Compare addresses (a view that moves on) as 64 bit values.
+- A change counts for replays that are launched after it. Those launched before keep what they had, also when they have not run yet.
+- The graph has to stay alive as long as operations are changed. A kernel cannot be replaced by another one, and fills cannot be changed.
+- A copy between overlapping ranges is recorded in several parts, and each is an operation of its own.
+- `CudaGraphExec.SupportsChanges` is false when the driver is too old for this.
+
 ## Validity contract and when not to use it
 
 A replay re-runs the captured dispatches against the **same** buffers with the **same** parameters (except for the explicit patches above). It is correct only when every buffer the plan's bind groups reference is still alive and still plays the same role. Concretely:

@@ -44,12 +44,14 @@ namespace ILGPU.Runtime.Cuda
             }
 
             using var binding = stream?.Accelerator.BindScoped();
+            var targetAddress = targetView.LoadEffectiveAddressAsPtr();
             CudaException.ThrowIfFailed(
                 CurrentAPI.Memset(
-                    targetView.LoadEffectiveAddressAsPtr(),
+                    targetAddress,
                     value,
                     new IntPtr(targetView.LengthInBytes),
                     stream));
+            stream?.RecordFill(targetAddress.ToInt64(), targetView.LengthInBytes);
         }
 
         /// <summary>
@@ -104,6 +106,10 @@ namespace ILGPU.Runtime.Cuda
                     sourceAddress,
                     length,
                     stream));
+            stream?.RecordCopy(
+                targetAddress.ToInt64(),
+                sourceAddress.ToInt64(),
+                length.ToInt64());
         }
 
         #endregion

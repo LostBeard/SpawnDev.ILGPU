@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 namespace ILGPU.Runtime.Cuda
@@ -82,6 +83,74 @@ namespace ILGPU.Runtime.Cuda
         /// <summary>True when <c>cuFuncGetAttribute</c> and <c>cuFuncSetAttribute</c> resolved.</summary>
         public static bool SupportsFuncAttributes { get; }
 
+        // CUresult cuStreamGetCaptureInfo_v2(CUstream, CUstreamCaptureStatus*, cuuint64_t*, CUgraph*,
+        // const CUgraphNode**, size_t*)
+        private static readonly delegate* unmanaged[Cdecl]<
+            IntPtr, int*, ulong*, IntPtr*, IntPtr**, nuint*, CudaError> cuStreamGetCaptureInfo;
+
+        // CUresult cuGraphExecKernelNodeSetParams_v2(CUgraphExec, CUgraphNode, const CUDA_KERNEL_NODE_PARAMS_v2*)
+        private static readonly delegate* unmanaged[Cdecl]<
+            IntPtr, IntPtr, KernelNodeParams*, CudaError> cuGraphExecKernelNodeSetParams;
+
+        // CUresult cuGraphMemcpyNodeGetParams(CUgraphNode, CUDA_MEMCPY3D_v2*)
+        private static readonly delegate* unmanaged[Cdecl]<
+            IntPtr, CopyNodeParams*, CudaError> cuGraphMemcpyNodeGetParams;
+
+        // CUresult cuGraphExecMemcpyNodeSetParams(CUgraphExec, CUgraphNode, const CUDA_MEMCPY3D_v2*, CUcontext)
+        private static readonly delegate* unmanaged[Cdecl]<
+            IntPtr, IntPtr, CopyNodeParams*, IntPtr, CudaError> cuGraphExecMemcpyNodeSetParams;
+
+        /// <summary>True when the entry points for changing single nodes of a graph resolved.</summary>
+        public static bool SupportsNodeUpdates { get; }
+
+        /// <summary>CUDA_KERNEL_NODE_PARAMS_v2.</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KernelNodeParams
+        {
+            public IntPtr Function;
+            public uint GridX, GridY, GridZ, GroupX, GroupY, GroupZ, SharedMemory;
+            public void** KernelParams;
+            public void** Extra;
+            public IntPtr Kernel;
+            public IntPtr Context;
+        }
+
+        /// <summary>CUDA_MEMCPY3D_v2.</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CopyNodeParams
+        {
+            public CopyNodeSide Source;
+            public CopyNodeSide Target;
+            public nuint Width, Height, Depth;
+        }
+
+        /// <summary>One side of CUDA_MEMCPY3D_v2.</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CopyNodeSide
+        {
+            public nuint X, Y, Z, Lod;
+            public int MemoryType;
+            public IntPtr Host;
+            public IntPtr Device;
+            public IntPtr Array;
+            public IntPtr Reserved;
+            public nuint Pitch, RowsPerSlice;
+
+            private const int HostMemory = 1; // CU_MEMORYTYPE_HOST
+            private const int ArrayMemory = 3; // CU_MEMORYTYPE_ARRAY
+
+            public void MoveTo(long address)
+            {
+                if (MemoryType == ArrayMemory)
+                    throw new NotSupportedException("A copy from or to a Cuda array cannot be changed.");
+                X = 0;
+                if (MemoryType == HostMemory)
+                    Host = new IntPtr(address);
+                else
+                    Device = new IntPtr(address);
+            }
+        }
+
         /// <summary>
         /// True when every graph entry point resolved against the loaded CUDA driver.
         /// </summary>
@@ -107,6 +176,22 @@ namespace ILGPU.Runtime.Cuda
                 cuFuncGetAttribute = (delegate* unmanaged[Cdecl]<int*, int, IntPtr, CudaError>)getAttr;
                 cuFuncSetAttribute = (delegate* unmanaged[Cdecl]<IntPtr, int, int, CudaError>)setAttr;
                 SupportsFuncAttributes = true;
+            }
+
+            if (TryGet(driver, "cuStreamGetCaptureInfo_v2", out var info) &&
+                TryGet(driver, "cuGraphExecKernelNodeSetParams_v2", out var setKernel) &&
+                TryGet(driver, "cuGraphMemcpyNodeGetParams", out var getCopy) &&
+                TryGet(driver, "cuGraphExecMemcpyNodeSetParams", out var setCopy))
+            {
+                cuStreamGetCaptureInfo =
+                    (delegate* unmanaged[Cdecl]<IntPtr, int*, ulong*, IntPtr*, IntPtr**, nuint*, CudaError>)info;
+                cuGraphExecKernelNodeSetParams =
+                    (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, KernelNodeParams*, CudaError>)setKernel;
+                cuGraphMemcpyNodeGetParams =
+                    (delegate* unmanaged[Cdecl]<IntPtr, CopyNodeParams*, CudaError>)getCopy;
+                cuGraphExecMemcpyNodeSetParams =
+                    (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, CopyNodeParams*, IntPtr, CudaError>)setCopy;
+                SupportsNodeUpdates = true;
             }
 
             // Resolve every entry point; if any is missing (very old driver) the whole
@@ -216,6 +301,91 @@ namespace ILGPU.Runtime.Cuda
             CudaException.ThrowIfFailed(cuGraphUpload(graphExec, stream));
         }
 
+        private static void EnsureNodeUpdates()
+        {
+            if (!SupportsNodeUpdates)
+            {
+                throw new NotSupportedException(
+                    "The CUDA driver on this machine cannot change single operations of a " +
+                    "graph. A newer NVIDIA driver is required.");
+            }
+        }
+
+        /// <summary>
+        /// Returns the node that the next operation of a recording stream will wait for:
+        /// the one of its last operation.
+        /// </summary>
+        public static IntPtr GetLastCapturedNode(IntPtr stream)
+        {
+            EnsureNodeUpdates();
+            int status;
+            IntPtr* nodes;
+            nuint count;
+            CudaException.ThrowIfFailed(
+                cuStreamGetCaptureInfo(stream, &status, null, null, &nodes, &count));
+            if ((CudaStreamCaptureStatus)status != CudaStreamCaptureStatus.Active || count != 1)
+            {
+                throw new InvalidOperationException(
+                    $"One last operation expected in this recording, found {count} ({(CudaStreamCaptureStatus)status}).");
+            }
+            return nodes[0]; // the array belongs to the driver until the next call for this stream
+        }
+
+        /// <summary>Gives a launch of a graph another size and other arguments.</summary>
+        public static void SetLaunch(
+            IntPtr graphExec,
+            CudaGraphOperation launch,
+            in Index3D gridDim,
+            ReadOnlySpan<byte> arguments)
+        {
+            EnsureNodeUpdates();
+            nuint size = (nuint)arguments.Length;
+            fixed (byte* buffer = arguments)
+            {
+                // The same way of handing over arguments as LaunchKernelWithStruct
+                void** extra = stackalloc void*[5];
+                extra[0] = (void*)1; // CU_LAUNCH_PARAM_BUFFER_POINTER
+                extra[1] = buffer;
+                extra[2] = (void*)2; // CU_LAUNCH_PARAM_BUFFER_SIZE
+                extra[3] = &size;
+                extra[4] = (void*)0; // CU_LAUNCH_PARAM_END
+                var node = new KernelNodeParams
+                {
+                    Function = launch.Kernel!.FunctionPtr,
+                    GridX = (uint)gridDim.X,
+                    GridY = (uint)gridDim.Y,
+                    GridZ = (uint)gridDim.Z,
+                    GroupX = (uint)launch.GroupDim.X,
+                    GroupY = (uint)launch.GroupDim.Y,
+                    GroupZ = (uint)launch.GroupDim.Z,
+                    SharedMemory = (uint)launch.DynamicSharedMemory,
+                    Extra = extra,
+                };
+                CudaException.ThrowIfFailed(
+                    cuGraphExecKernelNodeSetParams(graphExec, launch.NodePtr, &node));
+            }
+        }
+
+        /// <summary>Gives a copy of a graph other addresses and another length.</summary>
+        public static void SetCopy(
+            IntPtr graphExec,
+            IntPtr node,
+            IntPtr context,
+            long target,
+            long source,
+            long length)
+        {
+            EnsureNodeUpdates();
+            // Everything else stays as the driver recorded it, the kinds of memory above all
+            CopyNodeParams copy;
+            CudaException.ThrowIfFailed(cuGraphMemcpyNodeGetParams(node, &copy));
+            copy.Source.MoveTo(source);
+            copy.Target.MoveTo(target);
+            copy.Width = (nuint)length;
+            CudaException.ThrowIfFailed(
+                cuGraphExecMemcpyNodeSetParams(graphExec, node, &copy, context));
+        }
+
         /// <summary>Reads a CUfunction_attribute of a kernel function.</summary>
         public static CudaError FuncGetAttribute(IntPtr function, int attribute, out int value)
         {
@@ -271,10 +441,16 @@ namespace ILGPU.Runtime.Cuda
 
         private IntPtr graphPtr;
 
-        internal CudaGraph(CudaAccelerator accelerator, IntPtr graphPtr)
+        internal CudaGraph(
+            CudaAccelerator accelerator,
+            IntPtr graphPtr,
+            CudaGraphOperation[] operations)
             : base(accelerator)
         {
             this.graphPtr = graphPtr;
+            Operations = operations;
+            foreach (var operation in operations)
+                operation.Graph = this;
         }
 
         #endregion
@@ -285,6 +461,14 @@ namespace ILGPU.Runtime.Cuda
         /// Returns the underlying native <c>CUgraph</c> handle.
         /// </summary>
         public IntPtr GraphPtr => graphPtr;
+
+        /// <summary>
+        /// The launches, copies and fills of this graph in the order they were issued, if
+        /// the recording was told to keep them
+        /// (<see cref="CudaStream.BeginCapture(CudaStreamCaptureMode, bool)"/>); empty
+        /// otherwise.
+        /// </summary>
+        public IReadOnlyList<CudaGraphOperation> Operations { get; }
 
         #endregion
 
@@ -301,7 +485,7 @@ namespace ILGPU.Runtime.Cuda
                 throw new ObjectDisposedException(nameof(CudaGraph));
             using var binding = Accelerator.BindScoped();
             var exec = CudaGraphNativeMethods.Instantiate(graphPtr);
-            return new CudaGraphExec((CudaAccelerator)Accelerator, exec);
+            return new CudaGraphExec((CudaAccelerator)Accelerator, exec, this);
         }
 
         #endregion

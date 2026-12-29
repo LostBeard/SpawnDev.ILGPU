@@ -715,6 +715,9 @@ namespace ILGPU.Runtime.Cuda
             else
                 start?.Dispose();
 
+            if (stream.Recorder is not null && result == CudaError.CUDA_SUCCESS)
+                stream.RecordLaunch(kernel, config, kernelArgs);
+
             binding.Recover();
             return result;
         }

@@ -192,13 +192,16 @@ namespace ILGPU.Runtime.Cuda
             }
         }
 
-        private void CopyChunk(long target, long source, long size) =>
+        private void CopyChunk(long target, long source, long size)
+        {
             CudaException.ThrowIfFailed(
                 CurrentAPI.MemcpyAsync(
                     new IntPtr(target),
                     new IntPtr(source),
                     new IntPtr(size),
                     this));
+            RecordCopy(target, source, size);
+        }
 
         #endregion
 
@@ -224,8 +227,27 @@ namespace ILGPU.Runtime.Cuda
         /// allocate device memory - those operations are illegal mid-capture.
         /// </remarks>
         public void BeginCapture(
-            CudaStreamCaptureMode mode = CudaStreamCaptureMode.ThreadLocal)
+            CudaStreamCaptureMode mode = CudaStreamCaptureMode.ThreadLocal) =>
+            BeginCapture(mode, false);
+
+        /// <summary>
+        /// Begins capturing like <see cref="BeginCapture(CudaStreamCaptureMode)"/> and, on
+        /// request, keeps what each launch, copy and fill was given
+        /// (<see cref="CudaGraph.Operations"/>), so that single ones can be changed
+        /// between replays.
+        /// </summary>
+        /// <param name="mode">The capture safety mode.</param>
+        /// <param name="keepOperations">
+        /// True to keep the operations. Needs <see cref="CudaGraphExec.SupportsChanges"/>.
+        /// </param>
+        public void BeginCapture(CudaStreamCaptureMode mode, bool keepOperations)
         {
+            if (keepOperations && !CudaGraphExec.SupportsChanges)
+            {
+                throw new NotSupportedException(
+                    "The CUDA driver on this machine cannot change single operations of a " +
+                    "graph. A newer NVIDIA driver is required.");
+            }
             if (StreamPtr == IntPtr.Zero)
             {
                 throw new InvalidOperationException(
@@ -234,6 +256,7 @@ namespace ILGPU.Runtime.Cuda
             }
             using var binding = Accelerator.BindScoped();
             CudaGraphNativeMethods.BeginCapture(StreamPtr, mode);
+            Recorder = keepOperations ? new CudaGraphRecorder() : null;
             // While any stream captures, memory-pressure reclaim stands down: a cuMemFree (or cuMemAlloc)
             // during a Global-mode capture invalidates it and poisons the context (see MemoryPressure).
             if (!_capturing)
@@ -244,6 +267,76 @@ namespace ILGPU.Runtime.Cuda
         }
 
         private bool _capturing;
+
+        /// <summary>
+        /// Keeps the operations of the recording this stream takes part in. Null outside
+        /// of one, and in one that was not asked to keep them.
+        /// </summary>
+        internal CudaGraphRecorder? Recorder { get; private set; }
+
+        /// <summary>
+        /// Adds the operation issued last to the recording, if there is one.
+        /// </summary>
+        private CudaGraphOperation? Record(CudaGraphOperationKind kind)
+        {
+            if (Recorder is not { } recorder)
+                return null;
+            if (recorder.IsOpen)
+                return recorder.Add(StreamPtr, kind);
+            // A stream that had joined another one's recording: that is over
+            Recorder = null;
+            return null;
+        }
+
+        /// <summary>
+        /// Adds the launch issued last. <paramref name="extra"/> is what it was given:
+        /// see <see cref="CudaAPI.LaunchKernelWithStruct{T}"/>.
+        /// </summary>
+        internal unsafe void RecordLaunch(
+            CudaKernel kernel,
+            in RuntimeKernelConfig config,
+            IntPtr extra)
+        {
+            if (Record(CudaGraphOperationKind.Launch) is not { } launch)
+                return;
+            launch.Kernel = kernel;
+            launch.GridDim = config.GridDim;
+            launch.GroupDim = config.GroupDim;
+            launch.DynamicSharedMemory = config.SharedMemoryConfig.DynamicArraySize;
+            var entries = (void**)extra;
+            if (entries == null || entries[0] != (void*)1 || entries[2] != (void*)2)
+            {
+                throw new NotSupportedException(
+                    "The operations of a recording can be kept only for launches that hand " +
+                    "over their arguments in one buffer.");
+            }
+            launch.Arguments = new ReadOnlySpan<byte>(
+                entries[1],
+                checked((int)*(nint*)entries[3])).ToArray();
+        }
+
+        /// <summary>
+        /// Adds the copy issued last.
+        /// </summary>
+        internal void RecordCopy(long target, long source, long length)
+        {
+            if (Record(CudaGraphOperationKind.Copy) is not { } copy)
+                return;
+            copy.Target = target;
+            copy.Source = source;
+            copy.LengthInBytes = length;
+        }
+
+        /// <summary>
+        /// Adds the fill issued last.
+        /// </summary>
+        internal void RecordFill(long target, long length)
+        {
+            if (Record(CudaGraphOperationKind.Fill) is not { } fill)
+                return;
+            fill.Target = target;
+            fill.LengthInBytes = length;
+        }
 
         private void CaptureEnded()
         {
@@ -266,10 +359,15 @@ namespace ILGPU.Runtime.Cuda
             try
             {
                 var graph = CudaGraphNativeMethods.EndCapture(StreamPtr);
-                return new CudaGraph((CudaAccelerator)Accelerator, graph);
+                return new CudaGraph(
+                    (CudaAccelerator)Accelerator,
+                    graph,
+                    Recorder?.Close() ?? Array.Empty<CudaGraphOperation>());
             }
             finally
             {
+                Recorder?.Close();
+                Recorder = null;
                 // An invalidated capture throws here, but the stream has still left capture mode.
                 CaptureEnded();
             }
@@ -315,6 +413,9 @@ namespace ILGPU.Runtime.Cuda
             // serves every WaitFor on it
             CudaException.ThrowIfFailed(CurrentAPI.RecordEvent(_waitEvent, other.StreamPtr));
             CudaGraphNativeMethods.StreamWaitEvent(StreamPtr, _waitEvent);
+            // Behind the wait this stream records into the same graph
+            if (other.Recorder is { IsOpen: true } recorder)
+                Recorder = recorder;
         }
 
         /// <summary>

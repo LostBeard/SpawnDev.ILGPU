@@ -1,6 +1,10 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## Next
+
+- **Cuda: single operations of a recorded graph can be changed between replays** (`CudaStream.BeginCapture(mode, keepOperations: true)`, `CudaGraph.Operations`, `CudaGraphExec.SetLaunch` and `SetCopy`): the arguments and the number of groups of a launch, the addresses and the length of a copy. So a step that differs from the last one only in a position, as when a language model writes, is recorded once and replayed. See [Dispatch plans](Docs/dispatch-plan-capture-replay.md). Tests `CudaGraph_ChangedOperations_MatchOrdinaryLaunches` and `CudaGraph_Operations_AreListedAndGuarded`.
+
 ## 5.4.102 (forks 2.4.58) - 2026-12-28
 
 - **Fixed (Blazor WebAssembly with AOT): `Reduce` of `Half` could end the page of an application that never calls it,** with `Assertion at ... loader.c:1826`. Mono's AOT compiler makes an instance for `object` of a generic
