@@ -57,7 +57,9 @@ plan.CaptureScalarSnapshots = true;   // must be set before the recorded dispatc
 accelerator.EndDispatchCapture();
 ```
 
-When set, every recorded dispatch also snapshots its packed `_scalar_params` upload (the retained buffer plus the exact bytes written) into `ScalarSnapshots`, and every recorded copy logs `(EntryIndex, SrcOffset, DstOffset, Size)` into `CopyEntries`. Entries with no scalar params are absent from `ScalarSnapshots`.
+When set, every recorded dispatch also snapshots what the host wrote for its arguments (the retained buffer plus the exact bytes written) into `ScalarSnapshots`, and every recorded copy logs `(EntryIndex, SrcOffset, DstOffset, Size)` into `CopyEntries`. A dispatch without any is absent from `ScalarSnapshots`.
+
+The scalars of a dispatch share one buffer. A struct argument with a buffer of its own, and the dimensions of a 2D or 3D view, have one each (since 5.4.103; before, a value in a struct stayed as it was recorded, and nothing said so). So several snapshots can have the same `EntryIndex`.
 
 - `ScalarSnapshots` is a `List<(int EntryIndex, GPUBuffer Buffer, byte[] Bytes)>`.
 - `CopyEntries` is a `List<(int EntryIndex, ulong SrcOffset, ulong DstOffset, ulong Size)>`.
@@ -66,7 +68,7 @@ This is the discovery surface for parameterized replay: a driver captures **two*
 
 Two patch methods apply the discovered deltas:
 
-- **`PatchScalarInt(int snapshotIndex, int byteOffset, int value)`** - overwrites a 4-byte int inside a snapshotted dispatch's retained `_scalar_params` buffer via a queue-ordered `writeBuffer` (it lands before the next replay's submit).
+- **`PatchScalarInt(int snapshotIndex, int byteOffset, int value)`** - overwrites a 4-byte int inside one of the snapshotted buffers via a queue-ordered `writeBuffer` (it lands before the next replay's submit).
 - **`PatchCopyDstOffsetsAsync(int[] entryIndices, double[] newDstOffsets)`** - rewrites the `dstOffset` of recorded copy entries in place, one interop crossing for the whole batch. Entry indices come from `CopyEntries`; offsets are in bytes. This is the KV-cache-append case, where the destination row advances per decode token. The two array arguments must be equal length (otherwise `ArgumentException`).
 
 Measured on SpawnDev.ILGPU.ML's qwen2.5-0.5b decode: 686 ms/token direct falls to 44.8 ms/token token-identical (patch 1.9 ms + plan 0.3 ms + GPU 23.3 ms).

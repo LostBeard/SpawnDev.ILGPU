@@ -59,20 +59,23 @@ public sealed class WebGPUDispatchPlan : IDisposable
     /// </summary>
     public bool CaptureScalarSnapshots { get; set; }
 
-    /// <summary>Per-dispatch packed-scalar snapshot: the dispatch's plan entry index, the retained
-    /// _scalar_params buffer its bind group references, and the exact bytes uploaded. Entries with no
-    /// scalar params are absent. Populated only when <see cref="CaptureScalarSnapshots"/>.</summary>
+    /// <summary>What the host wrote for the arguments of each dispatch: the dispatch's plan entry index, the retained
+    /// buffer its bind group references, and the exact bytes. The scalars of a dispatch share one buffer. An argument that
+    /// is a struct with a buffer of its own, and the dimensions of a view with more than one, have one each, so an entry
+    /// index can come several times, in the order of the arguments with the shared one last. A dispatch without any of
+    /// them is absent. A struct is as it is in .NET's memory, with its padding. Populated only when
+    /// <see cref="CaptureScalarSnapshots"/>.</summary>
     public List<(int EntryIndex, GPUBuffer Buffer, byte[] Bytes)> ScalarSnapshots { get; } = new();
 
     /// <summary>Recorded copyBufferToBuffer entries (entry index + src/dst byte offsets + size).
     /// Populated only when <see cref="CaptureScalarSnapshots"/>.</summary>
     public List<(int EntryIndex, ulong SrcOffset, ulong DstOffset, ulong Size)> CopyEntries { get; } = new();
 
-    private GPUBuffer? _pendingScalarBuf;
-    private byte[]? _pendingScalarBytes;
+    private readonly List<(GPUBuffer Buffer, byte[] Bytes)> _pendingScalars = new();
 
-    /// <summary>Called by the dispatch path right after the packed-scalar writeBuffer; attached to the
-    /// NEXT recorded dispatch (upload always precedes Record in the dispatch flow).</summary>
+    /// <summary>Called by the dispatch path right after each writeBuffer for an argument (the packed scalars, a struct,
+    /// the dimensions of a view); attached to the NEXT recorded dispatch (upload always precedes Record in the dispatch
+    /// flow). A struct was not noted until 5.4.103: a value of the loop in one stayed as it was recorded, in silence.</summary>
     internal void NoteScalarUpload(GPUBuffer buffer, byte[] bytes)
     {
         // 🔴 COUNT IT FIRST, AND UNCONDITIONALLY. The packed scalar-params upload is a
@@ -100,8 +103,7 @@ public sealed class WebGPUDispatchPlan : IDisposable
         ScalarParamWriteCount++;
 
         if (!CaptureScalarSnapshots) return;
-        _pendingScalarBuf = buffer;
-        _pendingScalarBytes = (byte[])bytes.Clone();
+        _pendingScalars.Add((buffer, (byte[])bytes.Clone()));
     }
 
     /// <summary>
@@ -136,7 +138,8 @@ public sealed class WebGPUDispatchPlan : IDisposable
     public long HostWriteBytes { get; private set; }
 
     /// <summary>
-    /// The subset of <see cref="HostWriteCount"/> that is the PER-DISPATCH packed scalar-params upload.
+    /// The subset of <see cref="HostWriteCount"/> that is the upload of a dispatch's arguments: its packed scalars, its
+    /// structs and the dimensions of its views.
     /// </summary>
     /// <remarks>
     /// Split out because the two kinds of host write have completely different meanings. A TENSOR upload
@@ -206,12 +209,8 @@ public sealed class WebGPUDispatchPlan : IDisposable
     internal void Record(GPUComputePipeline pipeline, GPUBindGroup bindGroup, uint x, uint y, uint z)
     {
         _plan.JSRef!.CallVoid("push", 0, pipeline, bindGroup, (int)x, (int)y, (int)z, 0);
-        if (_pendingScalarBytes != null)
-        {
-            ScalarSnapshots.Add((DispatchCount, _pendingScalarBuf!, _pendingScalarBytes));
-            _pendingScalarBuf = null;
-            _pendingScalarBytes = null;
-        }
+        foreach (var (buffer, bytes) in _pendingScalars) ScalarSnapshots.Add((DispatchCount, buffer, bytes));
+        _pendingScalars.Clear();
         DispatchCount++;
     }
 
@@ -243,7 +242,7 @@ public sealed class WebGPUDispatchPlan : IDisposable
     }
 
     /// <summary>
-    /// Overwrite a 4-byte int inside a snapshotted dispatch's retained _scalar_params buffer (a
+    /// Overwrite a 4-byte int inside a snapshotted buffer of a dispatch's arguments (a
     /// queue-ordered writeBuffer - lands before the next replay's submit). The patch surface for
     /// parameterized replay; see <see cref="CaptureScalarSnapshots"/>.
     /// </summary>

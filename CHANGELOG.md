@@ -4,6 +4,9 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 ## Next
 
 - **Cuda: single operations of a recorded graph can be changed between replays** (`CudaStream.BeginCapture(mode, keepOperations: true)`, `CudaGraph.Operations`, `CudaGraphExec.SetLaunch` and `SetCopy`): the arguments and the number of groups of a launch, the addresses and the length of a copy. So a step that differs from the last one only in a position, as when a language model writes, is recorded once and replayed. See [Dispatch plans](Docs/dispatch-plan-capture-replay.md). Tests `CudaGraph_ChangedOperations_MatchOrdinaryLaunches` and `CudaGraph_Operations_AreListedAndGuarded`.
+- **WebGPU: a device without memory can be told from a fault in a kernel.** The next wait or read throws a `WebGPUOutOfMemoryException` (an `InvalidOperationException`, as before) when the browser had no memory for a buffer. Chrome on Windows often gives no error on a full card, and gets slow instead. Test `WebGPU_OutOfMemory_IsAnExceptionOfItsOwn`.
+- **Fixed (WebGPU): a recorded step did not show a struct argument, or the dimensions of a 2D or 3D view.** `WebGPUDispatchPlan.ScalarSnapshots` had the packed scalars only. A program that finds what changes from step to step by comparing two recordings, as SpawnDev.ILGPU.ML does, missed a position in a struct, and every replayed step used the recorded one. They have snapshots of their own now, so a dispatch can have several. Found by Tuvok. Test `DispatchPlan_StructAndDimensions_AreInTheSnapshots`.
+- **Fixed (WebGPU, only with `WebGPUBackend.EnableBindGroupCaching`, which is off by default): a launch with a struct argument, or with a 2D or 3D view, could run with the values of an earlier launch.** Such launches are not cached. Test `BindGroupCache_StructAndDimensions_AreThoseOfTheLaunch`.
 
 ## 5.4.102 (forks 2.4.58) - 2026-12-28
 

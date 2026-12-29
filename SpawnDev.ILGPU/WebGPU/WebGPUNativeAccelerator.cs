@@ -55,6 +55,7 @@ namespace SpawnDev.ILGPU.WebGPU
 
         // Accumulated GPU validation errors surfaced via ThrowIfGpuErrors()
         private readonly List<string> _pendingGpuErrors = new();
+        private bool _pendingOutOfMemory;       // one of them says that the device had no memory
 
         // Tracks in-flight CheckShaderAsync tasks. SynchronizeAsync awaits these before
         // calling ThrowIfGpuErrors so a fire-and-forget shader-validation error from THIS
@@ -368,7 +369,8 @@ namespace SpawnDev.ILGPU.WebGPU
         {
             try
             {
-                var message = e.Error?.Message ?? "Unknown GPU error";
+                using var error = e.Error;
+                var message = error?.Message ?? "Unknown GPU error";
                 if (WebGPUBackend.VerboseLogging)
                     WebGPUBackend.Log($"[WebGPU ERROR] {message}");
 
@@ -389,7 +391,10 @@ namespace SpawnDev.ILGPU.WebGPU
                     }
                 }
                 if (!isBenign)
+                {
                     _pendingGpuErrors.Add(message);
+                    _pendingOutOfMemory |= error?.ErrorType == "GPUOutOfMemoryError";
+                }
             }
             catch
             {
@@ -426,7 +431,7 @@ namespace SpawnDev.ILGPU.WebGPU
         }
 
         /// <summary>
-        /// Throws an <see cref="InvalidOperationException"/> if any GPU validation errors
+        /// Throws an <see cref="InvalidOperationException"/> (a <see cref="WebGPUOutOfMemoryException"/> when the device had no memory for something) if any GPU errors
         /// have been captured since the last call. Clears the error list after throwing.
         /// Called by <see cref="WebGPUAccelerator.SynchronizeInternal"/> to surface GPU
         /// errors to the caller (e.g. test framework) instead of silently swallowing them.
@@ -449,10 +454,12 @@ namespace SpawnDev.ILGPU.WebGPU
 
             var errors = new List<string>(_pendingGpuErrors);
             _pendingGpuErrors.Clear();
+            bool outOfMemory = _pendingOutOfMemory;
+            _pendingOutOfMemory = false;
 
             var combined = string.Join("\n", errors);
-            throw new InvalidOperationException(
-                $"[WebGPU] {errors.Count} GPU error(s) during dispatch:\n{combined}");
+            var message = $"[WebGPU] {errors.Count} GPU error(s) during dispatch:\n{combined}";
+            throw outOfMemory ? new WebGPUOutOfMemoryException(message) : new InvalidOperationException(message);
         }
 
         /// <summary>

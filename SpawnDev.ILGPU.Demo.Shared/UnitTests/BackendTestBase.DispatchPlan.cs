@@ -212,5 +212,61 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Console.WriteLine($"[DispatchPlan] replay of {Dispatches} dispatches, median of {Rounds - 1}: one pass: encoded in {Median(encode[true])}, done in {Median(whole[true])}; " +
                 $"a pass each: encoded in {Median(encode[false])}, done in {Median(whole[false])}");
         });
+
+        /// <summary>
+        /// What a dispatch and what a submission cost: 1,024 dispatches of one group, each of which needs the result of the one before, replayed with a submission after every 1,024 (or as many as a replay puts into one: <see cref="WebGPUBackend.MaxReplayPassesPerSubmit"/>), 32 or 1 of them, in turn. Checks the results,
+        /// reports the times and does not judge them.
+        /// </summary>
+        [TestMethod(Timeout = 120000)]
+        public async Task DispatchPlan_ReplayInOneOrManySubmissions_SameResult_Report() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webGpu)
+                throw new UnsupportedTestException($"{accelerator.AcceleratorType}: dispatch-plan capture is WebGPU's");
+            const int n = 64, Dispatches = 1024, Rounds = 12;
+            var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, int>(PlanCountKernel);
+            using var values = accelerator.Allocate1D<int>(n);
+            var expected = new int[n];
+            void Host() { for (int d = 0; d < Dispatches; d++) for (int i = 0; i < n; i++) expected[i] = unchecked(expected[i] * 3 + d); }
+
+            values.View.CopyFromCPU(expected);
+            int[] sizes = { Dispatches, 32, 1 };
+            var plans = new List<WebGPUDispatchPlan>();
+            try
+            {
+                foreach (int size in sizes)
+                {
+                    var recording = webGpu.BeginDispatchCapture();
+                    plans.Add(recording);
+                    for (int d = 0; d < Dispatches; d++)
+                    {
+                        kernel((Index1D)n, values.View, d);
+                        if ((d + 1) % size == 0) recording.MarkSubmitAfterLastDispatch();
+                    }
+                    webGpu.EndDispatchCapture();
+                    Host();
+                    await accelerator.SynchronizeAsync();
+                }
+                var times = sizes.Select(_ => (Host: new List<double>(), Whole: new List<double>())).ToArray();
+                for (int r = 0; r < Rounds * sizes.Length; r++)
+                {
+                    int which = r % sizes.Length;
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    await plans[which].ReplayAsync();
+                    times[which].Host.Add(sw.Elapsed.TotalMilliseconds);
+                    await accelerator.SynchronizeAsync();
+                    times[which].Whole.Add(sw.Elapsed.TotalMilliseconds);
+                    Host();
+                    var got = await values.CopyToHostAsync<int>();
+                    for (int i = 0; i < n; i++)
+                        if (got[i] != expected[i]) throw new Exception($"round {r} ({sizes[which]} dispatches a submission): [{i}] is {got[i]}, expected {expected[i]}");
+                }
+                // the first round of each is the warm-up
+                static double Median(List<double> t) { var s = t.Skip(1).OrderBy(x => x).ToList(); return s[s.Count / 2]; }
+                for (int k = 0; k < sizes.Length; k++)
+                    Console.WriteLine($"[DispatchPlan] {Dispatches} dispatches, {(Dispatches - 1) / Math.Min(sizes[k], Math.Max(1, WebGPUBackend.MaxReplayPassesPerSubmit)) + 1} submissions, median of {Rounds - 1}: handed over in {Median(times[k].Host):F2} ms, done in {Median(times[k].Whole):F2} ms, " +
+                        $"{Median(times[k].Whole) * 1000 / Dispatches:F1} us a dispatch");
+            }
+            finally { foreach (var plan in plans) plan.Dispose(); }
+        });
     }
 }

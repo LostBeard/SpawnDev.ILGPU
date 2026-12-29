@@ -9,7 +9,7 @@
 		<!-- This is the text nuget.org shows on the listing page. It MUST lead with the version being shipped:
 		     Directory.Build.targets (SDPKG001) fails the build when the leading version differs from <Version>.
 		     It sat at "v5.4.16" through 5.4.29 because nothing checked it. -->
-		<PackageReleaseNotes>v5.4.103 (forks 2.4.59) - Cuda: single launches and copies of a recorded graph can be changed between replays. See CHANGELOG.md.</PackageReleaseNotes>
+		<PackageReleaseNotes>v5.4.103 (forks 2.4.59) - Cuda: single launches and copies of a recorded graph can be changed between replays. WebGPU: WebGPUOutOfMemoryException; struct arguments are in the snapshots of a recorded step. See CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

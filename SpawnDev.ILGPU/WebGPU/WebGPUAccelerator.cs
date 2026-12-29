@@ -2875,8 +2875,10 @@ namespace SpawnDev.ILGPU.WebGPU
                         {
                             var uBuffer = GetPooledScalarBuffer(device);
                             scalarBuffersToReturn.Add(uBuffer);
+                            bgCacheHit = bgWillCache = false;       // a cached bind group has the buffer of the launch it was made for, with that launch's struct
                             if (batchMode) batchStream.BatchWrite(uBuffer, bytes);
                             else device.Queue.WriteBuffer(uBuffer, 0, bytes);
+                            webGpuAccel.RecordingPlan?.NoteScalarUpload(uBuffer, bytes);
                             resource = new GPUBufferBinding { Buffer = uBuffer, Offset = 0, Size = (ulong)size };
                         }
                     }
@@ -2900,8 +2902,10 @@ namespace SpawnDev.ILGPU.WebGPU
                         {
                             var strideBuffer = GetPooledScalarBuffer(device);
                             scalarBuffersToReturn.Add(strideBuffer);
+                            bgCacheHit = bgWillCache = false;       // the same with the dimensions: a view of the same memory can have others
                             if (batchMode) batchStream.BatchWrite(strideBuffer, byteData);
                             else device.Queue.WriteBuffer(strideBuffer, 0, byteData);
+                            webGpuAccel.RecordingPlan?.NoteScalarUpload(strideBuffer, byteData);
                             strideBinding = new GPUBufferBinding { Buffer = strideBuffer, Offset = 0, Size = (ulong)strideSize };
                         }
 
