@@ -111,6 +111,8 @@ accelerator.Synchronize();                 // wait before you change or dispose 
 - `buffer.View.CopyTo(staging.ArrayView)` reads back the same way. The values are there after `Synchronize()`.
 - Locking takes time, and the locked memory is not available to other programs. Keep a few arrays and use them again.
 - It works on CUDA and, since 5.4.97, on OpenCL devices with their own memory. Elsewhere the same code runs with ordinary memory.
+- **On CUDA a kernel can read and write the array itself, without a copy:** pass `staging.ArrayView` to it like any other view. One pass over the data costs about as much as copying it (RTX 4070: 23 to 25 GB/s, copying
+  24 to 26), so this is for data that a kernel needs once, or when only the kernel knows which part it needs. Do not change or dispose the array before the kernel is done.
 
 ### Via Scalar Parameters
 

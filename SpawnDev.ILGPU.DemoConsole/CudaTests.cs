@@ -1521,6 +1521,43 @@ public class CudaTests : BackendTestBase
         if (error != null) throw new Exception("on a fresh thread: " + error.Message, error);
     }
 
+    static void AddHostValue(Index1D i, ArrayView<long> to, ArrayView<long> hostFrom, long add) => to[i] = hostFrom[i] * 3 + add;
+
+    // The view of a page-locked array has the memory's address for the device, so a kernel can read and write host memory itself, without a copy.
+    // SpawnDev.ILGPU.ML wants to read experts of a model that way (2026-12-29); nothing had tested it.
+    [TestMethod]
+    public async Task Tests_PageLocked_KernelReadsAndWritesHostMemory() =>
+        await RunTest(async accelerator =>
+    {
+        if (!((CudaAccelerator)accelerator).Device.SupportsMappingHostMemory)
+            throw new UnsupportedTestException("this device cannot map host memory");
+        const int Length = 1 << 20, Offset = 12_345, Part = 300_001;
+        using var from = accelerator.AllocatePageLocked1D<long>(Length);
+        using var to = accelerator.AllocatePageLocked1D<long>(Length);
+        using var device = accelerator.Allocate1D<long>(Length);
+        var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<long>, ArrayView<long>, long>(AddHostValue);
+        for (int round = 0; round < 3; round++)
+        {
+            // Other values every round: what the kernel reads is the memory of now, not an earlier copy
+            var span = from.Span;
+            for (int i = 0; i < Length; i++) span[i] = i * 0x1E3779B97F4A7C15L + round;
+            to.Span.Fill(-1);
+            device.MemSetToZero();
+            kernel(Length, device.View.AsContiguous(), from.ArrayView, round);
+            kernel(Part, to.ArrayView.SubView(Offset, Part), from.ArrayView.SubView(Offset, Part), 7);
+            accelerator.Synchronize();
+            var got = device.GetAsArray1D();
+            for (int i = 0; i < Length; i++)
+            {
+                long value = i * 0x1E3779B97F4A7C15L + round;
+                if (got[i] != value * 3 + round) throw new Exception($"round {round}, read: element {i} is {got[i]}, expected {value * 3 + round}");
+                long wrote = i >= Offset && i < Offset + Part ? value * 3 + 7 : -1;
+                if (to.Span[i] != wrote) throw new Exception($"round {round}, written: element {i} is {to.Span[i]}, expected {wrote}");
+            }
+        }
+        await Task.CompletedTask;
+    });
+
     // AllocatePageLocked1D registers the pinned array with cuMemHostRegister, which acts on the CALLING thread's current
     // context. Accelerator.CreatePageLockFromPinned did not bind the accelerator first (AllocateRaw, CreateStream, LoadKernel
     // and every dispose do), so a page-locked array allocated off the thread that created the accelerator threw "invalid
