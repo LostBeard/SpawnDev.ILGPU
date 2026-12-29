@@ -1558,6 +1558,43 @@ public class CudaTests : BackendTestBase
         await Task.CompletedTask;
     });
 
+    static void WrongAssemblyKernel(Index1D i, ArrayView<int> to)
+    {
+        CudaAsm.Emit("no_such_instruction.u32 %0, %1;", out uint result, (uint)i.X);
+        to[i] = (int)result;
+    }
+
+    static void IndexTimesThreeKernel(Index1D i, ArrayView<int> to) => to[i] = i * 3;
+
+    // A kernel that CUDA refuses was already registered with its accelerator, and clearing up released a module that was never loaded: "invalid resource handle" from the
+    // accelerator's Dispose took the place of the assembler's message (Lore and Tuvok, 2026-12-29).
+    [TestMethod]
+    public async Task Tests_KernelThatFailsToLoad_KeepsItsErrorAndTheAccelerator() =>
+        await RunTest(async accelerator =>
+    {
+        Exception? seen = null;
+        try
+        {
+            using var own = ((CudaAccelerator)accelerator).Device.CreateAccelerator(accelerator.Context);
+            using var to = own.Allocate1D<int>(64);
+            Exception? first = null;
+            try { own.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(WrongAssemblyKernel)(64, to.View.AsContiguous()); }
+            catch (Exception ex) { first = ex; }
+            if (first == null) throw new Exception("the wrong instruction was accepted");
+            // The accelerator goes on working
+            own.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(IndexTimesThreeKernel)(64, to.View.AsContiguous());
+            own.Synchronize();
+            var got = to.GetAsArray1D();
+            for (int i = 0; i < got.Length; i++)
+                if (got[i] != i * 3) throw new Exception($"the kernel after it: element {i} is {got[i]}, expected {i * 3}");
+            throw first;        // as a program without a catch of its own would leave the using
+        }
+        catch (Exception ex) { seen = ex; }
+        for (var ex = seen; ex != null; ex = ex.InnerException)
+            if (ex.Message.Contains("no_such_instruction")) return;
+        throw new Exception($"the assembler's message is gone: {seen}");
+    });
+
     // AllocatePageLocked1D registers the pinned array with cuMemHostRegister, which acts on the CALLING thread's current
     // context. Accelerator.CreatePageLockFromPinned did not bind the accelerator first (AllocateRaw, CreateStream, LoadKernel
     // and every dispose do), so a page-locked array allocated off the thread that created the accelerator threw "invalid

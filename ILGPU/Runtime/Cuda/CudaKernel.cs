@@ -202,6 +202,10 @@ namespace ILGPU.Runtime.Cuda
         /// </summary>
         protected override void DisposeAcceleratorObject(bool disposing)
         {
+            // Zero: the module did not load, and the constructor threw after the accelerator
+            // had registered this object. An error from here would replace that one.
+            if (modulePtr == IntPtr.Zero)
+                return;
             CudaException.VerifyDisposed(
                 disposing,
                 CurrentAPI.DestroyModule(modulePtr));
