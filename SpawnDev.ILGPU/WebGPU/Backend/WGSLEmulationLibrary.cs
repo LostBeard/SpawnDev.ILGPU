@@ -67,22 +67,22 @@ fn _f32_neg_zero() -> f32 { return bitcast<f32>(0x80000000u | _ilgpu_runtime_zer
         /// <see cref="F32CorrectlyRoundedFunctions"/> when the module calls _f32_div_rn or _f32_sqrt_rn, else removes it.
         /// </summary>
         public static string ResolveF32CorrectlyRounded(string wgsl, bool guardReassociation = false) =>
-            wgsl.Contains(F32CorrectlyRoundedPlaceholder)
+            ShaderText.Contains(wgsl, F32CorrectlyRoundedPlaceholder)
             ? wgsl.Replace(F32CorrectlyRoundedPlaceholder, F32CorrectlyRoundedText(wgsl, guardReassociation))
             : wgsl;
 
         /// <summary>The functions that belong in the place of <see cref="F32CorrectlyRoundedPlaceholder"/> in a module.</summary>
         internal static string F32CorrectlyRoundedText(string wgsl, bool guardReassociation)
         {
-            bool log = wgsl.Contains("_f32_log(") || wgsl.Contains("_f32_log2(") || wgsl.Contains("_f32_log10(");
-            bool used = wgsl.Contains("_f32_div_rn(") || wgsl.Contains("_f32_sqrt_rn(");
-            bool trig = wgsl.Contains("_f32_sin(") || wgsl.Contains("_f32_cos(") || wgsl.Contains("_f32_tan(");
+            bool log = ShaderText.Contains(wgsl, "_f32_log(") || ShaderText.Contains(wgsl, "_f32_log2(") || ShaderText.Contains(wgsl, "_f32_log10(");
+            bool used = ShaderText.Contains(wgsl, "_f32_div_rn(") || ShaderText.Contains(wgsl, "_f32_sqrt_rn(");
+            bool trig = ShaderText.Contains(wgsl, "_f32_sin(") || ShaderText.Contains(wgsl, "_f32_cos(") || ShaderText.Contains(wgsl, "_f32_tan(");
             // _f32_cwq keeps the Cody-Waite steps apart on a compiler that reassociates (WebGPUBackend.GuardF64ErrorTerms, the
             // same probe): an XOR with the zero slot the code generator reserved when it emitted the trig call
             string cwq = guardReassociation ? F32TrigGuardFunction : F32TrigUnguardedFunction;
             string trigText = !trig ? "" : cwq + F32TrigFunctions;
             // IntrinsicMath.Accurate.Keep emits _f32_cwq too (WGSLCodeGenerator.GenerateKeep)
-            if (!trig && wgsl.Contains("_f32_cwq("))
+            if (!trig && ShaderText.Contains(wgsl, "_f32_cwq("))
                 trigText = cwq;
             return (used ? F32CorrectlyRoundedFunctions : "") + trigText + (log ? F32LogFunctions : "");
         }
@@ -2903,7 +2903,7 @@ fn _f32_to_e2m1(f: f32) -> u32 {
             var needed = new HashSet<string>();
             foreach (var func in funcs)
             {
-                if (kernelBody.Contains(func.Name + "("))
+                if (ShaderText.Contains(kernelBody, func.Name + "("))
                     needed.Add(func.Name);
             }
 

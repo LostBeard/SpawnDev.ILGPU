@@ -22,7 +22,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         internal static bool NextLet(string text, int from, out Statement found)
         {
             found = default;
-            for (int at = from; (at = text.IndexOf("let v_", at, StringComparison.Ordinal)) >= 0; at += 6)
+            for (int at = from; (at = ShaderText.IndexOf(text, "let v_", at)) >= 0; at += 6)
             {
                 int start = LineStart(text, from, at), name = at + 4, end = at + 6;
                 while (end < text.Length && char.IsAsciiDigit(text[end])) end++;
@@ -30,7 +30,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 if (end + 1 < text.Length && text[end] == '_') end = SkipWord(text, end + 1) is var suffix && suffix > end + 1 ? suffix : end;
                 int value = AfterEquals(text, end);
                 if (value < 0) continue;
-                int last = LineEnd(text, value) is var line && line > value ? text.LastIndexOf(';', line - 1, line - value) : -1;
+                int last = LineEnd(text, value) is var line && line > value ? ShaderText.LastIndexOf(text, ';', line - 1, line - value) : -1;
                 if (last <= value) continue;
                 found = new() { Start = start, Keyword = at, Name = name, NameEnd = end, Value = value, ValueEnd = last, End = last + 1 };
                 return true;
@@ -42,7 +42,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         internal static bool NextVar(string text, int from, out Statement found)
         {
             found = default;
-            for (int at = from; (at = text.IndexOf("var v_", at, StringComparison.Ordinal)) >= 0; at += 6)
+            for (int at = from; (at = ShaderText.IndexOf(text, "var v_", at)) >= 0; at += 6)
             {
                 int start = LineStart(text, from, at);
                 if (start >= 0 && VarAt(text, start, at, out found)) return true;
@@ -64,7 +64,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             found = new() { Start = start, Keyword = at, Name = at + 4, NameEnd = end, Type = type, TypeEnd = TrimEnd(text, type, typeEnd), Value = -1, ValueEnd = -1 };
             if (text[typeEnd] == ';') return (found.End = EndOfLine(text, typeEnd + 1)) >= 0;
             int value = SkipSpace(text, typeEnd + 1), line = LineEnd(text, value);
-            for (int semicolon = value; semicolon + 1 < line && (semicolon = text.IndexOf(';', semicolon + 1, line - semicolon - 1)) >= 0;)
+            for (int semicolon = value; semicolon + 1 < line && (semicolon = ShaderText.IndexOf(text, ';', semicolon + 1, line - semicolon - 1)) >= 0;)
             {
                 if ((found.End = EndOfLine(text, semicolon + 1)) < 0) continue;
                 found.Value = value; found.ValueEnd = TrimEnd(text, value, semicolon);
@@ -77,12 +77,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         internal static bool NextAssignment(string text, int from, out Statement found)
         {
             found = default;
-            for (int at = from; (at = text.IndexOf(" = ", at, StringComparison.Ordinal)) >= 0; at += 3)
+            for (int at = from; (at = ShaderText.IndexOf(text, " = ", at)) >= 0; at += 3)
             {
                 int name = at;
                 while (name > from && ShaderText.IsWord(text[name - 1])) name--;
                 if (at - name < 3 || text[name] != 'v' || text[name + 1] != '_') continue;
-                int start = LineStart(text, from, name), value = SkipSpace(text, at + 3), end = text.IndexOf(';', value);
+                int start = LineStart(text, from, name), value = SkipSpace(text, at + 3), end = ShaderText.IndexOf(text, ';', value);
                 if (end < 0) return false;
                 if (start < 0 || end == value) continue;
                 found = new() { Start = start, Keyword = name, Name = name, NameEnd = at, Value = value, ValueEnd = end, End = end + 1 };
@@ -113,7 +113,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// </summary>
         internal static void Variables(string text, int typesFrom, HashSet<string> names, HashSet<string> arrays, Dictionary<string, string> types)
         {
-            for (int at = 0; (at = text.IndexOf("var v_", at, StringComparison.Ordinal)) >= 0;)
+            for (int at = 0; (at = ShaderText.IndexOf(text, "var v_", at)) >= 0;)
             {
                 int found = at, end = SkipWord(text, at + 6), type = SkipSpace(text, end);
                 at = end;
@@ -133,14 +133,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>The names bound to an address, <c>let v_1 = &amp;v_2;</c>, and those bound to a part of something, <c>let v_1 = &amp;v_2[v_3];</c>.</summary>
         internal static void Addresses(string text, HashSet<string> whole, HashSet<string> parts)
         {
-            for (int from = 0, at = 0; (at = text.IndexOf("let v_", at, StringComparison.Ordinal)) >= 0;)
+            for (int from = 0, at = 0; (at = ShaderText.IndexOf(text, "let v_", at)) >= 0;)
             {
                 int start = LineStart(text, from, at), name = at + 4, end = SkipWord(text, at + 6);
                 at += 6;
                 if (start < 0 || end == at) continue;
                 int value = AfterEquals(text, end);
                 if (value < 0 || value >= text.Length || text[value] != '&') continue;
-                int semicolon = text.IndexOf(';', value);
+                int semicolon = ShaderText.IndexOf(text, ';', value);
                 if (semicolon < 0) return;
                 if (semicolon == value + 1) continue;
                 int valueEnd = TrimEnd(text, value, semicolon);
@@ -155,7 +155,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var use = "*" + name;
             using var changed = new PooledText(text.Length + 256);
             int copied = 0;
-            for (int at = 0; (at = text.IndexOf(use, at, StringComparison.Ordinal)) >= 0;)
+            for (int at = 0; (at = ShaderText.IndexOf(text, use, at)) >= 0;)
             {
                 int end = at + use.Length;
                 if (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] == '_')) { at++; continue; }
@@ -171,7 +171,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             int space = at;
             while (space > from && char.IsWhiteSpace(text[space - 1])) space--;
             if (space == 0 || text[space - 1] == '\n') return space;
-            int line = text.IndexOf('\n', space, at - space);
+            int line = ShaderText.IndexOf(text, '\n', space, at - space);
             return line < 0 ? -1 : line + 1;
         }
 
@@ -179,10 +179,10 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         internal static int EndOfLine(string text, int i)
         {
             int behind = SkipSpace(text, i);
-            return behind == text.Length ? behind : behind == i ? -1 : text.LastIndexOf('\n', behind - 1, behind - i);
+            return behind == text.Length ? behind : behind == i ? -1 : ShaderText.LastIndexOf(text, '\n', behind - 1, behind - i);
         }
 
-        static int LineEnd(string text, int i) => i < text.Length && text.IndexOf('\n', i) is var end && end >= 0 ? end : text.Length;
+        static int LineEnd(string text, int i) => i < text.Length && ShaderText.IndexOf(text, '\n', i) is var end && end >= 0 ? end : text.Length;
 
         /// <summary>Where the value behind an equals sign begins, or -1 if there is none.</summary>
         static int AfterEquals(string text, int i)

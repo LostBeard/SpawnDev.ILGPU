@@ -63,12 +63,12 @@ namespace SpawnDev.ILGPU.WebGL.Backend
         /// </summary>
         public static string ResolveF32CorrectlyRounded(string glsl)
         {
-            if (!glsl.Contains(F32CorrectlyRoundedPlaceholder))
+            if (!ShaderText.Contains(glsl, F32CorrectlyRoundedPlaceholder))
                 return glsl;
             // A call, not one of the F32HelperPrototypes every [NoInlining] helper declares ("float _f32_div_rn(float a, ...")
             bool Calls(string name)
             {
-                for (int at = glsl.IndexOf(name + "(", StringComparison.Ordinal); at >= 0; at = glsl.IndexOf(name + "(", at + 1, StringComparison.Ordinal))
+                for (int at = ShaderText.IndexOf(glsl, name + "("); at >= 0; at = ShaderText.IndexOf(glsl, name + "(", at + 1))
                     if (at < 6 || string.CompareOrdinal(glsl, at - 6, "float ", 0, 6) != 0) return true;
                 return false;
             }

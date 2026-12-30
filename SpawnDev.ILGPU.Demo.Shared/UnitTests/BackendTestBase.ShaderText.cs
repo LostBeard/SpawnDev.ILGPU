@@ -162,6 +162,43 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             Throws("no slot for the zero", "x[/*__ILGPU_OZ_SLOT__*/]", "no _scalar_params slot");
         });
 
+        /// <summary>
+        /// On Apple's graphics the texts are searched without vectors, because the WebAssembly compiler of Safari 26 can break those
+        /// (<see cref="ShaderText.PlainSearch"/>). Both searches find the same, and every test of this file passes with either.
+        /// </summary>
+        [TestMethod]
+        public async Task ShaderText_PlainSearch_FindsTheSame()
+        {
+            bool was = ShaderText.PlainSearch;
+            try
+            {
+                var random = new Random(11);
+                for (int round = 0; round < 20000; round++)
+                {
+                    var text = new string(Enumerable.Range(0, random.Next(0, 70)).Select(_ => "ab_;"[random.Next(4)]).ToArray());
+                    var what = new string(Enumerable.Range(0, random.Next(1, 5)).Select(_ => "ab_;"[random.Next(4)]).ToArray());
+                    int from = random.Next(text.Length + 1), count = random.Next(text.Length - from + 1);
+                    int[] want = [text.IndexOf('_', from), text.IndexOf('_', from, count), text.IndexOf(what, from, StringComparison.Ordinal), text.IndexOf(what, from, count, StringComparison.Ordinal),
+                        text.AsSpan().IndexOfAny('_', ';'), text.LastIndexOf('_'), count == 0 ? -1 : text.LastIndexOf('_', from + count - 1, count), text.Contains(what) ? 1 : 0];
+                    foreach (bool plain in new[] { false, true })
+                    {
+                        ShaderText.PlainSearch = plain;
+                        int[] got = [ShaderText.IndexOf(text, '_', from), ShaderText.IndexOf(text, '_', from, count), ShaderText.IndexOf(text, what, from), ShaderText.IndexOf(text, what, from, count),
+                            ShaderText.IndexOfAny(text, '_', ';'), ShaderText.LastIndexOf(text, '_'), count == 0 ? -1 : ShaderText.LastIndexOf(text, '_', from + count - 1, count), ShaderText.Contains(text, what) ? 1 : 0];
+                        if (!got.AsSpan().SequenceEqual(want))
+                            throw new Exception($"plain {plain}, \"{what}\" in \"{text}\" from {from}, {count} characters: {string.Join(' ', got)}, expected {string.Join(' ', want)}");
+                    }
+                }
+                ShaderText.PlainSearch = true;
+                await ShaderText_LinesFromTheirParts();
+                await WgslModule_FillsInThePlaces();
+                await WgslStatements_MatchTheRegularExpressions();
+                await WgslFunctionBody_UnusedVariablesLetsAndConstants();
+                await ShaderText_SearchesMatchTheRegularExpressions();
+            }
+            finally { ShaderText.PlainSearch = was; }
+        }
+
         static readonly Regex StLet = new(@"^(\s*)let\s+(v_[0-9]+(?:_\w+)?)\s*=\s*(.+);", RegexOptions.Multiline);
         static readonly Regex StVar = new(@"^(\s*)var\s+(v_[0-9]+\w*)\s*:\s*([^;=]+?)\s*(?:=\s*(.+?))?\s*;\s*$", RegexOptions.Multiline);
         static readonly Regex StAssignment = new(@"^\s*(v_\w+)\s*=\s*([^;]+);", RegexOptions.Multiline);

@@ -3698,9 +3698,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // Check the generated body to see if it actually uses subgroup builtins.
             // This is more reliable than the IR pre-scan which may miss inlined methods.
             bool bodyUsesSubgroups = Backend.HasSubgroups &&
-                (bodyText.Contains("subgroup_size") || bodyText.Contains("subgroup_invocation_id") ||
-                 bodyText.Contains("subgroupShuffle") || bodyText.Contains("subgroupAdd") ||
-                 bodyText.Contains("subgroupBroadcast") || bodyText.Contains("subgroup_id"));
+                (ShaderText.Contains(bodyText, "subgroup_size") || ShaderText.Contains(bodyText, "subgroup_invocation_id") ||
+                 ShaderText.Contains(bodyText, "subgroupShuffle") || ShaderText.Contains(bodyText, "subgroupAdd") ||
+                 ShaderText.Contains(bodyText, "subgroupBroadcast") || ShaderText.Contains(bodyText, "subgroup_id"));
 
             // Determine which subgroup builtins to include in the entry point signature.
             // @builtin(subgroup_id) requires 'chromium_experimental_subgroup_matrix' which
@@ -3783,7 +3783,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var slots = new SortedSet<int>();
             using var hoisted = new PooledText(body.Length + 256);
             int copied = 0;
-            for (int at = 0; (at = body.IndexOf(Read, at, StringComparison.Ordinal)) >= 0;)
+            for (int at = 0; (at = ShaderText.IndexOf(body, Read, at)) >= 0;)
             {
                 int start = at, digits = at += Read.Length;
                 while (at < body.Length && char.IsAsciiDigit(body[at])) at++;

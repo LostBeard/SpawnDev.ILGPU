@@ -89,11 +89,11 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <summary>Writes a text with its places filled in.</summary>
         void Fill(ReadOnlySpan<char> text)
         {
-            for (int at; (at = text.IndexOf(Begin)) >= 0;)
+            for (int at; (at = ShaderText.IndexOf(text, Begin)) >= 0;)
             {
                 _module.Append(text[..at]);
                 text = text[at..];
-                int length = text[Begin.Length..].IndexOf(End);
+                int length = ShaderText.IndexOf(text[Begin.Length..], End);
                 var name = length < 0 ? default : text.Slice(Begin.Length, length);
                 if (!TryGetContent(name, out var content))
                 {
@@ -158,7 +158,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
 
                 // The helpers' loop guard (GuardAppleCompiler, WGSLCodeGenerator.LoopEntryZero): declared and set when one uses it.
                 case "ILGPU_LOOP_ZERO_INIT":
-                    _usesLoopZero = _text.Contains(LoopZero, StringComparison.Ordinal);
+                    _usesLoopZero = ShaderText.Contains(_text, LoopZero);
                     content = _usesLoopZero ? LoopZero + " = u32(i32(num_workgroups.x) >> 31u);" : "";
                     return true;
 
@@ -191,7 +191,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             void Add(string name, string type) => text.Append(text.Length > 0 ? "\n" : "").Append("var<workgroup> ").Append(name).Append(" : ").Append(type).Append(';');
 
             // a loop break that is broadcast (WGSLKernelFunctionGenerator.BeginNonUniformBreak)
-            if (_text.Contains("_uf_break_flag", StringComparison.Ordinal)) Add("_uf_break_flag", "u32");
+            if (ShaderText.Contains(_text, "_uf_break_flag")) Add("_uf_break_flag", "u32");
             // the per-`if` flags of WGSLKernelFunctionGenerator.BeginUniformIf (5.4.47), one per site
             foreach (var name in ShaderText.NamesWith(_text, "_uf_if_", digitsOnly: true)) Add(name, "u32");
             _hasFlags = text.Length > 0;
@@ -199,9 +199,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // operations and the reductions: one value of 1, 2 or 4 words for every thread of the group (WGSLCodeGenerator.EmitExchange)
             const string Broadcast = "_broadcast_temp_";
             foreach (var name in ShaderText.NamesWith(_text, Broadcast)) Add(name, name[Broadcast.Length..]);
-            if (_text.Contains("_exchange", StringComparison.Ordinal))
+            if (ShaderText.Contains(_text, "_exchange"))
                 foreach (var words in new[] { "1", "2", "4" })
-                    if (_text.Contains($"_exchange{words}[", StringComparison.Ordinal))
+                    if (ShaderText.Contains(_text, $"_exchange{words}["))
                         Add("_exchange" + words, $"array<u32, {WGSLCodeGenerator.GroupThreads} * {words}u>");
             return text.ToString();
         }

@@ -52,7 +52,7 @@ namespace SpawnDev.ILGPU
             if (by.Length >= what.Length) throw new ArgumentException("the replacement has to be shorter", nameof(by));
             var all = Span;
             int from = 0, to = 0;
-            for (int at; (at = all[from..].IndexOf(what)) >= 0; from += at + what.Length)
+            for (int at; (at = ShaderText.IndexOf(all[from..], what)) >= 0; from += at + what.Length)
             {
                 if (from != to) all.Slice(from, at).CopyTo(all[to..]);
                 by.CopyTo(all[(to + at)..]);

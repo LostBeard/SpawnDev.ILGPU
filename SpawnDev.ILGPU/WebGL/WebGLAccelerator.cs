@@ -238,6 +238,7 @@ namespace SpawnDev.ILGPU.WebGL
             {
                 GuardAppleCompiler = WebGLBackend.IsAppleRenderer(device.NativeDevice.Name),
             };
+            ShaderText.PlainSearch |= accelerator.Backend.GuardAppleCompiler;
             accelerator.Init(accelerator.Backend);
             accelerator.DefaultStream = accelerator.CreateStreamInternal();
 

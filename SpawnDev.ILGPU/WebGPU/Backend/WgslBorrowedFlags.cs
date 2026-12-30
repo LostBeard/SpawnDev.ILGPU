@@ -32,7 +32,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         /// <param name="groupThreads">The threads of a group.</param>
         public static string Apply(string wgsl, long groupThreads)
         {
-            if (!wgsl.Contains("var<workgroup> _uf_", StringComparison.Ordinal)) return wgsl;
+            if (!ShaderText.Contains(wgsl, "var<workgroup> _uf_")) return wgsl;
             long own = 0, flags = 0;
             (string Name, string Type, string Lane)? host = null;
             foreach (Match variable in s_variable.Matches(wgsl))
@@ -66,7 +66,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             });
             // The declarations of the flags that are gone
             foreach (string name in s_variable.Matches(moved).Select(m => m.Groups[1].Value).Where(n => s_flag.IsMatch(n)).ToArray())
-                if (!moved.Contains($"&{name})", StringComparison.Ordinal))
+                if (!ShaderText.Contains(moved, $"&{name})"))
                     moved = Regex.Replace(moved, $@"^var<workgroup> {name} : u32;(\r?\n)?", "", RegexOptions.Multiline);
             return moved;
         }

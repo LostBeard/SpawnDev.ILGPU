@@ -66,7 +66,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             constants = "";
             // Where each line begins, and one behind the last
             var lines = new List<int> { 0 };
-            for (int at = 0; (at = text.IndexOf('\n', at)) >= 0;) lines.Add(++at);
+            for (int at = 0; (at = ShaderText.IndexOf(text, '\n', at)) >= 0;) lines.Add(++at);
             int count = lines.Count;
             lines.Add(text.Length + 1);
 
@@ -76,7 +76,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var names = new Names();
             for (int at = 0, line = 0; ; )
             {
-                at = text.IndexOf("v_", at, StringComparison.Ordinal);
+                at = ShaderText.IndexOf(text, "v_", at);
                 if (at < 0)
                 {
                     while (line < count) first[++line] = words.Count;
@@ -139,14 +139,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             int count = kinds.Length, current = 0;
             var parents = new List<int> { -1 };
             var blocks = new int[count];
-            int comment = Next(text.IndexOf("//", StringComparison.Ordinal)), brace = Next(text.AsSpan().IndexOfAny('{', '}'));
+            int comment = Next(ShaderText.IndexOf(text, "//")), brace = Next(ShaderText.IndexOfAny(text, '{', '}'));
             for (int line = 0; line < count; line++)
             {
                 blocks[line] = current;
                 int start = lines[line], end = lines[line + 1] - 1, behind = end;
-                if (comment < start) comment = Next(text.IndexOf("//", start, StringComparison.Ordinal));
+                if (comment < start) comment = Next(ShaderText.IndexOf(text, "//", start));
                 if (comment < end) end = comment;
-                for (; brace < behind; brace = Next(text.AsSpan(brace + 1).IndexOfAny('{', '}'), brace + 1))
+                for (; brace < behind; brace = Next(ShaderText.IndexOfAny(text.AsSpan(brace + 1), '{', '}'), brace + 1))
                 {
                     if (brace >= end || kinds[line] == Kind.Gone) continue;
                     if (text[brace] == '{') { parents.Add(current); current = parents.Count - 1; }
@@ -162,7 +162,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     declared.Line = line;
                     declared.Type = text[variable.Type..variable.TypeEnd];
                     // a first value that names another one is computed, and not the zero of a variable that was declared ahead
-                    if (variable.Value >= 0 && text.IndexOf("v_", variable.Value, variable.ValueEnd - variable.Value, StringComparison.Ordinal) >= 0) declared.StaysVariable = true;
+                    if (variable.Value >= 0 && ShaderText.IndexOf(text, "v_", variable.Value, variable.ValueEnd - variable.Value) >= 0) declared.StaysVariable = true;
                 }
                 for (int w = first[line]; w < first[line + 1]; w++)
                 {
@@ -269,7 +269,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             while (end > 0 && char.IsWhiteSpace(text[end - 1])) end--;
             if (text[end - 1] != ';') return null;
             var word = words[first];
-            int equals = text.IndexOf('=', word.End, end - word.End);
+            int equals = ShaderText.IndexOf(text, '=', word.End, end - word.End);
             if (equals < 0 || text[equals + 1] != ' ' || !IsLiteral(text.AsSpan(equals + 2, end - 1 - equals - 2))) return null;
             var value = text.AsSpan(equals, end - 1 - equals);   // "= value"
             string constant;
@@ -327,7 +327,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 if (kinds[line] == Kind.BecomesLet)
                 {
                     result.Append(text.AsSpan(copied, declared.Start - copied)).Append("let ").Append(text.AsSpan(declared.Start, declared.End - declared.Start)).Append(" : ").Append(declared.Name.Type).Append(" =");
-                    copied = text.IndexOf('=', declared.End) + 1;
+                    copied = ShaderText.IndexOf(text, '=', declared.End) + 1;
                 }
                 for (int w = first[line]; w < first[line + 1]; w++)
                 {

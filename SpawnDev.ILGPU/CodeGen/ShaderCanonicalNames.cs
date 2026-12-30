@@ -60,7 +60,7 @@ namespace SpawnDev.ILGPU
                 names.RenameIn(start < 0 ? source : source[..start], result);
                 if (start < 0) return result.ToString();
                 source = source[start..];
-                int end = source[1] == '/' ? source.IndexOf('\n') : source[2..].IndexOf("*/");
+                int end = source[1] == '/' ? ShaderText.IndexOf(source, '\n') : ShaderText.IndexOf(source[2..], "*/");
                 end = end < 0 ? source.Length : source[1] == '/' ? end : end + 4;
                 names.RenameInComment(source[..end], result);
                 source = source[end..];
@@ -70,7 +70,7 @@ namespace SpawnDev.ILGPU
         /// <summary>The canonical name of a generated identifier (unchanged when it has no digits-only segment).</summary>
         public string Rename(string name)
         {
-            if (string.IsNullOrEmpty(name) || !name.Contains('_')) return name;
+            if (string.IsNullOrEmpty(name) || ShaderText.IndexOf(name, '_') < 0) return name;
             using var result = new PooledText(name.Length + 16);
             RenameIn(name, result);
             return result.ToString();
@@ -79,7 +79,7 @@ namespace SpawnDev.ILGPU
         /// <summary>The place of the next // or /*, or -1.</summary>
         static int FindComment(ReadOnlySpan<char> text)
         {
-            for (int i = 0, next; (next = text[i..].IndexOf('/')) >= 0 && (i += next) + 1 < text.Length; i++)
+            for (int i = 0, next; (next = ShaderText.IndexOf(text[i..], '/')) >= 0 && (i += next) + 1 < text.Length; i++)
                 if (text[i + 1] is '/' or '*') return i;
             return -1;
         }
@@ -90,7 +90,7 @@ namespace SpawnDev.ILGPU
             int copied = 0, end = text.Length;
             for (int at = 0; at < end;)
             {
-                int score = text[at..].IndexOf('_');
+                int score = ShaderText.IndexOf(text[at..], '_');
                 if (score < 0) break;
                 score += at;
                 at = score + 1;
@@ -169,7 +169,7 @@ namespace SpawnDev.ILGPU
                 return _renamesBySpan[word] = word.ToString();
             _nextIndex.TryGetValue(shape, out int k);
             _nextIndex[shape] = k + 1;
-            int first = shape.IndexOf('#');
+            int first = ShaderText.IndexOf(shape, '#');
             renamed = string.Concat(shape.AsSpan(0, first), k.ToString(System.Globalization.CultureInfo.InvariantCulture), shape[(first + 1)..].Replace('#', '0'));
             return _renamesBySpan[word] = renamed;
         }

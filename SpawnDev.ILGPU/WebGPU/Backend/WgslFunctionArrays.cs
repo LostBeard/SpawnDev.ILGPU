@@ -33,14 +33,14 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             var structs = ParseStructs(code);
             long total = 0;
             int i = 0;
-            while ((i = code.IndexOf("var", i, StringComparison.Ordinal)) >= 0)
+            while ((i = ShaderText.IndexOf(code, "var", i)) >= 0)
             {
                 int j = i + 3;
                 bool wordStart = i == 0 || !IsIdent(code[i - 1]);
                 if (!wordStart || j >= code.Length) { i = j; continue; }
                 if (code[j] == '<')
                 {
-                    int close = code.IndexOf('>', j);
+                    int close = ShaderText.IndexOf(code, '>', j);
                     if (close < 0) break;
                     var space = code.Substring(j + 1, close - j - 1).Trim();
                     // var<storage, ...>, var<uniform>, var<workgroup> are not per-invocation storage
@@ -104,7 +104,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 }
                 else if (s[i] == '/' && i + 1 < s.Length && s[i + 1] == '*')
                 {
-                    int end = s.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                    int end = ShaderText.IndexOf(s, "*/", i + 2);
                     i = end < 0 ? s.Length : end + 1;
                     sb.Append(' ');
                 }
@@ -118,7 +118,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         {
             var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);
             int i = 0;
-            while ((i = code.IndexOf("struct", i, StringComparison.Ordinal)) >= 0)
+            while ((i = ShaderText.IndexOf(code, "struct", i)) >= 0)
             {
                 int j = i + 6;
                 if ((i > 0 && IsIdent(code[i - 1])) || j >= code.Length || IsIdent(code[j])) { i = j; continue; }
@@ -128,12 +128,12 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 var name = code.Substring(nameStart, j - nameStart);
                 j = SkipSpace(code, j);
                 if (name.Length == 0 || j >= code.Length || code[j] != '{') { i = j; continue; }
-                int close = code.IndexOf('}', j);
+                int close = ShaderText.IndexOf(code, '}', j);
                 if (close < 0) break;
                 var members = new List<string>();
                 foreach (var member in SplitTopLevel(code.Substring(j + 1, close - j - 1)))
                 {
-                    int colon = member.IndexOf(':');
+                    int colon = ShaderText.IndexOf(member, ':');
                     if (colon >= 0) members.Add(member.Substring(colon + 1).Trim());
                 }
                 result[name] = members;
@@ -169,9 +169,9 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         {
             type = type.Trim();
             if (depth > 16) return UnknownElementBytes;
-            int lt = type.IndexOf('<');
+            int lt = ShaderText.IndexOf(type, '<');
             string head = (lt < 0 ? type : type.Substring(0, lt)).Trim();
-            string args = lt < 0 ? "" : type.Substring(lt + 1, Math.Max(0, type.LastIndexOf('>') - lt - 1));
+            string args = lt < 0 ? "" : type.Substring(lt + 1, Math.Max(0, ShaderText.LastIndexOf(type, '>') - lt - 1));
             switch (head)
             {
                 case "i32": case "u32": case "f32": case "bool": case "f16": case "atomic":
