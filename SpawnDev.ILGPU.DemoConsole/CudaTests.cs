@@ -421,6 +421,154 @@ public class CudaTests : BackendTestBase
         await Task.CompletedTask;
     });
 
+    // While a chat recorded its step, a training in the same process allocated memory: the driver ended the process (BrainSpawn, 2026-12-29).
+    // In the driver's global mode that happens to every thread and on every accelerator, so ILGPU does not use it any more.
+    [TestMethod]
+    public async Task CudaGraph_OtherThreadsWork_DuringARecording() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture)
+            throw new UnsupportedTestException("The CUDA driver has no graph API");
+        const int length = 4096, launches = 30, rounds = 15;
+        using var context = Context.Create(builder => builder.Cuda().EnableAlgorithms());
+        using var second = context.CreateCudaAccelerator(0);
+        using var data = accelerator.Allocate1D<int>(length);
+        using var stream = (CudaStream)accelerator.CreateStream();
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>>(FlushAddKernel);
+        kernel(stream, (Index1D)length, data.View);
+        stream.Synchronize();
+        foreach (var mode in new[] { CudaStreamCaptureMode.ThreadLocal, CudaStreamCaptureMode.Global })
+            foreach (var worker in new[] { accelerator, second })
+            {
+                bool recording = false, stop = false;
+                int during = 0;
+                Exception? failed = null;
+                var beside = new Thread(() =>
+                {
+                    try
+                    {
+                        var host = Enumerable.Range(0, length).ToArray();
+                        var add = worker.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(FlushAddKernel);
+                        while (!Volatile.Read(ref stop))
+                        {
+                            bool now = Volatile.Read(ref recording);
+                            using (var memory = worker.Allocate1D<int>(length))
+                            using (var own = worker.CreateStream())
+                            {
+                                memory.View.CopyFromCPU(own, host);
+                                own.Synchronize();
+                                add((Index1D)length, memory.View);
+                                worker.Synchronize();
+                                var got = memory.GetAsArray1D();
+                                for (int i = 0; i < length; i++) if (got[i] != 2 * i + 1) throw new Exception($"element {i} = {got[i]}, expected {2 * i + 1}");
+                            }
+                            if (now && Volatile.Read(ref recording)) Interlocked.Increment(ref during);
+                        }
+                    }
+                    catch (Exception e) { failed = e; }
+                });
+                data.MemSetToZero(stream);
+                stream.Synchronize();
+                beside.Start();
+                try
+                {
+                    for (int round = 0; round < rounds; round++)
+                    {
+                        stream.BeginCapture(mode);
+                        Volatile.Write(ref recording, true);
+                        for (int i = 0; i < launches; i++) { kernel(stream, (Index1D)length, data.View); if (i % 10 == 0) Thread.Sleep(1); }
+                        Volatile.Write(ref recording, false);
+                        using var graph = stream.EndCapture();
+                        using var exec = graph.Instantiate();
+                        exec.Launch(stream);
+                        stream.Synchronize();
+                    }
+                }
+                finally { Volatile.Write(ref stop, true); beside.Join(); }
+                string where = $"{mode}, {(worker == accelerator ? "the same accelerator" : "another accelerator")}";
+                if (failed != null) throw new Exception($"{where}: the other thread: {failed.Message}", failed);
+                if (during == 0) throw new Exception($"{where}: the other thread did nothing during a recording: nothing was tested");
+                var recorded = data.GetAsArray1D();
+                for (int i = 0; i < length; i++)
+                    if (recorded[i] != rounds * launches * (i + 1)) throw new Exception($"{where}: element {i} = {recorded[i]}, expected {rounds * launches * (i + 1)}");
+            }
+        await Task.CompletedTask;
+    });
+
+    // What the driver ends the process for is an error on the recording thread, the recording goes on, and what is disposed meanwhile is released later.
+    [TestMethod]
+    public async Task CudaGraph_TheRecordingThread_GetsAnErrorInsteadOfACrash() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture)
+            throw new UnsupportedTestException("The CUDA driver has no graph API");
+        const int length = 1000;
+        using var context = Context.Create(builder => builder.Cuda().EnableAlgorithms());
+        using var second = context.CreateCudaAccelerator(0);
+        using var data = accelerator.Allocate1D<int>(length);
+        using var stream = (CudaStream)accelerator.CreateStream();
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>>(FlushAddKernel);
+        kernel(stream, (Index1D)length, data.View);
+        data.MemSetToZero(stream);
+        accelerator.Synchronize();
+        var pinned = GC.AllocateArray<byte>(8192, pinned: true);
+        var address = System.Runtime.InteropServices.Marshal.UnsafeAddrOfPinnedArrayElement(pinned, 0);
+        static void Refused(string what, Action action)
+        {
+            try { action(); }
+            catch (Exception e) when (e.ToString().Contains("records a Cuda graph") || e.ToString().Contains("began the recording")) { return; }
+            throw new Exception($"not refused: {what}");
+        }
+        foreach (var mode in new[] { CudaStreamCaptureMode.ThreadLocal, CudaStreamCaptureMode.Global })
+        {
+            data.MemSetToZero(stream);
+            stream.Synchronize();
+            var unused = accelerator.Allocate1D<int>(length);
+            var unusedThere = second.Allocate1D<int>(length);
+            var unusedStream = accelerator.CreateStream();
+            long before = accelerator.NumberFinalizedObjects;
+            stream.BeginCapture(mode);
+            kernel(stream, (Index1D)length, data.View);
+            Refused("an allocation", () => accelerator.Allocate1D<int>(length));
+            Refused("an allocation on another accelerator", () => second.Allocate1D<int>(length));
+            Refused("a wait for the stream", () => stream.Synchronize());
+            Refused("a wait for the default stream", () => accelerator.DefaultStream.Synchronize());
+            Refused("a wait for the accelerator", () => accelerator.Synchronize());
+            Refused("a wait for another accelerator", () => second.Synchronize());
+            Refused("a page lock", () => accelerator.CreatePageLockFromPinned<byte>(address, pinned.Length));
+            unused.Dispose();
+            unusedThere.Dispose();
+            unusedStream.Dispose();
+            if (accelerator.NumberFinalizedObjects - before < 2) throw new Exception("what was disposed is not waiting to be released");
+            Exception? elsewhere = null;
+            var other = new Thread(() => { try { Refused("the end on another thread", () => stream.EndCapture().Dispose()); } catch (Exception e) { elsewhere = e; } });
+            other.Start();
+            other.Join();
+            if (elsewhere != null) throw elsewhere;
+            Refused("an allocation after another thread tried to end the recording", () => accelerator.Allocate1D<int>(length));
+            kernel(stream, (Index1D)length, data.View);
+            using var graph = stream.EndCapture();      // throws when the graph is invalid
+            using var exec = graph.Instantiate();
+            exec.Launch(stream);
+            exec.Launch(stream);
+            stream.Synchronize();
+            var got = data.GetAsArray1D();
+            for (int i = 0; i < length; i++)
+                if (got[i] != 4 * (i + 1)) throw new Exception($"{mode}: element {i} = {got[i]}, expected {4 * (i + 1)}");
+            second.Synchronize();
+            using (accelerator.Allocate1D<int>(length)) { }
+            accelerator.Synchronize();
+            if (accelerator.NumberFinalizedObjects != 0 || second.NumberFinalizedObjects != 0)
+                throw new Exception($"{accelerator.NumberFinalizedObjects} and {second.NumberFinalizedObjects} objects were not released after the recording");
+        }
+
+        // a stream that is disposed while it records takes its recording along
+        var left = (CudaStream)accelerator.CreateStream();
+        left.BeginCapture();
+        kernel(left, (Index1D)length, data.View);
+        left.Dispose();
+        using (var after = accelerator.Allocate1D<int>(length)) { after.MemSetToZero(); accelerator.Synchronize(); }
+        await Task.CompletedTask;
+    });
+
     // A marker that a graph records has no time, and to ask for it is an error: MeasureLaunches ended the process in cuEventQuery
     // (GeForce 940MX, driver 582.78, a chat whose decode steps are recorded). To wait for older markers meanwhile, as the
     // measurement does when a thousand are open, makes the graph invalid.

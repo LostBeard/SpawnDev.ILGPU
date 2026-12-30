@@ -222,9 +222,14 @@ namespace ILGPU.Runtime.Cuda
         /// stream cannot be captured. Create a dedicated stream via
         /// <c>accelerator.CreateStream()</c> and launch the captured work on it using the
         /// explicit-stream kernel launchers (<c>LoadAutoGroupedKernel</c> /
-        /// <c>LoadKernel</c>, NOT the <c>*StreamKernel</c> variants, which target the
-        /// default stream). During capture, do NOT synchronize, read back to the host, or
-        /// allocate device memory - those operations are illegal mid-capture.
+        /// <c>LoadKernel</c>), or let it stand in for the default stream
+        /// (<see cref="Accelerator.WithDefaultStream(AcceleratorStream)"/>).
+        /// <para>
+        /// The thread that begins a recording has to end it. Until then it cannot
+        /// synchronize, read back to the host, allocate memory or page-lock: that throws an
+        /// <see cref="InvalidOperationException"/>. What it disposes meanwhile is released
+        /// after the recording. Other threads can do all of it.
+        /// </para>
         /// </remarks>
         public void BeginCapture(
             CudaStreamCaptureMode mode = CudaStreamCaptureMode.ThreadLocal) =>
@@ -255,18 +260,31 @@ namespace ILGPU.Runtime.Cuda
                     "dedicated stream created via accelerator.CreateStream().");
             }
             using var binding = Accelerator.BindScoped();
-            CudaGraphNativeMethods.BeginCapture(StreamPtr, mode);
+            // Never the driver's own global mode: see CudaRecordingThread
+            CudaGraphNativeMethods.BeginCapture(
+                StreamPtr,
+                mode == CudaStreamCaptureMode.Global ? CudaStreamCaptureMode.ThreadLocal : mode);
             Recorder = keepOperations ? new CudaGraphRecorder() : null;
             // While any stream captures, memory-pressure reclaim stands down: a cuMemFree (or cuMemAlloc)
-            // during a Global-mode capture invalidates it and poisons the context (see MemoryPressure).
+            // of the capturing thread ends the process (see CudaRecordingThread).
             if (!_capturing)
             {
                 _capturing = true;
                 Interlocked.Increment(ref Accelerator.ActiveStreamCaptures);
+                // In relaxed mode the driver checks nothing, and neither does this
+                if (mode != CudaStreamCaptureMode.Relaxed)
+                    _recordingThread = CudaRecordingThread.Begin();
             }
         }
 
         private bool _capturing;
+        private CudaRecordingThread? _recordingThread;
+
+        /// <summary>
+        /// True from <see cref="BeginCapture(CudaStreamCaptureMode, bool)"/> to
+        /// <see cref="EndCapture"/>.
+        /// </summary>
+        internal bool IsRecording => _capturing;
 
         /// <summary>
         /// Keeps the operations of the recording this stream takes part in. Null outside
@@ -344,6 +362,8 @@ namespace ILGPU.Runtime.Cuda
                 return;
             _capturing = false;
             Interlocked.Decrement(ref Accelerator.ActiveStreamCaptures);
+            _recordingThread?.End();
+            _recordingThread = null;
         }
 
         /// <summary>
@@ -353,8 +373,16 @@ namespace ILGPU.Runtime.Cuda
         /// <see cref="CudaGraphExec"/>.
         /// </summary>
         /// <returns>The captured graph.</returns>
+        /// <exception cref="InvalidOperationException">
+        /// Another thread began the recording. It goes on.
+        /// </exception>
         public CudaGraph EndCapture()
         {
+            if (_recordingThread is { IsCurrent: false })
+            {
+                throw new InvalidOperationException(
+                    "Only the thread that began the recording of a Cuda graph can end it.");
+            }
             using var binding = Accelerator.BindScoped();
             try
             {
@@ -443,7 +471,13 @@ namespace ILGPU.Runtime.Cuda
         /// </summary>
         protected override void DisposeAcceleratorObject(bool disposing)
         {
-            CaptureEnded(); // a stream destroyed mid-capture no longer captures
+            if (_capturing)
+            {
+                // Out of recording first, whatever has become of the graph
+                try { _ = CudaGraphNativeMethods.DestroyGraph(CudaGraphNativeMethods.EndCapture(streamPtr)); }
+                catch (CudaException) { }
+                CaptureEnded();
+            }
             if (_waitEvent != IntPtr.Zero)
             {
                 CurrentAPI.DestroyEvent(_waitEvent);

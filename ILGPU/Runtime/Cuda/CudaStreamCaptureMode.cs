@@ -19,8 +19,9 @@ namespace ILGPU.Runtime.Cuda
     public enum CudaStreamCaptureMode
     {
         /// <summary>
-        /// Captures globally - potentially unsafe operations on ANY thread are disallowed
-        /// for the duration of the capture (<c>CU_STREAM_CAPTURE_MODE_GLOBAL</c>).
+        /// The same as <see cref="ThreadLocal"/> since 5.4.103. In the driver's global mode
+        /// (<c>CU_STREAM_CAPTURE_MODE_GLOBAL</c>) an allocation, a wait or a release on any
+        /// thread of the process, on whatever accelerator, ends the process.
         /// </summary>
         Global = 0,
 

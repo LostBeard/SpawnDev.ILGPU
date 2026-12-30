@@ -360,7 +360,8 @@ namespace ILGPU.Runtime
             {
                 return allocate();
             }
-            catch
+            // (a thread that records a Cuda graph can neither allocate nor free: not a lack of memory)
+            catch when (!accelerator.CannotReleaseNow(null))
             {
                 // Submit pending GPU work first, so a buffer reclaim() is about to dispose is not still
                 // referenced by an un-submitted dispatch (WebGPU/WebGL command-encoder semantics).

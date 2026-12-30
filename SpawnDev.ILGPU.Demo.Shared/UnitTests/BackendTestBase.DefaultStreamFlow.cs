@@ -20,7 +20,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 if (accelerator.DefaultStream != want) throw new Exception($"{where}: the default stream is '{Name(accelerator.DefaultStream)}', expected '{Name(want)}'");
             }
             TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
-            TaskCompletionSource opened = Signal(), looked = Signal(), closed = Signal();
+            TaskCompletionSource opened = Signal(), looked = Signal(), lookedInside = Signal(), closed = Signal();
 
             async Task Beside()     // started before the scope: another flow
             {
@@ -36,6 +36,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             {
                 await Task.Yield();
                 Check("a flow started from the scope", want);
+                lookedInside.SetResult();
                 await closed.Task;
                 Check("a flow started from the scope, which is over", usual);
                 using (accelerator.WithDefaultStream(two)) Check("its own scope afterwards", two);
@@ -60,6 +61,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     Check("a scope in the scope, behind an await", two);
                 }
                 Check("behind the inner scope", one);
+                await Task.WhenAny(lookedInside.Task, inside);
             }
             finally { outer.Dispose(); closed.SetResult(); }
             Check("behind the scope", usual);

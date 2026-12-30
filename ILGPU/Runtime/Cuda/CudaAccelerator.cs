@@ -488,6 +488,14 @@ namespace ILGPU.Runtime.Cuda
         internal override bool ReleasesFinalizedObjectsLater => true;
 
         /// <inheritdoc/>
+        /// <remarks>
+        /// A stream that records is released at once: its recording is over with it.
+        /// </remarks>
+        internal override bool CannotReleaseNow(AcceleratorObject? acceleratorObject) =>
+            CudaRecordingThread.IsRecording &&
+            acceleratorObject is not CudaStream { IsRecording: true };
+
+        /// <inheritdoc/>
         internal override bool IsBusy(AcceleratorStream stream) =>
             stream is CudaStream cudaStream && CudaGraphNativeMethods.StreamIsBusy(cudaStream.StreamPtr);
 

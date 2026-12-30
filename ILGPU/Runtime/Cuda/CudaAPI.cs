@@ -219,8 +219,11 @@ namespace ILGPU.Runtime.Cuda
         /// Synchronizes the current context.
         /// </summary>
         /// <returns>The error status.</returns>
-        public CudaError SynchronizeContext() =>
-            cuCtxSynchronize();
+        public CudaError SynchronizeContext()
+        {
+            CudaRecordingThread.Verify("wait for the accelerator");
+            return cuCtxSynchronize();
+        }
 
         /// <summary>
         /// Resolves the cache configuration.
@@ -340,16 +343,22 @@ namespace ILGPU.Runtime.Cuda
         /// <param name="devicePtr">The resulting device pointer.</param>
         /// <param name="bytesize">The size of the allocation in bytes.</param>
         /// <returns>The error status.</returns>
-        public CudaError AllocateMemory(out IntPtr devicePtr, IntPtr bytesize) =>
-            cuMemAlloc_v2(out devicePtr, bytesize);
+        public CudaError AllocateMemory(out IntPtr devicePtr, IntPtr bytesize)
+        {
+            CudaRecordingThread.Verify("allocate memory");
+            return cuMemAlloc_v2(out devicePtr, bytesize);
+        }
 
         /// <summary>
         /// Frees the given device pointer.
         /// </summary>
         /// <param name="devicePtr">The device pointer.</param>
         /// <returns>The error status.</returns>
-        public CudaError FreeMemory(IntPtr devicePtr) =>
-            cuMemFree_v2(devicePtr);
+        public CudaError FreeMemory(IntPtr devicePtr)
+        {
+            CudaRecordingThread.Verify("free memory");
+            return cuMemFree_v2(devicePtr);
+        }
 
         /// <summary>
         /// Allocates memory on the host.
@@ -357,16 +366,22 @@ namespace ILGPU.Runtime.Cuda
         /// <param name="hostPtr">The resulting host pointer.</param>
         /// <param name="bytesize">The size of the allocation in bytes.</param>
         /// <returns>The error status.</returns>
-        public CudaError AllocateHostMemory(out IntPtr hostPtr, IntPtr bytesize) =>
-            cuMemAllocHost_v2(out hostPtr, bytesize);
+        public CudaError AllocateHostMemory(out IntPtr hostPtr, IntPtr bytesize)
+        {
+            CudaRecordingThread.Verify("allocate page-locked memory");
+            return cuMemAllocHost_v2(out hostPtr, bytesize);
+        }
 
         /// <summary>
         /// Frees the given host pointer.
         /// </summary>
         /// <param name="hostPtr">The host pointer.</param>
         /// <returns>The error status.</returns>
-        public CudaError FreeHostMemory(IntPtr hostPtr) =>
-            cuMemFreeHost(hostPtr);
+        public CudaError FreeHostMemory(IntPtr hostPtr)
+        {
+            CudaRecordingThread.Verify("free page-locked memory");
+            return cuMemFreeHost(hostPtr);
+        }
 
         /// <summary>
         /// Performs a memory-copy operation.
@@ -461,16 +476,22 @@ namespace ILGPU.Runtime.Cuda
         public CudaError MemHostRegister(
             IntPtr hostPtr,
             IntPtr bytesize,
-            MemHostRegisterFlags flags) =>
-            cuMemHostRegister_v2(hostPtr, bytesize, flags);
+            MemHostRegisterFlags flags)
+        {
+            CudaRecordingThread.Verify("page-lock memory");
+            return cuMemHostRegister_v2(hostPtr, bytesize, flags);
+        }
 
         /// <summary>
         /// Unregisters a memory range that was registered with cuMemHostRegister.
         /// </summary>
         /// <param name="hostPtr">The host pointer.</param>
         /// <returns>The error status.</returns>
-        public CudaError MemHostUnregister(IntPtr hostPtr) =>
-            cuMemHostUnregister(hostPtr);
+        public CudaError MemHostUnregister(IntPtr hostPtr)
+        {
+            CudaRecordingThread.Verify("unlock memory");
+            return cuMemHostUnregister(hostPtr);
+        }
 
         /// <summary>
         /// Unregisters a memory range that was registered with cuMemHostRegister.
@@ -526,8 +547,11 @@ namespace ILGPU.Runtime.Cuda
         /// </summary>
         /// <param name="stream">The stream to synchronize with.</param>
         /// <returns>The error status.</returns>
-        public CudaError SynchronizeStream(IntPtr stream) =>
-            cuStreamSynchronize(stream);
+        public CudaError SynchronizeStream(IntPtr stream)
+        {
+            CudaRecordingThread.Verify("wait for a stream");
+            return cuStreamSynchronize(stream);
+        }
 
         #endregion
 
@@ -654,8 +678,11 @@ namespace ILGPU.Runtime.Cuda
         /// </summary>
         /// <param name="kernelModule">The module to unload.</param>
         /// <returns>The error status.</returns>
-        public CudaError DestroyModule(IntPtr kernelModule) =>
-            cuModuleUnload(kernelModule);
+        public CudaError DestroyModule(IntPtr kernelModule)
+        {
+            CudaRecordingThread.Verify("unload a kernel");
+            return cuModuleUnload(kernelModule);
+        }
 
         /// <summary>
         /// Resolves the requested function handle in the scope of the given module.

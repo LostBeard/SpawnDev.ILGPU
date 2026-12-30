@@ -154,6 +154,10 @@ kernel can bind, as those of `Allocate1D` are.
 
 The desktop equivalent lives in the forked `ILGPU.Runtime.Cuda` surface: `CudaStream.BeginCapture()` records a sequence of kernel launches into a `CudaGraph` (`EndCapture()`), which `Instantiate()`s to a `CudaGraphExec` that `Launch(stream)`s with a single `cuGraphLaunch`, collapsing per-kernel host dispatch overhead. `Accelerator.WithDefaultStream(stream)` reroutes `*StreamKernel` launches onto a capturable stream so they get captured without any per-call-site change. The proof (`SpawnDev.ILGPU.DemoConsole/CudaGraphCaptureProof.cs`) shows the same validity model as the WebGPU plan: capture records but does *not* execute, only the replays count; the captured kernel reads its per-step value (token id / KV position) from a stable-pointer device buffer whose address is fixed at capture time, and the host mutates that buffer's contents between replays. WebGPU's `PatchScalarInt` / `PatchCopyDstOffsetsAsync` fill the same per-replay-update role on the browser side.
 
+**Threads.** The thread that begins a recording ends it, without an `await` between the two that could go on elsewhere. Until then it cannot allocate, wait for a stream, read back or page-lock: that throws an
+`InvalidOperationException` (the driver itself would end the process), and what it disposes is released after the recording. Other threads can do all of it, on the same accelerator and on others, and what they launch stays out of the
+graph: `WithDefaultStream` counts for the flow that opened it. `CudaStreamCaptureMode.Global` is the same as `ThreadLocal` since 5.4.103.
+
 ### Changing single operations between replays
 
 A step that is the same every time except for a position, a length or the place it writes to can still be replayed. Record it with its operations and give the ones that change something else before each replay:

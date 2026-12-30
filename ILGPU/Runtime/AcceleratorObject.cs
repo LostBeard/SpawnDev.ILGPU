@@ -83,7 +83,7 @@ namespace ILGPU.Runtime
             // Leave the dispose functionality to the associated accelerator object
             if (Accelerator == null)
                 DisposeAcceleratorObject_Accelerator(disposing);
-            else if (!disposing && Accelerator.ReleasesFinalizedObjectsLater)
+            else if (disposing ? Accelerator.CannotReleaseNow(this) : Accelerator.ReleasesFinalizedObjectsLater)
                 Accelerator.AddFinalizedObject(this);
             else
                 Accelerator.DisposeChildObject_AcceleratorObject(this, disposing);
@@ -310,6 +310,12 @@ namespace ILGPU.Runtime
         internal virtual bool ReleasesFinalizedObjectsLater => false;
 
         /// <summary>
+        /// True if the calling thread must not call into the driver to release something now. What it disposes is treated
+        /// like something its finalizer left behind: released by the next one who can.
+        /// </summary>
+        internal virtual bool CannotReleaseNow(AcceleratorObject? acceleratorObject) => false;
+
+        /// <summary>
         /// The number of objects (buffers, kernels, streams, ...) that were collected without having been disposed and
         /// whose native parts have not been released yet (SpawnDev 5.4.97, a diagnostic). On CUDA and OpenCL that happens
         /// at the next allocation or page lock (buffers, page locks) or at a synchronization after which
@@ -352,8 +358,12 @@ namespace ILGPU.Runtime
         private void ReleaseFinalized(ConcurrentQueue<AcceleratorObject> objects)
         {
             // Not while a stream records a graph (see ActiveStreamCaptures). One thread at a time, the others go on.
-            if (IsDisposed || Volatile.Read(ref ActiveStreamCaptures) > 0 || !Monitor.TryEnter(objects))
+            // (nor on a thread that records one on another accelerator)
+            if (IsDisposed || Volatile.Read(ref ActiveStreamCaptures) > 0 || CannotReleaseNow(null) ||
+                !Monitor.TryEnter(objects))
+            {
                 return;
+            }
             try
             {
                 using var binding = BindScoped();
