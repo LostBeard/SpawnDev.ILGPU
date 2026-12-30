@@ -87,12 +87,28 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         // Factors near the largest float: the split of a factor overflowed from 8.3e34 on, and the product was NaN
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static void F64X_LargeBody(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o)
+        static void F64X_LargeProductsBody(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o)
         {
-            o[i * 5] = a[i] * b[i]; o[i * 5 + 1] = b[i] * a[i]; o[i * 5 + 2] = a[i] / b[i]; o[i * 5 + 3] = b[i] / a[i]; o[i * 5 + 4] = Math.Sqrt(Math.Abs(a[i]));
+            o[i * 2] = a[i] * b[i]; o[i * 2 + 1] = b[i] * a[i];
         }
-        static void F64X_Large_Dekker(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeBody(i, a, b, o);
-        static void F64X_Large_Ozaki(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeBody(i, a, b, o);
+        static void F64X_LargeProducts_Dekker(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeProductsBody(i, a, b, o);
+        static void F64X_LargeProducts_Ozaki(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeProductsBody(i, a, b, o);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void F64X_LargeQuotientsBody(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o)
+        {
+            o[i * 2] = a[i] / b[i]; o[i * 2 + 1] = b[i] / a[i];
+        }
+        static void F64X_LargeQuotients_Dekker(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeQuotientsBody(i, a, b, o);
+        static void F64X_LargeQuotients_Ozaki(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeQuotientsBody(i, a, b, o);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void F64X_LargeRootsBody(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o)
+        {
+            o[i * 2] = Math.Sqrt(Math.Abs(a[i])); o[i * 2 + 1] = b[i];
+        }
+        static void F64X_LargeRoots_Dekker(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeRootsBody(i, a, b, o);
+        static void F64X_LargeRoots_Ozaki(Index1D i, ArrayView<double> a, ArrayView<double> b, ArrayView<double> o) => F64X_LargeRootsBody(i, a, b, o);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void F64X_LoadPairsBody(Index1D i, ArrayView<double> a, ArrayView<double> zero, ArrayView<double> o)
@@ -134,8 +150,21 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             if (count > 0) throw new Exception($"{count} wrong:{wrong}");
         });
 
+        // Three tests: in one shader the five results took FXC, the compiler of Direct3D 11, up to half a minute.
         [TestMethod]
-        public async Task F64Emulation_LargeFactors() => await RunEmulatedTest(async accelerator =>
+        public async Task F64Emulation_LargeFactors_Products() => await RunEmulatedTest(async accelerator =>
+            await CheckLargeFactors(accelerator, F64X_LargeProducts_Dekker, F64X_LargeProducts_Ozaki, "a * b", (a, b) => a * b, "b * a", (a, b) => b * a));
+
+        [TestMethod]
+        public async Task F64Emulation_LargeFactors_Quotients() => await RunEmulatedTest(async accelerator =>
+            await CheckLargeFactors(accelerator, F64X_LargeQuotients_Dekker, F64X_LargeQuotients_Ozaki, "a / b", (a, b) => a / b, "b / a", (a, b) => b / a));
+
+        [TestMethod]
+        public async Task F64Emulation_LargeFactors_Roots() => await RunEmulatedTest(async accelerator =>
+            await CheckLargeFactors(accelerator, F64X_LargeRoots_Dekker, F64X_LargeRoots_Ozaki, "sqrt |a|", (a, b) => Math.Sqrt(Math.Abs(a)), "b", (a, b) => b));
+
+        async Task CheckLargeFactors(Accelerator accelerator, Action<Index1D, ArrayView<double>, ArrayView<double>, ArrayView<double>> dekker, Action<Index1D, ArrayView<double>, ArrayView<double>, ArrayView<double>> ozaki,
+            string firstName, Func<double, double, double> first, string secondName, Func<double, double, double> second)
         {
             var x = new double[] { 1e35, 8.3e34, 8.4e34, -1.7014118346046923e38, 3.3e38, 3.4028234e38, -1e36 / 3, 2e38, 7e37 / 9, 1e30 };
             var y = new double[] { 0.1, 4000, -1.0 / 3, 0.1, 1e-3, 0.7, 1e-12, -1.0 / 7, 3, 1e8 / 3 };
@@ -143,19 +172,19 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             await ForEachF64Mode(accelerator, async (variant, mode) =>
             {
                 int n = x.Length;
-                using var a = accelerator.Allocate1D(x); using var b = accelerator.Allocate1D(y); using var o = accelerator.Allocate1D<double>(n * 5);
-                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<double>, ArrayView<double>, ArrayView<double>>(variant == 0 ? F64X_Large_Dekker : F64X_Large_Ozaki)(n, a.View, b.View, o.View);
+                using var a = accelerator.Allocate1D(x); using var b = accelerator.Allocate1D(y); using var o = accelerator.Allocate1D<double>(n * 2);
+                accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<double>, ArrayView<double>, ArrayView<double>>(variant == 0 ? dekker : ozaki)(n, a.View, b.View, o.View);
                 await accelerator.SynchronizeAsync();
                 var got = await o.CopyToHostAsync<double>();
                 for (int i = 0; i < n; i++)
-                    foreach (var (k, what, want) in new[] { (0, "a * b", x[i] * y[i]), (1, "b * a", y[i] * x[i]), (2, "a / b", x[i] / y[i]), (3, "b / a", y[i] / x[i]), (4, "sqrt |a|", Math.Sqrt(Math.Abs(x[i]))) })
+                    foreach (var (k, what, want) in new[] { (0, firstName, first(x[i], y[i])), (1, secondName, second(x[i], y[i])) })
                         // the emulated numbers have the range of a float: the lower half of a factor or quotient below 1e-30 is below that range and zero on
                         // GPUs that flush such numbers (three digits are left on Apple's), and below 1.2e-38 the number itself
-                        if (Math.Abs(want) is < 3.4e38 and > 1e-25 && !(Math.Abs(got[i * 5 + k] - want) <= Math.Abs(want) * 1e-13)) wrong += $"\n[{mode}] {what} of {x[i]:R} and {y[i]:R}: {got[i * 5 + k]:R}, expected {want:R}";
-                        else if (Math.Abs(want) is <= 1e-25 and > 1.2e-38 && !(Math.Abs(got[i * 5 + k] - want) <= Math.Abs(want) * 1e-3)) wrong += $"\n[{mode}] {what} of {x[i]:R} and {y[i]:R}: {got[i * 5 + k]:R}, expected about {want:R}";
+                        if (Math.Abs(want) is < 3.4e38 and > 1e-25 && !(Math.Abs(got[i * 2 + k] - want) <= Math.Abs(want) * 1e-13)) wrong += $"\n[{mode}] {what} of {x[i]:R} and {y[i]:R}: {got[i * 2 + k]:R}, expected {want:R}";
+                        else if (Math.Abs(want) is <= 1e-25 and > 1.2e-38 && !(Math.Abs(got[i * 2 + k] - want) <= Math.Abs(want) * 1e-3)) wrong += $"\n[{mode}] {what} of {x[i]:R} and {y[i]:R}: {got[i * 2 + k]:R}, expected about {want:R}";
             });
             if (wrong != "") throw new Exception(wrong);
-        });
+        }
 
         // ---- 2. integer -> double ----
 

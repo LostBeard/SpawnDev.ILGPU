@@ -170,7 +170,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   numbers is half of what it was. It costs one addition per load. Test `F64Emulation_SumsOfTwoFloats_AreLoadedExactly`.
 - **WebGPU, WebGL: products and quotients of `double` with a factor above 8.3e34 were NaN.** An emulated `double` has the range of a `float`, up to 3.4e38, but a factor was split into its upper and lower half with
   4097 times the factor, and that overflowed. The halves are taken from its bits now: the same results everywhere else (30 million products compared), and a multiplication and two subtractions less for each factor.
-  Test `F64Emulation_LargeFactors`.
+  Tests `F64Emulation_LargeFactors_...`.
 - **WebGPU: constants of type `double` are numbers in the shader.** Each one was a call that split the bits of the double into two or four floats, some 40 operations each time the shader ran and for the driver's compiler to go through; WebGL had the numbers
   already. Test `F64_Constants_LikeLoadedValues`.
 - **Shader schema version 15** (`CapabilityProfile.CurrentSchemaVersion`): shaders that a library carries from an older version are compiled again when their kernels are first used, because the sort's kernels have changed.
