@@ -359,6 +359,68 @@ public class CudaTests : BackendTestBase
         await Task.CompletedTask;
     });
 
+    // A chat records its step on a stream that stands in for the default one, while a voice on the same accelerator launches from another
+    // thread: until 5.4.102 those launches went to the recording stream, too, and into the graph.
+    [TestMethod]
+    public async Task CudaGraph_LaunchesOfOtherThreads_StayOutOfTheRecording() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture || !CudaGraphExec.SupportsChanges)
+            throw new UnsupportedTestException("The CUDA driver cannot tell the operations of a graph");
+        const int length = 1000, inside = 40, rounds = 20;
+        using var data = accelerator.Allocate1D(new int[length]);
+        using var others = accelerator.Allocate1D(new int[length]);
+        using var stream = (CudaStream)accelerator.CreateStream();
+        var kernel = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>>(FlushAddKernel);
+        kernel((Index1D)length, others.View);
+        accelerator.Synchronize();
+        int launched = 1, during = 0;
+        bool recording = false, stop = false;
+        Exception? failed = null;
+        var beside = new Thread(() =>
+        {
+            try
+            {
+                while (!Volatile.Read(ref stop))
+                {
+                    bool now = Volatile.Read(ref recording);
+                    kernel((Index1D)length, others.View);
+                    launched++;
+                    if (now) Interlocked.Increment(ref during);
+                    if (launched % 100 == 0) Thread.Sleep(1);
+                }
+            }
+            catch (Exception e) { failed = e; }
+        });
+        beside.Start();
+        try
+        {
+            using (accelerator.WithDefaultStream(stream))
+                for (int round = 0; round < rounds; round++)
+                {
+                    stream.BeginCapture(CudaStreamCaptureMode.ThreadLocal, true);
+                    Volatile.Write(ref recording, true);
+                    for (int i = 0; i < inside; i++) { kernel((Index1D)length, data.View); Thread.SpinWait(500); }
+                    Volatile.Write(ref recording, false);
+                    using var graph = stream.EndCapture();
+                    if (graph.Operations.Count != inside) throw new Exception($"recording {round} has {graph.Operations.Count} operations, expected {inside}");
+                    using var exec = graph.Instantiate();
+                    exec.Launch(stream);
+                    stream.Synchronize();
+                }
+        }
+        finally { Volatile.Write(ref stop, true); beside.Join(); }
+        if (failed != null) throw new Exception($"the other thread: {failed.Message}", failed);
+        if (during == 0) throw new Exception("the other thread launched nothing during a recording: nothing was tested");
+        accelerator.Synchronize();
+        foreach (var (what, buffer, count) in new[] { ("recorded", data, rounds * inside), ("other", others, launched) })
+        {
+            var got = buffer.GetAsArray1D();
+            for (int i = 0; i < length; i++)
+                if (got[i] != count * (i + 1)) throw new Exception($"{what}: element {i} = {got[i]}, expected {count * (i + 1)}");
+        }
+        await Task.CompletedTask;
+    });
+
     // A marker that a graph records has no time, and to ask for it is an error: MeasureLaunches ended the process in cuEventQuery
     // (GeForce 940MX, driver 582.78, a chat whose decode steps are recorded). To wait for older markers meanwhile, as the
     // measurement does when a thousand are open, makes the graph invalid.

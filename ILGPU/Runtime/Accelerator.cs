@@ -196,7 +196,7 @@ namespace ILGPU.Runtime
 
             // NB: Initialized later by derived classes.
             Backend = Utilities.InitNotNullable<Backend>();
-            DefaultStream = Utilities.InitNotNullable<AcceleratorStream>();
+            defaultStream = Utilities.InitNotNullable<AcceleratorStream>();
         }
 
         #endregion
@@ -219,14 +219,31 @@ namespace ILGPU.Runtime
         public Device Device { get; }
 
         /// <summary>
-        /// Returns the default stream of this accelerator.
+        /// Returns the default stream of this accelerator, or the one that
+        /// <see cref="WithDefaultStream(AcceleratorStream)"/> put in its place for the
+        /// calling flow.
         /// </summary>
-        public AcceleratorStream DefaultStream { get; protected set; }
+        public AcceleratorStream DefaultStream
+        {
+            get => Volatile.Read(ref replacedDefaultStreams) == 0
+                ? defaultStream
+                : DefaultStreamReplacement.Find(this) ?? defaultStream;
+            protected set => defaultStream = value;
+        }
+
+        private AcceleratorStream defaultStream;
+
+        /// <summary>
+        /// The number of open scopes of <see cref="WithDefaultStream(AcceleratorStream)"/>,
+        /// in all flows. Without one, <see cref="DefaultStream"/> costs one more read.
+        /// </summary>
+        private int replacedDefaultStreams;
 
         /// <summary>
         /// Temporarily replaces <see cref="DefaultStream"/> with the given stream for the
-        /// lifetime of the returned scope, restoring the previous default stream when the
-        /// scope is disposed.
+        /// lifetime of the returned scope, in the calling flow only: this thread, what it
+        /// awaits, and what is started from here. The previous default stream is back when
+        /// the scope is disposed.
         /// </summary>
         /// <param name="stream">The stream to install as the default.</param>
         /// <returns>A scope that restores the previous default stream on dispose.</returns>
@@ -238,10 +255,10 @@ namespace ILGPU.Runtime
         /// at one capturable CUDA stream for graph capture without rewriting each operator
         /// to use the explicit-stream launchers.
         /// <para>
-        /// NOTE: the default stream is per-accelerator global state. Do NOT use this scope
-        /// while other threads concurrently launch work on the same accelerator - it is
-        /// intended for a single controlled capture/replay sequence (e.g. an LLM decode
-        /// generator that owns its accelerator).
+        /// Other threads and other async flows keep their default stream (5.4.103; it was
+        /// replaced for the whole accelerator before, and what they launched meanwhile went
+        /// into this stream, or into the graph it records). Open the scope in the method
+        /// that uses it: an async method that opens it and returns takes its change with it.
         /// </para>
         /// </remarks>
         public DefaultStreamScope WithDefaultStream(AcceleratorStream stream)
@@ -263,25 +280,85 @@ namespace ILGPU.Runtime
         /// </summary>
         public readonly struct DefaultStreamScope : IDisposable
         {
-            private readonly Accelerator accelerator;
-            private readonly AcceleratorStream previous;
+            private readonly DefaultStreamReplacement? replacement;
 
             internal DefaultStreamScope(
                 Accelerator accelerator,
                 AcceleratorStream stream)
             {
-                this.accelerator = accelerator;
-                previous = accelerator.DefaultStream;
-                accelerator.DefaultStream = stream;
+                replacement = DefaultStreamReplacement.Begin(accelerator, stream);
             }
 
             /// <summary>
             /// Restores the previous default stream.
             /// </summary>
-            public void Dispose()
+            public void Dispose() => replacement?.End();
+        }
+
+        /// <summary>
+        /// A default stream that is replaced in one flow. Those of a flow form a chain, the
+        /// last one first.
+        /// </summary>
+        internal sealed class DefaultStreamReplacement
+        {
+            private static readonly AsyncLocal<DefaultStreamReplacement?> Current = new();
+
+            private readonly Accelerator accelerator;
+            private readonly AcceleratorStream stream;
+            private readonly DefaultStreamReplacement? previous;
+
+            /// <summary>
+            /// Not zero: the scope is over. A flow that was started within it and goes on
+            /// still has this object in its chain.
+            /// </summary>
+            private int ended;
+
+            private DefaultStreamReplacement(
+                Accelerator accelerator,
+                AcceleratorStream stream,
+                DefaultStreamReplacement? previous)
             {
-                if (accelerator != null)
-                    accelerator.DefaultStream = previous;
+                this.accelerator = accelerator;
+                this.stream = stream;
+                this.previous = previous;
+            }
+
+            internal static DefaultStreamReplacement Begin(
+                Accelerator accelerator,
+                AcceleratorStream stream)
+            {
+                var replacement = new DefaultStreamReplacement(accelerator, stream, Open(Current.Value));
+                Current.Value = replacement;
+                Interlocked.Increment(ref accelerator.replacedDefaultStreams);
+                return replacement;
+            }
+
+            internal static AcceleratorStream? Find(Accelerator accelerator)
+            {
+                for (var it = Current.Value; it is not null; it = it.previous)
+                {
+                    if (it.accelerator == accelerator && Volatile.Read(ref it.ended) == 0)
+                        return it.stream;
+                }
+                return null;
+            }
+
+            internal void End()
+            {
+                if (Interlocked.Exchange(ref ended, 1) != 0)
+                    return;
+                Interlocked.Decrement(ref accelerator.replacedDefaultStreams);
+                Current.Value = Open(Current.Value);
+            }
+
+            /// <summary>
+            /// The first one of a chain whose scope is not over.
+            /// </summary>
+            private static DefaultStreamReplacement? Open(DefaultStreamReplacement? chain)
+            {
+                while (chain is not null && Volatile.Read(ref chain.ended) != 0)
+                    chain = chain.previous;
+                return chain;
             }
         }
 

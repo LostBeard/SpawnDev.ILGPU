@@ -3,6 +3,8 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## Next
 
+- **`Accelerator.WithDefaultStream` counts for the flow that opened it.** It replaced the default stream of the whole accelerator: when a chat model recorded its step on CUDA and something else on the same accelerator launched from
+  another thread, those launches went to the recording stream, and into its graph. Tests `WithDefaultStream_CountsForTheFlowThatOpenedIt` and `CudaGraph_LaunchesOfOtherThreads_StayOutOfTheRecording`.
 - **Fixed (WebGPU and WebGL, Safari 26, Blazor WebAssembly with AOT): shaders with wrong names,** which Safari refuses ("unresolved identifier 'v_362'", "redeclaration of '_k_13'"). The likely cause is a fault of Safari's optimizing
   WebAssembly compiler ([WebKit 316918](https://bugs.webkit.org/show_bug.cgi?id=316918)): .NET's text search, which works with vectors, misses characters once it was called often. On Apple's graphics ILGPU now searches its texts one character after
   the other. Other .NET code of an application can meet the same fault. `<WasmEnableSIMD>false</WasmEnableSIMD>` in the application's project builds .NET without vectors. Test `ShaderText_PlainSearch_FindsTheSame`.
