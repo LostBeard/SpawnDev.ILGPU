@@ -134,6 +134,16 @@ namespace ILGPU.Backends.PTX
                 _qint4LEAShift[value] = keptShift;
             }
 
+            // view[i + 3] is the element 3 behind view[i]: the address of view[i] is the same for its neighbours,
+            // and a load or store adds a fixed distance by itself, where i + 3 needs an addition and an address each.
+            long distance = 0;
+            if (ReferenceEquals(effIndex, elementIndex) &&
+                IndexBeforeConstant(value.Offset, out long constant) is { } before)
+            {
+                effIndex = LoadPrimitive(before);
+                distance = constant * effSize;
+            }
+
             if (value.Is32BitAccess)
             {
                 // Perform two efficient operations TODO
@@ -172,6 +182,54 @@ namespace ILGPU.Backends.PTX
                 command.AppendConstant(effSize);
                 command.AppendArgument(address);
             }
+
+            if (distance != 0)
+            {
+                using var command = BeginCommand(
+                    PTXInstructions.GetArithmeticOperation(
+                        BinaryArithmeticKind.Add,
+                        Backend.PointerArithmeticType,
+                        Backend.Capabilities,
+                        false));
+                command.AppendArgument(targetAddressRegister);
+                command.AppendArgument(targetAddressRegister);
+                command.AppendConstant(distance);
+            }
+        }
+
+        /// <summary>The furthest constant that is taken out of an index.</summary>
+        private const long MaxIndexConstant = 1 << 16;
+
+        /// <summary>
+        /// The <c>i</c> of an index <c>i + constant</c> or <c>i - constant</c>, or null. With 32 bits the two
+        /// differ only when <c>i + constant</c> leaves the range of an int, which is no index of an element.
+        /// </summary>
+        private static Value? IndexBeforeConstant(Value index, out long constant)
+        {
+            constant = 0;
+            if (index.Resolve() is not BinaryArithmeticValue arithmetic ||
+                arithmetic.BasicValueType is not
+                    (BasicValueType.Int32 or BasicValueType.Int64))
+            {
+                return null;
+            }
+            Value left = arithmetic.Left.Resolve(), right = arithmetic.Right.Resolve();
+            var before = left;
+            if (arithmetic.Kind == BinaryArithmeticKind.Add && left is PrimitiveValue)
+                (before, right) = (right, left);
+            else if (arithmetic.Kind != BinaryArithmeticKind.Add &&
+                arithmetic.Kind != BinaryArithmeticKind.Sub)
+                return null;
+            if (right is not PrimitiveValue given || before is PrimitiveValue)
+                return null;
+            constant = arithmetic.BasicValueType == BasicValueType.Int32
+                ? given.Int32Value
+                : given.Int64Value;
+            if (constant is < -MaxIndexConstant or > MaxIndexConstant)
+                return null;
+            if (arithmetic.Kind == BinaryArithmeticKind.Sub)
+                constant = -constant;
+            return before;
         }
 
         /// <summary>
