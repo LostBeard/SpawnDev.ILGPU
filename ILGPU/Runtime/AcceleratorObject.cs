@@ -258,6 +258,8 @@ namespace ILGPU.Runtime
             where T : AcceleratorObject
         {
             var objRef = new WeakReference<AcceleratorObject>(child);
+            if (AcceleratorObjectWatch.AnyOpen)
+                AcceleratorObjectWatch.Add(this, objRef);
             lock (syncRoot)
             {
                 childObjects.Add(objRef);
@@ -359,9 +361,11 @@ namespace ILGPU.Runtime
         {
             // Not while a stream records a graph (see ActiveStreamCaptures). One thread at a time, the others go on.
             // (nor on a thread that records one on another accelerator)
-            if (IsDisposed || Volatile.Read(ref ActiveStreamCaptures) > 0 || CannotReleaseNow(null) ||
-                !Monitor.TryEnter(objects))
+            if (IsDisposed || CannotReleaseNow(null) || !TryBeginCallForAllStreams())
+                return;
+            if (!Monitor.TryEnter(objects))
             {
+                EndCallForAllStreams();
                 return;
             }
             try
@@ -379,7 +383,17 @@ namespace ILGPU.Runtime
             finally
             {
                 Monitor.Exit(objects);
+                EndCallForAllStreams();
             }
+        }
+
+        /// <summary>
+        /// Passes on the finalized objects that are not released yet, except buffers and page locks.
+        /// </summary>
+        internal void ForEachFinalizedObject(Action<AcceleratorObject> callback)
+        {
+            foreach (var finalized in finalizedObjects)
+                callback(finalized);
         }
 
         /// <summary>

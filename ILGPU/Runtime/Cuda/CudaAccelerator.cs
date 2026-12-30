@@ -15,6 +15,7 @@ using ILGPU.Backends.PTX;
 using ILGPU.Resources;
 using ILGPU.Util;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -500,9 +501,84 @@ namespace ILGPU.Runtime.Cuda
             stream is CudaStream cudaStream && CudaGraphNativeMethods.StreamIsBusy(cudaStream.StreamPtr);
 
         /// <summary cref="Accelerator.Synchronize"/>
-        protected override void SynchronizeInternal() =>
-            CudaException.ThrowIfFailed(
-                CurrentAPI.SynchronizeContext());
+        protected override void SynchronizeInternal()
+        {
+            if (!TryBeginCallForAllStreams())
+            {
+                SynchronizeStreams();
+                return;
+            }
+            try
+            {
+                CudaException.ThrowIfFailed(
+                    CurrentAPI.SynchronizeContext());
+            }
+            finally
+            {
+                EndCallForAllStreams();
+            }
+        }
+
+        /// <summary>
+        /// Events behind the last work of streams that were released before it was done.
+        /// </summary>
+        private readonly List<IntPtr> workOfReleasedStreams = new List<IntPtr>();
+
+        /// <summary>
+        /// Waits for each stream that does not record. While one does, the driver refuses to
+        /// wait for the context, and the recording is lost
+        /// (CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED).
+        /// </summary>
+        /// <remarks>
+        /// Native streams that ILGPU does not know are not waited for here.
+        /// </remarks>
+        private void SynchronizeStreams()
+        {
+            CudaRecordingThread.Verify("wait for the accelerator");
+            var streams = new List<CudaStream>();
+            ForEachChildObject<CudaStream>(streams.Add);
+            ForEachFinalizedObject(finalized =>
+            {
+                if (finalized is CudaStream stream)
+                    streams.Add(stream);
+            });
+            foreach (var stream in streams)
+                stream.SynchronizeUnlessRecording();
+            lock (workOfReleasedStreams)
+            {
+                foreach (var @event in workOfReleasedStreams)
+                    CudaException.ThrowIfFailed(CurrentAPI.SynchronizeEvent(@event));
+            }
+        }
+
+        /// <summary>
+        /// Remembers the work of a stream that is about to be released, for
+        /// <see cref="SynchronizeStreams"/>.
+        /// </summary>
+        internal void KeepWorkOfReleasedStream(IntPtr stream)
+        {
+            if (CurrentAPI.CreateEvent(
+                out var last,
+                CudaEventFlags.CU_EVENT_DISABLE_TIMING) != CudaError.CUDA_SUCCESS)
+            {
+                return;
+            }
+            bool recorded = CurrentAPI.RecordEvent(last, stream) == CudaError.CUDA_SUCCESS;
+            lock (workOfReleasedStreams)
+            {
+                workOfReleasedStreams.RemoveAll(@event =>
+                {
+                    if (CurrentAPI.QueryEvent(@event) == CudaError.CUDA_ERROR_NOT_READY)
+                        return false;
+                    CurrentAPI.DestroyEvent(@event);
+                    return true;
+                });
+                if (recorded)
+                    workOfReleasedStreams.Add(last);
+            }
+            if (!recorded)
+                CurrentAPI.DestroyEvent(last);
+        }
 
         /// <summary cref="Accelerator.OnBind"/>
         protected override void OnBind() =>

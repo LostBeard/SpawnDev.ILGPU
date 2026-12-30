@@ -7,6 +7,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   a chat that recorded its step and a training beside it. `Global` is now the same as `ThreadLocal`, with which other threads can do all of that, and the graph is the same. On the recording thread itself these calls throw an
   `InvalidOperationException` now instead of ending the process, and what it disposes is released after the recording. Only the thread that began a recording can end it. Tests `CudaGraph_OtherThreadsWork_DuringARecording` and
   `CudaGraph_TheRecordingThread_GetsAnErrorInsteadOfACrash`.
+- **Fixed (CUDA): `Accelerator.Synchronize()` on another thread destroyed a recording,** and failed itself. While a stream records, it now waits for the streams one by one. Test `CudaGraph_WaitingForTheAccelerator_DuringARecording_WaitsForAll`.
+- **New: `Accelerator.WatchNewObjects()`** counts the buffers, streams and kernels that one flow creates, while others use the same accelerator. Test `WatchNewObjects_CountsThoseOfItsFlow`.
 - **`Accelerator.WithDefaultStream` counts for the flow that opened it.** It replaced the default stream of the whole accelerator: when a chat model recorded its step on CUDA and something else on the same accelerator launched from
   another thread, those launches went to the recording stream, and into its graph. Tests `WithDefaultStream_CountsForTheFlowThatOpenedIt` and `CudaGraph_LaunchesOfOtherThreads_StayOutOfTheRecording`.
 - **Fixed (WebGPU and WebGL, Safari 26, Blazor WebAssembly with AOT): shaders with wrong names,** which Safari refuses ("unresolved identifier 'v_362'", "redeclaration of '_k_13'"). The likely cause is a fault of Safari's optimizing

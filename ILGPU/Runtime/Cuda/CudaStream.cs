@@ -95,12 +95,42 @@ namespace ILGPU.Runtime.Cuda
         /// </remarks>
         public override void Flush()
         {
-            if (Volatile.Read(ref Accelerator.ActiveStreamCaptures) > 0)
+            if (!Accelerator.TryBeginCallForAllStreams())
                 return;
-            using var binding = Accelerator.BindScoped();
-            // Busy or not does not matter here, and an error of the work itself is reported
-            // by the next call that waits for it
-            _ = CudaGraphNativeMethods.StreamIsBusy(StreamPtr);
+            try
+            {
+                using var binding = Accelerator.BindScoped();
+                // Busy or not does not matter here, and an error of the work itself is
+                // reported by the next call that waits for it
+                _ = CudaGraphNativeMethods.StreamIsBusy(StreamPtr);
+            }
+            finally
+            {
+                Accelerator.EndCallForAllStreams();
+            }
+        }
+
+        /// <summary>
+        /// Held while the stream begins to record or joins a recording, while it is released,
+        /// and while another thread waits for it because all streams are waited for.
+        /// </summary>
+        private readonly object captureLock = new object();
+        private bool released;
+
+        /// <summary>
+        /// Waits for the work of this stream, unless it records or has been released.
+        /// </summary>
+        internal void SynchronizeUnlessRecording()
+        {
+            lock (captureLock)
+            {
+                if (released || StreamPtr != IntPtr.Zero &&
+                    CudaGraphNativeMethods.GetCaptureStatus(StreamPtr) != CudaStreamCaptureStatus.None)
+                {
+                    return;
+                }
+                CudaException.ThrowIfFailed(CurrentAPI.SynchronizeStream(StreamPtr));
+            }
         }
 
         /// <inheritdoc/>
@@ -260,20 +290,38 @@ namespace ILGPU.Runtime.Cuda
                     "dedicated stream created via accelerator.CreateStream().");
             }
             using var binding = Accelerator.BindScoped();
-            // Never the driver's own global mode: see CudaRecordingThread
-            CudaGraphNativeMethods.BeginCapture(
-                StreamPtr,
-                mode == CudaStreamCaptureMode.Global ? CudaStreamCaptureMode.ThreadLocal : mode);
+            // Before the driver knows of it: from here on nobody asks for all streams at once
+            Accelerator.BeginStreamCapture();
+            try
+            {
+                // Never the driver's own global mode: see CudaRecordingThread
+                lock (captureLock)
+                {
+                    CudaGraphNativeMethods.BeginCapture(
+                        StreamPtr,
+                        mode == CudaStreamCaptureMode.Global
+                            ? CudaStreamCaptureMode.ThreadLocal
+                            : mode);
+                }
+            }
+            catch
+            {
+                Interlocked.Decrement(ref Accelerator.ActiveStreamCaptures);
+                throw;
+            }
             Recorder = keepOperations ? new CudaGraphRecorder() : null;
             // While any stream captures, memory-pressure reclaim stands down: a cuMemFree (or cuMemAlloc)
             // of the capturing thread ends the process (see CudaRecordingThread).
             if (!_capturing)
             {
                 _capturing = true;
-                Interlocked.Increment(ref Accelerator.ActiveStreamCaptures);
                 // In relaxed mode the driver checks nothing, and neither does this
                 if (mode != CudaStreamCaptureMode.Relaxed)
                     _recordingThread = CudaRecordingThread.Begin();
+            }
+            else
+            {
+                Interlocked.Decrement(ref Accelerator.ActiveStreamCaptures); // counted already
             }
         }
 
@@ -440,7 +488,8 @@ namespace ILGPU.Runtime.Cuda
             // a wait uses the event's most recent record at the time of the call, so one event per waiting stream
             // serves every WaitFor on it
             CudaException.ThrowIfFailed(CurrentAPI.RecordEvent(_waitEvent, other.StreamPtr));
-            CudaGraphNativeMethods.StreamWaitEvent(StreamPtr, _waitEvent);
+            lock (captureLock)
+                CudaGraphNativeMethods.StreamWaitEvent(StreamPtr, _waitEvent);
             // Behind the wait this stream records into the same graph
             if (other.Recorder is { IsOpen: true } recorder)
                 Recorder = recorder;
@@ -471,6 +520,15 @@ namespace ILGPU.Runtime.Cuda
         /// </summary>
         protected override void DisposeAcceleratorObject(bool disposing)
         {
+            lock (captureLock)
+            {
+                Release(disposing);
+                released = true;
+            }
+        }
+
+        private void Release(bool disposing)
+        {
             if (_capturing)
             {
                 // Out of recording first, whatever has become of the graph
@@ -492,6 +550,13 @@ namespace ILGPU.Runtime.Cuda
             }
             if (!responsibleForHandle || streamPtr == IntPtr.Zero)
                 return;
+            // The driver goes on with its work. Who waits for the accelerator waits for it, too.
+            if (SupportsGraphCapture &&
+                CudaGraphNativeMethods.GetCaptureStatus(streamPtr) == CudaStreamCaptureStatus.None &&
+                CudaGraphNativeMethods.StreamIsBusy(streamPtr))
+            {
+                ((CudaAccelerator)Accelerator).KeepWorkOfReleasedStream(streamPtr);
+            }
 
             CudaException.VerifyDisposed(
                 disposing,

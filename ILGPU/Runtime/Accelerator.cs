@@ -687,6 +687,47 @@ namespace ILGPU.Runtime
         internal int ActiveStreamCaptures;
 
         /// <summary>
+        /// Calls under way that ask or wait for all streams at once. The driver refuses them
+        /// while a stream records, and the recording is lost, so neither begins during the
+        /// other.
+        /// </summary>
+        private int callsForAllStreams;
+
+        /// <summary>
+        /// Called before a call that concerns all streams.
+        /// </summary>
+        /// <returns>
+        /// False if a stream records: then do without. True:
+        /// <see cref="EndCallForAllStreams"/> has to follow.
+        /// </returns>
+        internal bool TryBeginCallForAllStreams()
+        {
+            Interlocked.Increment(ref callsForAllStreams);
+            if (Volatile.Read(ref ActiveStreamCaptures) == 0)
+                return true;
+            EndCallForAllStreams();
+            return false;
+        }
+
+        /// <summary>
+        /// Ends what <see cref="TryBeginCallForAllStreams"/> began.
+        /// </summary>
+        internal void EndCallForAllStreams() =>
+            Interlocked.Decrement(ref callsForAllStreams);
+
+        /// <summary>
+        /// Called before a stream begins to record: waits for the calls that concern all
+        /// streams. No new one begins from here on.
+        /// </summary>
+        internal void BeginStreamCapture()
+        {
+            Interlocked.Increment(ref ActiveStreamCaptures);
+            var wait = new SpinWait();
+            while (Volatile.Read(ref callsForAllStreams) != 0)
+                wait.SpinOnce();
+        }
+
+        /// <summary>
         /// Free device memory to keep in reserve when reclaimers are registered, or null for
         /// <see cref="MemoryPressure.DefaultHeadroomBytes"/> (capped at 5% of the device's memory).
         /// </summary>

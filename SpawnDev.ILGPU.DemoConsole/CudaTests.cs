@@ -494,6 +494,66 @@ public class CudaTests : BackendTestBase
         await Task.CompletedTask;
     });
 
+    // accelerator.Synchronize() of another thread is refused by the driver during a recording, which is lost with it. ILGPU waits for the streams one by
+    // one then: it has to be a wait for all of them, one that was disposed with its work under way, too.
+    [TestMethod]
+    public async Task CudaGraph_WaitingForTheAccelerator_DuringARecording_WaitsForAll() => await RunTest(async accelerator =>
+    {
+        if (!CudaStream.SupportsGraphCapture)
+            throw new UnsupportedTestException("The CUDA driver has no graph API");
+        const int length = 1000, iterations = 1 << 25;
+        using var data = accelerator.Allocate1D<int>(length);
+        using var kept = accelerator.Allocate1D<int>(1);
+        using var released = accelerator.Allocate1D<int>(1);
+        using var stream = (CudaStream)accelerator.CreateStream();
+        using var own = accelerator.CreateStream();
+        var kernel = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>>(FlushAddKernel);
+        var spin = accelerator.LoadAutoGroupedKernel<Index1D, ArrayView<int>, int>(SpinKernel);
+        kernel(stream, (Index1D)length, data.View);
+        spin(own, 1, kept.View, 1);
+        accelerator.Synchronize();
+        int expected = 0;
+        for (int n = 0; n < iterations; n++) expected = (expected ^ n) * 16777619 + 1;
+        foreach (bool disposed in new[] { false, true })
+        {
+            var buffer = disposed ? released : kept;
+            data.MemSetToZero(); buffer.MemSetToZero();
+            accelerator.Synchronize();
+            int got = 0, before = 0;
+            Exception? failed = null;
+            stream.BeginCapture();
+            kernel(stream, (Index1D)length, data.View);
+            var other = new Thread(() =>
+            {
+                try
+                {
+                    var worker = disposed ? accelerator.CreateStream() : own;
+                    spin(worker, 1, buffer.View, iterations);
+                    worker.Flush();
+                    if (disposed) worker.Dispose();
+                    before = buffer.GetAsArray1D()[0];      // on the default stream, which does not wait for others
+                    accelerator.Synchronize();
+                    got = buffer.GetAsArray1D()[0];
+                }
+                catch (Exception e) { failed = e; }
+            });
+            other.Start();
+            other.Join();
+            kernel(stream, (Index1D)length, data.View);
+            string where = disposed ? "a stream that was disposed" : "a stream";
+            if (failed != null) throw new Exception($"{where}: {failed.Message}", failed);
+            using var graph = stream.EndCapture();      // throws when the graph is invalid
+            if (got != expected) throw new Exception($"{where}: {got} behind the wait, expected {expected}: it did not wait for its work");
+            if (before == expected) throw new Exception($"{where}: the work was done before the wait: nothing was tested");
+            using var exec = graph.Instantiate();
+            exec.Launch(stream);
+            stream.Synchronize();
+            var recorded = data.GetAsArray1D();
+            for (int i = 0; i < length; i++) if (recorded[i] != 2 * (i + 1)) throw new Exception($"{where}: element {i} = {recorded[i]}, expected {2 * (i + 1)}");
+        }
+        await Task.CompletedTask;
+    });
+
     // What the driver ends the process for is an error on the recording thread, the recording goes on, and what is disposed meanwhile is released later.
     [TestMethod]
     public async Task CudaGraph_TheRecordingThread_GetsAnErrorInsteadOfACrash() => await RunTest(async accelerator =>

@@ -83,6 +83,42 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             for (int i = 0; i < got.Length; i++) if (got[i] != 2 * (i + 1)) throw new Exception($"element {i} = {got[i]}, expected {2 * (i + 1)}");
         });
 
+        // Which objects does a step create, while others use the same accelerator? (ILGPU.ML asks before it records a step.)
+        [TestMethod]
+        public async Task WatchNewObjects_CountsThoseOfItsFlow() => await RunTest(async accelerator =>
+        {
+            var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var before = accelerator.Allocate1D<int>(16);
+            async Task Beside() { await begin.Task; for (int i = 0; i < 20; i++) { using var other = accelerator.Allocate1D<int>(16); await Task.Yield(); } }
+            var beside = Beside();      // started before the watch: another flow
+            void Check(string where, AcceleratorObjectWatch watch, int created, int live)
+            {
+                if (watch.NumberCreated != created || watch.GetLiveObjects().Length != live)
+                    throw new Exception($"{where}: {watch.NumberCreated} created and {watch.GetLiveObjects().Length} in use, expected {created} and {live}");
+            }
+            var watch = accelerator.WatchNewObjects();
+            Check("a new watch", watch, 0, 0);
+            begin.SetResult();
+            using var one = accelerator.Allocate1D<int>(16);
+            await Task.Yield();
+            int first = watch.NumberCreated;        // (a buffer may be more than one object)
+            if (first < 1) throw new Exception("a buffer was not counted");
+            var two = accelerator.Allocate1D<int>(16);
+            using (var inner = accelerator.WatchNewObjects())
+            {
+                using var three = accelerator.Allocate1D<int>(16);
+                Check("the watch in the watch", inner, first, first);
+                Check("the outer watch", watch, 3 * first, 3 * first);
+            }
+            two.Dispose();
+            await beside;
+            Check("two of three disposed", watch, 3 * first, first);
+            watch.Dispose();
+            using var after = accelerator.Allocate1D<int>(16);
+            Check("a closed watch", watch, 3 * first, first);
+            if (!watch.GetLiveObjects().All(it => ReferenceEquals(it, one.Buffer) || ReferenceEquals(it, one))) throw new Exception("not the buffer that is in use");
+        });
+
         static void DefaultStreamFlowKernel(Index1D i, ArrayView<int> data) => data[i] += i + 1;
     }
 }
