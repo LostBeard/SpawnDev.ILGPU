@@ -45,6 +45,44 @@
         // (binding, buffer id, offset, size) -> GPUBindGroup, in two generations of up to BG_GEN_MAX (see there), so a
         // workload whose buffers churn costs a bounded amount of memory. bgHits/bgMisses are cumulative counters.
         _bindGroups: new WeakMap(),
+        bgGenMax: BG_GEN_MAX,   // (tests make it small)
+        // buffer -> Set of the cached entries { group, key, cache, buffers } that name it. WebKit keeps the memory of a destroyed
+        // buffer for as long as a bind group refers to it (Lore, Safari 26.4, 2026-12-30: SD-Turbo's page ended at 3.8 GB), so
+        // a buffer that is destroyed takes its groups out of the cache. They could never be used again anyway.
+        _groupsOf: new WeakMap(),
+        bgReleased: 0,          // groups dropped because one of their buffers was destroyed (diagnostic counter)
+        _keepGroup(cache, key, group, buffers) {
+            const entry = { group, key, cache, buffers };
+            cache.cur.set(key, entry);
+            for (const b of buffers) {
+                const s = api._groupsOf.get(b);
+                if (s === undefined) api._groupsOf.set(b, new Set([entry])); else s.add(entry);
+            }
+        },
+        _forgetGroup(entry) {
+            for (const b of entry.buffers) { const s = api._groupsOf.get(b); if (s !== undefined) { s.delete(entry); if (s.size === 0) api._groupsOf.delete(b); } }
+        },
+        _releaseGroupsOf(buffer) {
+            const entries = api._groupsOf.get(buffer);
+            if (entries === undefined) return;
+            for (const e of Array.from(entries)) { e.cache.cur.delete(e.key); e.cache.prev.delete(e.key); api._forgetGroup(e); api.bgReleased++; }
+        },
+        // A new generation. What was not used during the last one goes, and must not stay in the sets of buffers that live on.
+        _turnGroups(cache) {
+            for (const [key, e] of cache.prev) if (cache.cur.get(key) !== e) api._forgetGroup(e);
+            cache.prev = cache.cur; cache.cur = new Map(); api.bgDrops++;
+        },
+        // How many groups the device's cache holds, and how many of them name the buffer (tests).
+        cachedGroups(device) { const c = api._bindGroups.get(device); return c === undefined ? 0 : new Set([...c.cur.values(), ...c.prev.values()]).size; },
+        cachedGroupsOf(buffer) { return api._groupsOf.get(buffer)?.size ?? 0; },
+        // Wraps GPUBuffer.destroy, once. Before hookQueue wraps it: a destroy that waits behind queued work then drops the
+        // groups when it runs, and not before that work has put them into the cache again.
+        _hookDestroy() {
+            if (api._destroyHooked || typeof GPUBuffer === 'undefined') return;
+            api._destroyHooked = true;
+            const proto = GPUBuffer.prototype, destroy = proto.destroy;
+            proto.destroy = function () { api._releaseGroupsOf(this); return destroy.call(this); };
+        },
         _ts: new WeakMap(),   // device -> GPU timestamp state of timed eager dispatches (tsFinish / drainTimestamps)
         bgHits: 0,
         bgMisses: 0,
@@ -212,6 +250,7 @@
                     });
                 };
             }
+            api._hookDestroy();
             if (!api._bufferHooked && typeof GPUBuffer !== 'undefined') {
                 api._bufferHooked = true;
                 const proto = GPUBuffer.prototype, mapAsync = proto.mapAsync, destroy = proto.destroy;
@@ -294,7 +333,7 @@
         // WebGPUBackend.BatchSinglePass -> submitBatch (see there). Set from C# when the switch changes.
         setSinglePass(v) { api.singlePass = !!v; return 0; },
         // WebGPUBackend.BatchBindGroupReuse -> submitBatch's bind-group cache. Turning it off drops every cached group.
-        setBindGroupReuse(v) { api.bindGroupReuse = !!v; if (!api.bindGroupReuse) api._bindGroups = new WeakMap(); return 0; },
+        setBindGroupReuse(v) { api.bindGroupReuse = !!v; if (!api.bindGroupReuse) { api._bindGroups = new WeakMap(); api._groupsOf = new WeakMap(); } return 0; },
         // DIAGNOSTIC ABLATION (WebGPUBackend.DiagSubmitAblation; results are garbage while set): 2 = skip createBindGroup
         // + the dispatch encode, 3 = return without doing anything. (A "skip only the scalar writes" mode ran every
         // kernel on stale loop bounds and HUNG the GPU - DXGI_ERROR_DEVICE_HUNG; 2 vs 3 measures the writes safely.)
@@ -643,8 +682,8 @@
             let bgCache = null;
             if (api.bindGroupReuse !== false) {
                 bgCache = api._bindGroups.get(device);
-                if (!bgCache) { bgCache = { cur: new Map(), prev: new Map() }; api._bindGroups.set(device, bgCache); api.bgDrops++; }
-                else if (bgCache.cur.size > BG_GEN_MAX) { bgCache.prev = bgCache.cur; bgCache.cur = new Map(); api.bgDrops++; }
+                if (!bgCache) { api._hookDestroy(); bgCache = { cur: new Map(), prev: new Map() }; api._bindGroups.set(device, bgCache); api.bgDrops++; }
+                else if (bgCache.cur.size > api.bgGenMax) api._turnGroups(bgCache);
             }
             const single = api.singlePass !== false;
             // GPU TIMESTAMPS (WebGPUBackend.EnableDispatchTimestamps, header [14]): every dispatch gets its OWN pass with
@@ -680,11 +719,12 @@
                         // steady UNet calls: 119-926 createBindGroup per call, Lore 2026-12-11)
                         key = '' + api._objKey(obj(rec[i + 2], 'bind group layout', i));
                         for (let j = j0; j < jEnd; j += 4) key += ',' + rec[j] + ',' + api._objKey(obj(rec[j + 1], 'buffer', i)) + ',' + rec[j + 2] + ',' + rec[j + 3];
-                        bindGroup = bgCache.cur.get(key);
-                        if (bindGroup === undefined) {
-                            bindGroup = bgCache.prev.get(key);
-                            if (bindGroup !== undefined) bgCache.cur.set(key, bindGroup);
+                        let kept = bgCache.cur.get(key);
+                        if (kept === undefined) {
+                            kept = bgCache.prev.get(key);
+                            if (kept !== undefined) bgCache.cur.set(key, kept);
                         }
+                        if (kept !== undefined) bindGroup = kept.group;
                     }
                     if (bindGroup === undefined) {
                         const entries = new Array(ne);
@@ -692,7 +732,7 @@
                             entries[e] = { binding: rec[j], resource: { buffer: obj(rec[j + 1], 'buffer', i), offset: rec[j + 2], size: rec[j + 3] } };
                         bindGroup = device.createBindGroup({ layout: obj(rec[i + 2], 'bind group layout', i), entries });
                         if (bgCache !== null) {
-                            bgCache.cur.set(key, bindGroup); api.bgMisses++; api.bgLastKey = key;
+                            api._keepGroup(bgCache, key, bindGroup, entries.map(e => e.resource.buffer)); api.bgMisses++; api.bgLastKey = key;
                             if (api.bgTrace === true && api.bgMissKeys.length < 20000)   // diagnostics: every miss, with its record's raw ids
                                 api.bgMissKeys.push(key + '  ids:' + Array.prototype.slice.call(rec, i + 1, jEnd).join(','));
                         }

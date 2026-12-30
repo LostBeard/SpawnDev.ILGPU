@@ -3,6 +3,8 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## Next
 
+- **WebGPU: a buffer that is destroyed takes its bind groups along.** Safari keeps the memory of a destroyed buffer while a bind group refers to it, and the batch's cache kept up to 16,384 of them, so a run that destroys buffers could
+  grow until the page ended. Test `BindGroupCache_ADestroyedBuffer_TakesItsGroupsAlong`.
 - **Fixed (CUDA): recording a graph could end the process.** With `CudaStreamCaptureMode.Global` the driver ends the process with an access violation when any thread, on any accelerator, allocates, frees, waits or page-locks meanwhile:
   a chat that recorded its step and a training beside it. `Global` is now the same as `ThreadLocal`, with which other threads can do all of that, and the graph is the same. On the recording thread itself these calls throw an
   `InvalidOperationException` now instead of ending the process, and what it disposes is released after the recording. Only the thread that began a recording can end it. Tests `CudaGraph_OtherThreadsWork_DuringARecording` and
