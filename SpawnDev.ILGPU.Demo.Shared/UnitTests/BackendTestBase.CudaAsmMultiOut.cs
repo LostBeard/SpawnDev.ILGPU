@@ -99,5 +99,115 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                     throw new Exception($"loop-carried emit outputs wrong at [{i}]: expected {acc},{last} got {got[i * 2]},{got[i * 2 + 1]}");
             }
         });
+
+        // A variable that a statement writes AND that the program assigns itself (2026-12-30, found by Tuvok). It lives in a
+        // register; its own assignments were dropped, and a read before the statement in the code read memory nobody had written.
+
+        // the statement runs only for some threads: the others keep the first value
+        static void CudaAsmVariableKeptKernel(Index1D i, ArrayView<uint> a, ArrayView<uint> o)
+        {
+            uint x = 5u;
+            if ((a[i] & 1u) == 0u) CudaAsm.Emit("add.u32 %0, %1, 100;", out x, a[i]);
+            o[i] = x;
+        }
+
+        // assigned after the statement, only for some threads
+        static void CudaAsmVariableChangedKernel(Index1D i, ArrayView<uint> a, ArrayView<uint> o)
+        {
+            CudaAsm.Emit("add.u32 %0, %1, 100;", out uint x, a[i]);
+            if ((a[i] & 2u) != 0u) x = x * 3u + 1u;
+            o[i] = x;
+        }
+
+        // carried through a loop, and the statement, which reads and writes it, runs only in some rounds
+        static void CudaAsmVariableLoopKernel(Index1D i, ArrayView<uint> a, ArrayView<uint> o)
+        {
+            uint x = 7u;
+            for (uint k = 0; k < (a[i] & 15u) + 1u; k++)
+            {
+                uint before = x;
+                if (((a[i] + k) & 1u) == 0u) CudaAsm.Emit("mad.lo.u32 %0, %1, 3, %2;", out x, x, k);
+                else x = before + 11u;
+            }
+            o[i] = x;
+        }
+
+        // two statements write one variable
+        static void CudaAsmVariableTwiceKernel(Index1D i, ArrayView<uint> a, ArrayView<uint> o)
+        {
+            CudaAsm.Emit("add.u32 %0, %1, 1;", out uint x, a[i]);
+            uint first = x;
+            CudaAsm.Emit("mul.lo.u32 %0, %1, 7;", out x, x);
+            o[i] = x ^ (first << 3);
+        }
+
+        // small types: their registers are wider than they are
+        static void CudaAsmVariableSmallKernel(Index1D i, ArrayView<uint> a, ArrayView<uint> o)
+        {
+            byte b = (byte)(a[i] + 250u);
+            if ((a[i] & 1u) == 0u) CudaAsm.Emit("mov.b16 %0, 9;", out b);
+            global::ILGPU.Half h = (global::ILGPU.Half)(float)(a[i] & 255u);
+            if ((a[i] & 2u) == 0u) CudaAsm.Emit("mov.b16 %0, 0x3C00;", out h);
+            BFloat16 f = (BFloat16)(1f + (a[i] & 1023u) * 0.0009765625f);
+            if ((a[i] & 4u) == 0u) CudaAsm.Emit("mov.f32 %0, 0f40000000;", out f);
+            o[i] = b + (uint)(float)h * 1000u + ((uint)((float)f * 1024f) << 18);
+        }
+
+        static uint CudaAsmVariableWant(int kernel, uint a)
+        {
+            unchecked
+            {
+                uint x;
+                switch (kernel)
+                {
+                    case 0: return (a & 1u) == 0u ? a + 100u : 5u;
+                    case 1: x = a + 100u; return (a & 2u) != 0u ? x * 3u + 1u : x;
+                    case 2:
+                        x = 7u;
+                        for (uint k = 0; k < (a & 15u) + 1u; k++) x = ((a + k) & 1u) == 0u ? x * 3u + k : x + 11u;
+                        return x;
+                    case 3: return ((a + 1u) * 7u) ^ ((a + 1u) << 3);
+                    default:
+                        byte b = (a & 1u) == 0u ? (byte)9 : (byte)(a + 250u);
+                        uint h = (a & 2u) == 0u ? 1u : a & 255u;
+                        float f = (a & 4u) == 0u ? 2f : (float)(BFloat16)(1f + (a & 1023u) * 0.0009765625f);
+                        return b + h * 1000u + ((uint)(f * 1024f) << 18);
+                }
+            }
+        }
+
+        [TestMethod]
+        public async Task CudaAsm_AVariableOfAStatement_KeepsItsOwnAssignments() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not CudaAccelerator cuda)
+                throw new UnsupportedTestException($"{accelerator.AcceleratorType}: inline PTX is CUDA-only");
+            const int n = 4096;
+            var a = new uint[n];
+            for (int i = 0; i < n; i++) a[i] = (uint)(i * 40503u + 7);
+            using var ab = accelerator.Allocate1D(a);
+            using var ob = accelerator.Allocate1D<uint>(n);
+            var wrong = new System.Collections.Generic.List<string>();
+            var kernels = new Action<Index1D, ArrayView<uint>, ArrayView<uint>>[]
+                { CudaAsmVariableKeptKernel, CudaAsmVariableChangedKernel, CudaAsmVariableLoopKernel, CudaAsmVariableTwiceKernel, CudaAsmVariableSmallKernel };
+            for (int k = 0; k < kernels.Length; k++)
+            {
+                var name = kernels[k].Method.Name;
+                try
+                {
+                    accelerator.LoadAutoGroupedStreamKernel(kernels[k])((Index1D)n, ab.View, ob.View);
+                    await accelerator.SynchronizeAsync();
+                    var got = await ob.CopyToHostAsync<uint>();
+                    int bad = 0, at = -1;
+                    for (int i = 0; i < n; i++) if (got[i] != CudaAsmVariableWant(k, a[i])) { bad++; if (at < 0) at = i; }
+                    if (bad > 0) wrong.Add($"{name}: {bad} of {n} wrong, first for {a[at]}: {got[at]}, want {CudaAsmVariableWant(k, a[at])}");
+                    // the variable lives in a register, whatever writes it
+                    var ptx = ((global::ILGPU.Backends.PTX.PTXCompiledKernel)cuda.Backend.Compile(
+                        EntryPointDescription.FromImplicitlyGroupedKernel(kernels[k].Method), default)).PTXAssembly;
+                    if (ptx.Contains("st.local") || ptx.Contains("ld.local")) wrong.Add($"{name}: the variable is in local memory");
+                }
+                catch (Exception e) { wrong.Add($"{name}: {e.GetType().Name} {e.Message.Split('\n')[0]}"); }
+            }
+            if (wrong.Count > 0) throw new Exception(string.Join("; ", wrong));
+        });
     }
 }

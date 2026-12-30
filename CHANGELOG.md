@@ -3,6 +3,8 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## Next
 
+- **Fixed (CUDA): a variable that `CudaAsm.Emit(..., out x)` writes lost the values the kernel assigns to it itself.** `float x = 0; if (p) CudaAsm.Emit(..., out x);` and `CudaAsm.Emit(..., out x); x = x + 1;` gave wrong
+  results without an error. An output into a new name that nothing else assigns was right. Several statements can write one variable now without a detour through memory. Test `CudaAsm_AVariableOfAStatement_KeepsItsOwnAssignments`.
 - **WebGPU: a buffer that is destroyed takes its bind groups along.** Safari keeps the memory of a destroyed buffer while a bind group refers to it, and the batch's cache kept up to 16,384 of them, so a run that destroys buffers could
   grow until the page ended. Test `BindGroupCache_ADestroyedBuffer_TakesItsGroupsAlong`.
 - **Fixed (CUDA): recording a graph could end the process.** With `CudaStreamCaptureMode.Global` the driver ends the process with an access violation when any thread, on any accelerator, allocates, frees, waits or page-locks meanwhile:

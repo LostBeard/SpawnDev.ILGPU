@@ -1505,13 +1505,10 @@ namespace ILGPU.Backends.PTX
         /// <summary cref="IBackendCodeGenerator.GenerateCode(Load)"/>
         public void GenerateCode(Load load)
         {
-            if (load.Source.Resolve() is Alloca promoted &&
-                emitOutputRegisters.TryGetValue(promoted, out var promotedRegister))
+            if (load.Source.Resolve() is Alloca emitVariable && IsEmitVariable(emitVariable))
             {
-                // The alloca was an inline-PTX output kept in a register: copy it (a move keeps the
-                // loaded value stable if a later emit rewrites the register).
-                var copy = AllocateHardware(load);
-                Move(promotedRegister, copy);
+                // A copy keeps the loaded value when the variable is written again.
+                MoveEmitVariable(GetEmitVariable(emitVariable), AllocateHardware(load));
                 return;
             }
             var address = LoadHardware(load.Source);
@@ -1726,8 +1723,13 @@ namespace ILGPU.Backends.PTX
         /// <summary cref="IBackendCodeGenerator.GenerateCode(Store)"/>
         public void GenerateCode(Store store)
         {
-            if (store.Target.Resolve() is Alloca promotedTarget && IsPromotableEmitOutput(promotedTarget))
-                return;   // initialiser of an inline-PTX output that is kept in a register (see emitOutputRegisters)
+            if (store.Target.Resolve() is Alloca emitVariable && IsEmitVariable(emitVariable))
+            {
+                MoveEmitVariable(
+                    EnsureHardwareRegister(LoadPrimitive(store.Value)),
+                    GetEmitVariable(emitVariable));
+                return;
+            }
             var address = LoadHardware(store.Target);
             var targetType = store.Target.Type.AsNotNullCast<PointerType>();
             var value = Load(store.Value);
@@ -2598,53 +2600,77 @@ namespace ILGPU.Backends.PTX
             writeToOutput.Assert(false);
 
         /// <summary>
-        /// Registers that hold the output operands of inline PTX statements whose address is
-        /// never used for anything else: <c>CudaAsm.Emit(asm, out float d0, ...)</c> declares
-        /// <c>d0</c> as an address-taken local, which becomes an alloca in local memory, so every
-        /// output was stored to local memory right after the statement and loaded back by the
-        /// next use (a register-tiled tensor-core GEMM spent more instructions on that traffic
-        /// than on the MMAs). An output alloca that is used ONLY as an output of one emit and as the
-        /// source of loads is kept in the register the statement wrote instead; its loads become
-        /// register moves.
+        /// The registers of the variables that inline PTX statements write:
+        /// <c>CudaAsm.Emit(asm, out float d0, ...)</c> declares <c>d0</c> as an address-taken local, which
+        /// becomes an alloca in local memory, so every output was stored to local memory right after the
+        /// statement and loaded back by the next use (a register-tiled tensor-core GEMM spent more
+        /// instructions on that traffic than on the MMAs). Such a variable is ONE register for the whole
+        /// function instead: statements and stores write it, loads copy it. A PTX register may be written
+        /// any number of times, so it behaves as the memory did, in any order of the blocks.
         /// </summary>
-        private readonly System.Collections.Generic.Dictionary<Alloca, HardwareRegister> emitOutputRegisters = new();
+        private readonly System.Collections.Generic.Dictionary<Alloca, HardwareRegister> emitVariables = new();
 
-        private readonly System.Collections.Generic.Dictionary<Alloca, bool> emitOutputPromotable = new();
+        private readonly System.Collections.Generic.Dictionary<Alloca, bool> isEmitVariable = new();
 
         /// <summary>
-        /// True when <paramref name="alloca"/> exists only to receive ONE inline-PTX output: its uses are that
-        /// emit (as an output operand), loads of it, and the stores the frontend inserts to zero-initialise an
-        /// <c>out</c> local (never read: C# definite assignment guarantees the emit writes it first).
+        /// True when <paramref name="alloca"/> is a scalar variable that inline PTX statements write (at most
+        /// one output of each) and that is otherwise only loaded and stored, so its address goes nowhere.
         /// </summary>
-        private bool IsPromotableEmitOutput(Alloca alloca)
+        private bool IsEmitVariable(Alloca alloca)
         {
-            if (emitOutputPromotable.TryGetValue(alloca, out var known))
+            if (isEmitVariable.TryGetValue(alloca, out var known))
                 return known;
             bool result = alloca.AddressSpace == MemoryAddressSpace.Local &&
-                alloca.AllocaType is PrimitiveType && alloca.IsSimpleAllocation;
-            int emitUses = 0;
+                alloca.AllocaType is PrimitiveType && alloca.IsSimpleAllocation &&
+                // several of these share one byte of memory
+                alloca.AllocaType.BasicValueType != BasicValueType.Float4E2M1 &&
+                alloca.AllocaType.BasicValueType != BasicValueType.QInt4;
+            System.Collections.Generic.HashSet<Value>? writers = null;
             if (result)
             {
                 foreach (var use in alloca.Uses)
                 {
                     var user = use.Resolve();
                     if (user is LanguageEmitValue le && !le.UsingRefParams &&
-                        le.LanguageKind == LanguageKind.PTX && le.IsOutputArgument(use.Index))
-                        emitUses++;
-                    else if (user is Load load && ReferenceEquals(load.Source.Resolve(), alloca))
+                        le.LanguageKind == LanguageKind.PTX && le.IsOutputArgument(use.Index) &&
+                        (writers ??= new()).Add(le))
                         continue;
-                    else if (user is Store store && ReferenceEquals(store.Target.Resolve(), alloca))
+                    if (user is Load load && ReferenceEquals(load.Source.Resolve(), alloca))
                         continue;
-                    else
-                    {
-                        result = false;
-                        break;
-                    }
+                    if (user is Store store && ReferenceEquals(store.Target.Resolve(), alloca) &&
+                        !ReferenceEquals(store.Value.Resolve(), alloca))
+                        continue;
+                    result = false;
+                    break;
                 }
             }
-            result &= emitUses == 1;
-            emitOutputPromotable[alloca] = result;
+            result &= writers != null;
+            isEmitVariable[alloca] = result;
             return result;
+        }
+
+        /// <summary>
+        /// Returns the register of a variable (see <see cref="IsEmitVariable"/>), whichever of its uses comes first.
+        /// </summary>
+        private HardwareRegister GetEmitVariable(Alloca alloca)
+        {
+            if (!emitVariables.TryGetValue(alloca, out var register))
+            {
+                register = AllocateRegister(ResolveRegisterDescription(alloca.AllocaType));
+                emitVariables.Add(alloca, register);
+            }
+            return register;
+        }
+
+        /// <summary>
+        /// Moves with the type a move can have: there is none for 8 bits and none for <c>f16</c>.
+        /// </summary>
+        private void MoveEmitVariable(HardwareRegister source, HardwareRegister target)
+        {
+            using var command = BeginMove();
+            command.AppendRegisterMovementSuffix(target.BasicValueType);
+            command.AppendArgument(target);
+            command.AppendArgument(source);
         }
 
         /// <summary cref="IBackendCodeGenerator.GenerateCode(LanguageEmitValue)"/>
@@ -2684,12 +2710,14 @@ namespace ILGPU.Backends.PTX
                 }
                 else
                 {
-                    // If there is an output, allocate a new register to store the value.
+                    // An output goes into the register of its variable, or into a new one to store.
                     registers.Add(
-                        emit.IsOutputArgument(argumentIdx)
-                        ? AllocateRegister(ResolveRegisterDescription(
-                            argument.Type.AsNotNullCast<PointerType>().ElementType))
-                        : LoadPrimitive(argument));
+                        !emit.IsOutputArgument(argumentIdx)
+                        ? LoadPrimitive(argument)
+                        : argument.Resolve() is Alloca variable && IsEmitVariable(variable)
+                        ? GetEmitVariable(variable)
+                        : AllocateRegister(ResolveRegisterDescription(
+                            argument.Type.AsNotNullCast<PointerType>().ElementType)));
                 }
             }
 
@@ -2718,14 +2746,8 @@ namespace ILGPU.Backends.PTX
                 {
                     var outputArgument = emit.Nodes[argumentIdx];
                     if (!emit.UsingRefParams &&
-                        registers[argumentIdx] is HardwareRegister outputRegister &&
-                        outputArgument.Resolve() is Alloca outputAlloca &&
-                        IsPromotableEmitOutput(outputAlloca))
-                    {
-                        // Keep the value in the register the statement wrote (see emitOutputRegisters)
-                        emitOutputRegisters[(Alloca)outputArgument.Resolve()] = outputRegister;
-                        continue;
-                    }
+                        outputArgument.Resolve() is Alloca variable && IsEmitVariable(variable))
+                        continue;   // the statement wrote the variable itself
                     var address = LoadHardware(outputArgument);
                     var targetType = outputArgument.Type.AsNotNullCast<PointerType>();
                     var newValue = registers[argumentIdx];
