@@ -164,7 +164,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
         /// <summary>
         /// On Apple's graphics the texts are searched without vectors, because the WebAssembly compiler of Safari 26 can break those
-        /// (<see cref="ShaderText.PlainSearch"/>). Both searches find the same, and every test of this file passes with either.
+        /// (<see cref="ShaderText.PlainSearch"/>). Both searches find the same, and the tests of this file pass with either.
         /// </summary>
         [TestMethod]
         public async Task ShaderText_PlainSearch_FindsTheSame()
@@ -192,10 +192,17 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 ShaderText.PlainSearch = true;
                 await ShaderText_LinesFromTheirParts();
                 await WgslModule_FillsInThePlaces();
-                await WgslStatements_MatchTheRegularExpressions();
+                StCompareRandomStatements();
                 await WgslFunctionBody_UnusedVariablesLetsAndConstants();
-                await ShaderText_SearchesMatchTheRegularExpressions();
+                StCompareRandomTexts();
             }
+            finally { ShaderText.PlainSearch = was; }
+        }
+
+        static void StBothSearches(Action check)
+        {
+            bool was = ShaderText.PlainSearch;
+            try { foreach (bool plain in new[] { false, true }) { ShaderText.PlainSearch = plain; check(); } }
             finally { ShaderText.PlainSearch = was; }
         }
 
@@ -251,6 +258,25 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task WgslStatements_MatchTheRegularExpressions() => await RunTest(async accelerator =>
         {
             await Task.CompletedTask;
+            StCompareRandomStatements();
+
+            // and what real kernels look like
+            if (accelerator.AcceleratorType != AcceleratorType.WebGPU) return;
+            var texts = new List<string>();
+            Action<string, string, WGSLEntry> handler = (_, wgsl, _) => texts.Add(wgsl);
+            WebGPUBackend.OnShaderCompiled += handler;
+            try
+            {
+                accelerator.CreateRadixSort<double, Stride1D.Dense, DescendingDouble>();
+                accelerator.CreateScan<int, Stride1D.Dense, Stride1D.Dense, MaxInt32>(ScanKind.Exclusive);
+            }
+            finally { WebGPUBackend.OnShaderCompiled -= handler; }
+            if (texts.Count == 0) throw new Exception("no shader was compiled");
+            foreach (var text in texts) StBothSearches(() => StCompareStatements("a shader", text));
+        });
+
+        static void StCompareRandomStatements()
+        {
             var random = new Random(7);
             string One(params string[] of) => of[random.Next(of.Length)];
             string Name() => One("v_1", "v_1", "v_12", "v_5", "v_305", "v_12_f0", "v_3_", "v_7abc", "v_", "v_x1", "xv_1", "param1", "_k_0");
@@ -272,21 +298,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 var text = string.Concat(Enumerable.Range(0, random.Next(1, 12)).Select(_ => Line()));
                 StCompareStatements($"text {round}", random.Next(4) == 0 ? text.TrimEnd() : text);
             }
-
-            // and what real kernels look like
-            if (accelerator.AcceleratorType != AcceleratorType.WebGPU) return;
-            var texts = new List<string>();
-            Action<string, string, WGSLEntry> handler = (_, wgsl, _) => texts.Add(wgsl);
-            WebGPUBackend.OnShaderCompiled += handler;
-            try
-            {
-                accelerator.CreateRadixSort<double, Stride1D.Dense, DescendingDouble>();
-                accelerator.CreateScan<int, Stride1D.Dense, Stride1D.Dense, MaxInt32>(ScanKind.Exclusive);
-            }
-            finally { WebGPUBackend.OnShaderCompiled -= handler; }
-            if (texts.Count == 0) throw new Exception("no shader was compiled");
-            foreach (var text in texts) StCompareStatements("a shader", text);
-        });
+        }
 
         [TestMethod]
         public async Task WgslFunctionBody_UnusedVariablesLetsAndConstants() => await RunTest(async accelerator =>
@@ -377,19 +389,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         public async Task ShaderText_SearchesMatchTheRegularExpressions() => await RunTest(async accelerator =>
         {
             await Task.CompletedTask;
-            var parts = new[] { "v_", "v_12", "_", "_", "12", "7", "a", "B124", "AB7", "ABC8", "A", "L_5_3", "field_3", "struct_7", "struct_8_m0", "fn_Add_41", "1_2", "x1_2", "x_1a_2", "__3", "gr\u00F6\u00DFe_4", "\u00E4", "\u0663",
-                "shared_4", "shared_", "[", "]", "fn", "fn ", "(", ")", ":", " ", " ", " ", "\n", "\n", "//", "/*", "*/", "/", "*", "var<workgroup>", "var<workgroup> ", "1.5h", "0x1p3h", "0x1fh", "0x1p-3h", "switch", "each", "h", "f16", "vec2<f16>",
-                "subgroup", "subgroup", "subgroup_size", "subgroup_i", "subgroupAdd", "subgroupAdd(", "Shuffle", "_id", "_uf_if_", "_uf_if_12", "_uf_if_3", "_broadcast_temp_", "_broadcast_temp_i32",
-                "_scalar_params[", "_scalar_params[12]", "_scalar_params[3]", "_scalar_params[_ilgpu_oz]",
-                "let", "let ", "let v_12", "let v_12 = ", "let v_12 : f32 = ", "let v_12:", "v_12 =", ";", "; ", ";\n", " = ",
-                "_f16_to_f32", "e", "-3h", "2e-3h", "2e+", ".5h", "1h2", ".", "-", "+", ";", ",", "=", "0x", "p", "9" };
-            var random = new Random(5);
-            for (int round = 0; round < 3000; round++)
-            {
-                var sb = new StringBuilder();
-                for (int n = random.Next(1, 40); n > 0; n--) sb.Append(parts[random.Next(parts.Length)]);
-                StCompare($"text {round}", sb.ToString());
-            }
+            StCompareRandomTexts();
 
             // and real shaders, with other numbers in their names
             var texts = new List<string>();
@@ -412,9 +412,26 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             }
             foreach (var text in texts)
             {
-                StCompare("a shader", text);
+                StBothSearches(() => StCompare("a shader", text));
                 StCompare("a shader with other numbers", Regex.Replace(text, @"_(\d+)(?=_|\b)", m => "_" + (int.Parse(m.Groups[1].Value) * 7919L % 100003)));
             }
         });
+
+        static void StCompareRandomTexts()
+        {
+            var parts = new[] { "v_", "v_12", "_", "_", "12", "7", "a", "B124", "AB7", "ABC8", "A", "L_5_3", "field_3", "struct_7", "struct_8_m0", "fn_Add_41", "1_2", "x1_2", "x_1a_2", "__3", "gr\u00F6\u00DFe_4", "\u00E4", "\u0663",
+                "shared_4", "shared_", "[", "]", "fn", "fn ", "(", ")", ":", " ", " ", " ", "\n", "\n", "//", "/*", "*/", "/", "*", "var<workgroup>", "var<workgroup> ", "1.5h", "0x1p3h", "0x1fh", "0x1p-3h", "switch", "each", "h", "f16", "vec2<f16>",
+                "subgroup", "subgroup", "subgroup_size", "subgroup_i", "subgroupAdd", "subgroupAdd(", "Shuffle", "_id", "_uf_if_", "_uf_if_12", "_uf_if_3", "_broadcast_temp_", "_broadcast_temp_i32",
+                "_scalar_params[", "_scalar_params[12]", "_scalar_params[3]", "_scalar_params[_ilgpu_oz]",
+                "let", "let ", "let v_12", "let v_12 = ", "let v_12 : f32 = ", "let v_12:", "v_12 =", ";", "; ", ";\n", " = ",
+                "_f16_to_f32", "e", "-3h", "2e-3h", "2e+", ".5h", "1h2", ".", "-", "+", ";", ",", "=", "0x", "p", "9" };
+            var random = new Random(5);
+            for (int round = 0; round < 3000; round++)
+            {
+                var sb = new StringBuilder();
+                for (int n = random.Next(1, 40); n > 0; n--) sb.Append(parts[random.Next(parts.Length)]);
+                StCompare($"text {round}", sb.ToString());
+            }
+        }
     }
 }
