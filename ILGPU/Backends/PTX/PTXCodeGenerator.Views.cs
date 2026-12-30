@@ -136,8 +136,11 @@ namespace ILGPU.Backends.PTX
 
             // view[i + 3] is the element 3 behind view[i]: the address of view[i] is the same for its neighbours,
             // and a load or store adds a fixed distance by itself, where i + 3 needs an addition and an address each.
+            // Not for an address that goes elsewhere, such as into an instruction of CudaAsm: ptxas keeps the shared
+            // address in registers all the way there (ldmatrix from 62 places: 226 -> 255 registers, 17 % slower).
             long distance = 0;
             if (ReferenceEquals(effIndex, elementIndex) &&
+                IsOnlyLoadedOrStored(value) &&
                 IndexBeforeConstant(value.Offset, out long constant) is { } before)
             {
                 effIndex = LoadPrimitive(before);
@@ -195,6 +198,19 @@ namespace ILGPU.Backends.PTX
                 command.AppendArgument(targetAddressRegister);
                 command.AppendConstant(distance);
             }
+        }
+
+        /// <summary>Whether an address serves loads and stores alone, and is not stored itself.</summary>
+        private static bool IsOnlyLoadedOrStored(LoadElementAddress value)
+        {
+            foreach (var use in value.Uses)
+            {
+                var user = use.Resolve();
+                if (user is Load || user is Store store && store.Value.Resolve() != value)
+                    continue;
+                return false;
+            }
+            return true;
         }
 
         /// <summary>The furthest constant that is taken out of an index.</summary>
