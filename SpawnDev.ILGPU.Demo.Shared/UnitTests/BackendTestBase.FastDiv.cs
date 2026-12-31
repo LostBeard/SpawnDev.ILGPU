@@ -45,7 +45,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 double Off(float got, double exact)
                 {
                     float rounded = (float)exact;
-                    double off = Math.Abs(got - exact) / (Math.BitIncrement(Math.Abs(rounded)) - Math.Abs(rounded));
+                    double off = Math.Abs(got - exact) / ((double)MathF.BitIncrement(MathF.Abs(rounded)) - MathF.Abs(rounded));
                     if (!(off <= 4) && first == "") first = $"{a[i]:R} / {b[i]:R}: {got:R} instead of {rounded:R}";
                     return double.IsNaN(off) ? double.PositiveInfinity : off;
                 }
