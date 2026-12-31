@@ -290,24 +290,38 @@ namespace ILGPU.IR.Construction
             public void RemoveValue(TVariable var) => values.Remove(var);
 
             /// <summary>
-            /// Peeks a value recursively. This method only retrieves a value
-            /// from a predecessor but does not build any phi nodes.
+            /// Peeks a value: the first one found, depth first in the order of the
+            /// predecessors. This method only retrieves a value from a predecessor but
+            /// does not build any phi nodes. It does not recurse: a kernel with many
+            /// inlined calls has chains of thousands of blocks.
             /// </summary>
             /// <param name="var">The variable reference.</param>
             /// <param name="marker">The current marker to break cycles.</param>
             /// <returns></returns>
             private Value? PeekValue(TVariable var, int marker)
             {
-                if (!IsProcessed || !Mark(marker))
-                    return null;
-                if (values.TryGetValue(var, out Value? value))
-                    return value;
-                foreach (var predecessor in Block.Predecessors)
+                // Blocks still to visit, only needed once paths join
+                Stack<ValueContainer>? others = null;
+                ValueContainer? current = this;
+                while (current != null)
                 {
-                    var valueContainer = Parent[predecessor];
-                    Value? result;
-                    if ((result = valueContainer.PeekValue(var, marker)) != null)
-                        return result;
+                    ValueContainer? next = null;
+                    if (current.IsProcessed && current.Mark(marker))
+                    {
+                        if (current.values.TryGetValue(var, out Value? value))
+                            return value;
+                        var predecessors = current.Block.Predecessors;
+                        for (int i = predecessors.Length - 1; i > 0; --i)
+                        {
+                            others ??= new Stack<ValueContainer>();
+                            others.Push(Parent[predecessors[i]]);
+                        }
+                        if (predecessors.Length > 0)
+                            next = Parent[predecessors[0]];
+                    }
+                    if (next == null && others != null && others.Count > 0)
+                        next = others.Pop();
+                    current = next;
                 }
                 return null;
             }
@@ -332,8 +346,25 @@ namespace ILGPU.IR.Construction
                 Value value;
                 if (Block.Predecessors.Length == 1 && IsSealed)
                 {
-                    var valueContainer = Parent[Block.Predecessors[0]];
-                    value = valueContainer.GetValue(var, ref markerProvider);
+                    // Walk up the straight chain of blocks in a loop: a kernel with many
+                    // inlined calls has thousands of them in a row, and one nested call
+                    // per block ended the process with a stack overflow.
+                    var source = Parent[Block.Predecessors[0]];
+                    while (!source.values.ContainsKey(var) &&
+                        source.Block.Predecessors.Length == 1 &&
+                        source.IsSealed)
+                    {
+                        source = Parent[source.Block.Predecessors[0]];
+                    }
+                    value = source.GetValue(var, ref markerProvider);
+
+                    // Every block on the way knows the value from now on
+                    for (var container = Parent[Block.Predecessors[0]];
+                        container != source;
+                        container = Parent[container.Block.Predecessors[0]])
+                    {
+                        container.SetValue(var, value);
+                    }
                 }
                 else
                 {
