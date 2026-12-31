@@ -410,6 +410,7 @@ namespace ILGPU.Backends.OpenCL
                 statement.OpenParen();
             }
 
+            statement.AppendArgument();
             statement.AppendCast(arithmeticValue.ArithmeticBasicValueType);
             if (arithmeticValue.BasicValueType == BasicValueType.Float32)
                 statement.AppendConstant(1.0f);
