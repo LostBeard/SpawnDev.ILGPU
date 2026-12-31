@@ -44,6 +44,12 @@ namespace ILGPU.IR.Values
         /// overflow check is based on unsigned semantics.
         /// </summary>
         OverflowUnsigned = 3,
+
+        /// <summary>
+        /// A division or reciprocal as the hardware computes it, a few ulp off, where
+        /// it is correctly rounded otherwise (<see cref="IntrinsicMath.Fast.Div"/>).
+        /// </summary>
+        Approximate = 4,
     }
 
     /// <summary>
@@ -95,6 +101,12 @@ namespace ILGPU.IR.Values
         /// </summary>
         public bool IsUnsigned => (Flags & ArithmeticFlags.Unsigned) ==
             ArithmeticFlags.Unsigned;
+
+        /// <summary>
+        /// Returns true if the hardware's own precision is enough.
+        /// </summary>
+        public bool IsApproximate => (Flags & ArithmeticFlags.Approximate) ==
+            ArithmeticFlags.Approximate;
 
         /// <summary>
         /// Returns true if the operation works on integers.

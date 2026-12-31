@@ -395,6 +395,9 @@ namespace ILGPU.Backends.OpenCL
                 BinaryArithmeticKind.Div,
                 arithmeticValue.BasicValueType.IsFloat(),
                 out var isFunction);
+            if (arithmeticValue.IsApproximate &&
+                arithmeticValue.BasicValueType == BasicValueType.Float32)
+                (operation, isFunction) = ("native_divide", true);
             using var statement = codeGenerator.BeginStatement(target);
             statement.AppendCast(arithmeticValue.ArithmeticBasicValueType);
             if (isFunction)

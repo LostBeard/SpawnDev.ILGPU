@@ -9,6 +9,9 @@
 // Source License. See LICENSE.txt for details.
 // ---------------------------------------------------------------------------------------
 
+using ILGPU.Frontend.Intrinsic;
+using ILGPU.IR.Values;
+
 namespace ILGPU
 {
     partial class IntrinsicMath
@@ -39,6 +42,20 @@ namespace ILGPU
             /// <param name="x">The exponent.</param>
             /// <returns>An approximation of e^x.</returns>
             public static float Exp(float x) => CPUOnly.Exp2(x * Log2E);
+
+            /// <summary>
+            /// <paramref name="a"/> / <paramref name="b"/> as the hardware divides, where the plain <c>/</c> is correctly rounded
+            /// (some 30 operations in a browser): WGSL's and GLSL's own <c>/</c>, PTX div.approx, OpenCL native_divide, the plain
+            /// division on CPU, Velocity and Wasm.
+            /// Within 4 ulp for |b| and |a / b| between 2^-100 and 2^100. Outside, and for b = 0, infinities and NaN, the
+            /// result depends on the device.
+            /// Test: BackendTestBase.FastDiv_WithinBound (every lane).
+            /// </summary>
+            /// <param name="a">The dividend.</param>
+            /// <param name="b">The divisor.</param>
+            /// <returns>An approximation of a / b.</returns>
+            [MathIntrinsic(MathIntrinsicKind.Div, ArithmeticFlags.Approximate)]
+            public static float Div(float a, float b) => a / b;
         }
     }
 }

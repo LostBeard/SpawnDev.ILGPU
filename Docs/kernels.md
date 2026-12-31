@@ -537,6 +537,8 @@ Where the accurate versions cost too much, choose per call or per context:
 - **`IntrinsicMath.Fast.Exp(float x)`**: the hardware exp (`exp2(x * log2 e)`), within `4 + 1.25 |x|` ulp on every
   backend (test `FastExp_WithinBound`). For values that are normalized away, such as softmax and attention scores; in
   SpawnDev.ILGPU.ML's attention it is 2.6-2.8x faster on WebGPU than the accurate `MathF.Exp`.
+- **`IntrinsicMath.Fast.Div(float a, float b)`**: the hardware's division, within 4 ulp for `|b|` and `|a / b|` between 2^-100
+  and 2^100 (test `FastDiv_WithinBound`). A plain `/` is correctly rounded, which takes some 30 operations on WebGPU and WebGL.
 - **`MathMode.Fast`** (context builder): every math function uses the backend's own instructions (approximate on
   WebGPU, WebGL and driver-only CUDA). `MathCost_Report` prints ns per call for both modes on each lane.
 

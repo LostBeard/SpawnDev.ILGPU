@@ -4268,7 +4268,7 @@ namespace SpawnDev.ILGPU.WebGL.Backend
                 return;
             }
 
-            if (value.Kind == BinaryArithmeticKind.Div && resultGlslType == "float" && CorrectlyRoundedF32
+            if (value.Kind == BinaryArithmeticKind.Div && resultGlslType == "float" && CorrectlyRoundedF32 && !value.IsApproximate
                 && TypeGenerator[value.Left.Type] == "float" && TypeGenerator[value.Right.Type] == "float")
             {
                 // correctly rounded, as .NET (GLSL ES allows 2.5 ulp; GLSLEmulationLibrary.F32CorrectlyRoundedFunctions)

@@ -5,6 +5,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 
 - **Fixed: a large kernel could end the process with a stack overflow while it was compiled.** A value that is loaded early and read late was looked up with one nested call for every block between. A kernel with thousands of packed dot
   products (`IntrinsicMath.Dot4U8Packed`) has thousands of such blocks. The lookup is a loop now along blocks that follow each other. Test `Kernel_WithManyInlinedCalls_NeedsNoDeepStack`.
+- **New: `IntrinsicMath.Fast.Div(float, float)`**, the hardware's division chosen per call, for kernels that need no correctly rounded one: within 4 ulp (test `FastDiv_WithinBound`).
 - **WebGPU: a recorded launch can get another number of groups** (`WebGPUDispatchPlan.PatchGroupsAsync`). A step whose work grows is recorded with room for the most and launches the groups that have something to do. Tests
   `DispatchPlan_PatchGroups_LaunchesThatMany` and `StoppablePlan_*`.
 - **Fixed (CUDA): a variable that `CudaAsm.Emit(..., out x)` writes lost the values the kernel assigns to it itself.** `float x = 0; if (p) CudaAsm.Emit(..., out x);` and `CudaAsm.Emit(..., out x); x = x + 1;` gave wrong

@@ -1668,7 +1668,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 // Rem for any high-bit-set uint operand.
                 return $"bitcast<i32>(bitcast<u32>({left}) {op} bitcast<u32>({right}))";
             }
-            else if (value.Kind == BinaryArithmeticKind.Div && leftType == "f32" && rightType == "f32" && CorrectlyRoundedF32)
+            else if (value.Kind == BinaryArithmeticKind.Div && leftType == "f32" && rightType == "f32" && CorrectlyRoundedF32 && !value.IsApproximate)
             {
                 // correctly rounded, as .NET (WGSL allows 2.5 ulp; WGSLEmulationLibrary.F32CorrectlyRoundedFunctions)
                 return $"_f32_div_rn({left}, {right})";
@@ -1857,7 +1857,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                 UnaryArithmeticKind.RsqrtF => $"1.0 / sqrt({operand})", // Manual inverseSqrt
                 // the IR turns `1f / x` into RcpF: the same correctly rounded division as `a / b` (WGSL's own was 1 ulp off for 14 %
                 // of random x on an RTX 4070, 2026-12-16)
-                UnaryArithmeticKind.RcpF => operandType == "f32" && CorrectlyRoundedF32 ? $"_f32_div_rn(1.0, {operand})" : $"1.0 / {operand}",
+                UnaryArithmeticKind.RcpF => operandType == "f32" && CorrectlyRoundedF32 && !value.IsApproximate ? $"_f32_div_rn(1.0, {operand})" : $"1.0 / {operand}",
                 UnaryArithmeticKind.FloorF => $"floor({operand})",
                 UnaryArithmeticKind.CeilingF => $"ceil({operand})",
                 UnaryArithmeticKind.Log10F => AccurateLog10(value, operand, $"(log({operand}) / 2.302585093)"),

@@ -116,7 +116,7 @@ namespace ILGPU.Backends.PTX
                     value.Kind,
                     value.ArithmeticBasicValueType,
                     Backend.Capabilities,
-                    FastMath));
+                    FastMath || value.IsApproximate));
             command.AppendArgument(targetRegister);
             command.AppendArgument(argument);
         }
@@ -279,7 +279,7 @@ namespace ILGPU.Backends.PTX
                     value.Kind,
                     value.ArithmeticBasicValueType,
                     Backend.Capabilities,
-                    FastMath,
+                    FastMath || value.IsApproximate,
                     FloatingPointContraction));
             command.AppendArgument(targetRegister);
             // PTX copysign.type d, a, b copies sign of 'a' to magnitude of 'b'.

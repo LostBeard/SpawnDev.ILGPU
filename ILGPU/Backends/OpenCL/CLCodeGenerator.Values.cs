@@ -159,6 +159,10 @@ namespace ILGPU.Backends.OpenCL
                 value.Kind,
                 value.BasicValueType.IsFloat(),
                 out bool isFunction);
+            // "/" is correctly rounded where the device can (CLKernel.LoadKernel)
+            if (value.IsApproximate && value.Kind == BinaryArithmeticKind.Div &&
+                value.BasicValueType == BasicValueType.Float32)
+                (operation, isFunction) = ("native_divide", true);
 
             // Integer +, -, * and << wrap around: computed in the unsigned type (see TryGetWrappingType), the cast in
             // front of the expression converts the result back
