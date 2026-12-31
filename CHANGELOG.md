@@ -1,7 +1,7 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## Next
+## 5.4.103 (forks 2.4.59) - 2026-12-31
 
 - **Fixed: a large kernel could end the process with a stack overflow while it was compiled.** A value that is loaded early and read late was looked up with one nested call for every block between. A kernel with thousands of packed dot
   products (`IntrinsicMath.Dot4U8Packed`) has thousands of such blocks. The lookup is a loop now along blocks that follow each other. Test `Kernel_WithManyInlinedCalls_NeedsNoDeepStack`.
