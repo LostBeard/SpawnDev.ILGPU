@@ -66,10 +66,11 @@ The scalars of a dispatch share one buffer. A struct argument with a buffer of i
 
 This is the discovery surface for parameterized replay: a driver captures **two** plans at two values of the loop variable (for example an LLM decode step at past-length P and P+1), diffs the snapshots to find every scalar byte and copy offset that depends on the variable, and then patches only those between replays. No per-consumer knowledge of the packed param layouts is required.
 
-Two patch methods apply the discovered deltas:
+Three methods change a recorded plan before its next replay:
 
 - **`PatchScalarInt(int snapshotIndex, int byteOffset, int value)`** - overwrites a 4-byte int inside one of the snapshotted buffers via a queue-ordered `writeBuffer` (it lands before the next replay's submit).
 - **`PatchCopyDstOffsetsAsync(int[] entryIndices, double[] newDstOffsets)`** - rewrites the `dstOffset` of recorded copy entries in place, one interop crossing for the whole batch. Entry indices come from `CopyEntries`; offsets are in bytes. This is the KV-cache-append case, where the destination row advances per decode token. The two array arguments must be equal length (otherwise `ArgumentException`).
+- **`PatchGroupsAsync(int[] entryIndices, int[] groups)`** - changes how many groups recorded launches have. For work that grows from step to step: record the step with room for the most, and launch only the groups that have something to do. An entry index is `plan.DispatchCount` before the launch. For explicitly grouped kernels launched in one dimension with up to 65,535 groups, and never more groups than were recorded; the last groups are the ones left out, so number the groups in such a way that those come last. `Grid.DimX` stays the recorded number.
 
 Measured on SpawnDev.ILGPU.ML's qwen2.5-0.5b decode: 686 ms/token direct falls to 44.8 ms/token token-identical (patch 1.9 ms + plan 0.3 ms + GPU 23.3 ms).
 
@@ -144,7 +145,7 @@ for (int entry = 0; ;)
 
 Behind the first router every kernel is a second build of itself with one check in front, and copies and clears are small kernels with the same check.
 After a stop they all do nothing. 1,200 checks cost about 1 ms on an RTX 2060. The second builds take a few seconds for a large model, on the browser's
-compile threads; ordinary work, plain replays of the plan included, goes on meanwhile. `PatchScalarInt` and `PatchCopyDstOffsetsAsync` of the plan count
+compile threads; ordinary work, plain replays of the plan included, goes on meanwhile. `PatchScalarInt`, `PatchCopyDstOffsetsAsync` and `PatchGroupsAsync` of the plan count
 for its stoppable form too.
 
 A router runs twice when it stops the plan, so it has to give the same results again. Copies and clears behind the first router need buffers that a

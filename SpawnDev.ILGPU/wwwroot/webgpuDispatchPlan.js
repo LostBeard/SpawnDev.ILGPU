@@ -379,6 +379,15 @@
             const stoppables = api._stoppables.get(plan);
             if (stoppables !== undefined) for (const s of stoppables) api._patchStoppable(s, entryIndices, newDstOffsets);
         },
+        // Rewrite the number of groups in X of dispatch entries in place (WebGPUDispatchPlan.PatchGroupsAsync has checked them).
+        patchGroups(plan, entryIndices, groups) {
+            const stoppables = api._stoppables.get(plan);
+            for (let k = 0; k < entryIndices.length; k++) {
+                const e = entryIndices[k];
+                plan[e * 7 + 3] = groups[k];
+                if (stoppables !== undefined) for (const s of stoppables) if (s.work[e] !== null) s.work[e].x = groups[k];
+            }
+        },
         // ── STOPPABLE PLANS (WebGPUStoppablePlan; Lore's design, 2026-12-23) ─────────────────────────────────────────
         // A replay that can stop on the device, and go on where it stopped. Some dispatches of the plan are ROUTERS: they may
         // write another number than 0xFFFFFFFF into one word, and then nothing behind them may change anything, until the host
@@ -1025,7 +1034,7 @@
     // Register - but never downgrade. A second copy of this module (another URL, an old cached file) must not
     // replace a newer one already in use: the library looks up ilgpuWebGPUPlan.submitBatch on every flush.
     // Bump HELPER_VERSION whenever the api's surface changes.
-    const HELPER_VERSION = 11;  // 11: whenBuilt, pipelinesBuilding, replay's singlePass; 10: hurryWaits; 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds; 8: replay in single-pass runs; 9: stoppable plans
+    const HELPER_VERSION = 12;  // 12: patchGroups; 11: whenBuilt, pipelinesBuilding, replay's singlePass; 10: hurryWaits; 2: submitBatch (plain-dispatch record batches, ordered uploads); 3: single-pass runs, setSinglePass; 4: scalar arenas, bind-group reuse; 5: submitHeader (pinned heap header); 6: replayTimed per-pass rows (dispatches); 7: deferred pipeline builds; 8: replay in single-pass runs; 9: stoppable plans
     api.version = HELPER_VERSION;
     const existing = globalThis.ilgpuWebGPUPlan;
     if (!existing || !(existing.version >= HELPER_VERSION)) globalThis.ilgpuWebGPUPlan = api;

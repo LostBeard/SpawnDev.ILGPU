@@ -3,6 +3,8 @@
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
 ## Next
 
+- **WebGPU: a recorded launch can get another number of groups** (`WebGPUDispatchPlan.PatchGroupsAsync`). A step whose work grows is recorded with room for the most and launches the groups that have something to do. Tests
+  `DispatchPlan_PatchGroups_LaunchesThatMany` and `StoppablePlan_*`.
 - **Fixed (CUDA): a variable that `CudaAsm.Emit(..., out x)` writes lost the values the kernel assigns to it itself.** `float x = 0; if (p) CudaAsm.Emit(..., out x);` and `CudaAsm.Emit(..., out x); x = x + 1;` gave wrong
   results without an error. An output into a new name that nothing else assigns was right. Several statements can write one variable now without a detour through memory. Test `CudaAsm_AVariableOfAStatement_KeepsItsOwnAssignments`.
 - **CUDA: `view[i + 3]` is the address of `view[i]` and a fixed distance,** where every constant distance had an index and an address of its own. For loads and stores only. On an RTX 4070 SpawnDev.ILGPU.ML writes up to 1.6 % faster; Llama 3.1 8B Q4_K_M reads a prompt 4.6 % faster, Qwen3 1.7B Q8 up to 1.8 % slower. Test

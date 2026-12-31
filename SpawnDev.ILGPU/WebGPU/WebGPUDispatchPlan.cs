@@ -42,6 +42,7 @@ public sealed class WebGPUDispatchPlan : IDisposable
     private readonly SpawnDev.SpawnJS.JSObjects.Array _plan;
     private readonly List<GPUBuffer> _retainedScalarBuffers = new();
     private readonly List<GPUBuffer> _retainedCoalesceBuffers = new();
+    private readonly Dictionary<int, int> _groupsRecorded = new();      // entry of a launch in one dimension -> its groups
     private bool _disposed;
 
     /// <summary>Number of dispatches recorded into this plan.</summary>
@@ -209,6 +210,7 @@ public sealed class WebGPUDispatchPlan : IDisposable
     internal void Record(GPUComputePipeline pipeline, GPUBindGroup bindGroup, uint x, uint y, uint z)
     {
         _plan.JSRef!.CallVoid("push", 0, pipeline, bindGroup, (int)x, (int)y, (int)z, 0);
+        if (y == 1 && z == 1) _groupsRecorded[DispatchCount] = (int)x;
         foreach (var (buffer, bytes) in _pendingScalars) ScalarSnapshots.Add((DispatchCount, buffer, bytes));
         _pendingScalars.Clear();
         DispatchCount++;
@@ -268,6 +270,30 @@ public sealed class WebGPUDispatchPlan : IDisposable
             throw new ArgumentException("entryIndices and newDstOffsets must have equal length");
         await EnsureHelperLoadedAsync();
         SpawnJSRuntime.Instance.CallVoid("ilgpuWebGPUPlan.patchCopyDst", _plan, entryIndices, newDstOffsets);
+    }
+
+    /// <summary>
+    /// Changes how many groups recorded launches have from the next replay on (one interop crossing for all of them). For a step whose work
+    /// grows while everything else stays as it was recorded: record it with room for the most, and launch the groups that have something to do.
+    /// </summary>
+    /// <param name="entryIndices">The launches: <see cref="DispatchCount"/> before each was made.</param>
+    /// <param name="groups">Their groups, from 0 to as many as were recorded. The kernel has to be explicitly grouped (<c>LoadStreamKernel</c>) and launched
+    /// in one dimension with no more than 65,535 groups. The groups that are left out are the last ones, so what has nothing to do yet belongs there.
+    /// <c>Grid.DimX</c> in the kernel stays the number that was recorded.</param>
+    public async Task PatchGroupsAsync(int[] entryIndices, int[] groups)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (entryIndices.Length != groups.Length)
+            throw new ArgumentException("entryIndices and groups must have equal length");
+        for (int i = 0; i < groups.Length; i++)      // all of them before the first one is changed
+        {
+            if (!_groupsRecorded.TryGetValue(entryIndices[i], out int most))
+                throw new ArgumentException($"entry {entryIndices[i]} is not a launch in one dimension", nameof(entryIndices));
+            if (groups[i] < 0 || groups[i] > most)
+                throw new ArgumentOutOfRangeException(nameof(groups), groups[i], $"entry {entryIndices[i]} was recorded with {most} groups");      // a kernel ends what lies beyond (WGSLKernelFunctionGenerator.SurplusGroupReturn)
+        }
+        await EnsureHelperLoadedAsync();
+        SpawnJSRuntime.Instance.CallVoid("ilgpuWebGPUPlan.patchGroups", _plan, entryIndices, groups);
     }
 
     /// <summary>Record an encoder-level clearBuffer (zero-fill) - replays must re-zero, or kernels

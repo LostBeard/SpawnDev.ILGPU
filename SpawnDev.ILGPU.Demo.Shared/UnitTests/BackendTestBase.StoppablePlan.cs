@@ -87,6 +87,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
 
             Reset();
             var routers = new List<int>();
+            var grouped = new List<int>();
             var plan = webGpu.BeginDispatchCapture();
             plan.CaptureScalarSnapshots = true;
             add(StoppableLength, x.View, y.View, 100);      // before the first router: nothing can stop it
@@ -98,6 +99,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 loop(StoppableLength, x.View, y.View, block);
                 log.View.SubView(block * StoppableCopied, StoppableCopied).CopyFrom(accelerator.DefaultStream, x.View.SubView(block, StoppableCopied));
                 if (block % 3 == 1) y.View.SubView(block * 4, 1000).MemSetToZero();
+                grouped.Add(plan.DispatchCount);
                 group(new KernelConfig(StoppableLength / 64, 64), x.View, y.View);
             }
             webGpu.EndDispatchCapture();
@@ -123,6 +125,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 for (int round = 0; round < rounds; round++)
                 {
                     await plan.PatchCopyDstOffsetsAsync(copies, Targets(round));
+                    await plan.PatchGroupsAsync(grouped.ToArray(), grouped.Select((_, block) => (block + round) % (StoppableLength / 64 + 1)).ToArray());
                     await plan.ReplayAsync();
                 }
                 int[] expected = await Result();
@@ -132,6 +135,7 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
                 for (int round = 0; round < rounds; round++)
                 {
                     await plan.PatchCopyDstOffsetsAsync(copies, Targets(round));
+                    await plan.PatchGroupsAsync(grouped.ToArray(), grouped.Select((_, block) => (block + round) % (StoppableLength / 64 + 1)).ToArray());
                     var table = new int[StoppableBlocks];
                     for (int block = 0; block < StoppableBlocks; block++)
                         table[block] = round == 1 || round > 1 && random.Next(3) == 0 ? 1 : 0;      // no stop, a stop everywhere, some stops

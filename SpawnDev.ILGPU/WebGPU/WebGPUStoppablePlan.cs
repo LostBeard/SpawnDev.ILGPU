@@ -17,7 +17,8 @@ namespace SpawnDev.ILGPU.WebGPU;
 /// <para>
 /// How to: call <see cref="WebGPUAccelerator.EnableStoppablePlansAsync"/> before the kernels are loaded, capture a plan, and note
 /// <see cref="WebGPUDispatchPlan.DispatchCount"/> before each router is launched: that is its entry. Then
-/// <see cref="WebGPUDispatchPlan.MakeStoppableAsync"/>. Offsets changed with <see cref="WebGPUDispatchPlan.PatchCopyDstOffsetsAsync"/> and scalars
+/// <see cref="WebGPUDispatchPlan.MakeStoppableAsync"/>. Offsets changed with <see cref="WebGPUDispatchPlan.PatchCopyDstOffsetsAsync"/>, groups changed with
+/// <see cref="WebGPUDispatchPlan.PatchGroupsAsync"/> and scalars
 /// changed with <see cref="WebGPUDispatchPlan.PatchScalarInt"/> count here too. The plan has to stay alive.
 /// </para>
 /// <para>Designed and first built by Lore for SpawnDev.ILGPU.ML.</para>

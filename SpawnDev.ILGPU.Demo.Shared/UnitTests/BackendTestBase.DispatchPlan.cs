@@ -161,6 +161,68 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
             await VerifyOutput(input4, "post-dispose direct run");
         });
 
+        static void PlanGroupKernel(ArrayView<int> values, int add)
+        {
+            int at = Grid.IdxX * Group.DimX + Group.IdxX;
+            values[at] = values[at] * 3 + add * Grid.DimX;       // the number that was recorded, also when fewer are launched
+        }
+
+        /// <summary>A recorded launch with fewer groups than it was recorded with, none, and all again. The launch beside it keeps its own, and what cannot be changed throws and changes nothing.</summary>
+        [TestMethod]
+        public async Task DispatchPlan_PatchGroups_LaunchesThatMany() => await RunTest(async accelerator =>
+        {
+            if (accelerator is not WebGPUAccelerator webGpu)
+                throw new UnsupportedTestException($"{accelerator.AcceleratorType}: dispatch-plan capture is WebGPU's");
+            const int Size = 64, Groups = 40, n = Size * Groups;
+            var grouped = accelerator.LoadStreamKernel<ArrayView<int>, int>(PlanGroupKernel);
+            var flat = accelerator.LoadAutoGroupedStreamKernel<Index1D, ArrayView<int>, int>(PlanCountKernel);
+            using var a = accelerator.Allocate1D<int>(n); using var b = accelerator.Allocate1D<int>(n); using var c = accelerator.Allocate1D<int>(n);
+            foreach (var buffer in new[] { a, b, c }) buffer.View.CopyFromCPU(new int[n]);
+            int[] hostA = new int[n], hostB = new int[n], hostC = new int[n];
+            void Host(int[] values, int groups, int add) { for (int i = 0; i < groups * Size; i++) values[i] = values[i] * 3 + add * Groups; }
+
+            var plan = webGpu.BeginDispatchCapture();
+            int first = plan.DispatchCount; grouped(new KernelConfig(Groups, Size), a.View, 5);
+            int second = plan.DispatchCount; grouped(new KernelConfig(Groups, Size), b.View, 7);
+            int copy = plan.DispatchCount; c.View.CopyFrom(accelerator.DefaultStream, a.View);
+            webGpu.EndDispatchCapture();
+            Host(hostA, Groups, 5); Host(hostB, Groups, 7); hostA.CopyTo(hostC, 0);
+
+            async Task Check(string what)
+            {
+                await accelerator.SynchronizeAsync();
+                foreach (var (name, buffer, host) in new[] { ("a", a, hostA), ("b", b, hostB), ("c", c, hostC) })
+                {
+                    var got = await buffer.CopyToHostAsync<int>();
+                    for (int i = 0; i < n; i++) if (got[i] != host[i]) throw new Exception($"{what}: {name}[{i}] is {got[i]}, not {host[i]}");
+                }
+            }
+            async Task Refused<TError>(Func<Task> change) where TError : Exception
+            {
+                try { await change(); } catch (TError) { return; }
+                throw new Exception($"no {typeof(TError).Name}");
+            }
+            using (plan)
+            {
+                await Check("the recording");
+                foreach (int groups in new[] { 3, 0, 17, 1, Groups })
+                {
+                    await plan.PatchGroupsAsync(new[] { first }, new[] { groups });
+                    for (int again = 0; again < 2; again++) { await plan.ReplayAsync(); Host(hostA, groups, 5); Host(hostB, Groups, 7); hostA.CopyTo(hostC, 0); }
+                    await Check($"{groups} groups");
+                }
+                await plan.PatchGroupsAsync(new[] { first, second }, new[] { 2, 9 });
+                await plan.ReplayAsync(); Host(hostA, 2, 5); Host(hostB, 9, 7); hostA.CopyTo(hostC, 0); await Check("both");
+                // a copy among them: neither is changed
+                await Refused<ArgumentException>(() => plan.PatchGroupsAsync(new[] { first, copy }, new[] { 30, 30 }));
+                await Refused<ArgumentOutOfRangeException>(() => plan.PatchGroupsAsync(new[] { first }, new[] { Groups + 1 }));
+                await Refused<ArgumentOutOfRangeException>(() => plan.PatchGroupsAsync(new[] { first }, new[] { -1 }));
+                await Refused<ArgumentException>(() => plan.PatchGroupsAsync(new[] { plan.DispatchCount }, new[] { 1 }));
+                await Refused<ArgumentException>(() => plan.PatchGroupsAsync(new[] { first, second }, new[] { 1 }));
+                await plan.ReplayAsync(); Host(hostA, 2, 5); Host(hostB, 9, 7); hostA.CopyTo(hostC, 0); await Check("after what was refused");
+            }
+        });
+
         static void PlanCountKernel(Index1D i, ArrayView<int> values, int add) => values[i] = values[i] * 3 + add;
 
         /// <summary>
