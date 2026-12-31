@@ -415,8 +415,8 @@ namespace SpawnDev.ILGPU.WebGPU
                 var reason = info.Reason ?? "unknown";
                 var message = info.Message ?? "GPU device lost";
 
-                // Don't treat intentional disposal as a device loss error
-                if (_disposed || reason == "destroyed")
+                // Our own Destroy comes after _disposed is set. The reason does not tell it apart: Safari on an iPhone says "destroyed" when it takes the device away for its memory.
+                if (_disposed)
                     return;
 
                 IsDeviceLost = true;
