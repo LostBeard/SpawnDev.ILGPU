@@ -613,6 +613,9 @@ public class CudaTests : BackendTestBase
             var got = data.GetAsArray1D();
             for (int i = 0; i < length; i++)
                 if (got[i] != 4 * (i + 1)) throw new Exception($"{mode}: element {i} = {got[i]}, expected {4 * (i + 1)}");
+            // a refused allocation leaves an object that the garbage collector finds at any time, also between the waits and the count: now
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
             second.Synchronize();
             using (accelerator.Allocate1D<int>(length)) { }
             accelerator.Synchronize();
