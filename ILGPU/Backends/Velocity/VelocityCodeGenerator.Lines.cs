@@ -54,6 +54,7 @@ namespace ILGPU.Backends.Velocity
         private static readonly LineOrigin LaneNumbers = new(null, null);
 
         private readonly Dictionary<Value, bool> isLine = new();
+        private readonly Dictionary<Value, bool> isFlat = new();
         private readonly Dictionary<Value, bool> leadsToLoad = new();
         private readonly Dictionary<Value, bool> hasQuotient = new();
         private readonly Dictionary<Value, (ILLocal First, LineOrigin Origin)> lines = new();
@@ -85,9 +86,74 @@ namespace ILGPU.Backends.Velocity
             field.ObjectValue.Resolve() == indexParameter;
 
         /// <summary>
+        /// Answers a question about a value whose answer depends on the answers for its neighbors: those are found first. A
+        /// kernel can be a chain of thousands of operations, for which there is no room on the stack with nested calls.
+        /// </summary>
+        /// <param name="value">The value.</param>
+        /// <param name="known">The answers so far.</param>
+        /// <param name="addNeighbors">Adds the values whose answers are needed.</param>
+        /// <param name="determine">Gives the answer when those of the neighbors are known.</param>
+        private static bool Determine(
+            Value value,
+            Dictionary<Value, bool> known,
+            Action<Value, Stack<(Value, bool)>> addNeighbors,
+            Func<Value, bool> determine)
+        {
+            if (known.TryGetValue(value, out bool result))
+                return result;
+            var pending = new Stack<(Value Value, bool IsReady)>();
+            pending.Push((value, false));
+            while (pending.TryPop(out var next))
+            {
+                if (next.IsReady)
+                {
+                    known[next.Value] = determine(next.Value);
+                }
+                else if (known.TryAdd(next.Value, false))
+                {
+                    pending.Push((next.Value, true));
+                    addNeighbors(next.Value, pending);
+                }
+            }
+            return known[value];
+        }
+
+        /// <summary>
+        /// Adds the operands of an index or an address that are not the same in all lanes.
+        /// </summary>
+        private void AddOperands(Value value, Stack<(Value, bool)> pending)
+        {
+            void Add(Value operand)
+            {
+                if (!shapes.IsUniform(operand))
+                    pending.Push((operand, false));
+            }
+
+            switch (value)
+            {
+                case BinaryArithmeticValue binary:
+                    Add(binary.Left);
+                    Add(binary.Right);
+                    break;
+                case ConvertValue convert:
+                    Add(convert.Value);
+                    break;
+                case LoadElementAddress address:
+                    Add(address.Offset);
+                    break;
+                case AddressSpaceCast cast:
+                    Add(cast.Value);
+                    break;
+            }
+        }
+
+        /// <summary>
         /// Returns true if the lanes of a line have the same number and do not follow each other.
         /// </summary>
         private bool IsFlat(Value value) =>
+            Determine(value, isFlat, AddOperands, DetermineFlat);
+
+        private bool DetermineFlat(Value value) =>
             value switch
             {
                 BinaryArithmeticValue binary => binary.Kind switch
@@ -112,14 +178,23 @@ namespace ILGPU.Backends.Velocity
         /// Returns true if something is loaded from a place that is computed from the value: only then it is worth the test
         /// whether the lanes have the same number or follow each other. Where nothing has to be tested, a store is enough.
         /// </summary>
-        private bool LeadsToLoad(Value value)
+        private bool LeadsToLoad(Value value) =>
+            Determine(value, leadsToLoad, AddUsers, DetermineLeadsToLoad);
+
+        private static void AddUsers(Value value, Stack<(Value, bool)> pending)
         {
-            if (leadsToLoad.TryGetValue(value, out bool result))
-                return result;
-            leadsToLoad.Add(value, false);
             foreach (var use in value.Uses)
             {
-                result |= use.Target switch
+                if (use.Target is BinaryArithmeticValue or ConvertValue or LoadElementAddress or AddressSpaceCast)
+                    pending.Push((use.Target, false));
+            }
+        }
+
+        private bool DetermineLeadsToLoad(Value value)
+        {
+            foreach (var use in value.Uses)
+            {
+                bool result = use.Target switch
                 {
                     Load _ => value is LoadElementAddress || value is AddressSpaceCast,
                     Store store => store.Target.Resolve() == value && !HasQuotient(value),
@@ -134,21 +209,20 @@ namespace ILGPU.Backends.Velocity
                     _ => false,
                 };
                 if (result)
-                    break;
+                    return true;
             }
-            return leadsToLoad[value] = result;
+            return false;
         }
 
         /// <summary>
         /// Returns true if an address or an index is computed with a quotient or a remainder, whose lanes have to be compared.
         /// </summary>
-        private bool HasQuotient(Value value)
-        {
-            if (shapes.IsUniform(value))
-                return false;
-            if (hasQuotient.TryGetValue(value, out bool result))
-                return result;
-            result = value switch
+        private bool HasQuotient(Value value) =>
+            !shapes.IsUniform(value) &&
+            Determine(value, hasQuotient, AddOperands, DetermineQuotient);
+
+        private bool DetermineQuotient(Value value) =>
+            value switch
             {
                 BinaryArithmeticValue binary => IsQuotientOrRemainder(binary) ||
                     HasQuotient(binary.Left) || HasQuotient(binary.Right),
@@ -157,9 +231,6 @@ namespace ILGPU.Backends.Velocity
                 AddressSpaceCast cast => HasQuotient(cast.Value),
                 _ => false,
             };
-            hasQuotient.Add(value, result);
-            return result;
-        }
 
         private static bool IsQuotientOrRemainder(Value value) =>
             value is BinaryArithmeticValue
@@ -170,14 +241,9 @@ namespace ILGPU.Backends.Velocity
         /// <summary>
         /// Returns true if the value is a line (see above).
         /// </summary>
-        private bool IsLine(Value value)
-        {
-            if (!Specializer.SupportsLines || shapes.IsUniform(value))
-                return false;
-            if (!isLine.TryGetValue(value, out bool result))
-                isLine.Add(value, result = DetermineLine(value));
-            return result;
-        }
+        private bool IsLine(Value value) =>
+            Specializer.SupportsLines && !shapes.IsUniform(value) &&
+            Determine(value, isLine, AddOperands, DetermineLine);
 
         private bool DetermineLine(Value value)
         {
