@@ -216,6 +216,7 @@ namespace SpawnDev.ILGPU.WebGPU
             _ = MonitorDeviceLostAsync();
 
             MaxBufferLengthInBytes = ReadGrantedMaxBufferBytes(externalDevice);
+            MaxStorageBuffersPerShaderStage = ReadGrantedStorageBuffers(externalDevice, 8);
 
             if (WebGPUBackend.VerboseLogging) WebGPUBackend.Log("[WebGPU] Accelerator created from external GPUDevice (shared with ORT)");
         }

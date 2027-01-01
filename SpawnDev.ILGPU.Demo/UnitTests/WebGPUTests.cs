@@ -1,6 +1,8 @@
 using ILGPU;
 using ILGPU.Runtime;
+using SpawnDev.SpawnJS;
 using SpawnDev.SpawnJS.Cryptography;
+using GPUDevice = SpawnDev.SpawnJS.JSObjects.GPUDevice;
 using SpawnDev.UnitTesting;
 using SpawnDev.ILGPU.Demo.Shared.UnitTests;
 using SpawnDev.ILGPU.WebGPU;
@@ -421,6 +423,65 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
                 blended = alpha * normalized + (1f - alpha) * smoothed[index];
             }
             smoothed[index] = Math.Min(Math.Max(blended, 0f), 1f);
+        }
+
+        /// <summary>An app's own device as an app makes it, with nothing asked for: the limits are the least that WebGPU promises, whatever the adapter has.</summary>
+        private static async Task<(Context context, WebGPUAccelerator accelerator, GPUDevice device)> CreateOnOwnDeviceAsync()
+        {
+            using var navigator = SpawnJSRuntime.Instance.Get<SpawnDev.SpawnJS.JSObjects.Navigator>("navigator");
+            using var gpu = navigator.Gpu ?? throw new UnsupportedTestException("no WebGPU here");
+            using var adapter = await gpu.RequestAdapter() ?? throw new UnsupportedTestException("no WebGPU adapter");
+            var device = await adapter.RequestDevice();
+            var context = Context.Create().EnableAlgorithms().ToContext();
+            return (context, WebGPUAccelerator.CreateFromExternalDevice(context, device), device);
+        }
+
+        /// <summary>
+        /// MaxStorageBufferBindings is what the device was granted. An app's own device kept the number 10 although it grants 8, so a
+        /// kernel with 9 buffers was launched and did nothing.
+        /// </summary>
+        [TestMethod]
+        public async Task WebGPU_MaxStorageBufferBindings_IsWhatTheDeviceWasGranted()
+        {
+            static void Check(WebGPUAccelerator accelerator, string which)
+            {
+                using var limits = accelerator.NativeAccelerator.NativeDevice!.Limits;
+                var granted = limits.MaxStorageBuffersPerShaderStage ?? throw new Exception($"{which}: the device does not say what it grants");
+                Console.WriteLine($"[StorageBuffers] {which}: granted {granted}, reported {accelerator.MaxStorageBufferBindings}");
+                if (accelerator.MaxStorageBufferBindings != granted)
+                    throw new Exception($"{which}: MaxStorageBufferBindings = {accelerator.MaxStorageBufferBindings}, but the device grants {granted}");
+            }
+            var (context, accelerator) = await CreateAcceleratorAsync(enableEmulation: false);
+            using (context) using (accelerator) Check((WebGPUAccelerator)accelerator, "our device");
+            var own = await CreateOnOwnDeviceAsync();
+            using (own.context) using (own.accelerator) Check(own.accelerator, "an app's own device");
+        }
+
+        /// <summary>
+        /// A device that ends without our Dispose is lost, also with the reason "destroyed": that is what Safari on an iPhone says when it
+        /// takes the device away for its memory. Our own Dispose is no loss.
+        /// </summary>
+        [TestMethod]
+        public async Task WebGPU_ADeviceThatOthersDestroy_CountsAsLost()
+        {
+            var (context, accelerator, device) = await CreateOnOwnDeviceAsync();
+            using (context)
+            using (accelerator)
+            {
+                var told = new TaskCompletionSource<string>();
+                accelerator.DeviceLost += (reason, _) => told.TrySetResult(reason);
+                device.Destroy();
+                if (await Task.WhenAny(told.Task, Task.Delay(5000)) != told.Task)
+                    throw new Exception("the device was destroyed behind the accelerator's back, and DeviceLost did not come within 5 s");
+                if (!accelerator.IsDeviceLost) throw new Exception($"DeviceLost came ({told.Task.Result}), but IsDeviceLost is false");
+            }
+            var second = await CreateOnOwnDeviceAsync();
+            var count = 0;
+            second.accelerator.DeviceLost += (_, _) => count++;
+            second.accelerator.Dispose();
+            second.context.Dispose();
+            await Task.Delay(500);
+            if (count != 0) throw new Exception("our own Dispose was reported as a lost device");
         }
 
         /// <summary>

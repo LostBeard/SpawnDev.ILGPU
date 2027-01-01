@@ -1,6 +1,13 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.104 - not released yet
+
+- **Fixed (WebGPU): a device that the browser takes away with the reason "destroyed" counts as lost.** Safari on an iPhone gives this reason when it takes the device for its memory. `IsDeviceLost` stayed false and
+  `DeviceLost` did not come, so an app waited for ever. Only our own `Dispose` is no loss. Test `WebGPU_ADeviceThatOthersDestroy_CountsAsLost`.
+- **Fixed (WebGPU): `MaxStorageBufferBindings` is what the device was granted.** On an app's own device (`CreateFromExternalDevice`) it was always 10, and on a default device the adapter's number, although both can grant
+  only 8. Test `WebGPU_MaxStorageBufferBindings_IsWhatTheDeviceWasGranted`.
+
 ## 5.4.103 (forks 2.4.59) - 2026-12-31
 
 - **Fixed: a large kernel could end the process with a stack overflow while it was compiled.** A value that is loaded early and read late was looked up with one nested call for every block between. A kernel with thousands of packed dot
