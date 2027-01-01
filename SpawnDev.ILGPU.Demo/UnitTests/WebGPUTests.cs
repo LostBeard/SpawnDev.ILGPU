@@ -492,7 +492,7 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
         public async Task WebGPU_MuchDestroyed_TheBrowserCollectsItsGarbage()
         {
             await WebGPUDispatchPlan.TryLoadHelperAsync();
-            var (context, accelerator, _) = await CreateOnOwnDeviceAsync(); var before = WebGPUBackend.CollectAfterDestroyedBytes;
+            var (context, accelerator, _) = await CreateOnOwnDeviceAsync(); var before = WebGPUBackend.CollectAfterDestroyedBytes; WebGPUDispatchPlan.InVain = 0;
             using (context)
             using (accelerator)
             {
@@ -510,8 +510,13 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
                     if (Times() != times + 1) throw new Exception("collected again, with 4 MB destroyed");
                     await DestroyAsync(6);
                     if (Times() != times + 2) throw new Exception($"10 MB more: {Times() - times} times instead of twice");
+                    // A collection that did not come in time: the next try waits for twice the bytes, and one that comes ends that.
+                    await accelerator.SynchronizeAsync(); WebGPUDispatchPlan.InVain = 1; await DestroyAsync(12); await accelerator.SynchronizeAsync();
+                    if (Times() != times + 2) throw new Exception("one collection in vain, and the next came after 12 MB instead of 16");
+                    await DestroyAsync(6); await accelerator.SynchronizeAsync();
+                    if (Times() != times + 3 || WebGPUDispatchPlan.InVain != 0) throw new Exception($"behind one in vain, after 18 MB or more: {Times() - times} times instead of three, in vain {WebGPUDispatchPlan.InVain}");
                     WebGPUBackend.CollectAfterDestroyedBytes = null; await DestroyAsync(140);
-                    bool webKit = WebGPUDispatchPlan.InWebKit; if (Times() != times + (webKit ? 3 : 2)) throw new Exception($"140 MB with the default, WebKit: {webKit}: {Times() - times} times");
+                    bool webKit = WebGPUDispatchPlan.InWebKit; if (Times() != times + (webKit ? 4 : 3)) throw new Exception($"140 MB with the default, WebKit: {webKit}: {Times() - times} times");
                 }
                 finally { WebGPUBackend.CollectAfterDestroyedBytes = before; }
             }

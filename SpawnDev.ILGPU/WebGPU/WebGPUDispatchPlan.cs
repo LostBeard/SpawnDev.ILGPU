@@ -387,6 +387,7 @@ public sealed class WebGPUDispatchPlan : IDisposable
     }
 
     private static long _destroyedBytes;        // since the last collection
+    internal static int InVain;                 // collections in a row that did not come in time: each doubles the bytes before the next try, so that no browser waits for nothing again and again
     private static Task? _collecting;
     private static bool? _inWebKit;
     // Every browser on an iPhone or iPad is WebKit. Chrome names it too, and itself after it.
@@ -403,7 +404,7 @@ public sealed class WebGPUDispatchPlan : IDisposable
     internal static Task? CollectIfDue()
     {
         if (_collecting != null) return _collecting;
-        if (!HelperLoaded || _destroyedBytes == 0 || (Backend.WebGPUBackend.CollectAfterDestroyedBytes ?? (InWebKit ? 128L << 20 : 0)) is not (> 0 and var limit) || _destroyedBytes < limit) return null;
+        if (!HelperLoaded || _destroyedBytes == 0 || (Backend.WebGPUBackend.CollectAfterDestroyedBytes ?? (InWebKit ? 128L << 20 : 0)) is not (> 0 and var limit) || _destroyedBytes < limit << InVain) return null;
         return _collecting = CollectAsync();
         static async Task CollectAsync()
         {
@@ -411,10 +412,11 @@ public sealed class WebGPUDispatchPlan : IDisposable
             long bytes = System.Threading.Interlocked.Exchange(ref _destroyedBytes, 0);
             try
             {
-                await SpawnJSRuntime.Instance.CallVoidAsync("ilgpuWebGPUPlan.collectGroups", 1500);
-                if (Backend.WebGPUBackend.VerboseLogging) Backend.WebGPUBackend.Log($"[WebGPU] garbage collected for {bytes >> 20} MB of destroyed buffers");
+                bool came = await SpawnJSRuntime.Instance.CallAsync<int, bool>("ilgpuWebGPUPlan.collectGroups", 1500);
+                InVain = came ? 0 : Math.Min(InVain + 1, 6);
+                if (Backend.WebGPUBackend.VerboseLogging) Backend.WebGPUBackend.Log($"[WebGPU] garbage {(came ? "" : "not ")}collected for {bytes >> 20} MB of destroyed buffers");
             }
-            catch (Exception ex) { Backend.WebGPUBackend.Log($"[WebGPU] the garbage behind {bytes >> 20} MB of destroyed buffers was not collected: {ex.Message}"); }
+            catch (Exception ex) { InVain = Math.Min(InVain + 1, 6); Backend.WebGPUBackend.Log($"[WebGPU] the garbage behind {bytes >> 20} MB of destroyed buffers was not collected: {ex.Message}"); }
             finally { _collecting = null; }
         }
     }

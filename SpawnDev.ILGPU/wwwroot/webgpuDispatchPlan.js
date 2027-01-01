@@ -111,12 +111,14 @@
             api._litter = null;
             return turns;
         },
+        // Whether it was seen that the browser collected.
         async collectGroups(mostMs) {
-            const t = performance.now(), old = api._aged ?? api._watched(); if (old === null) return;
+            const t = performance.now(), old = api._aged ?? api._watched(); if (old === null) return false;
             const turns = await api._litterUntilGone(old, mostMs), ms = performance.now() - t;
             // the ones for the next time become old: they live through one collection
             api._aged = api._watched(); await api._litterUntilGone(api._watched(), mostMs / 4);
             api.collected = { times: api.collected.times + 1, turns, ms, left: old.left };
+            return old.left <= 2;
         },
         _ts: new WeakMap(),   // device -> GPU timestamp state of timed eager dispatches (tsFinish / drainTimestamps)
         bgHits: 0,
