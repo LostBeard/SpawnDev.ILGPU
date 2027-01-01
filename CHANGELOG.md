@@ -1,7 +1,7 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.104 - not released yet
+## 5.4.104 (forks 2.4.59) - not released yet
 
 - **Fixed (WebGPU): a device that the browser takes away with the reason "destroyed" counts as lost.** Safari on an iPhone gives this reason when it takes the device for its memory. `IsDeviceLost` stayed false and
   `DeviceLost` did not come, so an app waited for ever. Only our own `Dispose` is no loss. Test `WebGPU_ADeviceThatOthersDestroy_CountsAsLost`.
