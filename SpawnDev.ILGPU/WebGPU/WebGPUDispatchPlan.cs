@@ -387,6 +387,7 @@ public sealed class WebGPUDispatchPlan : IDisposable
     }
 
     private static long _destroyedBytes;        // since the last collection
+    internal static long DestroyedBytes => System.Threading.Interlocked.Read(ref _destroyedBytes);
     internal static int InVain;                 // collections in a row that did not come in time: each doubles the bytes before the next try, so that no browser waits for nothing again and again
     private static Task? _collecting;
     private static bool? _inWebKit;

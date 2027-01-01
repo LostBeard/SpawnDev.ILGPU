@@ -610,7 +610,20 @@ namespace SpawnDev.ILGPU.WebGPU
         static readonly object _lock = new();
         static readonly Dictionary<string, long> _live = new(StringComparer.Ordinal);
         static readonly Dictionary<string, string> _siteOf = new(StringComparer.Ordinal);
-        static long _storageBytes, _stagingBytes;
+        static long _storageBytes, _stagingBytes, _peak;
+
+        /// <summary>
+        /// The most that was held at one time since the start or <see cref="ResetPeak"/>, buffers and staging buffers, <see cref="DestroyedBytes"/> included: what a device with little memory has to bear (an iPhone ends the page).
+        /// </summary>
+        public static long PeakBytes { get { lock (_lock) return Math.Max(_peak, _storageBytes + _stagingBytes + DestroyedBytes); } }
+
+        /// <summary><see cref="PeakBytes"/> counts anew from what is held now.</summary>
+        public static void ResetPeak() { lock (_lock) _peak = 0; }
+
+        /// <summary>
+        /// Destroyed, and the browser may still hold the memory: WebKit does until it collects its garbage (<see cref="Backend.WebGPUBackend.CollectAfterDestroyedBytes"/>). Always 0 in other browsers, which give it back at once.
+        /// </summary>
+        public static long DestroyedBytes => WebGPUDispatchPlan.InWebKit ? WebGPUDispatchPlan.DestroyedBytes : 0;
 
         /// <summary>
         /// Record WHO allocated each buffer from now on: the first stack frame outside SpawnDev.ILGPU / ILGPU /
@@ -630,6 +643,7 @@ namespace SpawnDev.ILGPU.WebGPU
                 _live[label] = bytes;
                 if (site != null) _siteOf[label] = site;
                 if (staging) _stagingBytes += bytes; else _storageBytes += bytes;
+                _peak = Math.Max(_peak, _storageBytes + _stagingBytes + DestroyedBytes);
             }
         }
 
