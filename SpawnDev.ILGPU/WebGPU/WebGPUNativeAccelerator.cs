@@ -347,6 +347,7 @@ namespace SpawnDev.ILGPU.WebGPU
             // What the device was GRANTED, not what was asked for: the fallbacks above end on a default device (256 MiB buffers,
             // 128 MiB bindings).
             MaxBufferLengthInBytes = ReadGrantedMaxBufferBytes(_gpuDevice);
+            MaxStorageBuffersPerShaderStage = ReadGrantedStorageBuffers(_gpuDevice, maxStorageBuffers);
 
             // Store actually enabled features
             EnabledFeatures = new HashSet<string>(requestedFeatures, StringComparer.OrdinalIgnoreCase);
@@ -542,6 +543,13 @@ namespace SpawnDev.ILGPU.WebGPU
             }
             catch { /* the spec defaults: every device has at least these */ }
             return MaxBindableBufferBytes(maxBufferSize, maxStorageBufferBindingSize);
+        }
+
+        // A default device (the last fallback) grants 8, the least WebGPU promises, whatever the adapter has.
+        private static int ReadGrantedStorageBuffers(GPUDevice device, int asked)
+        {
+            try { using var limits = device.Limits; return limits.MaxStorageBuffersPerShaderStage ?? asked; }
+            catch { return asked; }      // the limits cannot be read: as before
         }
 
         /// <summary>
