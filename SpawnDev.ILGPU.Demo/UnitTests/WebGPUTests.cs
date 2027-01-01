@@ -485,6 +485,39 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
         }
 
         /// <summary>
+        /// WebKit keeps the memory of a destroyed buffer until the bind groups that named it are collected (an iPhone froze with a second model). Behind that many destroyed bytes a wait for the device has the browser collect, once, and
+        /// where nothing was destroyed it does not.
+        /// </summary>
+        [TestMethod]
+        public async Task WebGPU_MuchDestroyed_TheBrowserCollectsItsGarbage()
+        {
+            await WebGPUDispatchPlan.TryLoadHelperAsync();
+            var (context, accelerator, _) = await CreateOnOwnDeviceAsync(); var before = WebGPUBackend.CollectAfterDestroyedBytes;
+            using (context)
+            using (accelerator)
+            {
+                int Times() => SpawnJSRuntime.Instance.Get<int>("ilgpuWebGPUPlan.collected.times");
+                try
+                {
+                    WebGPUBackend.CollectAfterDestroyedBytes = 0; await accelerator.SynchronizeAsync();
+                    async Task DestroyAsync(int megabytes) { for (int i = 0; i < megabytes; i++) { using var b = accelerator.Allocate1D<int>(1 << 18); b.MemSetToZero(); await accelerator.SynchronizeAsync(); } }
+                    int times = Times(); await DestroyAsync(12);
+                    if (Times() != times) throw new Exception("it was switched off");
+                    WebGPUBackend.CollectAfterDestroyedBytes = 8 << 20; await accelerator.SynchronizeAsync();
+                    if (Times() != times + 1) throw new Exception($"12 MB destroyed and a limit of 8: collected {Times() - times} times instead of once");
+                    Console.WriteLine($"[Collect] {SpawnJSRuntime.Instance.Get<int>("ilgpuWebGPUPlan.collected.turns")} turns, {SpawnJSRuntime.Instance.Get<double>("ilgpuWebGPUPlan.collected.ms"):F0} ms, {SpawnJSRuntime.Instance.Get<int>("ilgpuWebGPUPlan.collected.left")} of 8 left");
+                    await accelerator.SynchronizeAsync(); await DestroyAsync(4); await accelerator.SynchronizeAsync();
+                    if (Times() != times + 1) throw new Exception("collected again, with 4 MB destroyed");
+                    await DestroyAsync(6);
+                    if (Times() != times + 2) throw new Exception($"10 MB more: {Times() - times} times instead of twice");
+                    WebGPUBackend.CollectAfterDestroyedBytes = null; await DestroyAsync(140);
+                    bool webKit = WebGPUDispatchPlan.InWebKit; if (Times() != times + (webKit ? 3 : 2)) throw new Exception($"140 MB with the default, WebKit: {webKit}: {Times() - times} times");
+                }
+                finally { WebGPUBackend.CollectAfterDestroyedBytes = before; }
+            }
+        }
+
+        /// <summary>
         /// An invalid shader must fail the READBACK when nothing synchronizes before it. The browser only warns about an invalid
         /// pipeline ("[Invalid ComputePipeline] is invalid due to a previous error"), the launch returns and the kernel does
         /// nothing; shader errors surfaced only in SynchronizeAsync, so a caller whose readback is its fence got the buffer's OLD

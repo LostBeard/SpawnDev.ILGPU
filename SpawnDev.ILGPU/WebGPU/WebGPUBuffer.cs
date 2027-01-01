@@ -639,7 +639,7 @@ namespace SpawnDev.ILGPU.WebGPU
             {
                 if (_live.Remove(label))
                 {
-                    _siteOf.Remove(label);
+                    _siteOf.Remove(label); WebGPUDispatchPlan.Destroyed(bytes);
                     if (staging) _stagingBytes -= bytes; else _storageBytes -= bytes;
                 }
             }

@@ -295,6 +295,13 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
         public static bool EnableBindGroupCaching { get; set; } = false;
 
         /// <summary>
+        /// After so many bytes of destroyed buffers the next <c>SynchronizeAsync</c> has the browser collect its garbage, which takes 10 to 100 ms. Null, the default: 128 MB in WebKit (Safari, and every browser on an iPhone or iPad), never
+        /// elsewhere; 0: never. WebKit keeps the memory of a destroyed buffer until the bind groups that named it are collected, and does not hurry with that: an iPhone that loads a second large model in place of a first one then holds
+        /// both, and the page freezes. An app that frees much and allocates much calls <c>SynchronizeAsync</c> between the two.
+        /// </summary>
+        public static long? CollectAfterDestroyedBytes { get; set; }
+
+        /// <summary>
         /// Plain (uncaptured) dispatches are recorded as numeric records and submitted in ONE .NET-&gt;JS crossing
         /// per flush, where the bind groups are created and every pass is encoded (wwwroot/webgpuDispatchPlan.js
         /// <c>submitBatch</c>). True by default; the per-dispatch path is still used under dispatch-plan capture

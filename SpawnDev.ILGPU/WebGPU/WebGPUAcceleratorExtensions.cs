@@ -51,6 +51,7 @@ namespace SpawnDev.ILGPU.WebGPU
             // tracked background validations so ThrowIfGpuErrors sees this dispatch's
             // errors HERE rather than later. Mirrors SynchronizeInternal()'s behavior.
             await accelerator.NativeAccelerator.DrainShaderChecksAsync();
+            if (WebGPUDispatchPlan.CollectIfDue() is { } collecting) await collecting;      // WebKit, after much was destroyed
             accelerator.NativeAccelerator.ThrowIfGpuErrors();
         }
 

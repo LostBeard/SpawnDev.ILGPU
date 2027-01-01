@@ -82,6 +82,41 @@
             api._destroyHooked = true;
             const proto = GPUBuffer.prototype, destroy = proto.destroy;
             proto.destroy = function () { api._releaseGroupsOf(this); return destroy.call(this); };
+            api._aged = api._watched();
+        },
+        // ── GARBAGE THAT HOLDS DEVICE MEMORY (WebGPUBackend.CollectAfterDestroyedBytes) ────────────────────────────────
+        // WebKit keeps the memory of a destroyed buffer until every bind group that named it is COLLECTED: to drop the group is not enough.
+        // MEASURED 2027-01-01 (iPhone 17 Pro and 14, Safari 26; SpawnDev.AI tools/browser-probes/worker_memory.js): 1,088 MB destroyed and made
+        // again at once, five times, is no problem without bind groups; with one for each buffer the page freezes for good in the second or
+        // third round. Waiting does not help (nothing collected in 8 s). Empty ArrayBuffers of 16 MB do, whose pages are never touched: 4 to 10
+        // of them, one each turn, and all groups are gone within 1 to 100 ms, those too that had lived through earlier collections.
+        // A collection is seen by objects that nobody else holds. They have to be old ones (from the last time), since a quick
+        // collection takes young objects only and the groups of a model are old.
+        _aged: null,
+        collected: { times: 0, turns: 0, ms: 0, left: 0 },      // how often, and the last time: turns, time, watched objects that were still there
+        _watched() {
+            if (typeof FinalizationRegistry === 'undefined') return null;
+            const w = { things: [], left: 8, seen: null };
+            w.seen = new FinalizationRegistry(() => { w.left--; });
+            for (let i = 0; i < 8; i++) { const o = { i }; w.things.push(o); w.seen.register(o, 0); }
+            return w;
+        },
+        // Litters until most of the watched objects are gone (one may still lie on the stack).
+        async _litterUntilGone(w, mostMs) {
+            const t = performance.now(); let turns = 0;
+            for (w.things.length = 0; w.left > 2 && performance.now() - t < mostMs; turns++) {
+                try { api._litter = new ArrayBuffer(16 << 20); } catch { }
+                await new Promise(r => setTimeout(r, 0));
+            }
+            api._litter = null;
+            return turns;
+        },
+        async collectGroups(mostMs) {
+            const t = performance.now(), old = api._aged ?? api._watched(); if (old === null) return;
+            const turns = await api._litterUntilGone(old, mostMs), ms = performance.now() - t;
+            // the ones for the next time become old: they live through one collection
+            api._aged = api._watched(); await api._litterUntilGone(api._watched(), mostMs / 4);
+            api.collected = { times: api.collected.times + 1, turns, ms, left: old.left };
         },
         _ts: new WeakMap(),   // device -> GPU timestamp state of timed eager dispatches (tsFinish / drainTimestamps)
         bgHits: 0,

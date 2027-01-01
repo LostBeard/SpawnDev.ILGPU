@@ -386,6 +386,39 @@ public sealed class WebGPUDispatchPlan : IDisposable
             && SpawnJSRuntime.Instance.Call<GPUDevice, int, int>("ilgpuWebGPUPlan.hurryWaits", device, mode) == 1;
     }
 
+    private static long _destroyedBytes;        // since the last collection
+    private static Task? _collecting;
+    private static bool? _inWebKit;
+    // Every browser on an iPhone or iPad is WebKit. Chrome names it too, and itself after it.
+    internal static bool InWebKit => _inWebKit ??= OperatingSystem.IsBrowser() && SpawnJSRuntime.Instance.Get<string?>("navigator.userAgent") is { } agent
+        && agent.Contains("AppleWebKit/") && !agent.Contains("Chrome/") && !agent.Contains("Chromium/");
+
+    /// <summary>A buffer of ours was destroyed.</summary>
+    internal static void Destroyed(long bytes) => System.Threading.Interlocked.Add(ref _destroyedBytes, bytes);
+
+    /// <summary>
+    /// Has the browser collect its garbage when so much was destroyed that the memory counts (<see cref="Backend.WebGPUBackend.CollectAfterDestroyedBytes"/>): WebKit gives the memory of a destroyed buffer back only when the bind groups that
+    /// named it are collected. Called where the device is waited for, behind the work that was queued. Null: there is nothing to do.
+    /// </summary>
+    internal static Task? CollectIfDue()
+    {
+        if (_collecting != null) return _collecting;
+        if (!HelperLoaded || _destroyedBytes == 0 || (Backend.WebGPUBackend.CollectAfterDestroyedBytes ?? (InWebKit ? 128L << 20 : 0)) is not (> 0 and var limit) || _destroyedBytes < limit) return null;
+        return _collecting = CollectAsync();
+        static async Task CollectAsync()
+        {
+            await Task.Yield();     // (the field is set before the end clears it)
+            long bytes = System.Threading.Interlocked.Exchange(ref _destroyedBytes, 0);
+            try
+            {
+                await SpawnJSRuntime.Instance.CallVoidAsync("ilgpuWebGPUPlan.collectGroups", 1500);
+                if (Backend.WebGPUBackend.VerboseLogging) Backend.WebGPUBackend.Log($"[WebGPU] garbage collected for {bytes >> 20} MB of destroyed buffers");
+            }
+            catch (Exception ex) { Backend.WebGPUBackend.Log($"[WebGPU] the garbage behind {bytes >> 20} MB of destroyed buffers was not collected: {ex.Message}"); }
+            finally { _collecting = null; }
+        }
+    }
+
     /// <summary>
     /// Loads the dispatch helper script (<c>globalThis.ilgpuWebGPUPlan</c>) - the ONE supported way to get it.
     /// </summary>
