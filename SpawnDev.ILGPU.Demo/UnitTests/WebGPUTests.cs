@@ -492,7 +492,7 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
         public async Task WebGPU_MuchDestroyed_TheBrowserCollectsItsGarbage()
         {
             await WebGPUDispatchPlan.TryLoadHelperAsync();
-            var (context, accelerator, _) = await CreateOnOwnDeviceAsync(); var before = WebGPUBackend.CollectAfterDestroyedBytes; WebGPUDispatchPlan.InVain = 0;
+            var (context, accelerator, _) = await CreateOnOwnDeviceAsync(); var before = WebGPUBackend.CollectAfterDestroyedBytes; int within = WebGPUDispatchPlan.CollectWithinMs;
             using (context)
             using (accelerator)
             {
@@ -510,15 +510,18 @@ namespace SpawnDev.ILGPU.Demo.UnitTests
                     if (Times() != times + 1) throw new Exception("collected again, with 4 MB destroyed");
                     await DestroyAsync(6);
                     if (Times() != times + 2) throw new Exception($"10 MB more: {Times() - times} times instead of twice");
-                    // A collection that did not come in time: the next try waits for twice the bytes, and one that comes ends that.
-                    await accelerator.SynchronizeAsync(); WebGPUDispatchPlan.InVain = 1; await DestroyAsync(12); await accelerator.SynchronizeAsync();
-                    if (Times() != times + 2) throw new Exception("one collection in vain, and the next came after 12 MB instead of 16");
-                    await DestroyAsync(6); await accelerator.SynchronizeAsync();
-                    if (Times() != times + 3 || WebGPUDispatchPlan.InVain != 0) throw new Exception($"behind one in vain, after 18 MB or more: {Times() - times} times instead of three, in vain {WebGPUDispatchPlan.InVain}");
+                    // A collection that does not come in time: what was destroyed stays counted, and the next try comes after a quarter of the limit. (An iPhone that loads 1.1 GB has no room for more.)
+                    WebGPUBackend.CollectAfterDestroyedBytes = 1; await DestroyAsync(1); await accelerator.SynchronizeAsync(); WebGPUBackend.CollectAfterDestroyedBytes = 8 << 20; WebGPUDispatchPlan.CollectWithinMs = 0;
+                    times = Times(); long start = WebGPUDispatchPlan.DestroyedBytes; await DestroyAsync(9 - (int)(start >> 20)); await accelerator.SynchronizeAsync();
+                    if (Times() != times + 1) throw new Exception($"{WebGPUDispatchPlan.DestroyedBytes >> 10} KB destroyed, none collected in time: {Times() - times} tries instead of one");
+                    if (WebGPUDispatchPlan.DestroyedBytes < 8 << 20) throw new Exception($"one in vain, and only {WebGPUDispatchPlan.DestroyedBytes >> 10} KB are still counted");
+                    WebGPUDispatchPlan.CollectWithinMs = within; await DestroyAsync(3); await accelerator.SynchronizeAsync();
+                    if (Times() != times + 2 || WebGPUDispatchPlan.DestroyedBytes > 4 << 20) throw new Exception($"3 MB behind one in vain: {Times() - times} tries instead of two, {WebGPUDispatchPlan.DestroyedBytes >> 10} KB still counted");
+                    times -= 1;
                     WebGPUBackend.CollectAfterDestroyedBytes = null; await DestroyAsync(140);
                     bool webKit = WebGPUDispatchPlan.InWebKit; if (Times() != times + (webKit ? 4 : 3)) throw new Exception($"140 MB with the default, WebKit: {webKit}: {Times() - times} times");
                 }
-                finally { WebGPUBackend.CollectAfterDestroyedBytes = before; }
+                finally { WebGPUBackend.CollectAfterDestroyedBytes = before; WebGPUDispatchPlan.CollectWithinMs = within; }
             }
         }
 

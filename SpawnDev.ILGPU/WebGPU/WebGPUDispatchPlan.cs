@@ -386,9 +386,10 @@ public sealed class WebGPUDispatchPlan : IDisposable
             && SpawnJSRuntime.Instance.Call<GPUDevice, int, int>("ilgpuWebGPUPlan.hurryWaits", device, mode) == 1;
     }
 
-    private static long _destroyedBytes;        // since the last collection
+    private static long _destroyedBytes;        // that no collection was seen for since
     internal static long DestroyedBytes => System.Threading.Interlocked.Read(ref _destroyedBytes);
-    internal static int InVain;                 // collections in a row that did not come in time: each doubles the bytes before the next try, so that no browser waits for nothing again and again
+    private static long _triedAt;               // how many those were when a collection did not come in time; 0: the last one came. They stay counted, for the browser still holds them: a phone that loads a model has no room for a second such load
+    internal static int CollectWithinMs = 1500; // (tests: 0, and none comes in time)
     private static Task? _collecting;
     private static bool? _inWebKit;
     // Every browser on an iPhone or iPad is WebKit. Chrome names it too, and itself after it.
@@ -400,25 +401,24 @@ public sealed class WebGPUDispatchPlan : IDisposable
 
     /// <summary>
     /// Has the browser collect its garbage when so much was destroyed that the memory counts (<see cref="Backend.WebGPUBackend.CollectAfterDestroyedBytes"/>): WebKit gives the memory of a destroyed buffer back only when the bind groups that
-    /// named it are collected. Called where the device is waited for, behind the work that was queued. Null: there is nothing to do.
+    /// named it are collected. Called where the device is waited for, behind the work that was queued. One that does not come in time is tried again after a quarter as much. Null: there is nothing to do.
     /// </summary>
     internal static Task? CollectIfDue()
     {
         if (_collecting != null) return _collecting;
-        if (!HelperLoaded || _destroyedBytes == 0 || (Backend.WebGPUBackend.CollectAfterDestroyedBytes ?? (InWebKit ? 128L << 20 : 0)) is not (> 0 and var limit) || _destroyedBytes < limit << InVain) return null;
+        if (!HelperLoaded || _destroyedBytes == 0 || (Backend.WebGPUBackend.CollectAfterDestroyedBytes ?? (InWebKit ? 128L << 20 : 0)) is not (> 0 and var limit) || _destroyedBytes < limit || _triedAt > 0 && _destroyedBytes < _triedAt + limit / 4) return null;
         return _collecting = CollectAsync();
         static async Task CollectAsync()
         {
             await Task.Yield();     // (the field is set before the end clears it)
-            long bytes = System.Threading.Interlocked.Exchange(ref _destroyedBytes, 0);
+            long bytes = DestroyedBytes; bool came = false;
             try
             {
-                bool came = await SpawnJSRuntime.Instance.CallAsync<int, bool>("ilgpuWebGPUPlan.collectGroups", 1500);
-                InVain = came ? 0 : Math.Min(InVain + 1, 6);
+                came = await SpawnJSRuntime.Instance.CallAsync<int, bool>("ilgpuWebGPUPlan.collectGroups", CollectWithinMs);
                 if (Backend.WebGPUBackend.VerboseLogging) Backend.WebGPUBackend.Log($"[WebGPU] garbage {(came ? "" : "not ")}collected for {bytes >> 20} MB of destroyed buffers");
             }
-            catch (Exception ex) { InVain = Math.Min(InVain + 1, 6); Backend.WebGPUBackend.Log($"[WebGPU] the garbage behind {bytes >> 20} MB of destroyed buffers was not collected: {ex.Message}"); }
-            finally { _collecting = null; }
+            catch (Exception ex) { Backend.WebGPUBackend.Log($"[WebGPU] the garbage behind {bytes >> 20} MB of destroyed buffers was not collected: {ex.Message}"); }
+            finally { if (came) Destroyed(-bytes); _triedAt = came ? 0 : bytes; _collecting = null; }
         }
     }
 

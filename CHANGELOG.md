@@ -4,7 +4,7 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
 ## 5.4.104 (forks 2.4.59) - not released yet
 
 - **Fixed (WebGPU in Safari and on every iPhone): the memory of destroyed buffers comes back before more is needed.** WebKit keeps it until the bind groups that named the buffers are garbage collected, and does not hurry: an iPhone that
-  loaded a large model again held both and froze. After 128 MB of destroyed buffers `SynchronizeAsync` now has the browser collect, which takes 10 to 100 ms (`WebGPUBackend.CollectAfterDestroyedBytes`). An app that frees much and then
+  loaded a large model again held both and froze. After 128 MB of destroyed buffers `SynchronizeAsync` now has the browser collect, which takes 10 to 100 ms (`WebGPUBackend.CollectAfterDestroyedBytes`). A collection that does not come within 1.5 s is tried again after 32 MB more, and what it left stays counted. An app that frees much and then
   allocates much should wait for the device between the two. Found by Worf (BrainSpawn). Test `WebGPU_MuchDestroyed_TheBrowserCollectsItsGarbage`.
 - **`WebGPUBufferAccounting.PeakBytes`, `ResetPeak()` and `DestroyedBytes`:** the most that was held at one time, with what WebKit still holds of destroyed buffers. What an iPhone has to bear.
 - **Fixed (WebGPU): a device that the browser takes away with the reason "destroyed" counts as lost.** Safari on an iPhone gives this reason when it takes the device for its memory. `IsDeviceLost` stayed false and
