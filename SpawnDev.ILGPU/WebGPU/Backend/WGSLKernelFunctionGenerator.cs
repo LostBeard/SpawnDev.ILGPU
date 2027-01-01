@@ -5446,17 +5446,23 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
             // SpawnDev.Codecs' VP8/VP9/AV1 encoders and VP8 decoder - and it dropped the
             // view's offset slot for a kernel argument that is itself a sub-view.)
             // A view chosen at run time (select / phi of views) adds its offset variable and continues with its root.
+            // The views' offsets are kept apart from the index as well: what does not change in a loop is added up first, (buffer offset + view offsets) + index, so that the shader compiler can take
+            // that sum out of the loop. It does not regroup it itself (Chrome on D3D12, RTX 4070, 2027-01-01: an attention kernel with 16 sub-views read in its inner loops 1,942 -> 1,792 us).
+            string elementIndex = offsetExpr; string? viewOffsets = null;
+            string AfterBufferOffset(int slot) => viewOffsets == null ? $"(i32(_scalar_params[{slot}]) + {elementIndex})" : $"((i32(_scalar_params[{slot}]) + {viewOffsets}) + ({elementIndex}))";
             var effectiveSourceValue = value.Source.Resolve();
             while (true)
             {
                 if (effectiveSourceValue is global::ILGPU.IR.Values.SubViewValue sv)
                 {
                     offsetExpr = $"(({SubViewOffsetExpr(sv)}) + ({offsetExpr}))";
+                    viewOffsets = viewOffsets == null ? $"({SubViewOffsetExpr(sv)})" : $"(({SubViewOffsetExpr(sv)}) + {viewOffsets})";
                     effectiveSourceValue = sv.Source.Resolve();
                 }
                 else if (_chosenViewRoots.TryGetValue(effectiveSourceValue, out var chosenRoot))
                 {
                     offsetExpr = $"(({ChosenViewVar(effectiveSourceValue, "vo")}) + ({offsetExpr}))";
+                    viewOffsets = viewOffsets == null ? $"({ChosenViewVar(effectiveSourceValue, "vo")})" : $"(({ChosenViewVar(effectiveSourceValue, "vo")}) + {viewOffsets})";
                     effectiveSourceValue = chosenRoot;
                 }
                 else if (effectiveSourceValue is AsAligned { IsViewOperation: true } alignedView)
@@ -5563,7 +5569,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     {
                         _bodyReferencesScalarParams = true;
                         int voSlot = bsFields[fieldIdx].ViewOffsetSlot;
-                        adjustedOffsetExprBS = $"(i32(_scalar_params[{voSlot}]) + {offsetExpr})";
+                        adjustedOffsetExprBS = AfterBufferOffset(voSlot);
                     }
 
                     // SUB-WORD body-struct view field: backing storage is array<atomic<u32>>,
@@ -5701,7 +5707,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     {
                         _bodyReferencesScalarParams = true;
                         int dpVoSlot = _viewOffsetScalarSlots[param.Index];
-                        string dpAdjustedOffsetExpr = $"(i32(_scalar_params[{dpVoSlot}]) + {offsetExpr})";
+                        string dpAdjustedOffsetExpr = AfterBufferOffset(dpVoSlot);
 
                         if (_crossBlockPointers.Contains(value))
                         {
@@ -5724,7 +5730,7 @@ namespace SpawnDev.ILGPU.WebGPU.Backend
                     bool hasViewOffset = _viewOffsetScalarSlots.TryGetValue(param.Index, out int voSlot);
                     if (hasViewOffset) _bodyReferencesScalarParams = true;
                     string adjustedOffsetExpr = hasViewOffset
-                        ? $"(i32(_scalar_params[{voSlot}]) + {offsetExpr})"
+                        ? AfterBufferOffset(voSlot)
                         : offsetExpr;
 
                     // Check if this is an emulated 64-bit buffer

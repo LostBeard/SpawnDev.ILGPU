@@ -7,6 +7,8 @@ This file tracks notable changes per release. The README's "Recent Highlights" s
   `DeviceLost` did not come, so an app waited for ever. Only our own `Dispose` is no loss. Test `WebGPU_ADeviceThatOthersDestroy_CountsAsLost`.
 - **Fixed (WebGPU): `MaxStorageBufferBindings` is what the device was granted.** On an app's own device (`CreateFromExternalDevice`) it was always 10, and on a default device the adapter's number, although both can grant
   only 8. Test `WebGPU_MaxStorageBufferBindings_IsWhatTheDeviceWasGranted`.
+- **Faster (WebGPU): kernels that read through sub-views in a loop.** The offsets of the buffer and the views are added up before the index is, so that the shader compiler can take that sum out of the loop. An attention kernel with 16
+  sub-views, Chrome on an RTX 4070: 1,942 -> 1,792 us. Kernels without sub-views are written as before. Test `SubViews_ReadInALoop_OverViewsWithAnOffset`.
 
 ## 5.4.103 (forks 2.4.59) - 2026-12-31
 
