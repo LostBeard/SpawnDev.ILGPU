@@ -121,6 +121,13 @@ namespace ILGPU.Runtime
         /// </summary>
         public long LengthInBytes => (Length * (long)BitsPerElement + 7) / 8;
 
+        /// <summary>
+        /// The device memory behind this buffer now: <see cref="LengthInBytes"/>, and less or a
+        /// little more for a buffer that grows where it is
+        /// (<see cref="Cuda.CudaGrowingBuffer1D{T}"/>).
+        /// </summary>
+        public virtual long HeldBytes => LengthInBytes;
+
         #endregion
 
         #region Methods

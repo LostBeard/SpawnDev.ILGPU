@@ -7,7 +7,7 @@ using SpawnDev.ILGPU;
 using SpawnDev.UnitTesting;
 using SpawnDev.ILGPU.Demo.Shared.UnitTests;
 
-public class CudaTests : BackendTestBase
+public partial class CudaTests : BackendTestBase
 {
     public CudaTests(IPortableCrypto crypto, SpawnDev.WebTorrent.WebTorrentClient webTorrentClient) : base(crypto, webTorrentClient) { }
     protected override string BackendName => "CUDA";

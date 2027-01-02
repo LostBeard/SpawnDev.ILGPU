@@ -1,6 +1,14 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
+## 5.4.105 (forks 2.4.60) - not released
+
+- **New (CUDA): a buffer that grows and shrinks where it is.** `cudaAccelerator.AllocateGrowing1D<T>(length, mapped)` reserves the addresses of the full length and puts memory behind the first elements only; `Grow(length)` adds to it and
+  `Shrink(length)` gives back. Nothing is copied, and views, launched kernels and recorded graphs stay valid: for what has a largest size that is rarely needed, such as the memory of a long chat. 512 MB more take 3 to 5 ms, giving them back 5 to 7
+  (RTX 2060, Windows); kernels are as fast as on an ordinary buffer. `accelerator.SupportsGrowingBuffers()` says whether it works. A kernel that reaches behind the memory ends the CUDA context, as with every illegal address; copies and fills throw.
+  Tests `GrowingBuffer_*`.
+- **New: `MemoryBuffer.HeldBytes`,** the device memory behind a buffer now. The same as `LengthInBytes`, but for a growing buffer.
+
 ## 5.4.104 (forks 2.4.59) - 2027-01-01
 
 - **Fixed (WebGPU in Safari and on every iPhone): the memory of destroyed buffers comes back before more is needed.** WebKit keeps it until the bind groups that named the buffers are garbage collected, and does not hurry: an iPhone that

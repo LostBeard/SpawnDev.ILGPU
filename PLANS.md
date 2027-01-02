@@ -19,6 +19,8 @@ Collected on 2026-12-28 from TJ's messages to Data since 2026-10-13. Older wishe
 | 12-26, 12-27 | Vulkan as a backend at some point: Quest 3, perhaps better than OpenCL in places, AV1 on the RX 590 | "Not to get into deeply now." Nothing begins without TJ's word |
 | 12-28 | Processor speed for ML from Velocity, not from code written by hand | Runs; released in part (5.4.101), more in 5.4.102. What is left: end of `velocity-uniform-values-2026-12-27.md` |
 
+- **`view.SubView(0, n)` with 32-bit indices on a view of more than 2^31 elements (Data, 2027-01-01):** refused with "Index/Extent X out of bounds" although the piece fits, because `ArrayViews.tt` compares with `(int)Extent.X`, and `ComputeLinearIndex` takes `IntExtent`. `SubView(0L, (long)n)` works. An error, no wrong result, but met twice in one day with growing buffers, whose views are long by design. The check runs on the host and in every kernel's IR: measure compile time and kernel code before and after.
+
 ## From older sessions: may no longer apply
 
 Found on 2026-12-28 while going through old sessions. Plans change: ask TJ before starting on one, then move it up or delete it.

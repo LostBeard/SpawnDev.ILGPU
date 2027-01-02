@@ -674,6 +674,26 @@ namespace ILGPU.Runtime
             System.Threading.Interlocked.Add(ref allocatedDeviceBytes, -bytes);
 
         /// <summary>
+        /// Counts what a buffer that changes its size in place holds more (or less, when negative) than before.
+        /// </summary>
+        internal void TrackChange(MemoryBuffer buffer, long bytes)
+        {
+            buffer.TrackedDeviceBytes += bytes;
+            System.Threading.Interlocked.Add(ref allocatedDeviceBytes, bytes);
+        }
+
+        /// <summary>
+        /// What <see cref="AllocateRaw(long, int, int)"/> does before the driver is asked for memory: releases what the
+        /// garbage collector has found, and lets registered holders make room.
+        /// </summary>
+        internal void PrepareAllocation(long bytes)
+        {
+            ReleaseFinalizedMemory();
+            if (ReclaimRegistry != null)
+                MemoryPressure.BeforeAllocate(this, bytes);
+        }
+
+        /// <summary>
         /// Holders of reclaimable memory on this accelerator (see <see cref="MemoryPressure"/>); null until
         /// the first registration, which keeps allocation free of any extra work for everyone else.
         /// </summary>

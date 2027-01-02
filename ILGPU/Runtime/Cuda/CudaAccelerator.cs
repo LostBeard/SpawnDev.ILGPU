@@ -520,6 +520,11 @@ namespace ILGPU.Runtime.Cuda
         }
 
         /// <summary>
+        /// <see cref="Accelerator.Synchronize"/> without releasing finalized objects, for an object that is being released.
+        /// </summary>
+        internal void WaitForAllWork() => SynchronizeInternal();
+
+        /// <summary>
         /// Events behind the last work of streams that were released before it was done.
         /// </summary>
         private readonly List<IntPtr> workOfReleasedStreams = new List<IntPtr>();

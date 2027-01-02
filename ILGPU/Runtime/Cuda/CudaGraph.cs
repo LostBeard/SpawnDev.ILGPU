@@ -225,7 +225,7 @@ namespace ILGPU.Runtime.Cuda
             }
         }
 
-        private static bool TryLoadDriver(out IntPtr driver)
+        internal static bool TryLoadDriver(out IntPtr driver)
         {
             // The driver is already resident (cuInit ran during accelerator creation);
             // NativeLibrary.TryLoad returns the existing handle. Try the platform name
