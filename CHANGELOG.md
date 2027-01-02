@@ -1,7 +1,7 @@
 # SpawnDev.ILGPU Changelog
 
 This file tracks notable changes per release. The README's "Recent Highlights" section links here for the full version history.
-## 5.4.104 (forks 2.4.59) - not released yet
+## 5.4.104 (forks 2.4.59) - 2027-01-01
 
 - **Fixed (WebGPU in Safari and on every iPhone): the memory of destroyed buffers comes back before more is needed.** WebKit keeps it until the bind groups that named the buffers are garbage collected, and does not hurry: an iPhone that
   loaded a large model again held both and froze. After 128 MB of destroyed buffers `SynchronizeAsync` now has the browser collect, which takes 10 to 100 ms (`WebGPUBackend.CollectAfterDestroyedBytes`). A collection that does not come within 1.5 s is tried again after 32 MB more, and what it left stays counted. An app that frees much and then
