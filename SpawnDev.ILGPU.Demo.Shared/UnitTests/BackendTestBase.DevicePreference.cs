@@ -40,6 +40,29 @@ namespace SpawnDev.ILGPU.Demo.Shared.UnitTests
         });
 
         /// <summary>
+        /// A scope that cannot start workers (a shared worker in Chrome and Safari) is offered no WebGL device, and the reason
+        /// says so. On a Galaxy S24 without a WebGPU adapter it was offered, and creating the accelerator failed (2027-01-02).
+        /// </summary>
+        [TestMethod]
+        public async Task DevicePreference_Browser_NoWebGLWithoutWorkers() => await RunTest(async acc =>
+        {
+            if (acc.AcceleratorType != AcceleratorType.WebGL)
+                throw new UnsupportedTestException("Device check; runs on the WebGL lane only");
+            var js = SpawnDev.SpawnJS.SpawnJSRuntime.Instance;
+            if (!SpawnDev.ILGPU.WebGL.WebGLDevice.IsSupported) throw new Exception("before: " + SpawnDev.ILGPU.WebGL.WebGLDevice.UnsupportedReason);
+            string? why; int devices;
+            js.CallVoid("eval", "globalThis.__keptWorker = globalThis.Worker; globalThis.Worker = undefined; 0");
+            try
+            {
+                why = SpawnDev.ILGPU.WebGL.WebGLDevice.UnsupportedReason;
+                devices = (await SpawnDev.ILGPU.WebGL.WebGLDevice.GetDevicesAsync()).Length;
+            }
+            finally { js.CallVoid("eval", "globalThis.Worker = globalThis.__keptWorker; delete globalThis.__keptWorker; 0"); }
+            if (devices != 0 || why?.Contains("worker") != true) throw new Exception($"without workers: {devices} devices, reason: {why ?? "none"}");
+            if (!SpawnDev.ILGPU.WebGL.WebGLDevice.IsSupported) throw new Exception("after: " + SpawnDev.ILGPU.WebGL.WebGLDevice.UnsupportedReason);
+        });
+
+        /// <summary>
         /// RequiresSubGroups / RequiresFloat16Native on a BROWSER context follow what the device can really do
         /// (2026-10-13). WebGPU: selection must agree with the features a freshly created accelerator on that
         /// device actually got (before, WebGPU always failed RequiresFloat16Native and always passed
