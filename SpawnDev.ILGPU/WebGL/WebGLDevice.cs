@@ -22,24 +22,36 @@ namespace SpawnDev.ILGPU.WebGL
         #region Static
 
         /// <summary>
-        /// Checks if WebGL2 is supported in the current browser.
+        /// Whether the WebGL backend can run here: the browser has WebGL2 on an OffscreenCanvas, and this scope can
+        /// start a worker, which the backend draws in. A shared worker has WebGL2, but in Chrome and Safari no
+        /// <c>Worker</c> (Galaxy S24 without a WebGPU adapter, 2027-01-02: the device was offered, and creating the
+        /// accelerator failed).
         /// </summary>
-        public static bool IsSupported
+        public static bool IsSupported => UnsupportedReason == null;
+
+        /// <summary>
+        /// Why the WebGL backend cannot run here (see <see cref="IsSupported"/>), or null when it can.
+        /// </summary>
+        public static string? UnsupportedReason
         {
             get
             {
                 try
                 {
+                    if (!HasWorkers) return "The WebGL backend draws in a worker, and this scope cannot start one (a shared worker in Chrome and Safari cannot).";
                     using var canvas = new OffscreenCanvas(1, 1);
                     using var gl = canvas.GetWebGL2Context();
-                    return gl != null;
+                    return gl != null ? null : "This browser gives no WebGL2 context.";
                 }
-                catch
+                catch (Exception e)
                 {
-                    return false;
+                    return "WebGL2 is not available here: " + e.Message;
                 }
             }
         }
+
+        /// <summary>Whether this scope can start workers of its own.</summary>
+        internal static bool HasWorkers => SpawnJSRuntime.Instance.TypeOf("Worker") == "function";
 
         /// <summary>
         /// Asynchronously detects all available WebGL2 devices.

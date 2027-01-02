@@ -63,6 +63,8 @@ namespace SpawnDev.ILGPU.Wasm
                 var js = SpawnJSRuntime.Instance;
                 if (!WasmBackend.RuntimeSupportsWasmSimd)
                     return "The Wasm backend needs WebAssembly SIMD (128-bit), which this browser does not have; WebGPU, WebGL and the CPU accelerator do not need it.";
+                if (!WebGL.WebGLDevice.HasWorkers)
+                    return "The Wasm backend runs on workers, and this scope cannot start one (a shared worker in Chrome and Safari cannot).";
                 if (js.TypeOf("SharedArrayBuffer") == "function") return null;
                 string isolated = js.TypeOf("crossOriginIsolated") == "boolean" ? (js.Get<bool>("crossOriginIsolated") ? "true" : "false") : "not reported";
                 return "The Wasm backend needs SharedArrayBuffer, which this page does not have (crossOriginIsolated: " + isolated + "). "

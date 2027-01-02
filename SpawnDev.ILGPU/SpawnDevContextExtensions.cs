@@ -131,9 +131,12 @@ namespace SpawnDev.ILGPU
             var compatible = context.EnumerateCompatibleDevices(requirements);
             if (compatible.Count == 0)
             {
+                string why = "";
+                if (OperatingSystem.IsBrowser() && context.Devices.Length == 0)
+                    why = string.Join(" ", new[] { " The browser gives no WebGPU adapter.", WebGLDevice.UnsupportedReason, WasmILGPUDevice.UnsupportedReason }.Where(r => r != null));
                 throw new NotSupportedException(
                     $"No compatible accelerator found for requirements: {requirements.Describe()}. " +
-                    $"Available devices: {string.Join(", ", context.Devices.Select(d => d.AcceleratorType))}.");
+                    $"Available devices: {(context.Devices.Length == 0 ? "none" : string.Join(", ", context.Devices.Select(d => d.AcceleratorType)))}.{why}");
             }
 
             if (OperatingSystem.IsBrowser())
